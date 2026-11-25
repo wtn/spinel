@@ -20243,13 +20243,23 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         emit_local_ref(c, lefts[0], rn0, &rb);
         emit_local_ref(c, lefts[1], wn0, &wb);
         emit_indent(b, indent);
+        /* an end whose local also holds another value (`rescue => r`) is
+           boxed */
+        char re[64], we[64];
+        snprintf(re, sizeof re, "sp_io_pipe_reader(_t%d[0])", tf);
+        snprintf(we, sizeof we, "sp_io_pipe_writer(_t%d[1])", tf);
+        Buf rv, wv; memset(&rv, 0, sizeof rv); memset(&wv, 0, sizeof wv);
+        LocalVar *rlv = scope_local(comp_scope_of(c, lefts[0]), rn0);
+        LocalVar *wlv = scope_local(comp_scope_of(c, lefts[1]), wn0);
+        if (rlv && rlv->type == TY_POLY) emit_boxed_text(c, TY_IO, re, &rv); else buf_puts(&rv, re);
+        if (wlv && wlv->type == TY_POLY) emit_boxed_text(c, TY_IO, we, &wv); else buf_puts(&wv, we);
         /* (a pipe the system refuses, at the descriptor limit, is CRuby's Errno) */
         buf_printf(b, "{ int _t%d[2]; sp_io_pipe_or_raise(_t%d); ", tf, tf);
-        buf_printf(b, "%s = sp_io_pipe_reader(_t%d[0]); ", rb.p, tf);
+        buf_printf(b, "%s = %s; ", rb.p, rv.p);
         /* the write end is sync in CRuby (sp_io_pipe_writer), as sp_io_pipe
            makes it for the non-destructured call (#4263) */
-        buf_printf(b, "%s = sp_io_pipe_writer(_t%d[1]); }\n", wb.p, tf);
-        free(rb.p); free(wb.p);
+        buf_printf(b, "%s = %s; }\n", wb.p, wv.p);
+        free(rb.p); free(wb.p); free(rv.p); free(wv.p);
         return 1;
       }
     }
