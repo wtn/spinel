@@ -234,6 +234,33 @@ static size_t skip_lit(const char *t, size_t n, size_t i) {
   return i < n ? i + 1 : n;
 }
 
+/* Is the file-scope asm statement [st, en) one each part may repeat: an
+   empty one, or a .symver directive (FreeBSD's <stdlib.h>)? An asm that
+   defines a symbol would define it in each part, so the split declines it. */
+static int asm_repeatable(const char *t, size_t st, size_t en) {
+  size_t i = st;
+  while (i < en && t[i] != '(') i++;
+  for (i++; i < en && (t[i] == ' ' || t[i] == '\n' || t[i] == '\t'); i++) {}
+  if (i >= en || t[i] != '"') return 0;
+  if (i + 1 < en && t[i + 1] == '"') {
+    size_t j = i + 2;
+    while (j < en && (t[j] == ' ' || t[j] == '\n' || t[j] == '\t')) j++;
+    return j < en && t[j] == ')';
+  }
+  if (!(en - i > 9 && memcmp(t + i + 1, ".symver ", 8) == 0)) return 0;
+  /* one directive in one literal, binding an external symbol (`name@V`):
+     a default version (`@@`) needs its definition in the same part */
+  size_t c = i + 9;
+  int ats = 0;
+  for (; c < en && t[c] != '"'; c++) {
+    if (t[c] == '\\' || t[c] == ';' || t[c] == ':') return 0;
+    if (t[c] == '@') ats++;
+  }
+  if (c >= en || ats != 1) return 0;
+  for (c++; c < en && (t[c] == ' ' || t[c] == '\n' || t[c] == '\t'); c++) {}
+  return c < en && t[c] == ')';
+}
+
 /* Does [st, en) contain the word `w` outside literals? */
 static int has_word(const char *t, size_t st, size_t en, const char *w) {
   size_t wl = strlen(w);
@@ -627,6 +654,11 @@ static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma
                 has_word(t, x->st, body, "SP_ALWAYS_INLINE");
       /* a static local needs the single definition; 2 marks it */
       x->keep_inline = has_word(t, body, en, "static") ? 2 : inl;
+    }
+    else if (starts_with_word(t, x->st, en, "__asm__") || starts_with_word(t, x->st, en, "__asm") ||
+             starts_with_word(t, x->st, en, "asm")) {
+      if (!asm_repeatable(t, x->st, en)) { ok = 0; break; }
+      x->kind = IT_HDR;
     }
     else if (starts_with_word(t, x->st, en, "typedef") || starts_with_word(t, x->st, en, "extern") ||
              starts_with_word(t, x->st, en, "_Static_assert")) {
