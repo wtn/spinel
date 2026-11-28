@@ -2669,7 +2669,12 @@ else {                                        /* macOS: "<idx> <image> <addr> <s
    every frame, only under --debug; a build without addr2line, or an address
    without a line, leaves the frame without one (lines[i] stays 0). A return
    address is one past the call, so the call's own line is asked at addr - 1.
-   The file of the line goes to files[i] (malloc'd), for sp_bt_block_depth. */
+   The file of the line goes to files[i] (malloc'd), for sp_bt_block_depth.
+   A runtime function inlined into a method has its spinel_rt.h line at the
+   call (gcc on aarch64 inlines sp_raise_cls_handle into the raising method),
+   so the line is the innermost one of the program's source in the inline
+   chain (-i), which addr2line writes under each address (-a). */
+static int sp_bt_c_source(const char *file);
 static void sp_bt_lines(void **buf, int n, int *lines, char **files) {
   char exe[1024];
   ssize_t el = readlink("/proc/self/exe", exe, sizeof exe - 1);
@@ -2681,7 +2686,7 @@ static void sp_bt_lines(void **buf, int n, int *lines, char **files) {
   const ElfW(Ehdr) *eh = (const ElfW(Ehdr) *)di.dli_fbase;
   uintptr_t bias = eh->e_type == ET_DYN ? (uintptr_t)di.dli_fbase : 0;
   char cmd[4096];
-  int o = snprintf(cmd, sizeof cmd, "addr2line -e '%s'", exe);
+  int o = snprintf(cmd, sizeof cmd, "addr2line -a -i -e '%s'", exe);
   for (int i = 0; i < n && o < (int)sizeof cmd - 32; i++)
     o += snprintf(cmd + o, sizeof cmd - (size_t)o, " 0x%lx", (unsigned long)((uintptr_t)buf[i] - 1 - bias));
   /* (a host without addr2line: the shell's complaint is not the program's
@@ -2690,12 +2695,19 @@ static void sp_bt_lines(void **buf, int n, int *lines, char **files) {
   FILE *p = popen(cmd, "r");
   if (!p) return;
   char line[2048];
-  for (int i = 0; i < n && SP_SIG_BLOCKING(fgets(line, sizeof line, p)); i++) {
+  int i = -1, rb = 0;   /* the address's index; whether its line is the program's */
+  while (SP_SIG_BLOCKING(fgets(line, sizeof line, p))) {
+    if (line[0] == '0' && line[1] == 'x') { if (++i >= n) break; rb = 0; continue; }
+    if (i < 0 || rb) continue;
     char *c = strrchr(line, ':');
-    if (c && c[1] >= '1' && c[1] <= '9') {
-      lines[i] = atoi(c + 1);
-      if (files) files[i] = strndup(line, (size_t)(c - line));
-    }
+    if (!c || c[1] < '1' || c[1] > '9') continue;
+    char *file = strndup(line, (size_t)(c - line));
+    if (!file) continue;
+    rb = !sp_bt_c_source(file);
+    /* the innermost line, replaced by one further out that is the program's */
+    if (lines[i] && !rb) { free(file); continue; }
+    lines[i] = atoi(c + 1);
+    if (files) { free(files[i]); files[i] = file; } else free(file);
   }
   pclose(p);
 }
