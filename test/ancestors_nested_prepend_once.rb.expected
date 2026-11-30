@@ -1,0 +1,18 @@
+[B1, M1, P1, A1, Object, Kernel, BasicObject]
+1
+[B2, M2, P2, A2, Object, Kernel, BasicObject]
+[B3, M3, M3, P3, A3, Object, Kernel, BasicObject]
+[B4, M4, M4, P4, A4, Object, Kernel, BasicObject]
+[B5, M5, M5, P5, A5, Object, Kernel, BasicObject]
+[B6, M6, Q6, P6, A6, Object, Kernel, BasicObject]
+[B7, Q7, M7, P7, A7, Object, Kernel, BasicObject]
+[C1, B1, M1, P1, A1, Object, Kernel, BasicObject]
+[Q8, M8, P8, M8, A8]
+[P9, Q9, M9, A9, Object]
+35
+[S, Z10, Z9]
+31
+1
+true
+true
+[N2, N1, N3, N0, C10]
