@@ -1210,7 +1210,13 @@ wasm-rt: $(SP_RT_WASI_LIB) $(BUNDLED_NATIVE_WASI_OBJS) $(SP_RT_WASI_NOEXC_LIB) $
 # with `# spinel: wasm-c-noinline: FN...` (or `wasm-c-inline: FN...`) is
 # also emitted as C (-c), where each FN must (or must not) be SP_NOINLINE.
 WASMTIME ?= wasmtime
-WASM_TESTS = $(shell grep -l '^\# spinel: wasm$$' test/*.rb)
+# The .rb files directly in the directories $(1), listed with no glob on a
+# command line: the corpus's names outgrew ARG_MAX on the BSDs, and
+# OpenBSD's sh has no printf builtin to list them. /dev/null keeps a grep
+# that xargs runs on no file from reading its stdin.
+rb_files = find $(1) -maxdepth 1 -name '*.rb' -type f | sort
+rb_grep = $(shell $(call rb_files,$(2)) | xargs grep $(1) /dev/null)
+WASM_TESTS = $(call rb_grep,-l '^\# spinel: wasm$$',test)
 # --exceptions=abort: programs built without exception handling and run with
 # the engine's exceptions off, which a module still holding one of their
 # instructions fails to load; a raise must trap with its message
@@ -1360,7 +1366,7 @@ endif
 # it prints (`# spinel: needs-rbs-parser` in its header) runs only where
 # the rbs C parser is fetched; without it the annotations are comments.
 ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
-TESTS := $(filter-out $(shell grep -l '^\# spinel: needs-rbs-parser' test/*.rb),$(TESTS))
+TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: needs-rbs-parser',test),$(TESTS))
 endif
 # Mode-incompatible: int_overflow_raises pins raise-mode semantics; under
 # --int-overflow=promote the same code auto-promotes and output diverges.
@@ -1455,7 +1461,7 @@ endif
 # printed hash value, a 64-bit FFI width) says so in its first line and is
 # not run there. `make CC='cc -m32'` on a 64-bit host is such a target.
 ifeq ($(SPINEL_INT_BITS),32)
-TESTS := $(filter-out $(shell grep -l '^\# spinel: int64' test/*.rb),$(TESTS))
+TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: int64',test),$(TESTS))
 endif
 # Host-incompatible: io_winsize_set sets a size on a /dev/ptmx master, which
 # Linux accepts; macOS takes a size on the pty's slave only, so TIOCSWINSZ on
@@ -1471,7 +1477,7 @@ endif
 # a test runs on Linux alone; master's Linux jobs and the ryzen9 lanes are
 # its check.
 ifneq ($(shell uname -s),Linux)
-TESTS := $(filter-out $(shell grep -l '^\# spinel: linux' test/*.rb),$(TESTS))
+TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: linux',test),$(TESTS))
 endif
 # A platform that cannot give some tests their subject lists them in
 # TEST_SKIP -- native Windows (win32.mk), for tests of what only a POSIX
@@ -1506,7 +1512,7 @@ TESTS := $(call shard_pick,$(TESTS))
 # (tools/os_sensitive.re). The match is the shell's: `grep -l` over the glob, not over TESTS,
 # whose names as one argument were once too long for a single `sh -c` (see above).
 ifneq ($(TEST_ALWAYS),)
-ALWAYS_PICK := $(shell grep -lEf $(TEST_ALWAYS) test/*.rb) $(wildcard test/tools_*.rb)
+ALWAYS_PICK := $(call rb_grep,-lEf $(TEST_ALWAYS),test) $(wildcard test/tools_*.rb)
 TESTS := $(sort $(TESTS) $(filter $(ALWAYS_PICK),$(SHARD_ALL)))
 endif
 # A slice that comes out empty from a non-empty corpus means the pick
@@ -1543,13 +1549,13 @@ PKG_TESTS := $(filter-out $(PKG_ONDEMAND_TESTS),$(PKG_TESTS))
 # same probe, and `require "openssl"` is then an unsatisfiable require.
 ifneq ($(OPENSSL_AVAILABLE),yes)
 PKG_TESTS := $(filter-out packages/openssl/test/%.rb \
-               $(shell grep -lE '^require .(openssl|net/https).' packages/*/test/*.rb),$(PKG_TESTS))
+               $(call rb_grep,-lE '^require .(openssl|net/https).',packages/*/test),$(PKG_TESTS))
 endif
 ifneq ($(FFI_AVAILABLE),yes)
 PKG_TESTS := $(filter-out packages/ffi/test/%.rb packages/fiddle/test/%.rb,$(PKG_TESTS))
 endif
 ifeq ($(SPINEL_INT_BITS),32)   # the same first-line marker as test/*.rb
-PKG_TESTS := $(filter-out $(shell grep -l '^\# spinel: int64' packages/*/test/*.rb),$(PKG_TESTS))
+PKG_TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: int64',packages/*/test),$(PKG_TESTS))
 endif
 # sqlite3's tests need its extension, built only where libsqlite3 is
 ifneq ($(SQLITE3_AVAILABLE),yes)
@@ -1722,7 +1728,7 @@ re-lit-test: $(SPINEL)
 # refused as a copy of a shared String answer as CRuby there, and are in
 # the corpus.
 SHARE_TESTS = $(wildcard test/share/*.rb test/share_strings_*.rb) \
-               $(shell grep -l '^\# spinel: share$$' test/*.rb packages/*/test/*.rb)
+               $(call rb_grep,-l '^\# spinel: share$$',test packages/*/test)
 # test/share_strings_copy_beside_alloc.rb runs at SPINEL_GC_STRESS=2 as
 # well: a copy its roots lost can still read right at level 1.
 ifneq ($(FFI_AVAILABLE),yes)
@@ -1825,8 +1831,8 @@ test-corpus-results: $(TEST_TARGETS) $(PKG_TEST_TARGETS)
 test-corpus-summary: test-corpus-results
 	@if [ -z "$(TIMEOUT_BIN)" ]; then echo "Note: no 'timeout' command found; running without time limits."; fi
 	@if [ -t 1 ]; then printf '\n'; fi
-	@count_stamps() { printf '%s\0' "$(TEST_RESULT_DIR)"/*.ok | \
-	  xargs -0 grep -hm 1 "$$1" 2>/dev/null | wc -l; }; \
+	@count_stamps() { find "$(TEST_RESULT_DIR)" -maxdepth 1 -name '*.ok' -type f -exec \
+	  grep -hm 1 "$$1" {} + 2>/dev/null | wc -l; }; \
 	pass=$$(count_stamps '^PASS'); fail=$$(count_stamps '^FAIL'); err=$$(count_stamps '^ERR'); \
 	if [ $$pass -eq 0 ] || [ $$fail -ne 0 ] || [ $$err -ne 0 ]; then \
 		for f in "$(TEST_RESULT_DIR)"/*.ok; do \
@@ -2263,7 +2269,7 @@ test-run: decisions-test
 # kind changes some program's C when it is denied: a key that gates nothing
 # would be named by no bisect. A key holds the whole of a long name.
 # Each kind also has its row in the table in tools/README.md.
-DECISION_TESTS = $(shell grep -l '^\# spinel: decisions$$' test/*.rb test/fixtures/decisions/*.rb)
+DECISION_TESTS = $(call rb_grep,-l '^\# spinel: decisions$$',test test/fixtures/decisions)
 DECISION_KINDS = aon-get case-root fetch-inert fetch-slot gc-save hc-cobound hc-joint index-sum inline-force masgn-root nn-inb nn-read no-alloc \
                  pd-hoist pow-int push-slot root-context root-elide root-frame strbuf-raw
 decisions-test: $(SPINEL) $(SPINEL_TIMEOUT)
@@ -2873,7 +2879,7 @@ gc-phases-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 # promote_* program is compiled in the mode its answer is defined in. Each
 # program runs in tools/gc_stress_one.sh, one per core: one after another,
 # the 280 of them were the gate's last leg running alone.
-GC_STRESS_TESTS = $(shell grep -l '^\# spinel: gc-stress$$' test/*.rb)
+GC_STRESS_TESTS = $(call rb_grep,-l '^\# spinel: gc-stress$$',test)
 gc-stress-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	@tmp=$$(mktemp -d /tmp/spinel-gcstress.XXXXXX); ok=1; \
 	if $(CC) -O1 -w -Ilib test/gc-stress/lost.c $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/lost" 2>"$$tmp/cc.err"; then \
@@ -3130,7 +3136,7 @@ threaded-render-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "threaded-render-test: pass"; else exit 1; fi
 
-GC_MINOR_TESTS := $(shell grep -l '^\# spinel: gc-minor$$' test/*.rb test/share/*.rb)
+GC_MINOR_TESTS := $(call rb_grep,-l '^\# spinel: gc-minor$$',test test/share)
 
 # Each program runs with the minor mark off and on and must answer the same;
 # then once more under the generational verifier with stress on (every
@@ -5230,7 +5236,7 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	grep -q 'SP_TU_NO_POLY_VALUES' "$$tmp/npt.c" && grep -q 'static sp_Box sp_Box_new(' "$$tmp/npt.c" || { echo "infer-test: FAIL (the program's last statement counted as a value it answers)"; ok=0; }; \
 	$(SPINEL) -e 'module Host' -e '  ffi_func :abs, [:int], :int' -e 'end' -e 'module Fn' -e '  def self.run = Host.abs(-3)' -e 'end' -e 'p Fn.run' -c --no-line-map -o "$$tmp/npf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (an ffi_func program: -c)"; ok=0; }; \
 	grep -q 'SP_TU_NO_POLY_VALUES' "$$tmp/npf.c" || { echo "infer-test: FAIL (an ffi_func's argument list counted as a poly value)"; ok=0; }; \
-	for t in $(patsubst test/%.rb,%,$(shell grep -l '^\# spinel: infer-ivar-get$$' test/*.rb)); do \
+	for t in $(patsubst test/%.rb,%,$(call rb_grep,-l '^\# spinel: infer-ivar-get$$',test)); do \
 	  $(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/ivg.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: -c)"; ok=0; }; \
 	  ! grep -Eq 'else if \(_t[0-9]+.tag == SP_TAG_CLASS\)' "$$tmp/ivg.c" || { echo "infer-test: FAIL ($$t: an instance-only getter boxes class ivars)"; ok=0; }; \
 	done; \
@@ -7063,7 +7069,7 @@ gate-costs: $(SPINEL)
 # directory whose name holds the words the passes over the finished C look
 # for (a setjmp, a loop, a root): the directives carry the file's path, and
 # those passes read the code alone.
-LINE_MAP_SAMPLE = $(shell ls test/*.rb | awk 'NR % 10 == 0') test/setjmp_local_volatile.rb test/hcv_text_size_line_map.rb
+LINE_MAP_SAMPLE = $(shell $(call rb_files,test) | awk 'NR % 10 == 0') test/setjmp_local_volatile.rb test/hcv_text_size_line_map.rb
 ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
 LINE_MAP_RBS =
 else
