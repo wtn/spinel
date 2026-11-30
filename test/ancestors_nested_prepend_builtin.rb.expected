@@ -1,0 +1,10 @@
+[X, M1, P1, Array, Enumerable]
+1
+[Y, Q2, M2, P2, Hash]
+[Z, M3, P3, Object, Kernel, BasicObject]
+true
+[Q4, M4, P4, M4, Range]
+[N5, M5, Q5, P5, String]
+2
+[Enumerable, Q6, P6, Struct]
+[K4, K3, K0, K2, K1, K0, Integer, K3, K0, Numeric, Comparable, M3, P3]

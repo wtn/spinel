@@ -23303,19 +23303,33 @@ static int anc_ran_earlier(Compiler *c, int a, int b) {
 }
 
 /* Does class k have module m among the includes or prepends that ran
-   before the statement at node at, or among the includes of a module k
-   prepends? */
-static int anc_mods_has_before(Compiler *c, const AncMods *am, int k, int m, int at) {
+   before the statement at node at, or among the includes and the own
+   prepends (each one ran before at too) of a module k prepends? seen marks
+   the modules the query has searched (allocated at the first prepend), so
+   a module that several prepends reach is searched once and a cycle of
+   prepends ends. */
+static int anc_mods_has_before_s(Compiler *c, const AncMods *am, int k, int m, int at, unsigned char **seen) {
+  if (k < 0 || k >= c->nclasses) return 0;
   for (int q = 0; q < am->nincs[k]; q++)
     if (am->incs[k][q] == m && anc_ran_before(c, am->inc_at[k][q], at)) return 1;
   for (int q = 0; q < am->npreps[k]; q++) {
     int p = am->preps[k][q];
     if (!anc_ran_before(c, am->prep_at[k][q], at)) continue;
     if (p == m) return 1;
-    for (int j = 0; p >= 0 && p < c->nclasses && j < am->nincs[p]; j++)
-      if (am->incs[p][j] == m && anc_ran_before(c, am->inc_at[p][j], at)) return 1;
+    if (p < 0 || p >= c->nclasses || p == k) continue;
+    if (!*seen) *seen = sp_xcalloc((size_t)c->nclasses, 1);
+    if ((*seen)[p]) continue;
+    (*seen)[p] = 1;
+    if (anc_mods_has_before_s(c, am, p, m, at, seen)) return 1;
   }
   return 0;
+}
+
+static int anc_mods_has_before(Compiler *c, const AncMods *am, int k, int m, int at) {
+  unsigned char *seen = NULL;
+  int r = anc_mods_has_before_s(c, am, k, m, at, &seen);
+  free(seen);
+  return r;
 }
 
 /* Does a superclass of class ci (a reopened Object too) have module m
@@ -23344,72 +23358,82 @@ static int super_has_module(Compiler *c, int ci, int m, int at, const AncMods *a
   return bid < 0 && builtin_chain_has_module(bid, mb);
 }
 
+/* The zones prep_zone_build has built for one program: memo[k] and
+   memo_at[k] (memo_n[k] entries, -1 until built), and busy marks the
+   modules whose zone is being built. */
+typedef struct { unsigned char *busy; int **memo, **memo_at, *memo_n; } PrepZones;
+static int prep_zone_build(Compiler *c, const AncMods *am, int k, PrepZones *zs);
+
 /* The ancestors walk's steps, on a builtin's arm, through the modules a
    program's reopening of that builtin includes or prepends (mods/nmods per
-   class), last one first. A prepended module brings its own includes right
-   after it (incs/nincs, the closed include lists); an included module the
+   class), last one first. With zs, the prepends: the reopening's prepend
+   zone (prep_zone_build), as a user class's. An included module the
    builtin's chain already has is not stepped twice. */
 static void emit_builtin_reopen_mod_arms(Compiler *c, int **mods, const int *nmods,
-                                         int **incs, const int *nincs, int **mods_at,
+                                         PrepZones *zs, int **mods_at,
                                          const AncMods *am, Buf *b) {
   for (int ci = 0; ci < c->nclasses; ci++) {
     if (nmods[ci] == 0 || !c->classes[ci].name) continue;
     int bid = builtin_class_id(c->classes[ci].name);
     if (bid >= 0) continue;
     buf_printf(b, "        if(cur.cls_id==%d){", bid);
-    for (int q = nmods[ci] - 1; q >= 0; q--) {
+    for (int z = 0, nz = zs ? prep_zone_build(c, am, ci, zs) : 0; z < nz; z++)
+      emit_anc_mod_step(b, zs->memo[ci][z]);
+    for (int q = nmods[ci] - 1; q >= 0 && !zs; q--) {
       int m = mods[ci][q];
       int mb = m < 0 ? m : reopened_builtin_class_id(c, m);
-      if (!incs && mb && builtin_chain_has_module(bid, mb)) continue;
-      if (!incs && mods_at && super_has_module(c, ci, m, mods_at[ci][q], am)) continue;
+      if (mb && builtin_chain_has_module(bid, mb)) continue;
+      if (mods_at && super_has_module(c, ci, m, mods_at[ci][q], am)) continue;
       emit_anc_mod_step(b, m);
-      if (incs && m >= 0)
-        for (int r = nincs[m] - 1; r >= 0; r--) emit_anc_mod_step(b, incs[m][r]);
     }
     buf_puts(b, "}\n");
   }
 }
 
 /* The modules ahead of class or module k in its ancestors (its prepend
-   zone) into out, as CRuby's prepend builds it, in the order k prepends:
-   each prepended module's own order (its zone, the module, the modules it
-   includes, closed in incs) goes in at the front, after the ones its own
-   call put in. A module the zone already has stays where it is, and the
-   next one goes in after it. Answers the length. busy marks the modules
-   whose zone is being built, so a cycle stops and a long chain does not.
-   memo keeps each built zone (memo_n -1 until built), so a module that
-   many modules prepend is built once. */
-static int prep_zone_build(Compiler *c, int k, int **preps, const int *npreps,
-                           int **incs, const int *nincs, int *out, int cap, unsigned char *busy,
-                           int **memo, int *memo_n) {
-  int nz = 0;
-  if (k < 0 || k >= c->nclasses || busy[k]) return 0;
-  if (memo_n[k] >= 0) {
-    memcpy(out, memo[k], sizeof(int) * (size_t)memo_n[k]);
-    return memo_n[k];
-  }
-  busy[k] = 1;
-  int *seq = sp_xmalloc(sizeof(int) * (size_t)cap);
-  for (int q = 0; q < npreps[k]; q++) {
-    int pm = preps[k][q], at = 0, ns = 0;
-    if (pm >= 0 && pm < c->nclasses && pm != k) ns = prep_zone_build(c, pm, preps, npreps, incs, nincs, seq, cap, busy, memo, memo_n);
-    if (ns < cap) seq[ns++] = pm;
-    for (int r = (pm >= 0 && pm < c->nclasses && pm != k ? nincs[pm] : 0) - 1; r >= 0 && ns < cap; r--) seq[ns++] = incs[pm][r];
-    for (int s = 0; s < ns; s++) {
-      int m = seq[s], found = -1;
+   zone) into zs->memo[k], as CRuby's prepend builds it, in the order k
+   prepends: each prepended module's own order (its zone, the module, the
+   modules it includes, closed in am->incs) goes in at the front, after the
+   ones its own call put in. A module the zone had when that prepend ran
+   stays where it is, and the next one goes in after it. memo_at gets the
+   node each entry arrived at. A module the prepended module prepends after
+   the prepend arrives then and goes in before the module, and one it
+   includes after the prepend goes in after the module unless the zone has
+   it further on, so a module can be listed twice, as CRuby lists it.
+   Answers the length. */
+static int prep_zone_build(Compiler *c, const AncMods *am, int k, PrepZones *zs) {
+  if (k < 0 || k >= c->nclasses || zs->busy[k]) return 0;
+  if (zs->memo_n[k] >= 0) return zs->memo_n[k];
+  zs->busy[k] = 1;
+  int nz = 0, cap = 8;
+  int *out = sp_xmalloc(sizeof(int) * (size_t)cap), *out_at = sp_xmalloc(sizeof(int) * (size_t)cap);
+  for (int q = 0; q < am->npreps[k]; q++) {
+    int pm = am->preps[k][q], t = am->prep_at[k][q], at = 0;
+    int own = pm >= 0 && pm < c->nclasses && pm != k;
+    int ns = own ? prep_zone_build(c, am, pm, zs) : 0, ni = own ? am->nincs[pm] : 0;
+    for (int s = 0; s < ns + 1 + ni; s++) {
+      int m, mt;
+      if (s < ns) { m = zs->memo[pm][s]; mt = zs->memo_at[pm][s]; }
+      else if (s == ns) { m = pm; mt = t; }
+      else { int r = ni - 1 - (s - ns - 1); m = am->incs[pm][r]; mt = am->inc_at[pm][r]; }
+      int late = !anc_ran_before(c, mt, t), found = -1;
       if (m == k) continue;
-      for (int z = 0; z < nz && found < 0; z++) if (out[z] == m) found = z;
+      for (int z = late ? at : 0; z < nz && found < 0 && !(late && s < ns); z++)
+        if (out[z] == m && anc_ran_before(c, out_at[z], late ? mt : t)) found = z;
       if (found >= 0) { at = found + 1; continue; }
-      if (nz >= cap) continue;
+      if (nz == cap) {
+        cap *= 2;
+        out = sp_xrealloc(out, sizeof(int) * (size_t)cap);
+        out_at = sp_xrealloc(out_at, sizeof(int) * (size_t)cap);
+      }
       memmove(&out[at + 1], &out[at], sizeof(int) * (size_t)(nz - at));
+      memmove(&out_at[at + 1], &out_at[at], sizeof(int) * (size_t)(nz - at));
+      out_at[at] = late ? mt : t;
       out[at++] = m; nz++;
     }
   }
-  free(seq);
-  busy[k] = 0;
-  memo[k] = sp_xmalloc(sizeof(int) * (size_t)(nz > 0 ? nz : 1));
-  memcpy(memo[k], out, sizeof(int) * (size_t)nz);
-  memo_n[k] = nz;
+  zs->busy[k] = 0;
+  zs->memo[k] = out; zs->memo_at[k] = out_at; zs->memo_n[k] = nz;
   return nz;
 }
 
@@ -23942,13 +23966,17 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
     /* ... and the modules a reopening prepends (`class String; prepend M;
        end`) come right before it, for the same reason */
     const AncMods am0 = { cls_incs, cls_nincs, cls_inc_at, cls_preps, cls_npreps, cls_prep_at };
-    emit_builtin_reopen_mod_arms(c, cls_preps, cls_npreps, cls_incs, cls_nincs, NULL, &am0, b);
+    PrepZones zs = { sp_xcalloc((size_t)c->nclasses, 1),
+                     sp_xcalloc((size_t)c->nclasses, sizeof(int *)), sp_xcalloc((size_t)c->nclasses, sizeof(int *)),
+                     sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1)) };
+    for (int ci = 0; ci < c->nclasses; ci++) zs.memo_n[ci] = -1;
+    emit_builtin_reopen_mod_arms(c, cls_preps, cls_npreps, &zs, NULL, &am0, b);
     buf_puts(b, "        if(sp_class_anc_step(a,want,sp_box_class(cur)))return 1;\n");
     /* the modules a program's reopening of this builtin includes (`class
        Hash; include DeepMergeable; end`) come right after it: a Hash value
        carries the builtin's id, never the reopening's, so the includes
        recorded on the reopening were not reached by is_a? / === */
-    emit_builtin_reopen_mod_arms(c, cls_incs, cls_nincs, NULL, NULL, cls_inc_at, &am0, b);
+    emit_builtin_reopen_mod_arms(c, cls_incs, cls_nincs, NULL, cls_inc_at, &am0, b);
     /* Numeric includes Comparable; Array/Hash include Enumerable; String includes Comparable */
     buf_puts(b, "        if(cur.cls_id==-113) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");  /* Numeric->Comparable */
     buf_puts(b, "        if(cur.cls_id==-104||cur.cls_id==-105||cur.cls_id==-106||cur.cls_id==-144||cur.cls_id==-145||cur.cls_id==-120||cur.cls_id==-165) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-115}))))return 1;\n");  /* Array/Hash/Range/Enumerator/Struct/IO/Dir->Enumerable (File and the sockets through IO) */
@@ -23970,10 +23998,6 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       int any_prep = 0;
       for (int ci = 0; ci < c->nclasses; ci++) if (cls_npreps[ci]) { any_prep = 1; break; }
       if (any_prep) {
-        unsigned char *zone_busy = sp_xcalloc((size_t)c->nclasses, 1);
-        int **zone_memo = sp_xcalloc((size_t)c->nclasses, sizeof(int *));
-        int *zone_memo_n = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
-        for (int ci = 0; ci < c->nclasses; ci++) zone_memo_n[ci] = -1;
         buf_puts(b, "    switch("); emit_class_value_key(c, -1, "cur", b); buf_puts(b, "){\n");
         for (int ci = 0; ci < c->nclasses; ci++) {
           if (cls_npreps[ci] == 0) continue;
@@ -23981,18 +24005,15 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
           /* A prepended module brings its own ancestors with it
              (prep_zone_build), as `class L; prepend C; end` with C
              including B gives [C, B, L]. */
-          int cap = c->nclasses * 4 + 16, nz = 0;
-          int *zone = sp_xmalloc(sizeof(int) * (size_t)cap);
-          nz = prep_zone_build(c, ci, cls_preps, cls_npreps, cls_incs, cls_nincs, zone, cap, zone_busy, zone_memo, zone_memo_n);
-          for (int z = 0; z < nz; z++) { buf_puts(b, " "); emit_anc_mod_step(b, zone[z]); }
-          free(zone);
+          int nz = prep_zone_build(c, &am0, ci, &zs);
+          for (int z = 0; z < nz; z++) { buf_puts(b, " "); emit_anc_mod_step(b, zs.memo[ci][z]); }
           buf_puts(b, " break;\n");
         }
         buf_puts(b, "    }\n");
-        for (int ci = 0; ci < c->nclasses; ci++) free(zone_memo[ci]);
-        free(zone_memo); free(zone_memo_n); free(zone_busy);
       }
     }
+    for (int ci = 0; ci < c->nclasses; ci++) { free(zs.memo[ci]); free(zs.memo_at[ci]); }
+    free(zs.memo); free(zs.memo_at); free(zs.memo_n); free(zs.busy);
     buf_puts(b, "    if(sp_class_anc_step(a,want,sp_box_class(cur)))return 1;\n");
     /* inline the includes switch for this class */
     buf_puts(b, "    switch("); emit_class_value_key(c, -1, "cur", b); buf_puts(b, "){\n");
