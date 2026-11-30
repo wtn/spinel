@@ -1516,6 +1516,13 @@ module FFI
 
   LIB_SEARCH_DIRS = ["/usr/lib/", "/usr/local/lib/", "/opt/local/lib/", "/opt/homebrew/lib/"]
 
+  def self.__open_ld_script(err, flags)
+    m = /(([^ \t()])+\.so([^ \t:()])*):([ \t])*(invalid ELF header|file too short|invalid file format)/.match(err.to_s)
+    return nil unless m && File.file?(m[1])
+    t = /(?:GROUP|INPUT) *\( *([^ \)]+)/.match(File.binread(m[1]))
+    t ? DynamicLibrary.try_open(t[1], flags) : nil
+  end
+
   def self.__open_library(name, flags)
     return DynamicLibrary.new(CURRENT_PROCESS, Native.dlopen("", flags)) if name == CURRENT_PROCESS
     candidates = []
@@ -1531,6 +1538,10 @@ module FFI
       lib = DynamicLibrary.try_open(c, flags)
       return lib if lib
       errors << Native.dlerror
+      # a linker script in place of the library (FreeBSD's libc.so): the
+      # gem opens the library its GROUP or INPUT line names
+      lib = __open_ld_script(errors.last, flags)
+      return lib if lib
       unless c.start_with?("/")
         LIB_SEARCH_DIRS.each do |dir|
           path = dir + c
@@ -1538,6 +1549,8 @@ module FFI
           lib = DynamicLibrary.try_open(path, flags)
           return lib if lib
           errors << Native.dlerror
+          lib = __open_ld_script(errors.last, flags)
+          return lib if lib
         end
       end
     end
