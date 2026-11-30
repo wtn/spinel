@@ -1905,8 +1905,9 @@ def cmd_pack(prj, targets, outdir)
 "        "CFLAGS ?= -O2#{cflags} -Ilib -Ilib/regexp -Ilib/regexp/shim
 "        "LIBS ?=#{libs}
 "        "#{threaded ? pack_pthread_probe(name) : ""}"        "# String#crypt is libc crypt(3): a separate library on glibc, inside
-"        "# libSystem on Darwin. The recipient's platform decides, not the packer's.
-"        "ifneq ($(shell uname -s),Darwin)
+"        "# libSystem on Darwin and libc on OpenBSD. The recipient's platform
+"        "# decides, not the packer's.
+"        "ifeq ($(filter Darwin OpenBSD,$(shell uname -s)),)
 "        "LIBS += -lcrypt
 "        "endif
 "        "
