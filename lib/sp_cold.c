@@ -36,6 +36,9 @@
 #if defined(__linux__)
 #include <sys/sysmacros.h> /* major/minor for File::Stat's device components */
 #endif
+#if defined(__FreeBSD__)
+#include <sys/sysctl.h>   /* kern.ps_arg_cache_limit for Process.setproctitle */
+#endif
 #include <sys/resource.h>   /* getpriority for Process.getpriority */
 #include <fcntl.h>      /* AT_FDCWD for statx */
 #include <errno.h>
@@ -1766,6 +1769,14 @@ sp_RbVal sp_process_setproctitle(sp_String *h) {
     size_t pad = len > sp_title_argv_len ? sp_title_len : sp_title_argv_len;
     for (size_t i = n + 1; i < pad; i++) sp_title_mem[i] = 0;
   }
+#ifdef __FreeBSD__
+  /* ps there reads the kernel's copy, not this memory. The kernel takes a
+     title that fits in kern.ps_arg_cache_limit with its 12-byte struct
+     pargs header and the NUL, and drops a longer one */
+  int lim = 256; size_t ll = sizeof lim;
+  if (sysctlbyname("kern.ps_arg_cache_limit", &lim, &ll, NULL, 0) != 0 || lim < 14) lim = 256;
+  setproctitle("-%.*s", lim - 13, t);
+#endif
   return sp_box_obj(h, SP_BUILTIN_STRBUF);
 }
 const char *sp_process_argv0(void) { return sp_title_argv0; }
