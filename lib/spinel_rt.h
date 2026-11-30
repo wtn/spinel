@@ -592,6 +592,8 @@ sp_RbVal sp_process_wait_flags(sp_int pid, sp_int flags, int pair);   /* the wai
 #  define SP_RUBY_OS "freebsd"
 #elif defined(__OpenBSD__)
 #  define SP_RUBY_OS "openbsd"
+#elif defined(__NetBSD__)
+#  define SP_RUBY_OS "netbsd"
 #elif defined(_WIN32)
 #  define SP_RUBY_OS "mingw-ucrt"
 #else
