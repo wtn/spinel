@@ -57,6 +57,11 @@
 #endif
 #include <poll.h>    /* POLLIN for the socket read park */
 #include <time.h>
+#if defined(__NetBSD__)
+/* NetBSD's fileno macro reads its argument twice: fileno(sp_io_use(f))
+   would take two uses */
+#undef fileno
+#endif
 
 /* Per-call "do not block" for send(2). Linux honours it; Darwin and the BSDs
    accept the flag and sleep anyway once the send buffer is full, which is why
