@@ -535,6 +535,9 @@ HOST_UNAME := $(shell uname -s)
 PLATFORM_LIBS += $(if $(filter Windows_NT,$(OS))$(findstring -w64-mingw32-,$(CC)),,$(if $(filter FreeBSD NetBSD OpenBSD,$(HOST_UNAME)),-lexecinfo))
 # dladdr is libdl's before glibc 2.34
 SPINEL_TRACE_LIBS = $(if $(filter Linux,$(shell uname -s)),-ldl)
+# a line's trailing CR dropped: sed's \r is a GNU extension (OpenBSD's reads
+# it as r), so the CR comes from printf
+STRIP_CR = LC_ALL=C sed "s/$$(printf "\r")\$$//"
 # dlopen for the ext tests' hosts: libdl, which OpenBSD has none of (libc's)
 DL_LIBS = $(if $(filter OpenBSD,$(HOST_UNAME)),,-ldl)
 $(SPINEL_TRACE): $(SPINEL_TRACE_OBJ) build/csrc/sp_parse_lib.o build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_OBJ)
@@ -4625,20 +4628,20 @@ if [ $$built -eq 0 ] && [ $$hit = 1 ]; then \
   if [ -t 1 ]; then printf .; fi; \
 elif [ $$built -eq 0 ]; then \
   if [ -f "$<.expected" ]; then \
-    LC_ALL=C sed 's/\r$$//' "$<.expected" >"$$exp.n"; \
+    $(STRIP_CR) "$<.expected" >"$$exp.n"; \
   else \
     $(TIMEOUT10) $(REF_RUBY) "$<" $$args <"$$stdinf" >"$$exp" 2>/dev/null; \
     ruby_rc=$$?; \
     if [ $$ruby_rc -ne 0 ] && [ "$(REF_RUBY)" != "ruby" ]; then \
       $(TIMEOUT10) ruby "$<" $$args <"$$stdinf" >"$$exp" 2>/dev/null; \
     fi; \
-    LC_ALL=C sed 's/\r$$//' "$$exp" >"$$exp.n"; \
+    $(STRIP_CR) "$$exp" >"$$exp.n"; \
   fi; \
   $(TIMEOUT10) "$$bin" $$args <"$$stdinf" >"$$act" 2>"$$acterr"; run_rc=$$?; \
-  LC_ALL=C sed 's/\r$$//' "$$act" >"$$act.n"; \
-  LC_ALL=C sed 's/\r$$//' "$$acterr" >"$$acterr.n"; \
+  $(STRIP_CR) "$$act" >"$$act.n"; \
+  $(STRIP_CR) "$$acterr" >"$$acterr.n"; \
   if [ -f "$<.err.expected" ]; then \
-    LC_ALL=C sed 's/\r$$//' "$<.err.expected" >"$$experr.n"; \
+    $(STRIP_CR) "$<.err.expected" >"$$experr.n"; \
   else \
     : > "$$experr.n"; \
   fi; \
@@ -4708,7 +4711,7 @@ benchmark/%.rb.expected: benchmark/%.rb | $(SPINEL_TIMEOUT)
 	if [ $$rc -ne 0 ]; then \
 	  echo "regen-bench-expected: $< failed (rc=$$rc); skipping $@" >&2; rm -f $@.tmp; \
 	else \
-	  LC_ALL=C sed 's/\r$$//' $@.tmp > $@; rm -f $@.tmp; echo "regen $@"; \
+	  $(STRIP_CR) $@.tmp > $@; rm -f $@.tmp; echo "regen $@"; \
 	fi
 
 # Regenerate $@ from the reference Ruby (falling back to a system ruby); $1 is
@@ -4726,7 +4729,7 @@ fi; \
 if [ $$rc -ne 0 ]; then \
   echo "regen-expected: $< failed (rc=$$rc); skipping $@" >&2; rm -f $@.tmp; \
 else \
-  LC_ALL=C sed 's/\r$$//' $@.tmp > $@; rm -f $@.tmp; \
+  $(STRIP_CR) $@.tmp > $@; rm -f $@.tmp; \
 fi
 endef
 
@@ -4786,7 +4789,7 @@ bench: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	    fi; \
 	    if [ $$rc -eq 124 ]; then echo SKIP >"$$res"; \
 	    else $(TIMEOUT60) "$$bin" >"$$act" 2>"$$act.err"; run_rc=$$?; \
-	      LC_ALL=C sed "s/\r$$//" "$$exp" >"$$exp.n"; LC_ALL=C sed "s/\r$$//" "$$act" >"$$act.n"; \
+	      $(STRIP_CR) "$$exp" >"$$exp.n"; $(STRIP_CR) "$$act" >"$$act.n"; \
 	      if [ $$rc -eq 0 ] && [ $$run_rc -eq 0 ] && cmp -s "$$exp.n" "$$act.n"; then echo PASS >"$$res"; \
 	      else { echo FAIL; \
 	        if [ $$rc -ne 0 ]; then echo "Reference exit status: $$rc"; head -10 "$$exp.err"; fi; \
