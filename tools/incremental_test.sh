@@ -100,9 +100,10 @@ if command -v sha256sum > /dev/null 2>&1; then sha() { sha256sum | cut -c1-64; }
 elif command -v shasum > /dev/null 2>&1; then sha() { shasum -a 256 | cut -c1-64; }
 elif command -v sha256 > /dev/null 2>&1; then sha() { sha256 -r | cut -c1-64; }
 else sha() { cksum -n -a sha256 | cut -c1-64; }; fi
-# touch_days FILE N: set FILE's mtime N days back (GNU and BSD date)
+# touch_days FILE N: set FILE's mtime N days back (GNU, FreeBSD and OpenBSD date)
 touch_days() {
-  ts=$(date -d "$2 days ago" +%Y%m%d%H%M 2>/dev/null || date -v-"$2"d +%Y%m%d%H%M)
+  ts=$(date -d "$2 days ago" +%Y%m%d%H%M 2>/dev/null || date -v-"$2"d +%Y%m%d%H%M 2>/dev/null ||
+    date -r $(($(date +%s) - $2 * 86400)) +%Y%m%d%H%M)
   touch -t "$ts" "$1"
 }
 
@@ -331,7 +332,7 @@ diff -r "$U" "$T/u2" > /dev/null 2>&1 && det=1 || det=0
 # The pointer, boxed, string and caller-context guards use __COUNTER__.
 # Count macro arguments so a comment that names it does not count.
 nctr=$(grep -c '[(,][ 	]*__COUNTER__[ 	]*)' lib/sp_gc.h)
-other=$(grep -rl --include='*.h' '[(,][ 	]*__COUNTER__[ 	]*)' lib | grep -v '^lib/sp_gc.h$' | wc -l | tr -d ' ')
+other=$(find lib -name '*.h' -exec grep -l '[(,][ 	]*__COUNTER__[ 	]*)' {} + | grep -v '^lib/sp_gc.h$' | wc -l | tr -d ' ')
 o=0
 [ $r1 = 0 ] && [ $r2 = 0 ] && [ "$nu" -gt 0 ] && [ "$nu" = "$lines" ] && [ "$npr" = 0 ] && [ "$nproto" = 0 ] &&
   [ "$nuse" -gt 0 ] && [ "$nbody" = 0 ] && [ "$gaps" = 0 ] && [ "$dupl" = 0 ] && [ "$dupf" = 0 ] &&
