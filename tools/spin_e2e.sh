@@ -108,10 +108,10 @@ mv spin.toml.orig spin.toml
 # `spin build -- -c` used to write C SOURCE over build/bin/<target>, keep its
 # executable bit and exit 0, so nothing said the binary was gone.
 "$SPIN" build >/dev/null 2>&1 || fail "build before emit-only check: exited non-zero"
-before=$(head -c 4 build/bin/app | od -An -c | tr -d ' \n')
+before=$(od -An -c -N 4 build/bin/app | tr -d ' \n')
 "$SPIN" build -- -c >/dev/null 2>&1 && fail "build -- -c: exited zero"
 [ -f build/bin/app ] || fail "build -- -c: removed the binary"
-after=$(head -c 4 build/bin/app | od -An -c | tr -d ' \n')
+after=$(od -An -c -N 4 build/bin/app | tr -d ' \n')
 expect "build -- -c leaves the binary" "$before" "$after"
 "$SPIN" clean >/dev/null
 
