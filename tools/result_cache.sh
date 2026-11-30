@@ -45,17 +45,20 @@ RC_FORMAT=1
 LC_ALL=C
 export LC_ALL
 
+# The SHA-256 tool: coreutils, Perl's shasum, then the BSDs' own (sha256 -r
+# on OpenBSD, cksum on NetBSD), each printing the hash before the name.
+if command -v sha256sum >/dev/null 2>&1; then RC_SHA="sha256sum"
+elif command -v shasum >/dev/null 2>&1; then RC_SHA="shasum -a 256"
+elif command -v sha256 >/dev/null 2>&1; then RC_SHA="sha256 -r"
+else RC_SHA="cksum -n -a sha256"; fi
+
 rc_sha() {
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+  $RC_SHA "$@"
 }
 
 # Hash a sorted NUL-delimited file list without launching a hasher per path.
 rc_sha_paths() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    xargs -0 sha256sum
-  else
-    xargs -0 shasum -a 256
-  fi
+  xargs -0 $RC_SHA
 }
 
 # Identifiers whose use makes a program's outcome depend on something outside
