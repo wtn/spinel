@@ -85,6 +85,10 @@ static long sp_sock_room(int fd) {
 #if defined(SO_NWRITE)          /* Darwin: bytes not yet handed to the peer */
   len = sizeof queued;
   if (getsockopt(fd, SOL_SOCKET, SO_NWRITE, &queued, &len) != 0) return -1;
+#elif (defined(__NetBSD__) || defined(__FreeBSD__)) && defined(FIONSPACE)   /* the free space itself */
+  int space = 0;
+  if (ioctl(fd, FIONSPACE, &space) != 0) return -1;
+  queued = capacity - space;
 #elif defined(TIOCOUTQ)         /* Linux (SIOCOUTQ): same question, via ioctl */
   if (ioctl(fd, TIOCOUTQ, &queued) != 0) return -1;
 #else
