@@ -385,12 +385,15 @@ w13=$w7
 pf=$(awk 'NR>2 && $4 == "program" {print $2; exit}' "$w13/units.txt" 2>/dev/null)
 o=0; detail="no program unit kept"
 if [ -n "$pf" ]; then
-  cl=$(cat "$T"/cc.log.* | grep -F "'$w13/$pf'" | grep -- '-frandom-seed=' | head -1)
+  # (on OpenBSD the unit is cc's stdin, and only its hash names it)
+  h=${pf#unit_}; h=${h%.c}
+  cl=$(cat "$T"/cc.log.* | grep -F -- "'-frandom-seed=$h" | head -1)
   mkdir -p "$T/r1" "$T/r2/deeper"
   cp -R "$w13" "$T/r1/w"; cp -R "$w13" "$T/r2/deeper/w"
   for d in "$T/r1/w" "$T/r2/deeper/w"; do
     rm -f "$d/${pf%.c}.o"
     l=$(printf '%s\n' "$cl" | sed "s|$w13|$d|g")
+    case "$l" in *"'-' "*) l="$l < '$d/$pf'" ;; esac
     eval "cc $l" > "$T/r.err" 2>&1
   done
   o1=$T/r1/w/${pf%.c}.o; o2=$T/r2/deeper/w/${pf%.c}.o

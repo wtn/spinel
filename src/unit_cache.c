@@ -544,10 +544,18 @@ static const char *inc_compile(IncBuild *b, int jobs) {
     char obj[4096], map[4200] = "";
     inc_unit_obj(u, obj, sizeof obj);
     if (b->o->want_g) snprintf(map, sizeof map, " '-fdebug-prefix-map=%s=spinel-units'", b->work);
-    size_t l = strlen(b->flags) + strlen(map) + 2 * strlen(u->path) + 256;
+    size_t l = strlen(b->flags) + strlen(map) + 3 * strlen(u->path) + 256;
     cmds[m] = malloc(l);
     snprintf(cmds[m], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s%s -c '%s' -o '%s'",
              b->flags, u->hash, map, u->path, obj);
+#ifdef __OpenBSD__
+    /* OpenBSD's clang names a function's return guard cookie after the
+       path of the source cc reads, which holds the work directory's random
+       name: the unit is read from stdin, so its name is the same in every build */
+    if (!b->o->want_g)
+      snprintf(cmds[m], l, "%s -Werror=implicit-function-declaration -Werror=implicit-int -frandom-seed=%s -iquote '%s' -x c -c - -o '%s' < '%s'",
+               b->flags, u->hash, b->work, obj, u->path);
+#endif
     which[m++] = k;
   }
   double tm = sp_timing_now();
