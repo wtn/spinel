@@ -2452,8 +2452,8 @@ reach-test: $(SPINEL) $(SP_RT_LIB)
 link-names-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	@ok=1; tmp=$$(mktemp -d /tmp/spinel-linknames.XXXXXX); t=test/link-names/regexp_program.rb; \
 	for a in $(SP_RT_LIB) $(SP_RT_MT_LIB); do \
-	  s=$$(nm -gP --defined-only "$$a") || { echo "link-names-test: FAIL (nm could not read $$a)"; ok=0; continue; }; \
-	  n=$$(echo "$$s" | awk '$$1 ~ /^_?mrb_/ { print $$1 }' | sort -u); \
+	  s=$$(nm -gP "$$a") || { echo "link-names-test: FAIL (nm could not read $$a)"; ok=0; continue; }; \
+	  n=$$(echo "$$s" | awk '$$1 ~ /^_?mrb_/ && $$2 != "U" { print $$1 }' | sort -u); \
 	  [ -z "$$n" ] || { echo "link-names-test: FAIL ($$a defines mruby names: $$(echo $$n | tr '\n' ' '))"; ok=0; }; \
 	done; \
 	$(CC) -c test/link-names/foreign_mrb.c -o "$$tmp/foreign_mrb.o" || ok=0; \
