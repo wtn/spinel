@@ -50,6 +50,9 @@
 #include "sp_format.h" /* sp_float_to_rational for sp_float_denominator/numerator */
 #include <sys/select.h>  /* IO.select and the IO#wait_* readiness family */
 #include <poll.h>        /* POLLIN/POLLOUT for the scheduler park behind them */
+#if defined(__NetBSD__)
+#include <sys/ioctl.h>   /* FIONREAD for the FIFO open */
+#endif
 #include <sys/socket.h> /* SOCK_STREAM / SOCK_DGRAM for Addrinfo */
 
 /* lib/sp_gc.c. Declared here rather than in sp_gc.h: that header is included
@@ -3447,6 +3450,17 @@ static int sp_fifo_open_read(const char *path, int fl, int perm) {
   for (;;) {
     struct pollfd pf = { fd, POLLIN, 0 };
     int pr = poll(&pf, 1, 0);
+#if defined(__NetBSD__)
+    /* NetBSD reports a FIFO no writer has opened hung up, as it does one
+       whose writer has gone: with no byte to read, the thread sleeps and
+       asks again, and the open waits past a writer that sends nothing, as
+       on macOS */
+    int avail = 0;
+    if (pr > 0 && (pf.revents & POLLHUP) && ioctl(fd, FIONREAD, &avail) == 0 && avail == 0) {
+      sp_sleep(0.01);
+      continue;
+    }
+#endif
     if (pr > 0 && (pf.revents & (POLLIN | POLLHUP | POLLERR))) return sp_fifo_opened(fd);
     if (pr < 0 && errno != EINTR) { int e = errno; close(fd); errno = e; return -1; }
     /* (the IO layer's park, in both runtimes: the one without threads has
