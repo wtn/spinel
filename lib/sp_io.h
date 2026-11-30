@@ -245,12 +245,22 @@ static inline ssize_t sp_io_getline(sp_File *f, char **buf, size_t *cap) {
   }
   return got;
 }
+static inline size_t sp_io_pending(sp_File *f);
 /* Up to n of the bytes the handle already holds (sp_io_pending), never a
    read: another thread may have taken some of them since they were
-   counted, so the answer can be smaller, even 0. */
+   counted, so the answer can be smaller, even 0. The count is taken again
+   under the stream lock and bounds the drain, and getc takes ungetc bytes
+   first, so the drain does not wait on the descriptor. */
 static inline size_t sp_io_take(sp_File *f, void *buf, size_t n) {
   if (f->own_buf) return sp_io_rbuf_take(f, buf, n);
-  return SP_SIG_BLOCKING(fread(buf, 1, n, f->fp));
+  FILE *fp = f->fp;
+  size_t got = 0;
+  flockfile(fp);
+  size_t pend = sp_io_pending(f);
+  if (n > pend) n = pend;
+  for (int c; got < n && (c = getc_unlocked(fp)) != EOF; ) ((unsigned char *)buf)[got++] = (unsigned char)c;
+  funlockfile(fp);
+  return got;
 }
 static inline char *sp_io_fgets(sp_File *f, char *buf, int size) {
   if (f->own_buf) return sp_io_rbuf_fgets(f, buf, size);

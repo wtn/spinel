@@ -1380,7 +1380,7 @@ const char *sp_slurp_stream_parked(sp_File *f) {SP_GC_ROOT(f);
         memcpy(nb, buf, len);
         buf = nb; cap = nc;
       }
-      size_t got = sp_io_fread(f, buf + len, avail);
+      size_t got = sp_io_take(f, buf + len, avail);
       len += got;
       if (got == 0) break;
     }
