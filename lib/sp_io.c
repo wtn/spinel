@@ -3497,8 +3497,13 @@ sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
      when sync goes off: CRuby writes a terminal through whatever #sync
      answers (sp_main_stack_run does the same for STDOUT at start). */
   fflush(f->fp);
-  if (f->fp != sp_io_closed_sentinel())
+  if (f->fp != sp_io_closed_sentinel()) {
+    /* FreeBSD's setvbuf drops what a read had buffered without seeking
+       back, so a seekable stream is put back at its logical offset */
+    off_t pos = ftello(f->fp);
     setvbuf(f->fp, NULL, (on || isatty(fileno(f->fp))) ? _IONBF : _IOFBF, 0);
+    if (pos >= 0) fseeko(f->fp, pos, SEEK_SET);
+  }
   return on;
 }
 sp_bool sp_File_autoclose_p(sp_File *f) { SP_IO_OPEN(f); return !f->no_autoclose; }
