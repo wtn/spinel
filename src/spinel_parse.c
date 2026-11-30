@@ -5451,6 +5451,23 @@ int sp_builtin_extra_name_index(int idx, const char *name) {
   return -1;
 }
 
+/* The file a bare command name runs, found on PATH as the shell finds it:
+   where the system names no executable path of the process (OpenBSD has no
+   /proc), a compiler run from PATH has only that name in argv[0]. */
+static int sp_path_lookup(const char *name, char *out, size_t outsz) {
+  const char *path = getenv("PATH");
+  if (!name || strchr(name, '/') || !path) return 0;
+  while (*path) {
+    const char *end = strchr(path, ':');
+    size_t len = end ? (size_t)(end - path) : strlen(path);
+    if (len && snprintf(out, outsz, "%.*s/%s", (int)len, path, name) < (int)outsz && access(out, X_OK) == 0)
+      return 1;
+    if (!end) break;
+    path = end + 1;
+  }
+  return 0;
+}
+
 /* lib/ relative to this executable, resolving symlinks the same way the
    compiler locates its runtime (#1663): an installed tree runs through the
    /usr/local/bin/spinel symlink, and dirname(argv0) would point the
@@ -5471,7 +5488,8 @@ static void sp_lib_dir(const char *exe_path, char *lib_dir, size_t lib_dir_n) {
     if (n > 0) self[n] = '\0'; else self[0] = '\0';
 #endif
     if (!self[0]) {
-      char rp[1024];
+      char rp[1024], found[1024];
+      if (sp_path_lookup(exe_path, found, sizeof found)) exe_path = found;
       if (exe_path && realpath(exe_path, rp)) snprintf(self, sizeof self, "%s", rp);
       else snprintf(self, sizeof self, "%s", exe_path ? exe_path : ".");
     }
