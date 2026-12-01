@@ -5540,12 +5540,14 @@ static int sp_queue_push_impl(sp_queue *q, sp_RbVal v, int non_block,
   wl_lock(&q->wl);
   for (;;) {
     /* a full SizedQueue: non_block raises and a zero timeout returns nil
-       before the closed check, as in CRuby's rb_szqueue_push */
+       before the closed check, as in CRuby's rb_szqueue_push; a negative
+       timeout returns nil after it */
     int full = q->max > 0 && q->len >= q->max;
     if (full && non_block) { wl_unlock(&q->wl); sp_raise_cls("ThreadError", "queue full"); }
-    if (full && timed && !(seconds > 0.0)) { wl_unlock(&q->wl); return 0; }
+    if (full && timed && seconds == 0.0) { wl_unlock(&q->wl); return 0; }
     if (q->closed) { wl_unlock(&q->wl); sp_raise_cls("ClosedQueueError", "queue closed"); }
     if (!full) break;
+    if (timed && !(seconds > 0.0)) { wl_unlock(&q->wl); return 0; }
     if (timed) {
       wl_unlock(&q->wl);
 #ifdef SP_THREADS
