@@ -20097,6 +20097,28 @@ int program_makes_method(const NodeTable *nt, int n0, const char *name) {
   }
   return 0;
 }
+/* Is node r an Array, Hash or Range literal, or a local whose one write
+   (counted across the program, as stored_enum_write counts its own) is
+   one, in r's own scope? Its map or select is the builtin's whatever
+   methods the program makes under that name on its classes. A name some
+   parameter has is none: a parameter is no write, and the write found
+   could be another scope's. */
+static int stored_enum_literal_recv(Compiler *c, int r, int n0) {
+  const NodeTable *nt = c->nt;
+  NodeKind rk = nt_kind(nt, r);
+  if (rk == NK_LocalVariableReadNode) {
+    const char *rn = nt_str(nt, r, "name");
+    if (!rn || sew_param_named(nt, n0, rn)) return 0;
+    int w = -1, nw = 0;
+    for (int k = comp_lvw_first(c, rn); k >= 0 && nw < 2; k = comp_lvw_next(c, k))
+      if (nt_str(nt, k, "name") && sp_streq(nt_str(nt, k, "name"), rn)) { w = k; nw++; }
+    if (nw != 1 || nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
+    Scope *sc = comp_scope_of(c, r);
+    if (!sc || comp_scope_of(c, w) != sc) return 0;
+    rk = nt_kind(nt, nt_ref(nt, w, "value"));
+  }
+  return rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_RangeNode;
+}
 static int stored_enum_write(Compiler *c, int id, int n0) {
   static const char *const meths[] = {
     "map", "collect", "select", "filter", "find_all", "reject", "sort_by", "group_by",
@@ -20119,18 +20141,17 @@ static int stored_enum_write(Compiler *c, int id, int n0) {
   const char *tm = stored_to_enum_name(nt, v);
   /* a program's own to_enum or enum_for (a def or an alias) is a call
      like another, on a receiver other than an Array, Hash or Range
-     literal */
-  if (tm && program_makes_method(nt, n0, m)) {
-    NodeKind rk = nt_kind(nt, nt_ref(nt, v, "receiver"));
-    if (rk != NK_ArrayNode && rk != NK_HashNode && rk != NK_RangeNode) return -1;
-  }
+     literal (stored_enum_literal_recv) */
+  int lit_recv = stored_enum_literal_recv(c, nt_ref(nt, v, "receiver"), n0);
+  if (tm && program_makes_method(nt, n0, m) && !lit_recv) return -1;
   if (tm) { m = tm; an = 0; }
   if (nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0 || !m || an > (sp_streq(m, "find") || sp_streq(m, "gsub") || sp_streq(m, "gsub!")) ||
       (an && (nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[0]) == NK_KeywordHashNode)) ||
       nt_ref(nt, v, "receiver") < 0 ||
       nt_safe_nav(nt, v)) return -1;
   while (meths[k] && !sp_streq(m, meths[k])) k++;
-  if (!meths[k] || program_defines_name(nt, n0, m)) return -1;
+  /* the same for the program's own map or select */
+  if (!meths[k] || (program_makes_method(nt, n0, m) && !lit_recv)) return -1;
   if (sew_param_named(nt, n0, vn)) return -1;
   return w;
 }
