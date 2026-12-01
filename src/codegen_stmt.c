@@ -18575,6 +18575,17 @@ static int masgn_ev_is_mm(const NodeTable *nt, int tgt) {
   const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
   return cn && is_method_missing_method(cn);
 }
+/* ...or whose evidence call has a method_missing call beside it (mm_ev) */
+static int masgn_ev_mm_beside(const NodeTable *nt, int tgt) {
+  int call = (int)nt_int(nt, tgt, "aset_ev", 0) - 1;
+  return call >= 0 && nt_int(nt, call, "mm_ev", 0) > 0;
+}
+/* The type an index target's key is held in by its evidence call: its own,
+   boxed for a nil (a temp of no C type) and for a number that can be nil */
+static TyKind masgn_key_ty(Compiler *c, int k) {
+  TyKind kt = repr_of(c, k).as_ty;
+  return kt == TY_NIL || kt == TY_VOID || kt == TY_UNKNOWN || (oint_kind(kt) && nullable_int_value(c, k)) ? TY_POLY : kt;
+}
 /* An index target a Struct's own `[]=` can take (struct_aset, marked by
    the analysis): the store is its evidence call `recv[key] = value`
    (desugar_masgn_store_evidence), emitted as the single `[]=` is, with the
@@ -18598,7 +18609,9 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
   /* `[]=` with its key, or the member's writer a literal key on a receiver
      typed as the Struct was rewritten to (`t[:x]` -> `t.x =`) */
-  if (recv < 0 || an < 1 || an > 2) return 0;
+  /* (a call rewritten in place to method_missing leads with the name's Symbol) */
+  int mmo = alt < 0 && !vis_only && masgn_ev_is_mm(nt, tgt) ? 1 : 0;
+  if (recv < 0 || an - mmo < 1 || an - mmo > 2) return 0;
   if (vis_only) {
     if (nt_ignore_visibility(nt, call)) return 0;
     int ci = cplan_visibility_class(c, call, -1);
@@ -18618,11 +18631,13 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   }
   int vr = view_push(c, recv, comp_ntype(c, recv) == TY_UNKNOWN ? TY_POLY : comp_ntype(c, recv));
   int rb = recv_tmp >= 0 ? view_bind_temp(recv, recv_tmp) : -1;
-  int kv = an == 2 ? view_push(c, av[0], repr_of(c, av[0]).as_ty) : -1;
-  int kb = an == 2 && key_tmp >= 0 ? view_bind_temp(av[0], key_tmp) : -1;
-  /* (an element held with its nil beside it, masgn_elem_temp, reaches method_missing as that boxed oint) */
+  int kv = an - mmo == 2 ? view_push(c, av[mmo], key_tmp >= 0 ? masgn_key_ty(c, av[mmo]) : repr_of(c, av[mmo]).as_ty) : -1;
+  int kb = an - mmo == 2 && key_tmp >= 0 ? view_bind_temp(av[mmo], key_tmp) : -1;
+  /* (an element held with its nil beside it, masgn_elem_temp, reaches method_missing as that boxed oint;
+     a String element held as its handle is boxed as that handle) */
   Buf ob; memset(&ob, 0, sizeof ob);
-  if (!boxed && (alt >= 0 || masgn_ev_is_mm(nt, tgt)) && oint_kind(vt) && masgn_oint_temp(val) >= 0) {
+  if (!boxed && (alt >= 0 || masgn_ev_is_mm(nt, tgt)) &&
+      ((oint_kind(vt) && masgn_oint_temp(val) >= 0) || vt == TY_STRBUF)) {
     masgn_conv(c, tgt, TY_POLY, vt, val, &ob);
     boxed = 1;
   }
@@ -18654,10 +18669,175 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   view_pop(c, vr);
   return handled;
 }
+/* A boxed receiver's index target stores through its evidence call
+   `recv[key] = value`, dispatched as the single store is (a Hash, an Array,
+   a class's own `[]=`); a class the receiver can be with no `[]=` and a
+   method_missing calls that method_missing (mm_ev). A receiver typed as a
+   class switches on its class the same way. Answers 0 for a target with no
+   evidence call. */
+static void masgn_recv_guard(Compiler *c, int recv, int recv_tmp, const char *name, int indent, Buf *b);
 /* The temps the targets' hoisted receivers and indexes live in, by target
    node (masgn_hoist_targets fills them; -1 where a target keeps its parts in
    place). One statement's, on the stack of emit_multi_write_stmt. */
 typedef struct { int n; int *tgt, *recv, *key, *key2; } MasgnTmps;
+/* The statement's own temps while its stores are emitted (emit_multi_write_stmt) */
+static const MasgnTmps *g_masgn_mt;
+/* A receiver read into a temp ahead, read again where it lives now (a
+   variable, an `outer[j]` slot), the temp's binding out of sight */
+static void masgn_recv_now(Compiler *c, int recv, Buf *b) {
+  int masked[MAX_ARG_OVERRIDE], nm = 0;
+  for (int i = 0; i < g_n_argov && nm < MAX_ARG_OVERRIDE; i++)
+    if (g_argov_node[i] == recv) { masked[nm++] = i; g_argov_node[i] = -1; }
+  emit_boxed(c, recv, b);
+  for (int k = 0; k < nm; k++) g_argov_node[masked[k]] = recv;
+}
+/* The evidence call's store on a boxed receiver. An Array receiver whose
+   store would widen a copy that it cannot put back (a receiver that is no
+   variable or slot, aset_recv_writes_back) takes an Integer key's element
+   through sp_poly_arr_set, which raises the TypeError of a typed Array that
+   cannot hold it; a boxed key is that Integer key when it is an Integer at
+   run time. A receiver read into a temp ahead is written back only while
+   its variable or slot holds that receiver: an earlier target or the right
+   side that rebinds the variable (`r, r[0] = s, 9`) keeps the new binding,
+   and the store goes to the receiver read first. */
+static void masgn_ev_store_boxed(Compiler *c, int tgt, int ev, int recv, const char *val, TyKind vt, int val_t,
+                                 int recv_tmp, int key_tmp, int ran, int indent, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int args = nt_ref(nt, ev, "arguments"), an = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int key = an == 2 ? av[0] : -1;
+  TyKind kt = key < 0 ? TY_UNKNOWN : key_tmp >= 0 ? masgn_key_ty(c, key) : repr_of(c, key).as_ty;
+  int wb = aset_recv_writes_back(c, recv, ran), ikey = kt == TY_INT || kt == TY_POLY;
+  NodeKind rk = nt_kind(nt, recv);
+  int var = rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode;
+  /* (a key of another kind, a Range or a String, on a variable or slot read ahead takes the same check) */
+  if ((!ikey && !wb) || (wb && recv_tmp < 0)) {
+    masgn_call_store_as(c, tgt, ev, val, vt, val_t, recv_tmp, key_tmp, indent, 0, b);
+    return;
+  }
+  int tv = recv_tmp, tk = key_tmp;
+  emit_indent(b, indent);
+  buf_puts(b, "{ ");
+  if (tv < 0) {
+    tv = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+  }
+  if (kt == TY_POLY && tk < 0) {
+    tk = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = ", tk); emit_boxed(c, key, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tk);
+  }
+  Buf kb; memset(&kb, 0, sizeof kb);
+  if (kt == TY_POLY) buf_printf(&kb, "_t%d.v.i", tk);
+  else if (kt != TY_INT) {}
+  else if (tk >= 0) buf_printf(&kb, "_t%d", tk);
+  else emit_int_expr(c, key, &kb);
+  if (wb) {
+    int tc = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = ", tc); masgn_recv_now(c, recv, b);
+    buf_printf(b, "; if (_t%d.tag == _t%d.tag && _t%d.v.p == _t%d.v.p) {\n", tc, tv, tc, tv);
+    masgn_call_store_as(c, tgt, ev, val, vt, val_t, tv, tk, indent + 1, 0, b);
+    /* (a later target's receiver read ahead as the same Array or String takes the value it became;
+       a user `[]=` that rebinds the variable leaves the later receivers as they were read) */
+    for (int i = 0; g_masgn_mt && i < g_masgn_mt->n; i++) {
+      int ti = g_masgn_mt->recv[i], ri, ki;
+      if (ti < 0 || ti == tv) continue;
+      masgn_target_parts(nt, g_masgn_mt->tgt[i], &ri, &ki);
+      Repr rr = repr_of(c, ri);
+      if (!(rr.kind == RK_BOXED || (nt_kind(nt, g_masgn_mt->tgt[i]) == NK_IndexTargetNode &&
+                                    (rr.as_ty == TY_POLY || rr.as_ty == TY_UNKNOWN)))) continue;
+      emit_indent(b, indent + 1);
+      buf_printf(b, "if ((sp_rbval_is_array(_t%d) || sp_rbval_is_string(_t%d)) && _t%d.tag == _t%d.tag && _t%d.v.p == _t%d.v.p) _t%d = ",
+                 tv, tv, ti, tv, ti, tv, ti);
+      masgn_recv_now(c, recv, b); buf_puts(b, ";\n");
+    }
+    emit_indent(b, indent); buf_puts(b, "} else ");
+  }
+  if (ikey) {
+    buf_printf(b, "if (sp_rbval_is_array(_t%d)", tv);
+    if (kt == TY_POLY) buf_printf(b, " && _t%d.tag == SP_TAG_INT", tk);
+    buf_printf(b, ") sp_poly_arr_set(_t%d, %s, ", tv, kb.p ? kb.p : "0");
+    masgn_conv(c, tgt, TY_POLY, vt, val, b);
+    buf_puts(b, ");\n");
+    emit_indent(b, indent); buf_puts(b, "else ");
+  }
+  buf_puts(b, "{\n");
+  if (wb && !var) {
+    /* (a slot whose element an earlier store replaced: the store goes to the element read first) */
+    emit_indent(b, indent + 1);
+    buf_printf(b, "(void)sp_poly_aset_back(_t%d, ", tv);
+    if (kt == TY_POLY) buf_printf(b, "_t%d", tk);
+    else if (kt == TY_INT) buf_printf(b, "sp_box_int(%s)", kb.p ? kb.p : "0");
+    else {
+      /* (a Range or String key, boxed from its temp: an Array raises the TypeError of a non-Integer index) */
+      int kv = tk >= 0 ? view_push(c, key, masgn_key_ty(c, key)) : -1, kbd = tk >= 0 ? view_bind_temp(key, tk) : -1;
+      emit_boxed(c, key, b);
+      if (kbd >= 0) view_unbind(kbd);
+      if (kv >= 0) view_pop(c, kv);
+    }
+    buf_puts(b, ", "); masgn_conv(c, tgt, TY_POLY, vt, val, b); buf_puts(b, ");\n");
+  }
+  else if (wb) {
+    /* (the variable's new binding, put back over what the store of an Array, a String or a Hash
+       writes back; a user `[]=` that rebinds the variable keeps its binding) */
+    int ts = ++g_tmp;
+    Buf sb; memset(&sb, 0, sizeof sb);
+    emit_recv_slot(c, recv, &sb);
+    emit_indent(b, indent + 1); buf_printf(b, "sp_RbVal _t%d = %s;\n", ts, sb.p ? sb.p : "");
+    masgn_call_store_as(c, tgt, ev, val, vt, val_t, tv, tk, indent + 1, 0, b);
+    emit_indent(b, indent + 1);
+    buf_printf(b, "if (sp_rbval_is_array(_t%d) || sp_rbval_is_string(_t%d) || (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id))) %s = _t%d;\n",
+               tv, tv, tv, tv, sb.p ? sb.p : "", ts);
+    free(sb.p);
+  }
+  else masgn_call_store_as(c, tgt, ev, val, vt, val_t, tv, tk, indent + 1, 0, b);
+  emit_indent(b, indent); buf_puts(b, "} }\n");
+  free(kb.p);
+}
+static int masgn_boxed_index_store(Compiler *c, int tgt, int recv, const char *val, TyKind vt, int val_t,
+                                   int recv_tmp, int key_tmp, int indent, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int ev = (int)nt_int(nt, tgt, "aset_ev", 0) - 1;
+  if (ev < 0) return 0;
+  int mmc = (int)nt_int(nt, ev, "mm_ev", 0) - 1;
+  /* (a receiver typed as a class: the switch is on its class, the receiver held typed) */
+  TyKind rt = comp_ntype(c, recv);
+  int typed = ty_is_object(rt) && repr_of(c, recv).kind != RK_BOXED;
+  if (mmc < 0 && typed) return masgn_call_store_as(c, tgt, ev, val, vt, val_t, recv_tmp, key_tmp, indent, 0, b);
+  if (mmc < 0) { masgn_ev_store_boxed(c, tgt, ev, recv, val, vt, val_t, recv_tmp, key_tmp, recv_tmp >= 0, indent, b); return 1; }
+  if (typed) masgn_recv_guard(c, recv, recv_tmp, "[]=", indent, b);
+  int tv = ++g_tmp;
+  emit_indent(b, indent);
+  if (typed) {
+    const char *cn = c->classes[ty_object_class(rt)].c_name;
+    buf_printf(b, "{ sp_%s *_t%d = ", cn, tv);
+    emit_node_or_tmp(c, recv, recv_tmp, b);
+    buf_printf(b, "; switch (_t%d->cls_id) {\n", tv);
+  }
+  else {
+    buf_printf(b, "{ sp_RbVal _t%d = ", tv);
+    if (recv_tmp >= 0) buf_printf(b, "_t%d", recv_tmp); else emit_boxed(c, recv, b);
+    buf_puts(b, "; switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {\n");
+  }
+  int nk = 0;
+  const int *ks = poly_recv_classes(c, ev, &nk);
+  for (int k = 0; k < c->nclasses; k++) {
+    int held = !ks || nk <= 0;
+    for (int j = 0; j < nk && !held; j++) held = ks[j] == k;
+    if (!held || comp_class_is_module(c, &c->classes[k]) || call_target(c, -1, k, "[]=", CT_METHODS, NULL) >= 0 ||
+        call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0) continue;
+    emit_indent(b, indent); buf_printf(b, "case %d: {\n", k);
+    masgn_call_store_as(c, tgt, mmc, val, vt, val_t, tv, key_tmp, indent + 1, 0, b);
+    emit_indent(b, indent + 1); buf_puts(b, "break; }\n");
+  }
+  emit_indent(b, indent); buf_puts(b, "default: {\n");
+  if (typed) masgn_call_store_as(c, tgt, ev, val, vt, val_t, tv, key_tmp, indent + 1, 0, b);
+  else masgn_ev_store_boxed(c, tgt, ev, recv, val, vt, val_t, tv, key_tmp, 1, indent + 1, b);
+  emit_indent(b, indent + 1); buf_puts(b, "break; }\n");
+  emit_indent(b, indent); buf_puts(b, "} }\n");
+  return 1;
+}
 static void masgn_target_tmps(const MasgnTmps *mt, int tgt, int *recv_tmp, int *key_tmp) {
   *recv_tmp = *key_tmp = -1;
   for (int i = 0; mt && i < mt->n; i++)
@@ -18872,6 +19052,7 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       buf_puts(b, ");\n");
     }
     else if (rr.kind == RK_BOXED || rt == TY_UNKNOWN) {
+      if (masgn_boxed_index_store(c, tgt, recv, val, vt, val_t, recv_tmp, key_tmp, indent, b)) return 1;
       emit_indent(b, indent);
       if (recv_tmp >= 0) buf_printf(b, "sp_poly_arr_set(_t%d, _t%d, ", recv_tmp, key_tmp);
       else {
@@ -18904,6 +19085,9 @@ static int masgn_store(Compiler *c, int id, const MasgnTmps *mt, int tgt, const 
       { Buf mv = {0}; masgn_conv(c, id, ty_hash_val(rt), vt, val, &mv); emit_typed_elem_hold(c, -1, rt, mv.p ? mv.p : "NULL", b); free(mv.p); }
       buf_puts(b, ");\n");
     }
+    /* (a class that misses `[]=` beside a descendant with it: the store dispatches on the receiver's class) */
+    else if (ty_is_object(rt) && masgn_ev_mm_beside(nt, tgt) &&
+             masgn_boxed_index_store(c, tgt, recv, val, vt, val_t, recv_tmp, key_tmp, indent, b)) {}
     else if (ty_is_object(rt) && masgn_index_writer(c, rt, NULL, NULL) >= 0) {
       int cdef = -1; TyKind kt = TY_UNKNOWN;
       int wmi = masgn_index_writer(c, rt, &cdef, &kt);
@@ -20368,16 +20552,20 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
     TyKind okt = TY_UNKNOWN;
     int obj_ix = index && ty_is_object(rt) && masgn_index_writer(c, rt, NULL, &okt) >= 0;
     /* a Struct's `[]=` (masgn_struct_store) takes the key as it is */
-    if (index && nt_int(nt, flat[i], "struct_aset", 0)) { obj_ix = 1; okt = TY_UNKNOWN; }
+    if (index && (nt_int(nt, flat[i], "struct_aset", 0) || masgn_ev_is_mm(nt, flat[i]))) { obj_ix = 1; okt = TY_UNKNOWN; }
     int k2 = index ? masgn_target_key2(nt, flat[i]) : -1;
     if (k2 >= 0) obj_ix = 0;   /* a user `[]=` takes one key here */
     int arr_ix = index && (ty_is_array(rt) || ty_is_obj_array(rt));
-    if (index && (k < 0 || !(poly_r || obj_ix || arr_ix || (ty_is_hash(rt) && ty_hash_cname(rt))))) continue;
+    /* (a one-key store through its evidence call, which takes the key as it is, masgn_boxed_index_store:
+       a boxed receiver's, or one typed as a class that misses `[]=` beside a class with it) */
+    int ev_ix = index && k2 < 0 && !arr_ix && (poly_r || rr.kind == RK_BOXED || (ty_is_object(rt) && masgn_ev_mm_beside(nt, flat[i])));
+    if (index && (k < 0 || !(poly_r || obj_ix || arr_ix || ev_ix || (ty_is_hash(rt) && ty_hash_cname(rt))))) continue;
     /* an attribute's receiver is an object or a boxed value, whose store
        dispatches on its class */
     if (!index && !ty_is_object(rt) && rt != TY_POLY) continue;
     mt->recv[i] = masgn_hoist_part(c, r, poly_r || rr.kind == RK_BOXED ? TY_POLY : rt, hb);
-    if (obj_ix) mt->key[i] = masgn_hoist_part(c, k, okt == TY_UNKNOWN ? repr_of(c, k).as_ty : okt, hb);
+    if (ev_ix && nt_int(nt, flat[i], "aset_ev", 0) > 0) mt->key[i] = masgn_hoist_part(c, k, masgn_key_ty(c, k), hb);
+    else if (obj_ix) mt->key[i] = masgn_hoist_part(c, k, okt == TY_UNKNOWN ? masgn_key_ty(c, k) : okt, hb);
     else if (index) mt->key[i] = masgn_hoist_part(c, k, poly_r || arr_ix ? TY_INT : ty_hash_key(rt), hb);
     /* a Hash raises for two keys, so its second key is only evaluated */
     if (k2 >= 0 && !obj_ix) {
@@ -20478,6 +20666,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
   MasgnTmps mts = { nf, nf > 0 ? alloca(sizeof(int) * (size_t)nf) : NULL, nf > 0 ? alloca(sizeof(int) * (size_t)nf) : NULL,
                     nf > 0 ? alloca(sizeof(int) * (size_t)nf) : NULL, nf > 0 ? alloca(sizeof(int) * (size_t)nf) : NULL };
   const MasgnTmps *mt = &mts;
+  g_masgn_mt = mt;
   masgn_flat_targets(nt, id, mts.tgt, 0);
   masgn_hoist_targets(c, id, &mts);
   int *ttr = ln > 0 ? alloca(sizeof(int) * (size_t)ln) : NULL;
@@ -20880,7 +21069,10 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       TyKind recv_t = recv_tr.as_ty;
       /* two keys (`a[i, n], x = ...`) store a slice, which masgn_store
          takes, as it takes an object Array's element */
-      if (ty_is_object(recv_t) || ty_is_obj_array(recv_t) || nt_int(nt, lefts[i], "struct_aset", 0) || idx_argc == 2) {
+      /* (a boxed receiver stores through its evidence call, masgn_store) */
+      int boxed_ev = !ty_is_array(recv_t) && (recv_tr.kind == RK_BOXED || recv_t == TY_UNKNOWN) &&
+                     nt_int(nt, lefts[i], "aset_ev", 0) > 0;
+      if (ty_is_object(recv_t) || ty_is_obj_array(recv_t) || nt_int(nt, lefts[i], "struct_aset", 0) || idx_argc == 2 || boxed_ev) {
         char rv[32]; snprintf(rv, sizeof rv, "_t%d", tmps[i]);
         masgn_store(c, id, mt, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmps[i], ttr[i], ttk[i], indent, b);
         continue;
@@ -21137,7 +21329,9 @@ static int emit_multi_write_stmt(Compiler *c, int id, Buf *b, int indent, const 
   if (ty_k != NK_MultiWriteNode) return 0;
   int saved_n = g_masgn_notmps, saved[64];
   memcpy(saved, g_masgn_otmps, (size_t)saved_n * sizeof saved[0]);
+  const MasgnTmps *saved_mt = g_masgn_mt;
   int r = emit_multi_write_stmt_body(c, id, b, indent, nt);
+  g_masgn_mt = saved_mt;
   g_masgn_notmps = saved_n;
   memcpy(g_masgn_otmps, saved, (size_t)saved_n * sizeof saved[0]);
   return r;

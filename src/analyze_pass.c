@@ -24447,9 +24447,9 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
     const char *cn = cr_count_name(c, nt, id, names[0], argc_name, sizeof argc_name, out, n, cap);
     if (cn) names[0] = cn;
   }
-  /* (a target no class the receiver can be has a writer for: its store is the receiver's method_missing, the
-     detached call desugar_missing_method_calls rewrote) */
-  if (k0 == NK_CallTargetNode && !names[1]) {
+  /* (a target no class the receiver can be has a writer (or `[]=`) for: its store is the receiver's method_missing,
+     the detached call desugar_missing_method_calls rewrote) */
+  if ((k0 == NK_CallTargetNode || k0 == NK_IndexTargetNode) && !names[1]) {
     int ev = (int)nt_int(nt, id, "aset_ev", 0) - 1;
     const char *evn = ev >= 0 ? nt_str(nt, ev, "name") : NULL;
     if (evn && is_method_missing_method(evn)) names[1] = evn;

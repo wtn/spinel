@@ -4707,6 +4707,10 @@ unsigned cplan_target_store_effect(Compiler *c, int tgt) {
   int n; const int *keys = nt_call_args(nt, tgt, &n);
   if (n < 1) return 0;
   if (open || cplan_index_writer(c, cls, NULL) >= 0) return CPS_CODE;
+  /* (no `[]=`: a store that calls the class's method_missing, desugar_missing_method_calls) */
+  int ev = (int)nt_int(nt, tgt, "aset_ev", 0) - 1;
+  const char *evn = ev >= 0 ? nt_str(nt, ev, "name") : NULL;
+  if (evn && is_method_missing_method(evn)) return CPS_CODE;
   if (cls >= 0) return 0;
   unsigned e = cps_key_callbacks_run_code(c, tgt, rt, keys, n) ? CPS_CODE : 0;
   if ((ty_is_array(rt) || ty_is_obj_array(rt)) && bop_name_mutates("[]=", BOP_MUT_CONTAINER)) e |= CPS_CHANGES_ARRAY;

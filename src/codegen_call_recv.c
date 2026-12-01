@@ -15597,6 +15597,9 @@ static int splice_recv_index_slot(Compiler *c, int recv, int *outer, int *oidx) 
      block parameter -- the store fell to the by-value form, which writes into
      a copy of the element and loses the assignment (#4078). */
   if (rargc != 1) return 0;
+  /* (a receiver already run into a temp, a multiple assignment's hoisted part, is read from that temp
+     when its receiver or index would run code again) */
+  if (view_ran_first(recv) && !(subtree_is_pure_read(c, ro) && subtree_is_pure_read(c, rargv[0]))) return 0;
   { TyKind it = comp_ntype(c, rargv[0]);
     /* The slot helpers address the outer by INTEGER index, so a boxed index is
        only usable when the outer really is an array -- a boxed Hash KEY would
@@ -15611,6 +15614,15 @@ static int splice_recv_index_slot(Compiler *c, int recv, int *outer, int *oidx) 
     } }
   *outer = ro; *oidx = rargv[0];
   return 1;
+}
+
+/* See codegen_internal.h. */
+int aset_recv_writes_back(Compiler *c, int recv, int ran) {
+  NodeKind k = nt_kind(c->nt, recv);
+  if (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode) return 1;
+  int o, i;
+  if (!splice_recv_index_slot(c, recv, &o, &i)) return 0;
+  return !ran || (subtree_is_pure_read(c, o) && subtree_is_pure_read(c, i));
 }
 
 /* `x[k] = v` on a boxed local or instance variable whose key or value
