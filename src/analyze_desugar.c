@@ -707,6 +707,106 @@ static int masgn_ev_store(Compiler *c, int id, int tgt, int val) {
   nt_node_set_int(nt, tgt, "aset_ev", call + 1);
   return 1;
 }
+static int masgn_ev_targets(Compiler *c, int id, int node, int value, int tuple, int scalar);
+/* A nested target `(q.b, q.c)` of a multiple assignment takes its element ev
+   as the statement takes its right side: a literal's elements, a scalar
+   alone, or ev[i] for a run-time element (run_time) */
+static int masgn_ev_nested(Compiler *c, int id, int mt, int ev, int run_time) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (ev < 0) return 0;
+  int tuple = nt_kind(nt, ev) == NK_ArrayNode && masgn_tuple_rhs(nt, ev), scalar = 0;
+  if (!tuple && !run_time) {
+    TyKind st = infer_type(c, ev);
+    if (st == TY_UNKNOWN || ty_is_object(st)) return 0;
+    scalar = st != TY_POLY && !ty_is_array(st) && !ty_is_obj_array(st);
+  }
+  return masgn_ev_targets(c, id, mt, ev, tuple, scalar);
+}
+/* The detached stores of NODE's targets (the statement id's, or a nested
+   target's), each with the element it receives from VALUE */
+static int masgn_ev_targets(Compiler *c, int id, int node, int value, int tuple, int scalar) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, en = 0;
+  int ln = 0; const int *ls = nt_arr(nt, node, "lefts", &ln);
+  int rn = 0; nt_arr(nt, node, "rights", &rn);
+  int rest = nt_ref(nt, node, "rest");
+  int rtgt = rest >= 0 && nt_kind(nt, rest) == NK_SplatNode ? nt_ref(nt, rest, "expression") : -1;
+  if (rtgt >= 0 && nt_kind(nt, rtgt) != NK_IndexTargetNode && nt_kind(nt, rtgt) != NK_CallTargetNode) rtgt = -1;
+  /* the arrays are reread: every new node may move the table */
+  for (int j = 0; j < ln; j++) {
+    ls = nt_arr(nt, node, "lefts", &ln);
+    const int *els = tuple ? nt_arr(nt, value, "elements", &en) : NULL;
+    int tgt = ls[j];
+    NodeKind tk = nt_kind(nt, tgt);
+    if (tk == NK_MultiTargetNode && !scalar) {
+      changed |= masgn_ev_nested(c, id, tgt, masgn_ev_value(nt, value, tuple, en, els, 0, j), !tuple);
+      continue;
+    }
+    if (tk != NK_IndexTargetNode && tk != NK_CallTargetNode) continue;
+    changed |= masgn_ev_store(c, id, tgt, masgn_ev_value(nt, value, tuple, en, els, scalar, j));
+  }
+  for (int j = 0; j < rn; j++) {
+    const int *rs = nt_arr(nt, node, "rights", &rn);
+    const int *els = tuple ? nt_arr(nt, value, "elements", &en) : NULL;
+    int tgt = rs[j];
+    NodeKind tk = nt_kind(nt, tgt);
+    if (tk != NK_IndexTargetNode && tk != NK_CallTargetNode && (tk != NK_MultiTargetNode || scalar)) continue;
+    /* a right target takes the element counted from the end, never one a
+       left target already took */
+    long long pos = tuple ? (en - rn + j < ln ? -1 : en - rn + j)
+                  : scalar ? (j == 0 && ln == 0 ? 0 : -1) : j - rn;
+    int ev = masgn_ev_value(nt, value, tuple, en, els, scalar, pos);
+    /* the lefts that take elements first, and the rights, for a run-time array counted from the end */
+    if (ev >= 0 && !tuple && !scalar) { nt_node_set_int(nt, ev, "masgn_left", ln); nt_node_set_int(nt, ev, "masgn_right", rn); }
+    if (tk == NK_MultiTargetNode) changed |= masgn_ev_nested(c, id, tgt, ev, !tuple);
+    else changed |= masgn_ev_store(c, id, tgt, ev);
+  }
+  /* a splat target takes the array of what the fixed targets leave: the
+     tuple's middle, the scalar alone, or a run-time array's slice, typed
+     as the array itself */
+  if (rtgt >= 0) {
+    int rv = -1;
+    if (tuple || scalar) {
+      if (tuple) nt_arr(nt, value, "elements", &en);
+      int from = tuple ? ln : 0;
+      int to = tuple ? en - rn : ln == 0 && rn == 0 ? 1 : 0;
+      if (to > from) {
+        int *ra = malloc(sizeof(int) * (size_t)(to - from));
+        const int *els = tuple ? nt_arr(nt, value, "elements", &en) : NULL;
+        for (int k = from; ra && k < to; k++) ra[k - from] = tuple ? els[k] : value;
+        rv = ra ? nt_new_node(nt, "ArrayNode") : -1;
+        if (rv >= 0) nt_node_set_arr(nt, rv, "elements", ra, to - from);
+        /* the assignment's position, so a diagnostic about this Array
+           names the line that wrote it */
+        if (rv >= 0 && nt_int(nt, id, "node_line", 0) > 0) {
+          nt_node_set_int(nt, rv, "node_line", nt_int(nt, id, "node_line", 0));
+          nt_node_set_int(nt, rv, "node_file", nt_int(nt, id, "node_file", 0));
+        }
+        free(ra);
+      }
+    }
+    else rv = value;
+    changed |= masgn_ev_store(c, id, rtgt, rv);
+  }
+  return changed;
+}
+/* Does a nested target of NODE wait for its element's type, as a run-time
+   right side does (value is a tuple)? */
+static int masgn_ev_wait(Compiler *c, int node, int value) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int en = 0; const int *els = nt_arr(nt, value, "elements", &en);
+  int ln = 0; const int *ls = nt_arr(nt, node, "lefts", &ln);
+  int rn = 0; const int *rs = nt_arr(nt, node, "rights", &rn);
+  for (int j = 0; j < ln + rn; j++) {
+    int t = j < ln ? ls[j] : rs[j - ln];
+    int pos = j < ln ? j : en - rn + (j - ln);
+    if (nt_kind(nt, t) != NK_MultiTargetNode || pos < 0 || pos >= en || (j >= ln && pos < ln)) continue;
+    int ev = els[pos];
+    if (nt_kind(nt, ev) == NK_ArrayNode && masgn_tuple_rhs(nt, ev) ? masgn_ev_wait(c, t, ev) : infer_type(c, ev) == TY_UNKNOWN)
+      return 1;
+  }
+  return 0;
+}
 int desugar_masgn_store_evidence(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -718,76 +818,28 @@ int desugar_masgn_store_evidence(Compiler *c) {
     int rn = 0; const int *rs = nt_arr(nt, id, "rights", &rn);
     int want = 0;
     for (int j = 0; j < ln; j++)
-      want |= nt_kind(nt, ls[j]) == NK_IndexTargetNode || nt_kind(nt, ls[j]) == NK_CallTargetNode;
+      want |= nt_kind(nt, ls[j]) == NK_IndexTargetNode || nt_kind(nt, ls[j]) == NK_CallTargetNode ||
+              nt_kind(nt, ls[j]) == NK_MultiTargetNode;
     for (int j = 0; j < rn; j++)
-      want |= nt_kind(nt, rs[j]) == NK_IndexTargetNode || nt_kind(nt, rs[j]) == NK_CallTargetNode;
+      want |= nt_kind(nt, rs[j]) == NK_IndexTargetNode || nt_kind(nt, rs[j]) == NK_CallTargetNode ||
+              nt_kind(nt, rs[j]) == NK_MultiTargetNode;
     int rest = nt_ref(nt, id, "rest");
     int rtgt = rest >= 0 && nt_kind(nt, rest) == NK_SplatNode ? nt_ref(nt, rest, "expression") : -1;
-    if (rtgt >= 0 && nt_kind(nt, rtgt) != NK_IndexTargetNode && nt_kind(nt, rtgt) != NK_CallTargetNode) rtgt = -1;
-    want |= rtgt >= 0;
+    want |= rtgt >= 0 && (nt_kind(nt, rtgt) == NK_IndexTargetNode || nt_kind(nt, rtgt) == NK_CallTargetNode);
     if (!want) continue;
     int value = nt_ref(nt, id, "value");
     if (value < 0) continue;
-    int tuple = masgn_tuple_rhs(nt, value), en = 0, scalar = 0;
+    int tuple = masgn_tuple_rhs(nt, value), scalar = 0;
     if (!tuple) {
       TyKind st = infer_type(c, value);
       if (st == TY_UNKNOWN) continue;
       if (ty_is_object(st)) { nt_node_set_int(nt, id, "masgn_ev", 1); continue; }
       scalar = st != TY_POLY && !ty_is_array(st) && !ty_is_obj_array(st);
     }
+    else if (masgn_ev_wait(c, id, value)) continue;
     nt_node_set_int(nt, id, "masgn_ev", 1);
     int n_before = nt->count;
-    /* the arrays are reread: every new node may move the table */
-    for (int j = 0; j < ln; j++) {
-      ls = nt_arr(nt, id, "lefts", &ln);
-      const int *els = tuple ? nt_arr(nt, value, "elements", &en) : NULL;
-      int tgt = ls[j];
-      NodeKind tk = nt_kind(nt, tgt);
-      if (tk != NK_IndexTargetNode && tk != NK_CallTargetNode) continue;
-      changed |= masgn_ev_store(c, id, tgt, masgn_ev_value(nt, value, tuple, en, els, scalar, j));
-    }
-    for (int j = 0; j < rn; j++) {
-      rs = nt_arr(nt, id, "rights", &rn);
-      const int *els = tuple ? nt_arr(nt, value, "elements", &en) : NULL;
-      int tgt = rs[j];
-      NodeKind tk = nt_kind(nt, tgt);
-      if (tk != NK_IndexTargetNode && tk != NK_CallTargetNode) continue;
-      /* a right target takes the element counted from the end, never one a
-         left target already took */
-      long long pos = tuple ? (en - rn + j < ln ? -1 : en - rn + j)
-                    : scalar ? (j == 0 && ln == 0 ? 0 : -1) : j - rn;
-      int ev = masgn_ev_value(nt, value, tuple, en, els, scalar, pos);
-      /* the lefts that take elements first, and the rights, for a run-time array counted from the end */
-      if (ev >= 0 && !tuple && !scalar) { nt_node_set_int(nt, ev, "masgn_left", ln); nt_node_set_int(nt, ev, "masgn_right", rn); }
-      changed |= masgn_ev_store(c, id, tgt, ev);
-    }
-    /* a splat target takes the array of what the fixed targets leave: the
-       tuple's middle, the scalar alone, or a run-time array's slice, typed
-       as the array itself */
-    if (rtgt >= 0) {
-      int rv = -1;
-      if (tuple || scalar) {
-        if (tuple) nt_arr(nt, value, "elements", &en);
-        int from = tuple ? ln : 0;
-        int to = tuple ? en - rn : ln == 0 && rn == 0 ? 1 : 0;
-        if (to > from) {
-          int *ra = malloc(sizeof(int) * (size_t)(to - from));
-          const int *els = tuple ? nt_arr(nt, value, "elements", &en) : NULL;
-          for (int k = from; ra && k < to; k++) ra[k - from] = tuple ? els[k] : value;
-          rv = ra ? nt_new_node(nt, "ArrayNode") : -1;
-          if (rv >= 0) nt_node_set_arr(nt, rv, "elements", ra, to - from);
-          /* the assignment's position, so a diagnostic about this Array
-             names the line that wrote it */
-          if (rv >= 0 && nt_int(nt, id, "node_line", 0) > 0) {
-            nt_node_set_int(nt, rv, "node_line", nt_int(nt, id, "node_line", 0));
-            nt_node_set_int(nt, rv, "node_file", nt_int(nt, id, "node_file", 0));
-          }
-          free(ra);
-        }
-      }
-      else rv = value;
-      changed |= masgn_ev_store(c, id, rtgt, rv);
-    }
+    changed |= masgn_ev_targets(c, id, id, value, tuple, scalar);
     comp_stamp_nodes_from(c, n_before, id);
   }
   return changed;
@@ -30866,6 +30918,16 @@ int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls) {
   }
   return 0;
 }
+/* Is each class of set class cls or a descendant of it? */
+static int mm_set_within(Compiler *c, const ClsSet *set, int cls) {
+  if (!set || set->all) return 0;
+  for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k)) {
+    int a = k;
+    while (a >= 0 && a < c->nclasses && a != cls) a = c->classes[a].parent;
+    if (a != cls) return 0;
+  }
+  return 1;
+}
 /* the program's method_missing class k answers with, or -1 (mm_chain) */
 int mm_user(Compiler *c, int id, int k) {
   int mi = call_target(c, id, k, "method_missing", 0, NULL);
@@ -31354,7 +31416,12 @@ int desugar_missing_method_calls(Compiler *c) {
        misses nm: the store emits this call for that class alone, so it is method_missing's */
     if (others && r >= 0 && parent[id] < 0 && nt_int(nt, id, "attr_write", 0)) {
       TyKind et = infer_type(c, r);
-      for (int i = 0; i < nmiss && others; i++) others = !(ty_is_object(et) && ty_object_class(et) == miss[i]);
+      /* (typed as that class when each class the receiver can be is it or a descendant) */
+      const ClsSet *rset = cls_fact_node(c, r);
+      int one = ty_is_object(et) && mm_set_within(c, rset, ty_object_class(et));
+      /* (an index store dispatches on the class only through mm_ev: a descendant with its own `[]=` keeps it) */
+      if (one && sp_streq(nm, "[]=")) one = rset->n == nmiss;
+      for (int i = 0; i < nmiss && others && one; i++) others = ty_object_class(et) != miss[i];
       /* (a boxed receiver: the store's arm for each class that misses nm calls this method_missing, mm_ev) */
       if (others && !nt_int(nt, id, "mm_ev", 0)) {
         int mmc = mm_call(c, nt, id, r, nm, a, -1, why);

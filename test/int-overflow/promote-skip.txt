@@ -19,3 +19,9 @@ test/range_boxed_endpoints.rb
 # one-String mode carries it; a test leaves with that mode as the default.
 test/date_plus_inherited_by_datetime.rb
 test/alias_date_compare_without_coercion.rb
+
+# A single store `x[0][k(1)] = val("t")` into an Integer Array held in a
+# boxed Array's slot, with a key and value that are methods' answers, raises
+# TypeError under promote, where those answers are boxed; raise and wrap put
+# the Array of both kinds back in the slot, as CRuby does.
+test/masgn_index_slot_promotes.rb

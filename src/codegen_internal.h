@@ -803,6 +803,10 @@ void emit_scan_rtcheck_open(Compiler *c, int id, int recv, Buf *pre, int indent,
    -- variable and literal reads, scalar arithmetic, typed-array reads and
    plain field reads, all the way down (codegen_call.c)? */
 int subtree_is_pure_read(Compiler *c, int id);
+/* Does `recv[i] = v`'s store on a boxed receiver put a widened Array back
+   where recv was read (a local, an instance variable, an `outer[j]` slot)?
+   ran: recv was run into a temp first. */
+int aset_recv_writes_back(Compiler *c, int recv, int ran);
 /* codegen_call.c: a push or an append of several arguments, or an insert
    of several values, a later one of which can see or undo an earlier store */
 int push_args_read_before_pushes(Compiler *c, int id);
