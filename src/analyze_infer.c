@@ -67,6 +67,10 @@ int an_face_pinned(int node) {
   for (int i = 0; i < an_npin; i++) if (an_pin[i].node == node) return 1;
   return 0;
 }
+/* the innermost pin reads `node` as the boxed value it is: no kind is chosen */
+static int an_face_boxed(int node) {
+  return an_npin > 0 && an_pin[an_npin - 1].node == node && an_pin[an_npin - 1].kind == TY_POLY;
+}
 TyKind face_of(int node) {
   int fn; TyKind fk;
   /* An inference pin is newer than any codegen face: the emitter opens its
@@ -439,8 +443,14 @@ int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out) 
      too (see that function). Other names over non-numeric kinds still take
      the old path: the emitter does not yet box every per-site answer into a
      poly slot, so widening them fails to compile. */
+  /* A site whose block is a boxed value (two kinds, or a kind or nil) is
+     answered here for every name as well: its call is the boxed receiver's
+     dispatch, typed as it is on a boxed local. Declined, the yield kept
+     the first site's kind, and `yield.slice!(1, 2)` over a String block
+     and an Array-or-nil block read the Array site's result as a String
+     (nil). */
   if (nt_kind(nt, id) != NK_CallNode || cplan_builtin_call(c, id) ||
-      !(comp_yield_chain_reopened(c, id) || ty_is_numeric(kind) ||
+      !(comp_yield_chain_reopened(c, id) || ty_is_numeric(kind) || kind == TY_POLY ||
         yield_site_per_kind_name(nt_str(nt, id, "name")))) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
@@ -3237,15 +3247,17 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
   Scope *ys = comp_scope_of(c, y);
   if (!ys || ys->is_proc_form || ys->is_lowered_yield) return 0;
   int ymi = (int)(ys - c->scopes);
-  int tails[32], any = 0;
+  int tails[32], any = 0, kinds = 0;
   int nsite = yield_block_tails(c, ymi, tails, 32);
   for (int s = 0; s < nsite; s++) {
     TyKind bt = tails[s] >= 0 ? infer_type(c, tails[s]) : TY_NIL, rr;
     if (bt == TY_UNKNOWN) continue;
     any = 1;
+    if (bt != TY_POLY) kinds = 1;
     if (!yield_recv_chain_kind(c, call, bt, &rr)) return 0;
   }
-  return any;
+  /* sites that are all boxed are one boxed receiver, typed as it is */
+  return any && kinds;
 }
 
 static int poly_scalar_row_call(Compiler *c, int id);
@@ -9100,7 +9112,7 @@ static int infer_last_resort_call(Compiler *c, int id, const NodeTable *nt, cons
      any other kind still raises NoMethodError (#4158 follow-up). */
   /* (asked for the builtin answer alone, the dispatch's default arm beside a
      class of the program's that defines the name: that arm is the handle's) */
-  if (recv >= 0 && rt == TY_POLY && !face_active() &&
+  if (recv >= 0 && rt == TY_POLY && (!face_active() || an_face_boxed(recv)) &&
       ty_poly_handle_face_args(name, argc) != TY_UNKNOWN &&
       (an_builtin_only || (!an_user_defines_or_reads(c, name) && !an_native_defines_method(c, name)))) {
     an_face_push(recv, ty_poly_handle_face_args(name, argc));
@@ -9115,7 +9127,7 @@ static int infer_last_resort_call(Compiler *c, int id, const NodeTable *nt, cons
      owner gives the typed call's own type, owners that disagree give poly and
      the emission boxes each arm. A receiver of no owner's kind raises
      NoMethodError there, as it did before (#3449). */
-  if (recv >= 0 && rt == TY_POLY && !face_active() && !an_user_defines_or_reads(c, name)) {
+  if (recv >= 0 && rt == TY_POLY && (!face_active() || an_face_boxed(recv)) && !an_user_defines_or_reads(c, name)) {
     int blk = nt_ref(nt, id, "block") >= 0;
     unsigned own = an_zero_arg_builtin_shadowed(c, name, argc) ? 0
                    : ty_poly_face_owners(name, argc, blk, nt_call_args_plain(nt, id), 1) & PF_OWNERS;
