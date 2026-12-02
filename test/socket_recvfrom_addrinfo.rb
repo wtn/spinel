@@ -33,10 +33,11 @@ p [r[1].afamily, r[1].socktype == Socket::SOCK_STREAM, r[1].to_sockaddr, r[1].ip
 c.close
 p a.recvfrom(5)
 
-# a socket pair's sender is unbound
+# a socket pair's sender is unbound. macOS inspects the datagram sender
+# as empty-path-AF_UNIX-sockaddr, Linux as empty-sockaddr.
 x, y = Socket.pair(:UNIX, :DGRAM)
 x.send("ud", 0)
-p y.recvfrom(5)
+puts y.recvfrom(5).inspect.sub("empty-path-AF_UNIX-sockaddr", "empty-sockaddr")
 x, y = Socket.pair(:UNIX, :STREAM)
 x.write("us")
 p y.recvfrom(5)
