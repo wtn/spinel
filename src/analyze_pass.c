@@ -2432,6 +2432,8 @@ int method_value_leaves_or_nil(Compiler *c, int mi, int *out, int cap);
 static int is_fresh_hash(Compiler *c, int v);
 static int widen_arg_hash(Compiler *c, int arg);
 static void widen_named_hash_literals(Compiler *c, int recv, TyKind want);
+static const char *named_slot_name(Compiler *c, int n);
+static int slot_writes_each(Compiler *c, int fam, const char *key, int cls, int (*fn)(Compiler *, int, void *), void *ctx);
 static void widen_value_hash_literals(Compiler *c, int v, TyKind want);
 /* The slots a call can return, for the alias propagation: a reader's ivar
    (alias_side), or the global, class variable or constant a method of the
@@ -2538,7 +2540,9 @@ static int block_jump_values(const NodeTable *nt, int node, NodeKind k, int *out
     if (an == 0) return n;
     if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode || n >= cap) return -1;
     out[n++] = av[0];
-    return n;
+    /* (a jump inside the value binds to the block too:
+       `break(begin; break $b if f; $a; end)`) */
+    return block_jump_values(nt, av[0], k, out, n, cap, depth + 1);
   }
   if (nk == NK_WhileNode || nk == NK_UntilNode || nk == NK_ForNode || nk == NK_BlockNode ||
       nk == NK_LambdaNode || nk == NK_DefNode || nk == NK_ClassNode || nk == NK_ModuleNode) return n;
@@ -2657,9 +2661,19 @@ static void alias_value_slots(Compiler *c, int v, const AliasFrame *fr, AliasSlo
 static void alias_body_slots(Compiler *c, int t, int n, const AliasFrame *fr, AliasSlots *as) {
   Scope *o = &c->scopes[t];
   /* (the calls the value is read under: an argument is read under the
-     caller's, so `same(same($a))` walks the method for each call, and a
-     method's call of itself is walked once, for its own arguments) */
-  for (const AliasFrame *f = fr; f; f = f->up) if (f->m == o && f->call == n) return;
+     caller's, so `same(same($a))` walks the method for each call. A
+     method's call of itself is walked again for each parameter of the
+     methods the walk is in: a call that hands its parameters on in
+     another order, `pick(y, z, x, n - 1)`, returns each of them within
+     that many calls) */
+  int again = 0, vars = o->nparams;
+  for (const AliasFrame *f = fr; f; f = f->up) {
+    if (f->m == o && f->call == n) again++;
+    int dup = f->m == o;
+    for (const AliasFrame *g = fr; g != f && !dup; g = g->up) dup = g->m == f->m;
+    if (!dup) vars += f->m->nparams;
+  }
+  if (again > vars) return;
   AliasFrame in = { n, o, fr, fr ? fr->depth + 1 : 1 };
   if (o->ret_rbs_seeded || o->cs_synth || o->is_lowered_yield || in.depth > 16 || ++as->work > ALIAS_WORK_MAX) {
     as->open = 1;
@@ -5669,25 +5683,28 @@ static void widen_value_hash_literals(Compiler *c, int v, TyKind want) {
    slot a Hash it has no conversion for (a copy would not be the Hash the
    local holds), and the slot, joined with it, became the scalar box whose
    String-valued Hash took no value of another class. */
+typedef struct { NodeKind kind; TyKind want; } NamedHashWiden;
+static int widen_named_hash_write(Compiler *c, int w, void *ctx) {
+  const NodeTable *nt = c->nt;
+  const NamedHashWiden *x = ctx;
+  if (nt_kind(nt, w) != x->kind) return 0;
+  int v = nt_ref(nt, w, "value"), one;
+  if (vp_one(nt, v, VPS_BEGIN_PLAIN, &one) == VP1_NODE) v = one;
+  widen_value_hash_literals(c, v, x->want);
+  return 0;
+}
 static void widen_named_hash_literals(Compiler *c, int recv, TyKind want) {
   const NodeTable *nt = c->nt;
   NodeKind rk = nt_kind(nt, recv);
-  const char *nm = nt_str(nt, recv, "name");
-  if (!c->hash_want || !nm) return;
+  if (!c->hash_want || !nt_str(nt, recv, "name")) return;
   int gv = rk == NK_GlobalVariableReadNode || rk == NK_GlobalVariableWriteNode;
   if (!gv && !nt_is_const_ref_kind(rk) && rk != NK_ConstantWriteNode) return;
-  const char *gn = gv ? comp_resolve_gvar(c, nm + 1) : NULL;
-  if (gv && !gn) return;
-  /* (a constant by its slot: two modules' constants of one name are two) */
-  LocalVar *cs = gv ? NULL : comp_const_at(c, recv);
-  NT_FOREACH_KIND(nt, gv ? NK_GlobalVariableWriteNode : NK_ConstantWriteNode, w) {
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(gv ? comp_resolve_gvar(c, wn + 1) : wn, gv ? gn : nm)) continue;
-    if (!gv && cs && comp_const_at(c, w) != cs) continue;
-    int v = nt_ref(nt, w, "value"), one;
-    if (vp_one(nt, v, VPS_BEGIN_PLAIN, &one) == VP1_NODE) v = one;
-    widen_value_hash_literals(c, v, want);
-  }
+  /* (the slot's own writes, off the index: a global by its name past an
+     alias, a constant by its key, so two modules' constants of one name
+     are two) */
+  const char *key = named_slot_name(c, recv);
+  NamedHashWiden x = { gv ? NK_GlobalVariableWriteNode : NK_ConstantWriteNode, want };
+  if (key) slot_writes_each(c, gv ? NS_GVAR : NS_CONST, key, -1, widen_named_hash_write, &x);
 }
 
 /* ...each value of a push of several kinds its own evidence: their join
@@ -12336,7 +12353,7 @@ static int widen_masgn_elem_sources(Compiler *c, int rhs, int at, int mw, TyKind
   Scope *m = &c->scopes[mi];
   if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || method_has_other_body(c, mi)) return 0;
   int lv[16], ch = 0;
-  int n = method_value_leaves(c, mi, lv, 16);
+  int n = method_value_leaves_or_nil(c, mi, lv, 16);
   for (int i = 0; i < n; i++) {
     int lit = nt_paren_single(nt, lv[i]), en = 0, splat = 0;
     if (lit < 0) continue;
@@ -12539,11 +12556,17 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     int body = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
     int nj = body >= 0 ? block_jump_values(nt, body, NK_BreakNode, jv, 0, 16, 0) : 0;
     if (nj < 0) return 0;
-    for (int i = 0; i < nj; i++) ch |= widen_boxed_array_sources(c, jv[i], elem, depth + 1);
+    /* (each value of a jump's operand: a `begin` there is its last one) */
+    for (int i = 0; i < nj; i++) {
+      int jl[16];
+      int nl = value_leaves_ex(c, jv[i], jl, 0, 16, VL_NIL);
+      for (int q = 0; q < nl; q++) ch |= widen_boxed_array_sources(c, jl[q], elem, depth + 1);
+    }
     int mi = backprop_call_target(c, v);
     Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
     if (!m || m->ret_rbs_seeded || m->cs_synth || method_has_other_body(c, mi)) return ch;
-    int n = method_value_leaves(c, mi, lv, 16);
+    /* (a bare `return` is nil, which adds no Array) */
+    int n = method_value_leaves_or_nil(c, mi, lv, 16);
     for (int i = 0; i < n; i++) {
       if (nt_kind(nt, nt_paren_single(nt, lv[i])) != NK_YieldNode) {
         ch |= widen_boxed_array_sources(c, lv[i], elem, depth + 1);
@@ -12552,7 +12575,11 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
       int bl[16];
       int nb = value_leaves_ex(c, body, bl, 0, 16, VL_NIL);
       nb = nb < 0 ? -1 : block_jump_values(nt, body, NK_NextNode, bl, nb, 16, 0);
-      for (int q = 0; q < nb; q++) ch |= widen_boxed_array_sources(c, bl[q], elem, depth + 1);
+      for (int q = 0; q < nb; q++) {
+        int jl[16];
+        int nl = value_leaves_ex(c, bl[q], jl, 0, 16, VL_NIL);
+        for (int r = 0; r < nl; r++) ch |= widen_boxed_array_sources(c, jl[r], elem, depth + 1);
+      }
     }
     return ch;
   }
