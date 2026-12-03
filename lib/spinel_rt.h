@@ -4886,6 +4886,12 @@ static const char *sp_poly_recv_s(sp_RbVal v, const char *meth) {
   const char *bytes = sp_rbval_string_bytes(v);
   return bytes ? bytes : sp_str_empty;
 }
+/* to_str of a boxed String: the String itself, or a new String of its bytes
+   for an instance of a String subclass, as CRuby's String#to_str answers one */
+static inline const char *sp_poly_to_str_s(sp_RbVal v) {
+  if (sp_poly_is_str_subclass(v)) return sp_str_dup(sp_String_cstr((sp_String *)v.v.p));
+  return sp_poly_recv_s(v, "to_str");
+}
 /* casecmp / casecmp? (`q`) on a boxed receiver. A Symbol compares with a
    Symbol and a String with a String (or an operand answering #to_str), as the
    typed forms do; any other operand answers nil, and a receiver that is

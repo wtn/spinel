@@ -444,7 +444,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_POLY, "chop", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,
     "sp_str_chop(sp_poly_recv_s($r, \"chop\"))", 0, 0, 0, 1 },
   { TY_POLY, "to_str", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE,
-    "sp_poly_recv_s($r, \"to_str\")", 0, 0, 0, 1 },   /* the String itself */
+    "sp_poly_to_str_s($r)", 0, 0, 0, 1 },   /* the String itself; a subclass instance's copy */
   { TY_POLY, "undump", 0, 0, BF_ANY, TY_POLY, BOPE_TEMPLATE,
     "sp_box_str_new(sp_str_undump(sp_poly_recv_s($r, \"undump\")))", 0, 0, 0, 1 },
   { TY_POLY, "upcase", 1, BOP_ARGC_ANY, BF_NONE, TY_POLY, BOPE_POLY_CASE_OPTIONS, "0" },
