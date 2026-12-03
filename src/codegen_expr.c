@@ -984,6 +984,39 @@ static int node_is_raise(Compiler *c, int nd) {
   return nd >= 0 && cplan_kernel_raise(c, nd);
 }
 
+/* `((void)<check>, <call>)`, a call whose `&` argument is checked ahead of
+   it (emit_call_non_proc_block): it diverges where the call does, a call no
+   method answers (`h.max(1, &cbs[0])` on a Hash). text_diverges reads a
+   voided first operand as the raise, which the check is not. */
+static int voided_then_diverges(const char *t) {
+  /* (past parentheses around the whole of it: `(((void)<check>, <call>))`;
+     end is where the text inside the pairs stripped so far ends) */
+  const char *end = t + strlen(t);
+  while (t[0] == '(' && t[1] == '(' && strncmp(t, "((void)", 7) != 0) {
+    int d = 0; const char *p = t;
+    for (; p < end; p++) {
+      if (*p == '"' || *p == '\'') { char q = *p++; while (p < end && *p != q) p += p[0] == '\\' && p + 1 < end ? 2 : 1; if (p >= end) return 0; }
+      else if (*p == '(') d++;
+      else if (*p == ')' && --d == 0) break;
+    }
+    if (p >= end || p + 1 != end) break;   /* the outer pair does not close at the end */
+    t++; end = p;
+  }
+  if (strncmp(t, "((void)", 7) != 0) return 0;
+  int d = 0;
+  for (const char *p = t + 1; *p; p++) {
+    if (*p == '"' || *p == '\'') {
+      char q = *p++;
+      while (*p && *p != q) p += p[0] == '\\' && p[1] ? 2 : 1;
+      if (!*p) return 0;
+    }
+    else if (*p == '(' || *p == '{' || *p == '[') d++;
+    else if (*p == ')' || *p == '}' || *p == ']') { if (--d < 0) return 0; }
+    else if (*p == ',' && d == 0) return text_diverges(p[1] == ' ' ? p + 2 : p + 1);
+  }
+  return 0;
+}
+
 /* One arm of a value-position if/unless: box a concrete arm into a poly
    result, and give empty []/{} literals the result's container type. */
 /* An arm already rendered as TEXT, carried into a BIGINT result temp. The
@@ -1101,7 +1134,7 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
        -- to keep the C ternary's two arms the same type (#2949). The raise may
        come parenthesized (`(u.details)`) or as a call on a raising receiver,
        `((void)(<raise>), nil)` (`u.a && u.a.b`): both diverge the same way. */
-    if (ab.p && text_diverges(ab.p) &&
+    if (ab.p && (text_diverges(ab.p) || voided_then_diverges(ab.p)) &&
         res != TY_POLY && res != TY_UNKNOWN && res != TY_VOID) {
       /* (a pointer's NULL takes the slot's type: a bare one is a void *,
          which makes the ternary's type void * where the other arm's is a
