@@ -45255,14 +45255,16 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (!sc) continue;
     /* a parameter's value is its callers': one that may be a Symbol, handed to the method_missing arm a split
        made of a builtin mutator (`def fp(o, x, *a) = o.push(*a, &x)` with `fp(w, :x, 2)`,
-       desugar_missing_method_calls), is sent by its name, as a Symbol made at run time is */
+       desugar_missing_method_calls) or to a mutator's name a class of the program defines with a block, is
+       sent by its name, as a Symbol made at run time is */
     static const char *const mut_names[] = { "push", "append", "unshift", "prepend", "insert", "concat", NULL };
     int mut = 0;
     if (k == NK_CallNode && nt_str(nt, id, "name")) {
       const char *cn0 = nt_str(nt, id, "name");
       int an0 = 0; const int *av0 = nt_call_args(nt, id, &an0);
-      mut = is_method_missing_method(cn0) && an0 > 0 && nt_kind(nt, av0[0]) == NK_SymbolNode &&
-            str_in(nt_str(nt, av0[0], "value"), mut_names);
+      mut = (is_method_missing_method(cn0) && an0 > 0 && nt_kind(nt, av0[0]) == NK_SymbolNode &&
+             str_in(nt_str(nt, av0[0], "value"), mut_names)) ||
+            (str_in(cn0, mut_names) && comp_name_answered(c, cn0, 0));
     }
     if (et == TY_POLY && !syms.dyn && ek == NK_LocalVariableReadNode && mut &&
         cls_fact_may_hold_builtin(c, ex, CORE_SYMBOL)) {

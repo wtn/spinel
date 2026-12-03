@@ -1426,8 +1426,8 @@ void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *
    a String's (one text), and the initial builtin concat method version. */
 /* The builtin push, append, unshift, insert, concat and << never call a
    block, so a literal one (`a.push(*r) { }`) is left out and the splat
-   still spreads. Not when the program defines a method of that name: its
-   own method may yield. A `&` pass is left out the same way where the plan
+   still spreads. Not when the program defines a method of that name, unless
+   the receiver is a typed Array no reopen gives one: its own method may yield. A `&` pass is left out the same way where the plan
    binds it as written with no program method run on the way
    (cplan_block_arg_builtin_binds) and it is an anonymous `&` or a local's
    read, which leaving unread changes nothing. A local whose check runs
@@ -1440,7 +1440,15 @@ int splat_mutator_block_ok(Compiler *c, int id) {
   int blk = nt_ref(nt, id, "block");
   if (blk < 0) return 1;
   const char *name = nt_str(nt, id, "name");
-  if (!name || an_user_defines_method(c, name)) return 0;
+  if (!name) return 0;
+  /* (a typed Array receiver is no instance of another class's method of the name: only a reopen of Array's
+     own may yield, `def push(*v, &b)` beside a forwarder's `@a.__send__(n, *args, &b)`) */
+  if (an_user_defines_method(c, name)) {
+    int recv = nt_ref(nt, id, "receiver");
+    Repr rr = recv >= 0 ? repr_of(c, recv) : (Repr){0};
+    if (recv < 0 || rr.kind == RK_BOXED || !ty_is_array(rr.as_ty) || comp_builtin_kind_reopen_mi(c, id, rr.as_ty, name) >= 0)
+      return 0;
+  }
   if (nt_kind(nt, blk) == NK_BlockNode) return 1;
   int fe = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -2;
   return (fe == -1 || (fe >= 0 && nt_kind(nt, fe) == NK_LocalVariableReadNode)) &&
