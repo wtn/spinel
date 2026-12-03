@@ -385,5 +385,25 @@ end
 #
 #     # ...
 #   end
-# spinel: DelegateClass(superclass) is left out -- it builds its class by evaluating
-# generated source (class_eval of a String) and singleton methods calling super.
+# spinel: DelegateClass(superclass) is the superclass expression
+# `class X < DelegateClass(Klass)` with a constant Klass, which the compiler
+# reads as `class X < Delegator::DelegateClassBase`. 0.6.1 builds a class that
+# defines a method for each of Klass's public methods by evaluating generated
+# source (class_eval of a String); this class forwards them through
+# Delegator#method_missing, and keeps 0.6.1's __getobj__ and __setobj__.
+class Delegator
+  class DelegateClassBase < Delegator
+    def __getobj__
+      unless defined?(@delegate_dc_obj)
+        return yield if block_given?
+        __raise__ ::ArgumentError, "not delegated"
+      end
+      @delegate_dc_obj
+    end
+
+    def __setobj__(obj)
+      __raise__ ::ArgumentError, "cannot delegate to self" if self.equal?(obj)
+      @delegate_dc_obj = obj
+    end
+  end
+end
