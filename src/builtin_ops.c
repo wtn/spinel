@@ -2116,8 +2116,9 @@ static const BuiltinOp bop_rows[] = {
   { TY_PROC,   "to_proc",         0,   0, BF_ANY, TY_PROC,       BOPE_TEMPLATE, "$r", 0 },  /* self (#3687) */
   { TY_PROC,   "===",             1,   1, BF_ANY, TY_POLY,       BOPE_NONE },  /* the proc's value, boxed (#3818) */
   { TY_PROC,   "parameters",      0,   1, BF_ANY, TY_POLY_ARRAY, BOPE_PROC_PARAMETERS, NULL, 0, 0, BOPF_KEYWORDS },  /* parameters(lambda:) is the same shape */
-  { TY_PROC, "arity",           0,   0, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "sp_proc_arity($r)", 0 },
-  { TY_PROC, "lambda?",         0,   0, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_proc_lambda_p($r)", 0 },
+  /* (a `&b` parameter given no block is nil, which has neither: NoMethodError) */
+  { TY_PROC, "arity",           0,   0, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "({ sp_Proc *_t$t = $r; if (!_t$t) sp_nil_recv_raise(\"arity\"); sp_proc_arity(_t$t); })", 0 },
+  { TY_PROC, "lambda?",         0,   0, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ sp_Proc *_t$t = $r; if (!_t$t) sp_nil_recv_raise(\"lambda?\"); sp_proc_lambda_p(_t$t); })", 0 },
   { TY_PROC, "frozen?",         0,   0, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "(($r)->frozen)", 0 },
   { TY_PROC,   "source_location", 0,   0, BF_ANY, TY_POLY_ARRAY, BOPE_PROC_SOURCE_LOCATION, NULL, 0, 0, BOPF_MAY_NIL },
   { TY_PROC, "inspect",         0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_proc_inspect($r)", 0 },
