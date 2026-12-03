@@ -19,3 +19,5 @@ true
 [3]
 ["local-variable", "method", :qa]
 "local-variable"
+["local-variable", "local-variable", :e, 1, "method", true]
+["local-variable", "local-variable", :f, "s", "method", true]
