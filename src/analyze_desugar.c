@@ -15868,7 +15868,20 @@ int desugar_value_callable_forwards(Compiler *c) {
     }
     else {
       arity = ty_block_yield(rt, name, pty, 4);
-      if (arity < 1) continue;  /* not a context-free iterator (or recv unresolved) */
+      if (arity < 1) {
+        /* not a context-free iterator (or recv unresolved): the call keeps
+           its `&`, but one that is nil wherever the method runs (each call
+           of it is blockless) is the blockless call, as `m(&nil)` is:
+           `def fwd(o, n, &b) = o.__send__(n, &b)` called blockless took the
+           block form of [3, 1].sort. A send already lowered to its arms
+           leaves its block to them. */
+        int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn);
+        if (!g_infer_optimistic && dn == 0 && an_fwd_block_always_nil(c, id)) {
+          nt_node_set_ref(nt, id, "block", -1);
+          changed = 1;
+        }
+        continue;
+      }
       if (fwd_own_block_to_inplace_iter(c, id, anon, ex, rt, name)) continue;
     }
 

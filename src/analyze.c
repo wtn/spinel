@@ -43161,10 +43161,13 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      (`size`, `keys`) ignores a block, so its one arm takes it too, and so
      does each reader that leaves a block unused at every count
      (builtin_read_ignores_block: `first(*args, &block)` in a delegator's
-     method_missing). */
+     method_missing). A dynamic send's arm of a listed name does too
+     (`@s.send(m, *args, &block)` reaching String#count), as the arms of
+     the names its own range covers do. */
   int none = !odyn && !spec && ctor < 0 && hi == 0;
   if (blk >= 0 && !subst && nt_kind(nt, blk) == NK_BlockArgumentNode &&
       (sp_streq(cnm, "[]") || sp_streq(cnm, "slice") || sp_streq(cnm, "fetch") || none ||
+       nt_int(nt, id, "dyn_arm", 0) ||
        builtin_read_ignores_block(cnm))) {
     int bx = nt_ref(nt, blk, "expression");
     if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode) fwd_blk = 1;
