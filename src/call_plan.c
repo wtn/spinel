@@ -16405,6 +16405,25 @@ static const char *cplan_block_no_proc_class(Compiler *c, int blk, int fe) {
       (ty_is_object(ft) && cplan_implied_target(c, blk, fe, ty_object_class(ft), "to_proc", CIT_TABLE, NULL) >= 0)) return NULL;
   return ft == TY_BOOL ? "" : conv_cls_name_of(c, ft);
 }
+/* Are the program's to_proc methods each a plain class's own (`class ToP; def to_proc`), none a reopened
+   builtin's, Object's or a module's, with no respond_to? or respond_to_missing?: then a typed builtin value
+   (an Integer, a String, an Array) has no to_proc of the program's and converts as the builtins have it? */
+static int cplan_block_conv_user_only(Compiler *c) {
+  if (c->block_arg_user_only) return c->block_arg_user_only == 1;
+  int ok = an_name_binder_free(c, "respond_to?") && an_name_binder_free(c, RESPOND_TO_MISSING_NAME);
+  for (int si = 0; ok && si < c->nscopes; si++) {
+    Scope *s = &c->scopes[si];
+    if (!s->name || !sp_streq(s->name, "to_proc")) continue;
+    int k = s->class_id;
+    if (k < 0 || k >= c->nclasses || s->is_cmethod) { ok = 0; break; }
+    ClassInfo *ci = &c->classes[k];
+    const char *nm = ci->name;
+    if (ci->core_slot >= 0 || comp_class_is_module(c, ci) || !nm || is_object_root(nm) || is_builtin_reopen_name(nm) ||
+        is_builtin_class_name(nm) || is_builtin_module_name(nm)) ok = 0;
+  }
+  c->block_arg_user_only = ok ? 1 : 2;
+  return ok;
+}
 int cplan_block_arg(Compiler *c, int id, const char **cn) {
   *cn = NULL;
   if (id >= 0 && id < c->nt->count && nt_safe_nav(c->nt, id)) return CB_BINDS;
@@ -16414,9 +16433,15 @@ int cplan_block_arg_value(Compiler *c, int id, const char **cn) {
   const NodeTable *nt = c->nt;
   *cn = NULL;
   int blk = id >= 0 && id < nt->count && nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "block") : -1;
-  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !cplan_block_conv_builtin(c)) return CB_BINDS;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return CB_BINDS;
   int fe = nt_ref(nt, blk, "expression");
   if (fe < 0) return CB_BINDS;
+  /* (a program's to_proc: only a typed builtin value of a class it is not on is judged, cplan_block_conv_user_only) */
+  if (!cplan_block_conv_builtin(c)) {
+    Repr fr = repr_of(c, fe);
+    if (!cplan_block_conv_user_only(c) || fr.kind == RK_BOXED || fr.as_ty == TY_POLY || ty_is_object(fr.as_ty))
+      return CB_BINDS;
+  }
   *cn = cplan_block_no_proc_class(c, blk, fe);
   if (!*cn) {
     Repr fr = repr_of(c, fe);
