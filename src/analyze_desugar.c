@@ -16154,9 +16154,15 @@ int desugar_value_callable_forwards(Compiler *c) {
       changed = 1;
       continue;
     }
+    /* (an Array's, a Hash's or a Range's own each_with_index, find_index,
+       group_by .. is the typed emitter's, not the builtins' Ruby one that
+       asks block_given?: without a block it is the Enumerator, where the
+       literal block yielded to none, `w.each_with_index.map { }` through a
+       method_missing's `@a.__send__(m, *a, &b)`) */
     int blockless_form = rt == TY_STRING || rt == TY_IO ||
-                         ((ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY) &&
-                          builtin_enum_name_index(name) < 0) ||
+                         ((ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) &&
+                          (builtin_enum_name_index(name) < 0 || name[0] != '_')) ||
+                         (rt == TY_POLY && builtin_enum_name_index(name) < 0) ||
                          fwd_array_new_call(nt, id);
     if (blk_nilable && !blockless_form) continue;
     /* Hash `each`/`each_pair` yields the [k,v] pair, forwarded as a single array
@@ -16439,9 +16445,15 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (anon) nt_node_set_int(nt, blocknode, "fwd_yield", 1);
 
     nt_node_set_ref(nt, id, "block", blocknode);  /* call now takes a literal block */
+    /* (the calls of the name that shared the `&b`, a splat's other arms by
+       count, take the literal too, and its branch on block_given? below) */
+    int *sib = NULL, nsib = 0;
     for (int j = 0; anon && j < n0; j++)
-      if (j != id && nt_kind(nt, j) == NK_CallNode && nt_ref(nt, j, "block") == blk && nt_str(nt, j, "name"))
-        nt_node_set_ref(nt, j, "block", nt_clone_subtree(nt, sp_streq(nt_str(nt, j, "name"), name) ? blocknode : blk));
+      if (j != id && nt_kind(nt, j) == NK_CallNode && nt_ref(nt, j, "block") == blk && nt_str(nt, j, "name")) {
+        int same = sp_streq(nt_str(nt, j, "name"), name);
+        nt_node_set_ref(nt, j, "block", nt_clone_subtree(nt, same ? blocknode : blk));
+        if (same) { sib = sp_xrealloc(sib, (size_t)(nsib + 1) * sizeof *sib); sib[nsib++] = j; }
+      }
     /* a named `&blk` forward that became a yield: its read is orphaned, and
        must not count as a use of the parameter */
     if (anon && ex >= 0) nt_node_set_str(nt, ex, "name", ORPHANED_CALL_NAME);
@@ -16462,13 +16474,16 @@ int desugar_value_callable_forwards(Compiler *c) {
        Hash's or a Range's iterator (its Enumerator). One written in Ruby in
        the builtins asks block_given? of the enclosing method's block
        already, and is left to that. */
-    if (by_block_given)
+    if (by_block_given) {
       fwd_branch_on_block_given(c, id);
+      for (int k = 0; k < nsib; k++) fwd_branch_on_block_given(c, sib[k]);
+    }
     else if (fill_nilable || blk_nilable) fwd_branch_on_callable(c, id, fill_test);
     /* a splat beside the forward was kept whole while the block was an
        `&` (a block goes on one arm only); the literal now spreads it */
     else if (anon) expand_static_splat_args(c, id, id + 1);
     if (ahead) { fwd_wrap_call(c, id, ahead, nahead); free(ahead); }
+    free(sib);
     changed = 1;
   }
   free(calls);
