@@ -1190,6 +1190,27 @@ int block_arg_checked_ahead(Compiler *c, int id) {
   if (cb == CB_BINDS) return !an_user_defines_method(c, "to_proc");
   return cb == CB_CHECK && np_check_ahead_ok(c, id, nt_ref(c->nt, blk, "expression"));
 }
+/* Is call id's `&` argument a local bound as written in a program with a to_proc of its own, for the
+   splat mutator: 2 for a boxed one, which it converts after its arguments (emit_block_arg_user_conv), 1
+   for a Proc (the `__tproc` an object's to_proc became, desugar_to_proc_block_arg), which needs none? */
+int block_arg_user_conv(Compiler *c, int id) {
+  const char *cn;
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0 || nt_kind(c->nt, blk) != NK_BlockArgumentNode || nt_safe_nav(c->nt, id)) return 0;
+  int fe = nt_ref(c->nt, blk, "expression");
+  if (fe < 0 || nt_kind(c->nt, fe) != NK_LocalVariableReadNode) return 0;
+  if (cplan_block_arg(c, id, &cn) != CB_BINDS || !an_user_defines_method(c, "to_proc")) return 0;
+  Repr r = repr_of(c, fe);
+  return r.kind == RK_BOXED ? 2 : r.as_ty == TY_PROC;
+}
+/* CRuby converts the `&` argument once the arguments have run: a program object's to_proc runs, and a
+   value with no conversion raises TypeError. The builtin takes no block. */
+void emit_block_arg_user_conv(Compiler *c, int id, Buf *b) {
+  if (block_arg_user_conv(c, id) != 2) return;
+  buf_puts(b, " (void)sp_poly_blk_conv(");
+  emit_boxed(c, nt_ref(c->nt, nt_ref(c->nt, id, "block"), "expression"), b);
+  buf_puts(b, ", 1);");
+}
 static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cn;
@@ -31329,6 +31350,14 @@ static int emit_nil_target_call(Compiler *c, int id, Buf *b) {
   if (strbuf_mutator_on_held_self_answer(c, id)) return 0;   /* (as below) */
   if (emit_onum_nil_program_call(c, id, b, 0)) return 1;
   int cn = cplan_nil(c, id);
+  /* the to_proc a `&x` became (desugar_to_proc_block_arg): a nil x passes no block, `x&.to_proc` */
+  if (cn == CN_RAISE && nt_int(c->nt, id, "tproc_nil", 0) && !nt_safe_nav(c->nt, id)) {
+    NodeTable *wnt = (NodeTable *)c->nt;
+    nt_set_safe_nav(wnt, id, 1);
+    emit_expr(c, id, b);
+    nt_set_safe_nav(wnt, id, 0);
+    return 1;
+  }
   if (cn == CN_ANSWER && emit_nil_answer_call(c, id, b)) return 1;
   if (cn == CN_PROGRAM) return emit_nil_program_call(c, id, b, 0);
   int test = cn == CN_RAISE;

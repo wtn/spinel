@@ -1444,7 +1444,7 @@ int splat_mutator_block_ok(Compiler *c, int id) {
   if (nt_kind(nt, blk) == NK_BlockNode) return 1;
   int fe = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -2;
   return (fe == -1 || (fe >= 0 && nt_kind(nt, fe) == NK_LocalVariableReadNode)) &&
-         (cplan_block_arg_builtin_binds(c, id) || block_arg_checked_ahead(c, id));
+         (cplan_block_arg_builtin_binds(c, id) || block_arg_checked_ahead(c, id) || block_arg_user_conv(c, id));
 }
 
 int emit_array_splat_mutator(Compiler *c, int id, Buf *b) {
@@ -1515,6 +1515,7 @@ int emit_array_splat_mutator(Compiler *c, int id, Buf *b) {
     free(idx_pre.p); free(idx_val.p);
   }
   emit_gather_call_args(c, argv + (is_insert ? 1 : 0), argc - (is_insert ? 1 : 0), ta, b);
+  emit_block_arg_user_conv(c, id, b);
   if (is_shovel)
     buf_printf(b, " if (_t%d->len != 1) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments"
                   " (given %%lld, expected 1)\", (long long)_t%d->len));", ta, ta);

@@ -1816,6 +1816,21 @@ void compute_reachable(Compiler *c, int typed) {
        through its #to_hash and #to_regexp the same way (rows 5 and 7) */
     c->uses_kw_to_hash = (has_kwsplat || has_hmerge || has_tryconv) && has_to_hash;
     c->uses_re_conv = has_tryconv && has_to_regexp;
+    /* a splat mutator's local `&b` converts through a program object's #to_proc (row 6,
+       emit_block_arg_user_conv) */
+    if (!c->uses_blk_conv && an_user_defines_method(c, "to_proc")) {
+      NT_FOREACH_KIND(c->nt, NK_CallNode, cid) {
+        const char *cn = nt_str(c->nt, cid, "name");
+        int blk = nt_ref(c->nt, cid, "block"), an = 0;
+        if (!cn || blk < 0 || nt_kind(c->nt, blk) != NK_BlockArgumentNode) continue;
+        int bx = nt_ref(c->nt, blk, "expression");
+        if (bx < 0 || nt_kind(c->nt, bx) != NK_LocalVariableReadNode) continue;
+        if (!sp_streq(cn, "push") && !sp_streq(cn, "append") && !sp_streq(cn, "unshift") && !sp_streq(cn, "prepend") &&
+            !sp_streq(cn, "insert") && !sp_streq(cn, "concat") && !sp_streq(cn, "<<")) continue;
+        const int *av = nt_call_args(c->nt, cid, &an);
+        if (nt_argv_has_splat(c->nt, av, an)) { c->uses_blk_conv = 1; break; }
+      }
+    }
     if (has_kint) { MARK_NAME("to_int"); MARK_NAME("to_str"); MARK_NAME("to_i"); }
     if (has_kcap) MARK_NAME("to_int");
     if (has_kflt || has_unum) MARK_NAME("to_f");
