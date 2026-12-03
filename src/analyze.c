@@ -38244,6 +38244,12 @@ static int desugar_splat_view_scalars(Compiler *c) {
    keyword rest or more than 8 arguments. A range given (lo, hi) is the
    counts of the builtin the call is (a lowered super's, its plan's), which
    no method of the program's widens. */
+/* Does `name` on recv yield nothing to a block (ty_block_yield): String#count,
+   or a program object's own method, which reads the block as it is handed? */
+static int dyn_arm_blk_unyielded(Compiler *c, int recv, const char *name) {
+  TyKind pty[4];
+  return recv >= 0 && ty_block_yield(infer_type(c, recv), name, pty, 4) < 1;
+}
 static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
                                     int sp_at, int ex, const int *range) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -38311,10 +38317,15 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      (`size`, `keys`) ignores a block, so its one arm takes it too, and so
      does each reader that leaves a block unused at every count
      (builtin_read_ignores_block: `first(*args, &block)` in a delegator's
-     method_missing). */
+     method_missing). A dynamic send's arm of a listed name the receiver
+     yields nothing to does too (`@s.send(m, *args, &block)` reaching
+     String#count), as the arms of the names its own range covers do; an
+     iterator's (each_with_index) keeps its splat, whose forward tests the
+     block. */
   int none = !odyn && !spec && ctor < 0 && hi == 0;
   if (blk >= 0 && !subst && nt_kind(nt, blk) == NK_BlockArgumentNode &&
       (sp_streq(cnm, "[]") || sp_streq(cnm, "slice") || sp_streq(cnm, "fetch") || none ||
+       (nt_int(nt, id, "dyn_arm", 0) && dyn_arm_blk_unyielded(c, nt_ref(nt, id, "receiver"), cnm)) ||
        builtin_read_ignores_block(cnm))) {
     int bx = nt_ref(nt, blk, "expression");
     if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode) fwd_blk = 1;
@@ -38322,6 +38333,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   /* (a block written at the call, `t.include?(*a) { }`, on such a reader:
      each arm takes a copy of it, as it takes the forwarded one) */
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && builtin_read_ignores_block(cnm)) fwd_blk = 1;
+  /* count's arms that each take the forwarded block are the calls as written:
+     a program's own count takes it, and a builtin count(v) leaves it unused */
+  if (fwd_blk && vob && sp_streq(cnm, "count")) vob = vob_test = bxl = 0;
   if (blk >= 0 && !subst && !vob && !is_binary_operator(cnm) && !odyn && !fwd_blk && ctor < 0) return 0;
   if (blk >= 0 && subst) lo = 1;
   /* insert(i, *objs) spreads at run time (emit_array_splat_mutator) */
@@ -38448,6 +38462,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
        count: the call keeps its splat */
     if (vob && nuser > 0) return 0;
   }
+  TyKind cnt_rt = sp_streq(cnm, "count") ? infer_type(c, recv) : TY_UNKNOWN;
+  int cnt_builtin = ty_is_array(cnt_rt) || ty_is_hash(cnt_rt) || cnt_rt == TY_STRING || cnt_rt == TY_RANGE;
   int idx = (is_string_index(cnm)) && call_target(c, id, -1, cnm, CT_TOP, NULL) < 0;
   for (int si = 0; idx && si < c->nscopes; si++)
     if (c->scopes[si].name && sp_streq(c->scopes[si].name, cnm)) idx = 0;
@@ -38690,7 +38706,12 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, cl, "vis_enforce", "1");
     nt_node_set_int(nt, cl, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
     nt_node_set_ref(nt, cl, "receiver", spl_recv_clone(c, nt, recv, frecv));
-    nt_node_set_ref(nt, cl, "block", fwd_blk ? nt_clone_subtree(nt, blk) :
+    /* count with an argument leaves a block unused (Array's warns,
+       String's takes none): its arms past the empty one are count(v)'s,
+       on a builtin receiver, or where no count of the program's own may
+       take the block */
+    nt_node_set_ref(nt, cl, "block", sp_streq(cnm, "count") && m > 0 && (nuser == 0 || cnt_builtin) ? -1 :
+                                     fwd_blk ? nt_clone_subtree(nt, blk) :
                                      vob ? (m == 0 ? blk : vob_test && bxl ? nt_clone_subtree(nt, blk) : -1) :
                                      blk >= 0 && (m == 1 || odyn || ctor >= 0) ?
                                      (bxh >= 0 ? nt_clone_subtree(nt, blk) : blk) : -1);
