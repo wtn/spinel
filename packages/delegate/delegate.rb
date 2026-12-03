@@ -85,11 +85,33 @@ class Delegator < BasicObject
     target = self.__getobj__ {r = false}
 
     if r && target_respond_to?(target, m, false)
-      target.__send__(m, *args, &block)
+      # spinel: a call with no block goes through __delegate_send, which
+      # writes out up to two arguments
+      if block_given?
+        target.__send__(m, *args, &block)
+      else
+        __delegate_send(target, m, *args)
+      end
     # spinel: no Kernel.instance_method(m).bind_call(self, ...) fallback (an
     # UnboundMethod bound at run time): a name the target lacks raises
     else
       super(m, *args, &block)
+    end
+  end
+
+  # spinel: a send with a splat of unknown length has no arm for an
+  # attr_reader or attr_writer of the target, or for a builtin method with a
+  # fixed argument count; a send with written arguments has them. A trailing
+  # Hash goes with the splat, as keywords do.
+  private def __delegate_send(target, m, *args)
+    if args.length > 2 || args.last.is_a?(::Hash)
+      target.__send__(m, *args)
+    elsif args.length == 2
+      target.__send__(m, args[0], args[1])
+    elsif args.length == 1
+      target.__send__(m, args[0])
+    else
+      target.__send__(m)
     end
   end
 
