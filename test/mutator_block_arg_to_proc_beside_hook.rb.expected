@@ -1,0 +1,5 @@
+[:ghost, :zap]
+[1]
+[[1, 2], [0, 1], "abc", [:to_proc, :to_proc, :to_proc]]
+[[:TE, "can't convert D to Proc (D#to_proc gives Integer)"], [:TE, "can't convert D to Proc (D#to_proc gives Integer)"], [:TE, "can't convert D to Proc (D#to_proc gives Integer)"], []]
+[[:TE, "no implicit conversion of Integer into Proc"], [:TE, "no implicit conversion of Integer into Proc"], [:TE, "no implicit conversion of Integer into Proc"], []]
