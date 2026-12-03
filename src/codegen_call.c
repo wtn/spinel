@@ -27192,7 +27192,18 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
         }
         else {
           const char *fwd = forwarded_real_proc(fpb, fpr_blk);
-          fp_ok = 1; buf_puts(&fpp, fwd ? fwd : "NULL");
+          /* none: the inlined body was given no block, and the call is its
+             blockless form (`sum` adds the elements, where the helper called
+             a nil block for each) */
+          if (!fwd) {
+            free(fpp.p);
+            NodeTable *wnt = (NodeTable *)nt;
+            nt_node_set_ref(wnt, id, "block", -1);
+            emit_call(c, id, b);
+            nt_node_set_ref(wnt, id, "block", fpb);
+            return 1;
+          }
+          fp_ok = 1; buf_puts(&fpp, fwd);
         }
         if (fp_ok) {
           int fpt = ++g_tmp;
@@ -27201,7 +27212,16 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           Buf fcall; memset(&fcall, 0, sizeof fcall);
           buf_printf(&fcall, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", fpt, fpp.p ? fpp.p : "NULL", fpt);
           emit_poly_iter_recv_reject(c, id, fpn, &fpr, &fcall, 0);
-          buf_printf(&fcall, "sp_poly_enum_proc(%s, %s, _t%d); })", fpr.p ? fpr.p : "sp_box_nil()", fpop, fpt);
+          /* sum's initial value, written or splatted (`sum(*a, &b)` in a
+             forwarder): the helper starts from 0 */
+          int fsc; const int *fsv = nt_call_args(nt, id, &fsc);
+          if (sp_streq(fpn, "sum") && fsc == 1) {
+            buf_printf(&fcall, "sp_poly_sum_init_proc(%s, ", fpr.p ? fpr.p : "sp_box_nil()");
+            if (nt_kind(nt, fsv[0]) == NK_SplatNode) emit_splat_sum_seed(c, fsv[0], &fcall);
+            else emit_boxed(c, fsv[0], &fcall);
+            buf_printf(&fcall, ", _t%d); })", fpt);
+          }
+          else buf_printf(&fcall, "sp_poly_enum_proc(%s, %s, _t%d); })", fpr.p ? fpr.p : "sp_box_nil()", fpop, fpt);
           free(fpr.p); free(fpp.p);
           Repr fretr = repr_of(c, id);
           TyKind fret = fretr.as_ty;
