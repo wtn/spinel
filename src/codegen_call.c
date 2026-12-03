@@ -27343,8 +27343,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
          a boxed receiver goes to the runtime helper, which answers for a
          string (or a hash) and raises this site's NoMethodError for anything
          else. Every operand is held in a rooted temp: they are siblings in
-         one call, and an unrooted first is swept while the second builds. */
-      if (nm && recv >= 0 && grt == TY_POLY && nt_ref(nt, id, "block") < 0) {
+         one call, and an unrooted first is swept while the second builds.
+         (count leaves a block unused, so the builtin arm of a dispatch a
+         user count makes takes the call with its block too.) */
+      if (nm && recv >= 0 && grt == TY_POLY &&
+          (nt_ref(nt, id, "block") < 0 || (g_poly_builtin_arm && sp_streq(nm, "count")))) {
         int an5 = 0; const int *av5 = call_args(nt, id, &an5);
         int splat5 = nt_argv_has_splat(nt, av5, an5);
         int op5 = sp_streq(nm, "count") ? 0 : sp_streq(nm, "delete") ? 1

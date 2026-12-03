@@ -42157,6 +42157,13 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
   }
   return 0;
 }
+/* A name whose call takes a value or a block (`find_index(v)`,
+   `find_index { |x| .. }`, `count(v)`, `count { |x| .. }`), never both: a
+   value beside a block leaves the block unused. */
+static int splat_value_or_block_name(const char *name) {
+  return sp_streq(name, "index") || sp_streq(name, "rindex") || sp_streq(name, "find_index") ||
+         sp_streq(name, "count");
+}
 /* The counts CRuby's tables give every class with a builtin instance
    method of this name, where they are few (find_index, assoc, casecmp,
    divmod), for a blockless call `id` the list above leaves out. 0 for a name no builtin has,
@@ -42167,7 +42174,10 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* nor is a method of the program's own (a class's `add`) a builtin's:
      its splat call reaches it as before (not on a builtin subclass's
      instance that leaves the name to the builtin) */
-  int sub = splat_recv_is_builtin_subclass(c, id, name);
+  /* (count with a block: the length dispatch widens its counts to the
+     program's method, whose arms take the block) */
+  int sub = splat_recv_is_builtin_subclass(c, id, name) ||
+            (nt_ref(nt, id, "block") >= 0 && sp_streq(name, "count"));
   for (int si = 0; !sub && si < c->nscopes; si++)
     if (c->scopes[si].name && sp_streq(c->scopes[si].name, name) &&
         !splat_builtin_ctor_other_cnew(c, &c->scopes[si], id)) return 0;
@@ -42194,13 +42204,6 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   if (lo) *lo = l;
   if (hi) *hi = h;
   return 1;
-}
-/* A name whose call takes a value or a block (`find_index(v)`,
-   `find_index { |x| .. }`, `count(v)`, `count { |x| .. }`), never both: a
-   value beside a block leaves the block unused. */
-static int splat_value_or_block_name(const char *name) {
-  return sp_streq(name, "index") || sp_streq(name, "rindex") || sp_streq(name, "find_index") ||
-         sp_streq(name, "count");
 }
 /* An arm of a dynamic send (`public_send(*args)`) on a receiver whose class
    only the run time knows takes the rest of the list into whatever builtin
@@ -43213,7 +43216,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   /* the builtin's own counts, before a user method's widen them: what the
      kept splat call of a variadic-2 name (slice) reports as its arity */
   int blo = lo, bhi = hi;
-  int nuser = 0, ukw = 0, urest = 0, mhi = -1;
+  int nuser = 0, ukw = 0, urest = 0, mhi = -1, vob_user = 0;
   /* a user method of the name may own the call: the range widens to the
      counts it takes, so each arm calls whichever method the receiver has
      with the arguments it was given. One with a rest parameter takes any
@@ -43293,8 +43296,14 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
        variadic names' NotImplementedError */
     if (urest) { mhi = hi; hi = 8; }
     /* a method of the program's own of the name may read the block at any
-       count: the call keeps its splat */
-    if (vob && nuser > 0) return 0;
+       count: the call keeps its splat, but count's arms each take the block
+       (a value's builtin arm leaves it unused) */
+    if (vob && nuser > 0 && !sp_streq(cnm, "count")) return 0;
+    if (vob && nuser > 0) vob_user = 1;
+    /* (a count of the program's with a rest parameter takes any count: a
+       list past the arms' cap keeps the splat call, with the block, where
+       it raised NotImplementedError) */
+    if (vob_user && urest) variadic = 2;
   }
   int idx = (is_string_index(cnm)) && call_target(c, id, -1, cnm, CT_TOP, NULL) < 0;
   for (int si = 0; idx && si < c->nscopes; si++)
@@ -43509,7 +43518,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     nt_node_set_int(nt, arm, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
     nt_node_set_ref(nt, arm, "receiver", spl_recv_clone(c, nt, recv, frecv));
     nt_node_set_ref(nt, arm, "arguments", an);
-    nt_node_set_ref(nt, arm, "block", odyn ? (bxh >= 0 ? nt_clone_subtree(nt, blk) : blk) : -1);
+    nt_node_set_ref(nt, arm, "block", odyn || vob_user ? (bxh >= 0 || vob_user ? nt_clone_subtree(nt, blk) : blk) : -1);
   }
   /* built from the longest count down, each arm the else of the next */
   int first_len = lo - fixed < 0 ? 0 : lo - fixed;
@@ -43539,7 +43548,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     nt_node_set_int(nt, cl, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
     nt_node_set_ref(nt, cl, "receiver", spl_recv_clone(c, nt, recv, frecv));
     nt_node_set_ref(nt, cl, "block", fwd_blk ? nt_clone_subtree(nt, blk) :
-                                     vob ? (m == 0 ? blk : vob_test && bxl ? nt_clone_subtree(nt, blk) : -1) :
+                                     vob ? (m == 0 ? blk : vob_user || (vob_test && bxl) ? nt_clone_subtree(nt, blk) : -1) :
                                      blk >= 0 && (m == 1 || odyn || ctor >= 0) ?
                                      (bxh >= 0 ? nt_clone_subtree(nt, blk) : blk) : -1);
     int an = -1;

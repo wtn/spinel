@@ -5709,6 +5709,20 @@ sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x) {
     for (sp_int i = 0; i < items->len; i++) if (sp_poly_rb_equal(items->data[i], x)) cnt++;
     return cnt;
   }
+  /* a program object counts its elements, a Struct its members, as the
+     blockless count does (sp_poly_count); it answered 0. A Data has none. */
+  if (v.cls_id >= 0) {
+    if (sp_obj_is_data_fn && sp_obj_is_data_fn(v.cls_id)) {
+      SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(x);
+      sp_raise_nomethod(sp_nomethod_msg_args("count", v, 1, &x));
+    }
+    SP_GC_ROOT_RBVAL(x);
+    sp_PolyArray *items = sp_poly_to_a_arr_as(v, "count", 0);
+    SP_GC_ROOT(items);
+    sp_int cnt = 0;
+    for (sp_int i = 0; i < items->len; i++) if (sp_poly_rb_equal(items->data[i], x)) cnt++;
+    return cnt;
+  }
   if (!sp_poly_is_array_kind(v.cls_id)) return 0;
   sp_int n = sp_poly_length(v), cnt = 0;
   for (sp_int i = 0; i < n; i++) if (sp_poly_rb_equal(sp_poly_arr_get(v, i), x)) cnt++;
@@ -7265,6 +7279,15 @@ sp_RbVal sp_poly_str_setop_n(sp_RbVal v, sp_int op, sp_int n, sp_RbVal *args) {
     free(sets);
     return r;
   }
+  /* count takes one value at most where it is Array's or Enumerable's
+     (whose message says 1): more is the arity error, not NoMethodError */
+  if (op == 0 && v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 0..1)", (long long)n));
+  if (op == 0 && v.tag == SP_TAG_OBJ &&
+      (sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
+       v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE ||
+       v.cls_id == SP_BUILTIN_ENUMERATOR || sp_poly_struct_size(v) >= 0))
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 1)", (long long)n));
   sp_raise_nomethod(sp_nomethod_msg_args(nm, v, n, args));
   return sp_box_nil();
 }

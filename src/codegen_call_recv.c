@@ -18963,9 +18963,11 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
   }
 
   /* poly receiver count(v): value-equality element count over a boxed Array,
-     Hash, Range or Enumerator (sp_poly_count_val) */
+     Hash, Range or Enumerator (sp_poly_count_val). A block beside the value
+     is unused, so the builtin arm of a dispatch a user count makes takes
+     the call with its block too. */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && sp_streq(name, "count") &&
-      nt_ref(nt, id, "block") < 0) {
+      (nt_ref(nt, id, "block") < 0 || g_poly_builtin_arm)) {
     /* A user definition of a class the receiver can be, of any arity, claims
        the call: the dispatch's arm raises ArgumentError where it cannot
        take the argument, and genuine Array, Hash and String receivers keep

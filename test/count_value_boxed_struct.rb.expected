@@ -1,0 +1,13 @@
+2
+0
+3
+2
+3
+[ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[NoMethodError, "undefined method 'count' for nil"]
+0
+[NoMethodError, "undefined method 'count' for an instance of D"]
+[NoMethodError, "undefined method 'count' for an instance of D"]

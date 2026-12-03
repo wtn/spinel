@@ -12738,6 +12738,10 @@ static sp_int sp_poly_count(sp_RbVal v) {
   /* a Symbol has a length but no count, and a user object counts its
      elements or is count's NoMethodError (it answered its length, or 0) */
   if (v.tag == SP_TAG_SYM) { sp_raise_poly_nomethod("count", v); return 0; }
+  /* (a Data has no count: its members are no elements) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_obj_is_data_fn && sp_obj_is_data_fn(v.cls_id)) {
+    sp_raise_poly_nomethod("count", v); return 0;
+  }
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_poly_to_a_arr_as(v, "count", 0)->len;
   return sp_poly_length(sp_poly_span_subject(v));
 }
