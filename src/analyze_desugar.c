@@ -16363,7 +16363,7 @@ int desugar_value_callable_forwards(Compiler *c) {
                          ((ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) &&
                           (builtin_enum_name_index(name) < 0 ||
                            (name[0] != '_' && !nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY)))) ||
-                         (rt == TY_POLY && builtin_enum_name_index(name) < 0) ||
+                         (rt == TY_POLY && (builtin_enum_name_index(name) < 0 || name[0] != '_')) ||
                          fwd_array_new_call(nt, id);
     if (blk_nilable && !blockless_form) continue;
     /* Hash `each`/`each_pair` yields the [k,v] pair, forwarded as a single array

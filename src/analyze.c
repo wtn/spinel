@@ -38769,7 +38769,11 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     if (nt_str(nt, id, "vis_enforce")) nt_node_set_str(nt, cl, "vis_enforce", "1");
     nt_node_set_int(nt, cl, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
     nt_node_set_ref(nt, cl, "receiver", spl_recv_clone(c, nt, recv, frecv));
-    nt_node_set_ref(nt, cl, "block", fwd_blk ? nt_clone_subtree(nt, blk) :
+    /* (a dynamic send's arm of a reader that leaves a forwarded block unused,
+       take or first, takes none: each count is the blockless call, which
+       the analysis types) */
+    nt_node_set_ref(nt, cl, "block", fwd_blk ? (nt_int(nt, id, "dyn_arm", 0) && nt_kind(nt, blk) == NK_BlockArgumentNode &&
+                                                builtin_read_ignores_block(cnm) ? -1 : nt_clone_subtree(nt, blk)) :
                                      vob ? (m == 0 ? blk : vob_test && bxl ? nt_clone_subtree(nt, blk) : -1) :
                                      blk >= 0 && (m == 1 || odyn || ctor >= 0) ?
                                      (bxh >= 0 ? nt_clone_subtree(nt, blk) : blk) : -1);
