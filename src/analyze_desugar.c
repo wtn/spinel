@@ -39769,6 +39769,23 @@ static int dmu_params_name(const NodeTable *nt, int node, const char *nm) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (dmu_params_name(nt, _ch, nm)) return 1; }
   return 0;
 }
+/* `defined?(k)` of a loop variable names[i] the unrolled copy reads: what k is, a local, which the literal
+   put in its place is not. The String CRuby answers, frozen as defined?'s is; -1 for any other node. */
+static int dmu_defined_local(NodeTable *nt, int ch, const char *const *names, int nn, const int *lv) {
+  if (nt_kind(nt, ch) != NK_DefinedNode) return -1;
+  int x = nt_ref(nt, ch, "value");
+  const char *nm = x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode ? nt_str(nt, x, "name") : NULL;
+  for (int i = 0; nm && i < nn; i++)
+    if (lv[i] && sp_streq(nm, names[i])) {
+      int str = nt_new_node(nt, "StringNode");
+      nt_node_set_str(nt, str, "content", "local-variable");
+      nt_node_set_int(nt, str, "fzl", 1);
+      long long ln = nt_int(nt, ch, "node_line", 0);
+      if (ln) nt_node_set_int(nt, str, "node_line", ln);
+      return str;
+    }
+  return -1;
+}
 /* Put a copy of lits[i] where node's subtree reads names[i] (live[i]: the
    name is not shadowed here) */
 static void dmu_subst(NodeTable *nt, int node, const char *const *names, const int *lits, int nn,
@@ -39786,6 +39803,8 @@ static void dmu_subst(NodeTable *nt, int node, const char *const *names, const i
   for (int j = 0; j < nr; j++) {
     int ch = nt_ref_at(nt, node, j);
     if (ch < 0) continue;
+    int dl = dmu_defined_local(nt, ch, names, nn, lv);
+    if (dl >= 0) { nt_replace_child(nt, node, ch, dl); continue; }
     if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
       const char *nm = nt_str(nt, ch, "name");
       for (int i = 0; nm && i < nn; i++)
@@ -39802,6 +39821,8 @@ static void dmu_subst(NodeTable *nt, int node, const char *const *names, const i
     for (int m = 0; m < an; m++) {
       int ch = ids[m];
       if (ch < 0) continue;
+      int dl = dmu_defined_local(nt, ch, names, nn, lv);
+      if (dl >= 0) { nt_replace_child(nt, node, ch, dl); continue; }
       if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
         const char *nm = nt_str(nt, ch, "name");
         for (int i = 0; nm && i < nn; i++)
