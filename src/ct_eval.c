@@ -51,6 +51,15 @@ static CtFx *ct_fx(CtEnv *e, CtFxKind k, int site) {
   return f;
 }
 
+/* Does code `id` read local nm (a define_method block, for a write of nm
+   after the method was made: the block reads the local's last value, which
+   the snap does not hold) */
+static NtWalkAction ct_reads_local_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  return nt_kind(nt, id) == NK_LocalVariableReadNode && nt_str(nt, id, "name") &&
+         !strcmp(nt_str(nt, id, "name"), (const char *)ud) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+
 static void ct_fx_clear(CtFx *f) {
   for (int i = 0; i < f->nfold; i++) free(f->foldv[i]);
   free(f->fold); free(f->foldv);
@@ -741,15 +750,43 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     if (niv0 && !iv0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     if (niv0) memcpy(iv0, e->ivar, sizeof *iv0 * (size_t)niv0);
     int nfx0 = e->nfx, ok = 1;
+    /* (the block's own locals its statements write, `m = prefix ? "#{prefix}_#{n}" : n`:
+       each run's value, unbound after the loop as the parameters are) */
+    const char *bl[16]; int nbl = 0;
     e->blk++;
     for (int i = 0; i < arr.n && ok; i++) {
+      int iter_fx0 = e->nfx;
       CtVal v; memset(&v, 0, sizeof v);
       v.mv = arr.a[i];
       ok = ct_env_set(e, pn[0], v);
       if (ok && wi) { v.mv = mv_nil(); v.mv.k = MV_INT; v.mv.i = i; ok = ct_env_set(e, pn[1], v); }
-      for (int j = 0; j < sn && ok; j++) ok = nt_kind(nt, body[j]) == NK_CallNode && ct_exec_call(nt, e, body[j]);
+      for (int j = 0; j < sn && ok; j++) {
+        const char *ln = nt_kind(nt, body[j]) == NK_LocalVariableWriteNode && nt_int(nt, body[j], "depth", -1) == 0
+                         ? nt_str(nt, body[j], "name") : NULL;
+        if (!ln) { ok = nt_kind(nt, body[j]) == NK_CallNode && ct_exec_call(nt, e, body[j]); continue; }
+        int k = 0;
+        while (k < nbl && strcmp(bl[k], ln) != 0) k++;
+        for (int q = 0; q < rn; q++) if (!strcmp(pn[q], ln)) ok = 0;
+        if (k == nbl && nbl < 16) bl[nbl++] = ln;
+        else if (k == nbl) ok = 0;
+        /* (a method this run made whose block reads the local closes over it,
+           and sees this later write: refused) */
+        for (int q = iter_fx0; ok && q < e->nfx; q++)
+          if (e->fx[q].k == CT_FX_DEFINE_METHOD && nt_walk_preorder(nt, e->fx[q].block, ct_reads_local_cb, (void *)ln))
+            ok = 0;
+        CtVal lv;
+        ok = ok && ct_eval(nt, e, nt_ref(nt, body[j], "value"), &lv) && lv.k == CT_VALUE && ct_env_set(e, ln, lv);
+      }
     }
     e->blk--;
+    for (int k = 0; k < nbl; k++) {
+      CtLocal *o = ct_local(e, bl[k]);
+      if (!o) continue;
+      int at = (int)(o - e->loc);
+      free(o->name);
+      memmove(&e->loc[at], &e->loc[at + 1], sizeof *e->loc * (size_t)(e->nloc - at - 1));
+      e->nloc--;
+    }
     /* (attr_* and define_method: a define_method's block reads the loop
        variable as it stood when the method was made, its snap) */
     for (int i = nfx0; ok && i < e->nfx; i++) ok = e->fx[i].k == CT_FX_ATTR || e->fx[i].k == CT_FX_DEFINE_METHOD;
