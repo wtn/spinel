@@ -5168,7 +5168,8 @@ static int bp_value(Compiler *c, int v) {
    either. A local hands what every write of it in s stores, each a plain
    or `||=` write that is a statement of the body (write_is_body_stmt): one
    under a branch may leave it nil, and a multiple assignment, `for`,
-   `rescue =>`, `&&=` or operator write stores a value read elsewhere. */
+   `rescue =>`, `&&=` or operator write stores a value read elsewhere, and
+   so does a nested block's write of it. */
 static int bp_local(Compiler *c, Scope *s, const char *xn, int self, int *cut) {
   const NodeTable *nt = c->nt;
   LocalVar *lv = xn ? scope_local(s, xn) : NULL;
@@ -5181,7 +5182,13 @@ static int bp_local(Compiler *c, Scope *s, const char *xn, int self, int *cut) {
   for (int i = 0; i < 5; i++)
     for (int w = comp_kind_first(c, wk[i]); w >= 0; w = comp_kind_next(c, w)) {
       const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, xn) || comp_scope_of(c, w) != s) continue;
+      if (!wn || !sp_streq(wn, xn)) continue;
+      /* a block's write of an outer local of the name (`[1].each { b =
+         proc { } }`) stores what the run gives, whenever the block runs */
+      if (comp_scope_of(c, w) != s) {
+        if (nt_int(nt, w, "depth", 0) > 0 && (s->def_node < 0 || nt_subtree_contains(nt, s->def_node, w))) return BP_ANY;
+        continue;
+      }
       if (i >= 2 || !write_is_body_stmt(c, w)) return BP_ANY;
       bits |= bp_value(c, nt_ref(nt, w, "value"));
     }
@@ -5291,6 +5298,12 @@ static int bp_method(Compiler *c, int mi, int *cut) {
 int an_fwd_block_may_be_nil(Compiler *c, int id) {
   int blk = nt_ref(c->nt, id, "block");
   return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && (bp_site(c, id, blk, 0, -1, NULL) & BP_WITHOUT);
+}
+
+/* (analyze.h) */
+int an_fwd_block_always_nil(Compiler *c, int id) {
+  int blk = nt_ref(c->nt, id, "block");
+  return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && bp_site(c, id, blk, 0, -1, NULL) == BP_WITHOUT;
 }
 
 TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int base_mi, TyKind r,
