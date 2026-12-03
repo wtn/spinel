@@ -630,7 +630,8 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      A Rational receiver only steps. */
   if (recv >= 0 && nt_ref(nt, id, "block") >= 0 &&
       (((is_integer_iteration(name)) &&
-        repr_of(c, recv).as_ty == TY_INT) ||
+        (repr_of(c, recv).as_ty == TY_INT ||
+         (repr_of(c, recv).big && !is_step_call(name)))) ||
        /* a Float steps too, and a boxed receiver's Float arm re-enters here
           in expression position (#4763) */
        (is_step_call(name) &&
@@ -649,7 +650,7 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      on it (an_int_step_range_chain), the Enumerator CRuby answers, over the
      same Integers, with the receiver read once */
   if (recv >= 0 && nt_ref(nt, id, "block") < 0 && comp_ntype(c, id) == TY_ENUMERATOR &&
-      int_or_boxed_operand(c, recv) &&
+      (int_or_boxed_operand(c, recv) || (repr_of(c, recv).big && argc == 0)) &&
       ((sp_streq(name, "times") && argc == 0) || (is_bounded_int_step(name) && argc == 1))) {
     int tr = ++g_tmp;
     buf_printf(b, "({ sp_int _t%d = ", tr);
@@ -699,7 +700,7 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   /* A boxed receiver (an Integer parameter under promote mode) is unboxed
      with the argument conversion, which is what the block forms do. */
   if (recv >= 0 && nt_ref(nt, id, "block") < 0 &&
-      int_or_boxed_operand(c, recv) &&
+      (int_or_boxed_operand(c, recv) || (repr_of(c, recv).big && argc == 0)) &&
       repr_of(c, id).range == TY_INT) {
     if (sp_streq(name, "times")) {
       buf_puts(b, "(sp_Range){ .first = 0, .last = "); emit_int_recv_named(c, recv, name, b); buf_puts(b, ", .excl = 1 }");

@@ -2534,6 +2534,26 @@ static inline sp_int sp_int_c_mul(sp_int x, sp_int y) { return (sp_int)((uintptr
    *i moves there. The room left is measured in unsigned, where it is exact
    while *i has not passed `last`, so a loop that ends at INTPTR_MAX stops
    there instead of overflowing past it and going round again. */
+/* The number of values #upto (`up`) or #downto walks from `lo` to a Float
+   limit `hi`, counted once before the walk so its loop steps as a plain
+   counter; *past is set where the limit lies past the word on the walk's
+   side, the RangeError raised once the word's end has been walked */
+static inline uintptr_t sp_int_flt_walk_n(sp_int lo, sp_float hi, int up, int *past) {
+  sp_int last;
+  *past = 0;
+  if (up) {
+    if (!(hi >= -0x1p63)) return 0;   /* (and NaN) */
+    if (hi >= 0x1p63) { last = INTPTR_MAX; *past = 1; }
+    else last = (sp_int)floor(hi);
+    if (lo > last) { *past = 0; return 0; }
+    return (uintptr_t)last - (uintptr_t)lo + 1;
+  }
+  if (!(hi < 0x1p63)) return 0;
+  if (hi < -0x1p63) { last = INTPTR_MIN; *past = 1; }
+  else last = (sp_int)ceil(hi);
+  if (lo < last) { *past = 0; return 0; }
+  return (uintptr_t)lo - (uintptr_t)last + 1;
+}
 static inline int sp_int_loop_next(sp_int *i, sp_int last, sp_int step) {
   uintptr_t room = step > 0 ? (uintptr_t)last - (uintptr_t)*i : (uintptr_t)*i - (uintptr_t)last;
   uintptr_t by = step > 0 ? (uintptr_t)step : (uintptr_t)0 - (uintptr_t)step;
@@ -3237,8 +3257,10 @@ static SP_UNUSED sp_int sp_bigint_shift_count(sp_Bigint *b) {
 /* A value typed Bignum in a C long argument (an index, a count, a width):
    one the slot cannot hold is CRuby's RangeError, as a boxed one is
    (sp_poly_arg_int_chk_slow). Its low word deleted a[0] for
-   `a.delete_at(2**70)`. */
+   `a.delete_at(2**70)`. A nilable one's NULL is nil, the TypeError CRuby
+   raises for nil there. */
 static SP_UNUSED sp_int sp_bigint_arg_int_chk(sp_Bigint *b) {
+  if (!b) sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
   if (!sp_bigint_fits_int(b)) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   return (sp_int)sp_bigint_to_int(b);
 }

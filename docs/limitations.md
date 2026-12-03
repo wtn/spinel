@@ -1088,9 +1088,23 @@ x.clamp(lo, hi)     # works
 x.clamp(..hi)       # works (one-sided)
 x.clamp(lo..)       # works
 rng = (lo..hi)      # compile error: a Range of Ver objects cannot be built
-rng = (0..2**70)    # compile error: a Bignum bound does not fit sp_int
+rng = (0..2**70)    # RangeError at run time: the bound does not fit sp_int
 (0..2**70) === x    # works -- no Range is built
 ```
+
+A Bignum-typed bound whose value fits `sp_int` (a byte accumulator's
+result, `2**70 / 2**68`) is converted: `(0...len % 5).to_a` is a Range of
+Integers, and so is an open end (`(b..)`, `(..b)`). The same conversion
+applies to a Bignum-typed receiver of `times` and of the block form of
+`upto` and `downto`, which raises RangeError past the word; the blockless
+`upto` and `downto` of a Bignum receiver walk the Bignums. A Bignum limit
+of the block form past the word on the walk's side raises RangeError
+where the Integer counter would step past the word's end
+(`(2**63 - 2).upto(2**63 + 1) { }` yields 2**63 - 2 and 2**63 - 1, then
+raises; a `break` before that ends the walk as written), and one past the
+word on the other side walks nothing. A Range end past the word raises
+RangeError where the Range is built, so `(..2**63).each` raises it where
+CRuby raises TypeError for iterating from nil.
 
 A Range literal with a Bignum end, or with a boxed end that may hold one,
 asked `===`, `include?`, `member?` or `cover?` about one number, compares

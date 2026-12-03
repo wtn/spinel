@@ -1752,6 +1752,14 @@ void emit_int_expr_bound(Compiler *c, int node, const char *none, Buf *b) {
     buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_int)(%s) : sp_poly_arg_int_chk(_t%d); })", tn, none, tn);
     return;
   }
+  /* a Bignum-typed endpoint: a nilable one's NULL is the absent bound too */
+  if (repr_of(c, node).big) {
+    int tn = ++g_tmp;
+    buf_printf(b, "({ sp_Bigint *_t%d = ", tn);
+    emit_expr(c, node, b);
+    buf_printf(b, "; _t%d ? sp_bigint_arg_int_chk(_t%d) : (sp_int)(%s); })", tn, tn, none);
+    return;
+  }
   emit_int_expr_ex(c, node, 1, b);
 }
 

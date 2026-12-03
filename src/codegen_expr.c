@@ -6287,6 +6287,29 @@ static int range_end_literal(const NodeTable *nt, int n) {
 
 /* fn(lo, hi, excl), the Range's builder over its two ends' C. in_order: the
    ends go to temps first, the begin before the end, as Ruby runs them. */
+/* A Bignum-typed bound of a Range with an optional end, as the sp_oint
+   sp_range_new_o takes: its value converted to the word (RangeError past
+   it, sp_bigint_arg_int_chk), and a nilable Bignum's NULL the absent bound */
+static void emit_range_big_bound(Compiler *c, int node, Buf *b) {
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_Bigint *_t%d = ", t); emit_expr(c, node, b);
+  buf_printf(b, "; _t%d ? sp_oint_of(sp_bigint_arg_int_chk(_t%d)) : sp_oint_nil(); })", t, t);
+}
+/* The same for a begin already evaluated into temp _t<t>: where the end
+   runs after it in Ruby's order, the begin's conversion, which may raise,
+   waits for the end (`b..(x = 1)` sets x before b past the word raises) */
+static void emit_range_big_bound_tmp(int t, Buf *b) {
+  buf_printf(b, "(_t%d ? sp_oint_of(sp_bigint_arg_int_chk(_t%d)) : sp_oint_nil())", t, t);
+}
+/* fn(lo, hi, excl) with the begin's raw Bignum run first (into _t<tb>),
+   then the end, and lo, which converts _t<tb>, last */
+static void emit_range_build_big_lo(Compiler *c, int left, int tb, Buf *b, const char *fn, Buf *lo, Buf *hi, int excl) {
+  int th = ++g_tmp;
+  buf_printf(b, "({ sp_Bigint *_t%d = ", tb); emit_expr(c, left, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); __typeof__(%s) _t%d = %s; %s(%s, _t%d, %d); })",
+             tb, hi->p, th, hi->p, fn, lo->p, th, excl);
+  free(lo->p); free(hi->p);
+}
 static void emit_range_build(Buf *b, const char *fn, Buf *lo, Buf *hi, int excl, int in_order) {
   if (in_order) {
     int tl = ++g_tmp, th = ++g_tmp;
@@ -6392,18 +6415,9 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
     TyKind lt = lr.as_ty;
     Repr rr2 = repr_of(c, right);
     TyKind rt2 = rr2.as_ty;
-    /* sp_Range's bounds are sp_int, so a Bignum bound has nowhere to live;
-       emit_int_expr below would hand a pointer to an sp_int parameter and
-       the C compiler would reject it with a warning-shaped diagnostic far
-       from the cause. Name the limitation instead. (#3058) */
-    if (lr.big || rr2.big) {
-      unsupported_feature(c, id,
-        "a Range with a Bignum bound cannot be built: a Range is an unboxed "
-        "value with sp_int bounds, so it has nowhere to hold one. Comparing "
-        "against the bounds directly (`x >= lo && x < hi`) needs no Range and "
-        "does work (see docs/limitations.md)");
-      return 1;
-    }
+    /* sp_Range's bounds are sp_int: a Bignum-typed bound is converted by
+       emit_int_expr below, and one past the word raises RangeError there
+       (`(0...len % 5)` with len a small Bignum is the Range 0...2) */
     /* a Time beside an end of another class: CRuby's "bad value for range";
        the Integer builder below would take the Time as an sp_int */
     if (lt == TY_TIME || rt2 == TY_TIME) {
@@ -6455,8 +6469,9 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
      turn, for what it does. Converted as a number it raised TypeError. */
   int left_nil = !left_unbounded && left >= 0 && repr_of(c, left).as_ty == TY_NIL;
   int right_nil = !right_unbounded && right >= 0 && rt_end == TY_NIL;
-  int lo_o = left_unbounded || left_nil || (left >= 0 && (repr_of(c, left).kind == RK_BOXED || (comp_ntype(c, left) == TY_INT && node_has_oint_form(c, left))));
-  int hi_o = right_unbounded || right_nil || (right >= 0 && !fend && !pend && comp_ntype(c, right) == TY_INT && node_has_oint_form(c, right));
+  /* (and a Bignum-typed bound, whose NULL is nil: emit_range_big_bound) */
+  int lo_o = left_unbounded || left_nil || (left >= 0 && (repr_of(c, left).kind == RK_BOXED || repr_of(c, left).big || (comp_ntype(c, left) == TY_INT && node_has_oint_form(c, left))));
+  int hi_o = right_unbounded || right_nil || (right >= 0 && !fend && !pend && (repr_of(c, right).big || (comp_ntype(c, right) == TY_INT && node_has_oint_form(c, right))));
   /* Ruby runs the begin before the end; C does not order a call's
      arguments (gcc ran `at(3)` before `at(1)` in `x&.slice(at(1)..at(3))`
      on a boxed x). Where an end can do something, the two go to temps in
@@ -6467,17 +6482,24 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
   Buf lo, hi;
   memset(&lo, 0, sizeof lo); memset(&hi, 0, sizeof hi);
   const char *fn;
+  int big_lo = 0;   /* a Bignum begin run ahead into this temp (emit_range_build_big_lo) */
   if (!fend && !pend && (lo_o || hi_o)) {
     fn = "sp_range_new_o";
     if (left_unbounded) buf_puts(&lo, "sp_oint_nil()");
     else if (left_nil) { buf_puts(&lo, "({ (void)("); emit_expr(c, left, &lo); buf_puts(&lo, "); sp_oint_nil(); })"); }
     else if (repr_of(c, left).kind == RK_BOXED) { buf_puts(&lo, "sp_range_lo_bound("); emit_expr(c, left, &lo); buf_puts(&lo, ")"); }
+    else if (repr_of(c, left).big) {
+      if (in_order) emit_range_big_bound_tmp(big_lo = ++g_tmp, &lo);
+      else emit_range_big_bound(c, left, &lo);
+    }
     else emit_oint_expr(c, left, TY_INT, &lo);
     if (right_unbounded) buf_puts(&hi, "sp_oint_nil()");
     else if (right_nil) { buf_puts(&hi, "({ (void)("); emit_expr(c, right, &hi); buf_puts(&hi, "); sp_oint_nil(); })"); }
     else if (range_rat_walk_end(c, id, right, &hi, 1)) ;
+    else if (repr_of(c, right).big) emit_range_big_bound(c, right, &hi);
     else emit_oint_expr(c, right, TY_INT, &hi);
-    emit_range_build(b, fn, &lo, &hi, excl, in_order);
+    if (big_lo) emit_range_build_big_lo(c, left, big_lo, b, fn, &lo, &hi, excl);
+    else emit_range_build(b, fn, &lo, &hi, excl, in_order);
     return 1;
   }
   fn = fend ? "sp_range_new_fend" : pend ? (range_rat_walk(c, id) ? "sp_range_new_pend_walk" : "sp_range_new_pend") : "sp_range_new";
@@ -6498,13 +6520,18 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
   }
   /* (a Float or boxed end: the begin as an sp_oint, nil for an open one) */
   else if (left_unbounded) buf_puts(&lo, pend ? "sp_oint_nil()" : "SP_RANGE_NO_BEGIN");
+  else if (pend && repr_of(c, left).big) {
+    if (in_order) emit_range_big_bound_tmp(big_lo = ++g_tmp, &lo);
+    else emit_range_big_bound(c, left, &lo);
+  }
   else if (pend) emit_oint_expr(c, left, TY_INT, &lo);
   else emit_int_expr(c, left, &lo);
   if (fend) emit_float_expr(c, right, &hi);
   else if (pend) emit_expr(c, right, &hi);
   else if (range_rat_walk_end(c, id, right, &hi, 0)) ;
   else emit_int_expr(c, right, &hi);
-  emit_range_build(b, fn, &lo, &hi, excl, in_order);
+  if (big_lo) emit_range_build_big_lo(c, left, big_lo, b, fn, &lo, &hi, excl);
+  else emit_range_build(b, fn, &lo, &hi, excl, in_order);
   return 1;
   return 0;
 }
