@@ -109,6 +109,8 @@ sp_strelem sp_StrStrHash_get_e(sp_StrStrHash*h,const char*k);
 static inline const char *sp_StrStrHash_get(sp_StrStrHash*h,const char*k){sp_strelem e=sp_StrStrHash_get_e(h,k);return SP_SEB(e);}
 void sp_StrStrHash_set_e(sp_StrStrHash*h,const char*k,sp_strelem v);
 void sp_StrStrHash_mark_env(sp_StrStrHash*h);
+/* whether h is ENV's snapshot as a value (sp_env_value) */
+int sp_StrStrHash_env_p(sp_StrStrHash*h);
 sp_bool sp_StrStrHash_has_key(sp_StrStrHash*h,const char*k);
 /* h.fetch(k, d) in one probe: the value's bytes, or d when k is absent */
 const char *sp_StrStrHash_fetch_or(sp_StrStrHash*h,const char*k,const char*d);
