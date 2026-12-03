@@ -3,6 +3,17 @@ key depth 1
 {"k1":[[3]],"k2":2}
 key depth 2
 [{"k3":[4]}]
+key depth 1
+key depth 1
+{
+  "k4": [
+    5
+  ],
+  "k5": 1
+}
+key depth 1
+{  "k6":1}
+{"s":1}
 ss depth 1 ascii false
 ss depth 2 ascii false
 sym depth 2 ascii false

@@ -13,6 +13,9 @@ class Ko
 end
 puts JSON.generate({ Ko.new(1) => [[3]], Ko.new(2) => 2 })
 puts JSON.generate([{ Ko.new(3) => [4] }])
+puts JSON.pretty_generate({ Ko.new(4) => [5], Ko.new(5) => 1 })
+puts JSON.generate({ Ko.new(6) => 1 }, indent: "  ")
+puts JSON.generate({ SK.new("s") => 1 }, {})
 
 class SS < String
   def to_json(state = nil) = (puts "ss depth #{state&.depth.inspect} ascii #{state&.ascii_only?.inspect}"; "\"#{self}\"")

@@ -845,10 +845,13 @@ module JSON
       unless ks.is_a?(String)
         raise TypeError, "can't convert #{k.class} to String (#{k.class}#to_s gives #{ks.class})"
       end
-      # (a hook that sets state.depth leaves the walk's depth as it was, as
-      # json's generator keeps its own)
+      # (asked of every String: a String subclass instance that came back
+      # from C is no subclass to an instance_of? the walk's facts answer,
+      # and a plain String has no arm in the hook. A hook that sets
+      # state.depth leaves the walk's depth as it was, as json's generator
+      # keeps its own)
       depth = @depth
-      u = ks.instance_of?(String) ? nil : JSON.__user_json(ks, self, depth)
+      u = JSON.__user_json(ks, self, depth)
       @depth = depth
       out << (u || JSON.__escape(ks, __esc))
     end
