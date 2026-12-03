@@ -19823,6 +19823,12 @@ int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *he
   nt_node_set_int(nt, em, "disp_recv_desc", 1);
   return disp_raise_with(c, name, em, ar, vcall);
 }
+int disp_raise_no_method_recv_desc_on(Compiler *c, const char *name, const char *head, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int em = ast_str(nt, head);
+  nt_node_set_int(nt, em, "disp_recv_desc", 1);
+  return disp_raise_parts(c, name, em, recv, nt_new_node(nt, "ArrayNode"), 0, 0);
+}
 
 /* `callee(<args>)`, a dispatcher arm's call: the dispatcher's ar required
    parameters (__cond0, ...), or with ar -1 `*__condr, **__condk`, passed

@@ -43199,6 +43199,14 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int idx = (is_string_index(cnm)) && call_target(c, id, -1, cnm, CT_TOP, NULL) < 0;
   for (int si = 0; idx && si < c->nscopes; si++)
     if (c->scopes[si].name && sp_streq(c->scopes[si].name, cnm)) idx = 0;
+  /* partition and rpartition take one on a String and none on an Array, a
+     Hash or a Range (Enumerable#partition): a count past both names the
+     receiver's own */
+  int part = (sp_streq(cnm, "partition") || sp_streq(cnm, "rpartition")) && recv >= 0 &&
+             infer_type(c, recv) == TY_POLY && call_target(c, id, -1, cnm, CT_TOP, NULL) < 0;
+  for (int si = 0; part && si < c->nscopes; si++)
+    if (c->scopes[si].name && sp_streq(c->scopes[si].name, cnm) && c->scopes[si].def_node >= 0 &&
+        !nt_int(nt, c->scopes[si].def_node, "node_bi", 0)) part = 0;
   int fixed = argc - 1;
   for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) fixed--;
   int base = nt->count;
@@ -43330,6 +43338,15 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     }
     emn = sd_if(nt, sd_is_string(nt, recv), t12, t01);
   }
+  else if (part && !variadic && fixed == 0 && sp_streq(cnm, "partition")) {
+    int t1 = nt_new_str_like(nt, -1, ", expected 1)"), t0 = nt_new_str_like(nt, -1, ", expected 0)");
+    nt_str_freeze(nt, t1);
+    nt_str_freeze(nt, t0);
+    emn = sd_if(nt, sd_is_string(nt, recv), t1, t0);
+  }
+  /* (rpartition is String's alone: another receiver's is CRuby's
+     NoMethodError, at any count, its message naming the receiver's class) */
+  int rpart = part && !variadic && fixed == 0 && sp_streq(cnm, "rpartition");
   if (!variadic || vlow) {
     /* CRuby's message counts what was given:
        "wrong number of arguments (given " + (a.length + fixed).to_s + msg */
@@ -43385,6 +43402,13 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int eargs = ast_args(nt, ea, 2);
   int arm = ast_call(nt, -1, "raise", eargs);
   nt_node_set_ref(nt, arm, "block", -1);
+  /* (another receiver's NoMethodError is the runtime's own, its message
+     describing the receiver as a failed call's does: "for nil", "for an
+     instance of Array", "for class String") */
+  if (rpart)
+    arm = sd_if(nt, sd_is_string(nt, recv), arm,
+                disp_raise_no_method_recv_desc_on(c, cnm, "undefined method 'rpartition' for ",
+                                                  nt_clone_subtree(nt, recv)));
   if (variadic == 2) {
     /* any other count keeps the splat call (see splat_builtin_range) */
     int args[32];
@@ -43484,6 +43508,15 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
         nt_node_set_ref(nt, bare, "body", st);
       }
       cl = sd_if(nt, test, cl, bare);
+    }
+    /* (with no argument a String's partition is CRuby's ArgumentError, not
+       Enumerable#partition's walk of an each it has none of) */
+    if (part && !variadic && fixed == 0 && m == 0) {
+      int ae = ast_const_read(nt, "ArgumentError");
+      int am = nt_new_str_like(nt, -1, "wrong number of arguments (given 0, expected 1)");
+      nt_str_freeze(nt, am);
+      int rargs[2] = { ae, am };
+      cl = sd_if(nt, sd_is_string(nt, spl_recv_clone(c, nt, recv, frecv)), sd_call(nt, "raise", -1, rargs, 2), cl);
     }
     int ard = splat_operand_read(c, nt, anm, adepth, aview);
     int alen = ast_call(nt, ard, "length", -1);
