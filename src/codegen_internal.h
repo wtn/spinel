@@ -134,6 +134,9 @@ const char *raise_fn(const char *fn);
 typedef struct {
   Buf from[MAX_RENAME];
   Buf to[MAX_RENAME];
+  /* the Symbol literal an inlined parameter is bound to, where the body
+     never writes it (inline_param_mark_sym); NULL otherwise */
+  const char *sym[MAX_RENAME];
   int n;
 } CgRenames;
 extern CgRenames g_ren;
@@ -141,8 +144,10 @@ extern CgRenames g_ren;
 #define g_ren_to   (g_ren.to)
 #define g_nren     (g_ren.n)
 const char *ren_push(const char *from, const char *to_fmt, ...) __attribute__((format(printf, 2, 3)));
+void inline_param_mark_sym(Compiler *c, Scope *m, const char *pname, int provided, int tag);
+const char *ren_sym_of(const char *nm);
 /* Entries copied aside while the table is cut back below them. */
-typedef struct { char **f, **t; int n; } RenCopy;
+typedef struct { char **f, **t; int n; const char **s; } RenCopy;   /* (s: the entries' Symbols, CgRenames.sym) */
 void ren_copy_out(RenCopy *k, int from, int n);
 void ren_copy_in(const RenCopy *k, int from);
 void ren_copy_free(RenCopy *k);

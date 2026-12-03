@@ -367,6 +367,7 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, i
     int pc = 0;
     { Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
       pc = emit_inlined_param_target(c, m, m->pnames[i], rn.p, b); free(rn.p); }
+    inline_param_mark_sym(c, m, m->pnames[i], L->from[i] == ARG_NODE ? argv[L->arg[i]] : -1, tag);
     /* hide THIS inline's renames only: args are call-site expressions,
        and the call site may itself be an outer inlined body whose locals
        are renamed (nested yield-method inlines) -- zeroing the whole
@@ -3034,7 +3035,14 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
             comp_ntype(c, bd3[bn3 - 1]) == TY_INT || comp_ntype(c, bd3[bn3 - 1]) == TY_FLOAT ||
             comp_ntype(c, bd3[bn3 - 1]) == TY_STRING || repr_of(c, bd3[bn3 - 1]).kind == RK_STRBUF ||
             comp_ntype(c, bd3[bn3 - 1]) == TY_BOOL ||
-            comp_ntype(c, bd3[bn3 - 1]) == TY_SYMBOL) &&
+            comp_ntype(c, bd3[bn3 - 1]) == TY_SYMBOL ||
+            /* the call of a spliced block (a forwarded `&b`'s `b.call(x)`),
+               whatever this view types it: it answers into this slot */
+            is_block_call(c, bd3[bn3 - 1]) ||
+            /* a typed Array or Hash (`{ |x| [x, x] }` spliced where a
+               shared copy's yield was typed boxed): its pointer, boxed */
+            ((ty_is_array(comp_ntype(c, bd3[bn3 - 1])) || ty_is_obj_array(comp_ntype(c, bd3[bn3 - 1])) ||
+              ty_is_hash(comp_ntype(c, bd3[bn3 - 1]))) && repr_of(c, bd3[bn3 - 1]).kind != RK_BOXED)) &&
            nt_type(nt, bd3[bn3 - 1]) &&
            nt_kind(nt, bd3[bn3 - 1]) != NK_ReturnNode) {
     /* concrete-typed bare tail into a poly slot: box it (#3278) */
@@ -3047,9 +3055,16 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
     /* the tail's prelude stays inside the splice here too: a forwarded
        proc's `f.call(__fwd)` read its parameter's slot ahead of the binding
        when the read was hoisted to the enclosing statement */
+    /* A tail that is itself the call of a spliced block (a forwarded
+       `&b`'s `b.call(x)`) answers into this same boxed slot: its splice
+       boxes its own tail. Boxed as a value typed boxed, it ran as a
+       statement, and the inner block's last value (an Array literal from
+       the caller's block) reached the slot unboxed. */
+    int tail_splice = is_block_call(c, bd3[bn3 - 1]) && !arg_ran_first(bd3[bn3 - 1], 0);
     { Buf tb; memset(&tb, 0, sizeof tb);
       CgPre svp3 = cg_pre_enter(b, 0);
-      emit_boxed(c, bd3[bn3 - 1], &tb);
+      if (tail_splice) emit_block_invoke(c, bd3[bn3 - 1], &tb, 0, 1, TY_POLY);
+      else emit_boxed(c, bd3[bn3 - 1], &tb);
       cg_pre_leave(svp3);
       buf_drain_to(&tb, b);
       }

@@ -1146,6 +1146,10 @@ static void emit_fetch_blk_param(Compiler *c, int id, int blk, TyKind kt, int tk
     char ktn[32]; snprintf(ktn, sizeof ktn, "_t%d", tk);
     buf_printf(b, "lv_%s = ", rename_local(fp0)); emit_unbox_text(c, repr_of_slot(c, own).as_ty, ktn, b); buf_puts(b, "; ");
   }
+  /* a parameter that holds its nil beside the value (the block a forwarder's
+     other arms yield nil to) takes an Integer or Float key as its oint */
+  else if (flv && (kt == TY_INT || kt == TY_FLOAT) && flv->type == kt && slot_is_oint(flv))
+    buf_printf(b, "lv_%s = %s(_t%d); ", rename_local(fp0), oint_of(kt), tk);
   else buf_printf(b, "lv_%s = _t%d; ", rename_local(fp0), tk);
   free(kref.p);
 }
