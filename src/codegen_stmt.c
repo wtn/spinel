@@ -26127,10 +26127,24 @@ static int emit_array_mutate_stmt_dispatch(Compiler *c, int id, Buf *b, int inde
   }
   return emit_array_mutate_stmt_body(c, id, b, indent);
 }
+/* An Array mutator the program reopens on Array (`class Array; def push`)
+   is that method's call: the statement form wrote the builtin's, and the
+   program's method never ran */
+static int array_mutator_reopened(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  int recv = nm ? nt_ref(nt, id, "receiver") : -1;
+  if (recv < 0 || !ty_is_array(comp_ntype(c, recv))) return 0;
+  int ak = comp_core_class(c, CORE_ARRAY);
+  int mi = ak >= 0 ? call_target(c, id, ak, nm, CT_METHODS, NULL) : -1;
+  return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+         !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0);
+}
 int emit_array_mutate_stmt(Compiler *c, int id, Buf *b, int indent) {
   /* a String mutator on a String method answering its receiver or nil on a
      handle takes the value form, which holds that handle */
   if (push_stmt_takes_value_form(c, id) || strbuf_mutator_on_held_self_answer(c, id)) return 0;
+  if (array_mutator_reopened(c, id)) return 0;
   /* a `&` argument that raises TypeError is the statement (or, read as a
      value, the value form's); one checked where it runs has its check
      ahead of the statement, which the value form's retake drops */
