@@ -1352,11 +1352,16 @@ void emit_yield_proc_call(Compiler *c, int site, TyKind result_ty, Buf *b, int i
                yt, cb.p ? cb.p : "sp_box_nil()", yt);
     char tref[24]; snprintf(tref, sizeof tref, "_t%d", yt);
     if (ty_is_untyped(result_ty)) buf_puts(b, tref);
+    /* an Integer or Float site with an oint form reads the value with its
+       nil, as a proc's `.call` does (emit_proc_ret_unbox): the consumer
+       unwraps it where it wants the plain number */
+    else if (oint_kind(result_ty) && node_is_oint(c, site)) buf_printf(b, "%s(%s)", oint_unbox(result_ty), tref);
     else emit_unbox_text(c, result_ty, tref, b);
     free(cb.p);
     return;
   }
   if (ty_is_untyped(result_ty)) buf_puts(b, cb.p ? cb.p : "");
+  else if (oint_kind(result_ty) && node_is_oint(c, site)) buf_printf(b, "%s(%s)", oint_unbox(result_ty), cb.p ? cb.p : "");
   else emit_unbox_text(c, result_ty, cb.p ? cb.p : "", b);
   free(cb.p);
 }
