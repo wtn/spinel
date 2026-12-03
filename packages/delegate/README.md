@@ -22,6 +22,9 @@ Changes:
   locations.
 - No `Delegator.public_api`, which 0.6.1 only records for `DelegateClass`.
 - `hash` is the target's, as 0.6.1 forwards it (its Kernel copy has none).
+- `to_s` and `inspect` are the target's, defined on `Delegator`, as 0.6.1
+  forwards them (its Kernel copy has them undefined), so `puts`,
+  interpolation and `p` show the target.
 - `methods` and `public_methods` add the delegator's own public methods
   (written out as a list) where 0.6.1 adds `super`, Kernel's. `protected_methods`
   is the target's. `private_methods` is defined on `Delegator`, as a list of
