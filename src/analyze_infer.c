@@ -355,6 +355,9 @@ int call_ignored_block_drops(Compiler *c, int id) {
   int bx = nt_ref(nt, blk, "expression");
   if (bx >= 0 && nt_kind(nt, bx) != NK_LocalVariableReadNode && nt_kind(nt, bx) != NK_NilNode) return 0;
   if (comp_name_answered(c, name, 0)) return 0;
+  /* (the call a method_missing split left, beside the hook's arm: the classes whose hook takes the name went to
+     that arm, and the builtins this call reaches leave the block unused) */
+  if (nt_int(nt, id, "mm_split", 0)) return 1;
   /* (a method_missing of a class the receiver may be, or of a builtin's reopening, may take the block: where
      the receiver's classes are not known, any class's) */
   const ClsSet *set = cls_fact_node(c, nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv);
