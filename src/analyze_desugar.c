@@ -16194,6 +16194,16 @@ int desugar_value_callable_forwards(Compiler *c) {
                          ((ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY) &&
                           builtin_enum_name_index(name) < 0) ||
                          fwd_array_new_call(nt, id);
+    /* a send's arm whose forward is nil wherever the method runs (each call
+       of it is blockless) is the blockless call at every arity, as `m(&nil)`
+       is. Made a block calling the nil, an iterator's arm handed the shared
+       copy of the builtin it reaches (count's) a yield of no value. While
+       inference is optimistic the arm is left as it is, and dropped once
+       the calls of the method are known. */
+    if (nt_int(nt, id, "dyn_arm", 0) && an_fwd_block_always_nil(c, id)) {
+      if (!g_infer_optimistic) { nt_node_set_ref(nt, id, "block", -1); changed = 1; }
+      continue;
+    }
     if (blk_nilable && !blockless_form) continue;
     /* Hash `each`/`each_pair` yields the [k,v] pair, forwarded as a single array
        argument `c.call([k, v])` (built below) -- correct for every arity: a
