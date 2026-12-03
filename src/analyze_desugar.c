@@ -577,7 +577,10 @@ int desugar_kw_init_zsuper(Compiler *c) {
    class K whose body is the read's lexical scope. A read `defined?` asks
    about, an assignment's target, a class header's name or superclass and a
    path's inner name keep their form, and so does a bare read at the top
-   level (Object's const_missing). */
+   level (Object's const_missing). A name the program assigns, read where
+   the assignment may not have run (hook_early, an_const_presence), is
+   `defined?(P::NM) ? P::NM : P.const_missing(:NM)`: the hook may define
+   the constant, and a later read finds it. */
 static int cmr_keeps_form(const NodeTable *nt, const int *par, int id) {
   int p = par[id];
   if (p < 0) return 1;
@@ -594,6 +597,41 @@ static int cmr_keeps_form(const NodeTable *nt, const int *par, int id) {
       nt_is_class_or_mod_kind(pk)) return 1;
   if (nt_kind(nt, id) == NK_ConstantPathNode && nt_ref(nt, p, "target") == id) return 1;
   return 0;
+}
+/* `text`, a call on class ck by its name, as a node of the tree: on a copy of path receiver recv where the read
+   has one (own: the read keeps its own), else on the class by its name from Object, held as the class it is
+   (made_class, past another class of the same last name) */
+static int cmr_call(Compiler *c, const char *text, int recv, int ck, int own) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeTable *tmp = sp_parse_snippet(text);
+  if (!tmp) return -1;
+  int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+  const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+  int call = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+  nt_free(tmp);
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode) return -1;
+  if (recv >= 0) {
+    nt_node_set_ref(nt, call, "receiver", own ? nt_clone_subtree(nt, recv) : recv);
+    return call;
+  }
+  int cr = nt_ref(nt, call, "receiver"), root = cr;
+  if (cr >= 0) nt_node_set_int(nt, cr, "made_class", ck + 1);
+  while (root >= 0 && nt_kind(nt, root) == NK_ConstantPathNode && nt_ref(nt, root, "parent") >= 0) root = nt_ref(nt, root, "parent");
+  if (root >= 0 && nt_kind(nt, root) == NK_ConstantReadNode) nt_node_set_int(nt, root, "root_anchored", 1);
+  return call;
+}
+/* `pred ? yes : no` */
+static int cmr_if(NodeTable *nt, int pred, int yes, int no) {
+  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
+  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+  if (pred < 0 || yes < 0 || no < 0 || ys < 0 || ns < 0 || el < 0 || ifn < 0) return -1;
+  nt_node_set_arr(nt, ys, "body", &yes, 1);
+  nt_node_set_arr(nt, ns, "body", &no, 1);
+  nt_node_set_ref(nt, el, "statements", ns);
+  nt_node_set_ref(nt, ifn, "predicate", pred);
+  nt_node_set_ref(nt, ifn, "statements", ys);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  return ifn;
 }
 int desugar_const_missing_reads(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -619,42 +657,60 @@ int desugar_const_missing_reads(Compiler *c) {
     const ClassInfo *ci = &c->classes[ck];
     const char *rn = class_ruby_name(c, ck);
     if (ci->is_builtin_const || ci->is_native_class || ci->cext_extension || !rn || is_object_root(rn)) continue;
-    if (!comp_const_undefined(c, id) || call_target(c, -1, ck, "const_missing", CT_CMETHOD, NULL) < 0) continue;
-    /* (a read that runs ahead of the hook's def raises, as before) */
-    if (cplan_cmethod_later(c, id, ck, "const_missing")) continue;
+    /* (a name the program assigns, read where the assignment may not have run: the constant when it is set,
+       the call when it is not) */
+    LocalVar *elv = nt_int(nt, id, "hook_early", 0) ? comp_const_at(c, id) : NULL;
+    if (elv && !elv->const_hook_early) elv = NULL;
+    if ((!elv && !comp_const_undefined(c, id)) || call_target(c, -1, ck, "const_missing", CT_CMETHOD, NULL) < 0) continue;
+    /* (a read that runs ahead of the hook's def raises, as before; one that may run on either side of the def
+       calls the entry of the hook's versions, whose else arm is Module's const_missing: ver_named_kind) */
+    if (!elv && cplan_cmethod_later(c, id, ck, "const_missing")) continue;
+    int base = nt->count;
     char text[1200];
     snprintf(text, sizeof text, "%s.const_missing(:%s)", rn, nm);
-    NodeTable *tmp = sp_parse_snippet(text);
-    if (!tmp) continue;
-    int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
-    const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
-    int call = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
-    nt_free(tmp);
-    if (call < 0 || nt_kind(nt, call) != NK_CallNode) continue;
-    int args = nt_ref(nt, call, "arguments");
-    /* (a path's own receiver, as written; a bare read's class by its name from Object, held as the class it
-       is: made_class, past another class of the same last name) */
-    if (recv < 0) {
-      recv = nt_ref(nt, call, "receiver");
-      if (recv >= 0) nt_node_set_int(nt, recv, "made_class", ck + 1);
-      int root = recv;
-      while (root >= 0 && nt_kind(nt, root) == NK_ConstantPathNode && nt_ref(nt, root, "parent") >= 0) root = nt_ref(nt, root, "parent");
-      if (root >= 0 && nt_kind(nt, root) == NK_ConstantReadNode) nt_node_set_int(nt, root, "root_anchored", 1);
+    int call = cmr_call(c, text, k == NK_ConstantPathNode ? recv : -1, ck, elv != NULL);
+    if (call < 0) continue;
+    if (!elv) {
+      /* (the call in the read's place, with the path's own receiver) */
+      int args = nt_ref(nt, call, "arguments"), cr = nt_ref(nt, call, "receiver");
+      comp_grow_node_arrays(c);
+      for (int q = base; q < nt->count; q++) c->nscope[q] = c->nscope[id];
+      nt_node_set_ref(nt, call, "receiver", -1);
+      nt_node_set_ref(nt, call, "arguments", -1);
+      nt_node_reset(nt, call, "NilNode");   /* (the snippet's call, now in no tree) */
+      nt_node_reset_keep_loc(nt, id, "CallNode");
+      nt_node_set_str(nt, id, "name", "const_missing");
+      nt_node_set_ref(nt, id, "receiver", cr);
+      nt_node_set_ref(nt, id, "arguments", args);
+      nt_node_set_ref(nt, id, "block", -1);
+      nt_set_ignore_visibility(nt, id, 1);
+      par = comp_parent_map(c);
+      changed = 1;
+      continue;
     }
+    /* (the constant where it is set, its presence flag kept for the test) */
+    int set = nt_clone_subtree(nt, id), val = nt_clone_subtree(nt, id), dn = nt_new_node(nt, "DefinedNode");
+    if (set < 0 || val < 0 || dn < 0) continue;
+    nt_set_ignore_visibility(nt, call, 1);
+    nt_node_set_int(nt, set, "hook_early", 0); nt_node_set_int(nt, val, "hook_early", 0);
+    nt_node_set_ref(nt, dn, "value", set);
+    int top = cmr_if(nt, dn, val, call), body = nt_new_node(nt, "StatementsNode");
+    if (top < 0 || body < 0) continue;
+    elv->const_early = 1;
+    nt_node_set_arr(nt, body, "body", &top, 1);
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
     comp_grow_node_arrays(c);
-    for (int q = call; q < nt->count; q++) c->nscope[q] = c->nscope[id];
-    nt_node_set_ref(nt, call, "receiver", -1);
-    nt_node_set_ref(nt, call, "arguments", -1);
-    nt_node_reset(nt, call, "NilNode");   /* (the snippet's call, now in no tree) */
-    nt_node_reset_keep_loc(nt, id, "CallNode");
-    nt_node_set_str(nt, id, "name", "const_missing");
-    nt_node_set_ref(nt, id, "receiver", recv);
-    nt_node_set_ref(nt, id, "arguments", args);
-    nt_node_set_ref(nt, id, "block", -1);
-    nt_set_ignore_visibility(nt, id, 1);
+    for (int q = base; q < nt->count; q++) {
+      c->nscope[q] = c->nscope[id];
+      if (!nt_int(nt, q, "node_line", 0)) nt_node_set_int(nt, q, "node_line", line);
+      if (!nt_int(nt, q, "node_file", 0)) nt_node_set_int(nt, q, "node_file", file);
+    }
     par = comp_parent_map(c);
     changed = 1;
   }
+  if (changed) elab_late_stale(c);
   return changed;
 }
 

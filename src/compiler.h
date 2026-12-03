@@ -381,6 +381,12 @@ typedef struct {
                       slot has a presence flag (cst_NAME__set) that every
                       assignment sets and every read, defined?, const_defined?
                       and const_get tests (analyze_const.c) */
+  int const_hook_early; /* (consts) const_early's value in a program with a
+                           const_missing, where const_early is cleared: a
+                           read ahead of the assignment in a class whose
+                           const_missing the program defines calls it
+                           (desugar_const_missing_reads), and sets
+                           const_early again */
   int const_lit;   /* (consts) 1 + the Integer or Float literal node the
                       constant's only write assigns, or 0: a read emits the
                       literal rather than loading the slot (analyze_const.c) */

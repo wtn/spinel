@@ -7528,6 +7528,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
   if (str_reader || beside || lr_body_word_of(h)) return 1;
   if (cside)
     return bop_class_answers(x->name, 0, 0) || elab_record_cmethod(c, h->a, x->name) || is_definition_hook_name(x->name) ||
+           is_const_missing_name(x->name) ||
            !(builtin_object_method_known(x->name) || core_class_value_answers("Module#", x->name) ||
              (!comp_class_is_module(c, &c->classes[h->a]) &&
               (core_class_value_answers("Class#", x->name) || builtin_class_id_answers(class_builtin_parent(c, h->a), x->name, 1))));
@@ -7642,6 +7643,11 @@ static void lr_late_make(Compiler *c) {
       }
     }
   }
+}
+/* The late bits are of the calls the tree held when they were made: a pass that adds calls a history may be
+   late for (desugar_const_missing_reads) has them made again. */
+void elab_late_stale(Compiler *c) {
+  if (c->lrec) c->lrec->lated = -1;
 }
 int elab_method_late(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;

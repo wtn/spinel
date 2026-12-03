@@ -39,9 +39,11 @@
    assignment sets it, and a read that finds it clear raises NameError
    (codegen_util.c, const_has_flag). The walk reads no types, so the guard
    folds that decide `defined?(K)` before inference (comp_defined_guard_true)
-   can ask it. A program that defines const_missing, which spinel does not
-   call, flags only the constants a `constants` listing alone can see before
-   their assignment, and a name that is also a class's is not flagged.
+   can ask it. A program that defines const_missing flags only the constants
+   a `constants` listing alone can see before their assignment, and those a
+   read ahead of the assignment calls the hook for (hook_early on the read,
+   LocalVar.const_hook_early: desugar_const_missing_reads sets the flag
+   again); a name that is also a class's is not flagged.
 
    A program that defines a method a definition runs (inherited, included,
    method_added ...) has its definitions counted as code of the program's
@@ -421,6 +423,7 @@ void an_const_presence(Compiler *c) {
   }
   prog_top_stmts(c, cw_top_stmt, &w);   /* the files' top levels, in load order */
   char *first_settled = sp_xcalloc(nc, 1), *early_reads = sp_xcalloc(nc, 1);
+  char *early_node = sp_xcalloc(nn, 1);   /* per node: a read ahead of its constant's assignment */
   for (int i = 0; i < c->nconsts; i++) {
     int early, first = elab_const_first_write(c, c->consts[i].name, &early);
     first_settled[i] = first >= 0 && w.settled[first];
@@ -458,8 +461,10 @@ void an_const_presence(Compiler *c) {
         const char *kn = c->consts[i].name, *lf = const_key_leaf(kn);
         if (lf == kn || !sp_streq(lf, rn)) continue;
       }
-      if (!first_settled[i] && !an_const_read_finds(c, id, c->consts[i].name))
+      if (!first_settled[i] && !an_const_read_finds(c, id, c->consts[i].name)) {
         early_reads[i] |= listed ? 2 : computed ? 4 : 1;
+        if (lv && !cn) early_node[id] = 1;
+      }
     }
   }
   for (int i = 0; i < c->nconsts; i++) {
@@ -470,15 +475,20 @@ void an_const_presence(Compiler *c) {
   /* A name that is also a class's (an alias `Key = Impl::Key`) is one slot of
      the flat table for the value and the class, and a read of the class must
      not wait for the value. A program that defines const_missing keeps
-     these reads unguarded: spinel does not call it, so a flag would raise
-     the wrong NameError. A constant no read can reach before its
+     these reads unguarded but where a read calls the hook
+     (const_hook_early): elsewhere a flag would raise the wrong NameError. A constant no read can reach before its
      assignment, only a `constants` listing, keeps its flag there: the
      listing leaves it out until it is assigned, as CRuby's does, and no
      read tests it early. */
-  for (int i = 0; i < c->nconsts; i++)
+  for (int i = 0; i < c->nconsts; i++) {
+    c->consts[i].const_hook_early = 0;
     if (c->consts[i].const_early &&
-        ((w.cmissing && !listed_only[i]) || comp_class_c_name_exists(c, c->consts[i].name)))
+        ((w.cmissing && !listed_only[i]) || comp_class_c_name_exists(c, c->consts[i].name))) {
+      /* (the reads a const_missing of the program's may take: desugar_const_missing_reads) */
+      c->consts[i].const_hook_early = w.cmissing && !comp_class_c_name_exists(c, c->consts[i].name);
       c->consts[i].const_early = 0;
+    }
+  }
   /* the name a flagged read shows ahead of the constant: "" at the top
      level. Each mark is a string (nt_node_set_str); every mark is found
      first and set after the last read of w.par (comp_parent_map, which the
@@ -487,7 +497,7 @@ void an_const_presence(Compiler *c) {
   char *own = sp_xcalloc(nn, 1);
   for (int id = 0; id < nt->count; id++) {
     LocalVar *lv = nt_kind(nt, id) == NK_ConstantReadNode ? comp_const_at(c, id) : NULL;
-    if (lv && lv->const_early && cw_placed(&w, id)) cref[id] = 1 + cw_cref_at(&w, id);
+    if (lv && (lv->const_early || lv->const_hook_early) && cw_placed(&w, id)) cref[id] = 1 + cw_cref_at(&w, id);
   }
   /* Compute consumption once, while the constant pass visits reads. A
      syntactic read may become reachable later in inference. */
@@ -541,13 +551,14 @@ void an_const_presence(Compiler *c) {
     if (cref[id] && !nt_str(nt, id, "const_cref")) nt_node_set_str((NodeTable *)nt, id, "const_cref", cref[id] > 1 ? w.crefs[cref[id] - 2] : "");
     if (own[id] == 1) nt_node_set_str((NodeTable *)nt, id, "own_presence", "1");
     if (own[id] == 2) nt_node_set_str((NodeTable *)nt, id, "plain_presence", "1");
+    if (id < (int)nn && early_node[id] && w.cmissing) nt_node_set_int((NodeTable *)nt, id, "hook_early", 1);
   }
   free(cref); free(own);
   for (int i = 0; i < w.ncrefs; i++) free(w.crefs[i]);
   free(w.crefs);
   free(w.settled);
   free(w.seen); free(w.plain); free(listed_only);
-  free(first_settled); free(early_reads);
+  free(first_settled); free(early_reads); free(early_node);
 }
 
 /* A constant whose value never returns (`X = raise ...`) is never set: any
