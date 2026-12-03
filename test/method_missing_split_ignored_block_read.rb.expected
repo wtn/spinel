@@ -1,0 +1,9 @@
+[3, 1]
+[:hook, :first, [2]]
+[1, 2]
+[:hook, :last, [2]]
+[3, 1]
+[:hook, :take, [2]]
+3
+[:hook, :first, []]
+[3, 1]
