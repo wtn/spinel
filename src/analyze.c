@@ -38256,15 +38256,25 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int odyn = 0, spec = 0;
   int ctor_lo = 0;
   int ctor = range ? -1 : splat_constructor_arity(c, nt, id, cnm, &ctor_lo);
+  /* (a name CRuby's tables give a range of counts: a program method of the
+     name with a rest parameter takes the counts' arms too, beside the
+     builtin's, where the splat kept whole reached the program's method
+     alone, `o.sum(*a)` with Own#sum(*a) raising for an Array) */
+  int brange = 0;
   if (range) { lo = range[0]; hi = range[1]; variadic = 0; spec = 1; }
   else if (ctor >= 0) { lo = ctor_lo; hi = ctor; variadic = 0; }
-  else if (!splat_builtin_range(cnm, &lo, &hi, &variadic)) {
+  else if (splat_builtin_range(cnm, &lo, &hi, &variadic)) brange = !variadic;
+  else {
     if (splat_dyn_arm_range(c, id, cnm, blk >= 0, &lo, &hi, &variadic)) odyn = 1;
     /* another builtin name the list above leaves out */
     else if ((blk >= 0 && !splat_value_or_block_name(cnm)) ||
              !splat_builtin_spec_range(c, id, cnm, &lo, &hi)) return 0;
     else { variadic = 0; spec = 1; }
   }
+  /* (...and a forwarded `&b` that is nil wherever the call runs, each call of
+     the method blockless, is no block: the counts' arms take none) */
+  if (brange && blk >= 0 && nt_int(nt, id, "dyn_arm", 0) && an_fwd_block_always_nil(c, id)) blk = -1;
+  int brange_lo = lo, brange_hi = hi;   /* (the builtin's own counts, before a program method widens them) */
   /* index, rindex and find_index take a value or a block: the empty splat
      is the block's form and one element the value's, which leaves the block
      unused. So the block goes on the arm with no arguments (a `&b` read is
@@ -38399,7 +38409,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
           if (ts->name && sp_streq(ts->name, cnm)) continue;
           if (ts->entry != ENTRY_NONE) return 0;
           if (ts->kwrest_idx >= 0) return 0;
-          if (ts->rest_idx >= 0 && (odyn || !ex_local || splat_builtin_arity(cnm) < 0)) return 0;
+          if (ts->rest_idx >= 0 && (odyn || !ex_local || (splat_builtin_arity(cnm) < 0 && !brange))) return 0;
           if (ts->rest_idx >= 0) urest = 1;
           nuser++;
           int pn = ts->def_node >= 0 ? nt_ref(nt, ts->def_node, "parameters") : -1, kn = 0;
@@ -38428,7 +38438,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
          local, into a name it cuts to its arity. Any other keeps its splat
          call, which reaches a rest parameter whole, as does a dynamic
          send's arm (the n < 0 dyn_arm case in the caller) */
-      if (s->rest_idx >= 0 && (odyn || !ex_local || splat_builtin_arity(cnm) < 0)) return 0;
+      if (s->rest_idx >= 0 && (odyn || !ex_local || (splat_builtin_arity(cnm) < 0 && !brange))) return 0;
       if (s->rest_idx >= 0) urest = 1;
       nuser++;
       int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
@@ -38443,7 +38453,10 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     /* a rest parameter's arms run to the cap; the arity message keeps the
        counts the receivers have, and only a list past the cap raises the
        variadic names' NotImplementedError */
-    if (urest) { mhi = hi; hi = 8; }
+    /* (a builtin range's name: its counts take arms, and every other count
+       keeps the splat call, which the program's method takes whole) */
+    if (urest && brange && splat_builtin_arity(cnm) < 0) { variadic = 2; lo = brange_lo; hi = brange_hi; }
+    else if (urest) { mhi = hi; hi = 8; }
     /* a method of the program's own of the name may read the block at any
        count: the call keeps its splat */
     if (vob && nuser > 0) return 0;

@@ -2221,6 +2221,10 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   if (recv < 0) return 0;
   /* concrete typed arrays keep the tuned integer/float/string path below */
   if (repr_of(c, recv).kind != RK_BOXED) return 0;
+  /* (a program's own sum, which a value of one of its classes calls: the
+     dispatch takes it, beside the builtin's, where this walk took the object
+     for a collection and raised NoMethodError for to_a) */
+  if (user_defines_or_reads(c, "sum")) return 0;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (bn < 1) return 0;

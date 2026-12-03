@@ -10,6 +10,7 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
+#include "analyze_internal.h"   /* mm_answers */
 #include <ctype.h>
 /* the `&.` proc call currently being emitted inside its own nil guard */
 /* g_sn_proc_node lives in g_cg.arm (codegen_internal.h) */
@@ -5268,7 +5269,11 @@ static void emit_dyn_name_sym(Compiler *c, int sym, Buf *b) {
    method_missing the default calls), tested ahead of an arm for a name no
    program method has: such a receiver goes to its method_missing, where the
    arm's builtin took it as a container (`fwd(Hook.new, :sum, 5)` returned 5) */
-static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, const char *mm_guard, int *seen, int *nseen, Buf *b) {
+/* mm_recv, mm_cls: the receiver boxed and the default's method_missing classes (dsend_mm_classes), for an
+   arm of a name a method of the program has: a receiver of one of those classes that has no method of the
+   name, tested by its own class (a subclass may define the name), goes to the method_missing as well */
+static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, const char *mm_guard, const char *mm_recv,
+                                  const char *mm_cls, int *seen, int *nseen, Buf *b) {
   const NodeTable *nt = c->nt;
   TyKind at = repr_of(c, arm).as_ty;
   const char *nm = nt_str(nt, arm, "dyn_name");
@@ -5331,6 +5336,18 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, const cha
        call (#4854). A name interned at run time resolves to the same id. */
     buf_printf(b, "case %d: { ", comp_sym_intern(c, nm));
     if (mm_guard && !user_defines_or_reads(c, nm)) buf_printf(b, "if (%s) goto _dmm%d; ", mm_guard, t);
+    else if (mm_guard && mm_recv && mm_cls) {
+      Buf ex = {0, 0, 0};
+      for (const char *q = mm_cls; *q; ) {
+        int k = atoi(q);
+        if (k >= 0 && k < c->nclasses && !mm_answers(c, arm, k, nm, 0))
+          buf_printf(&ex, "%s(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", ex.len ? " || " : "", t, t, k);
+        const char *cm = strchr(q, ',');
+        q = cm ? cm + 1 : q + strlen(q);
+      }
+      if (ex.len) buf_printf(b, "{ sp_RbVal _t%d = %s; if (%s) goto _dmm%d; } ", t, mm_recv, ex.p, t);
+      free(ex.p);
+    }
     if (pre.p && pre.len) buf_puts(b, pre.p);
     buf_printf(b, "_r%d = ", t);
     if (arm_oint) buf_printf(b, "%s(%s)", oint_box(at), body.p ? body.p : "sp_oint_nil()");
@@ -5501,6 +5518,20 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   }
   /* (the guard is tested in an arm when it needs no prelude of its own) */
   const char *mm_guard = mm_ok && mm_cond.p && !(mm_pre.p && mm_pre.len) ? mm_cond.p : NULL;
+  /* (and the receiver, for the arms of a name a program method has, where it reads with no prelude) */
+  Buf mm_rb = {0, 0, 0};
+  const char *mm_cls = mm_guard && mm_name >= 0 ? nt_str(nt, mm_name, "dsend_mm_classes") : NULL;
+  int mm_rn = mm_cls ? nt_ref(nt, mm_arm, "receiver") : -1;
+  if (mm_rn >= 0) {
+    Buf rpre = {0, 0, 0};
+    ArmProbe rp; arm_probe_begin(c, &rp, &rpre);
+    volatile int r_ok = 0;
+    if (setjmp(g_unsup_recover) == 0) { emit_boxed(c, mm_rn, &mm_rb); r_ok = 1; }
+    else arm_probe_dropped(&rp);
+    arm_probe_end(c, &rp, r_ok);
+    if (!r_ok || (rpre.p && rpre.len)) { free(mm_rb.p); memset(&mm_rb, 0, sizeof mm_rb); }
+    free(rpre.p);
+  }
   const char *known = !mo && nt_kind(nt, sym) == NK_LocalVariableReadNode && nt_str(nt, sym, "name")
                       ? ren_sym_of(nt_str(nt, sym, "name")) : NULL;
   for (int k = 0; k < narm; k++) {
@@ -5508,7 +5539,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     /* the arm is the frame of what is asked of it (--method-table-check):
        those questions are its call's, not the send's */
     MtabMark mt_was = mtab_push(c, arms[k]);
-    emit_dynamic_send_arm(c, arms[k], t, mo, mm_guard, seen, &nseen, b);
+    emit_dynamic_send_arm(c, arms[k], t, mo, mm_guard, mm_rb.p, mm_cls, seen, &nseen, b);
     mtab_pop(c, mt_was);
   }
   /* (a name of the send family itself, which CRuby re-sends by and no arm does (dsend_candidates), in a program
@@ -5532,7 +5563,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     else buf_printf(b, "_r%d = %s; } } _r%d; })", t, mm_body.p ? mm_body.p : "sp_box_nil()", t);
   }
   int mm_done = mm_ok && !mm_cond.p;
-  free(mm_pre.p); free(mm_body.p); free(mm_cond.p);
+  free(mm_pre.p); free(mm_body.p); free(mm_cond.p); free(mm_rb.p);
   if (mm_done) {
     /* (the default is the method_missing call's, closed above) */
   }
