@@ -40512,11 +40512,28 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */
     if (et != TY_POLY) syms.dyn = 0;
+    Scope *sc = comp_scope_of(c, id);
+    if (!sc) continue;
+    /* a parameter's value is its callers': one that may be a Symbol, handed to the method_missing arm a split
+       made of a builtin mutator (`def fp(o, x, *a) = o.push(*a, &x)` with `fp(w, :x, 2)`,
+       desugar_missing_method_calls), is sent by its name, as a Symbol made at run time is */
+    static const char *const mut_names[] = { "push", "append", "unshift", "prepend", "insert", "concat", NULL };
+    int mut = 0;
+    if (k == NK_CallNode && nt_str(nt, id, "name")) {
+      const char *cn0 = nt_str(nt, id, "name");
+      int an0 = 0; const int *av0 = nt_call_args(nt, id, &an0);
+      mut = is_method_missing_method(cn0) && an0 > 0 && nt_kind(nt, av0[0]) == NK_SymbolNode &&
+            str_in(nt_str(nt, av0[0], "value"), mut_names);
+    }
+    if (et == TY_POLY && !syms.dyn && ek == NK_LocalVariableReadNode && mut &&
+        cls_fact_may_hold_builtin(c, ex, CORE_SYMBOL)) {
+      const char *vn0 = nt_str(nt, ex, "name");
+      LocalVar *pl = vn0 ? scope_local(sc, vn0) : NULL;
+      if (pl && pl->is_param) syms.dyn = 1;
+    }
     /* a Symbol from nowhere this reads is still a Symbol: named by a local,
        desugar_symbol_var_block_arg sends it */
     if (syms.n == 0 && !syms.dyn && et != TY_SYMBOL) continue;
-    Scope *sc = comp_scope_of(c, id);
-    if (!sc) continue;
     int first = nt->count;
     int nv = k == NK_CallNode ? sym_block_values(c, id) : 0;
     /* over a call that passes its block several values a value that is only
