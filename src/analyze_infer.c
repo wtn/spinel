@@ -326,7 +326,17 @@ int an_builtin_reading(int recv) { return an_builtin_only && recv >= 0 && recv =
    so the call answers as it would without one. */
 int builtin_read_ignores_block(const char *nm) {
   static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
-    "pack", "at", "dig", "include?", "join", NULL };
+    "pack", "at", "dig",
+    /* String's methods that take no block, where no other builtin's
+       method of the name takes one: `__send__(:tr, "l", "0", &b)` on a
+       boxed String, whose arm with the block was not emitted, and the send
+       raised NoMethodError */
+    "tr", "tr_s", "tr!", "tr_s!", "squeeze", "squeeze!", "start_with?", "end_with?", "include?",
+    "center", "ljust", "rjust", "upcase", "downcase", "capitalize", "swapcase",
+    "upcase!", "downcase!", "capitalize!", "swapcase!", "strip", "lstrip", "rstrip",
+    "strip!", "lstrip!", "rstrip!", "chomp", "chop", "chomp!", "chop!",
+    "delete_prefix", "delete_suffix", "casecmp", "casecmp?", "ord", "hex", "oct", "bytesize",
+    "slice!", "reverse!", "join", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return 0;
 }
