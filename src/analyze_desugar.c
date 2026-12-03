@@ -25910,6 +25910,67 @@ static int iter_name_program_defined(Compiler *c, int id, const char *nm) {
   }
   return 0;
 }
+/* `raise ArgumentError, "wrong number of arguments (given N, expected 0)"`,
+   N the length of the list in the local sn. The count and the message are
+   the builtins' own: a program that reopens Array#length or String#+ does
+   not reach into them. */
+static int isp_arity0_raise(BsB *b, const char *sn) {
+  NodeTable *nt = b->nt;
+  int head = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
+  int tail = nt_new_frozen_str_like(nt, -1, ", expected 0)");
+  if (head < 0 || tail < 0) b->ok = 0;
+  int len = bs_call(b, bs_read(b, sn), "length", NULL, 0);
+  int ns = bs_call(b, len, "to_s", NULL, 0);
+  int m1 = bs_call(b, head, "+", &ns, 1);
+  int msg = bs_call(b, m1, "+", &tail, 1);
+  int cls = bs_new(b, "ConstantReadNode");
+  if (cls >= 0) nt_node_set_str(nt, cls, "name", "ArgumentError");
+  int ra[2] = { cls, msg };
+  int own[4] = { len, ns, m1, msg };
+  for (int q = 0; q < 4; q++) if (own[q] >= 0) nt_mark_builtin_call(nt, own[q]);
+  return bs_call(b, -1, "raise", ra, 2);
+}
+/* A class of the program that is the core class `core` or descends from
+   it (a Struct.new class, for Struct) and has its own method nm, through
+   itself, a superclass or a module it includes (not the each a Struct.new
+   class is given, which takes no argument): `@o.each(*a)` on its value
+   makes its call with the arguments. */
+static int isp_kind_has_own(Compiler *c, int id, const char *nm, int core) {
+  int cc = comp_core_class(c, core);
+  for (int k = 0; k < c->nclasses; k++) {
+    int kind = 0;
+    for (int a = k, g = 0; a >= 0 && a < c->nclasses && g < 64 && !kind; a = c->classes[a].parent, g++)
+      if (a == cc || (core == CORE_STRUCT && c->classes[a].is_struct)) kind = 1;
+    if (!kind) continue;
+    int mi = call_target(c, id, k, nm, CT_METHODS, NULL);
+    if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+        !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0) &&
+        !nt_str(c->nt, c->scopes[mi].def_node, "synth"))
+      return 1;
+  }
+  return 0;
+}
+/* A boxed receiver r of a builtin class whose iterators of these names take
+   no argument: an Array or Hash, a Range, a Struct, an Enumerator. A Range,
+   Struct or Enumerator class of the program's with its own method nm leaves
+   its kind out of the test. */
+static int isp_builtin_recv_test(Compiler *c, BsB *b, int id, const char *nm, const char *rn) {
+  static const struct { const char *test, *cls; int core; } rows[] = {
+    { "instance_of?", "Array", -1 }, { "instance_of?", "Hash", -1 }, { "is_a?", "Range", CORE_RANGE },
+    { "is_a?", "Struct", CORE_STRUCT }, { "is_a?", "Enumerator", CORE_ENUMERATOR }, { NULL, NULL, -1 } };
+  int cond = -1;
+  for (int k = 0; rows[k].test; k++) {
+    if (rows[k].core >= 0 && isp_kind_has_own(c, id, nm, rows[k].core)) continue;
+    int cls = bs_new(b, "ConstantReadNode");
+    if (cls >= 0) nt_node_set_str(b->nt, cls, "name", rows[k].cls);
+    int t = bs_bcall(b, bs_read(b, rn), rows[k].test, &cls, 1);
+    if (cond < 0) { cond = t; continue; }
+    int o = bs_new(b, "OrNode");
+    if (o >= 0) { nt_node_set_ref(b->nt, o, "left", cond); nt_node_set_ref(b->nt, o, "right", t); }
+    cond = o;
+  }
+  return cond;
+}
 int desugar_iter_splat_args(Compiler *c) {
   static const char *const names[] = {
     "each", "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter",
@@ -25941,11 +26002,12 @@ int desugar_iter_splat_args(Compiler *c) {
     /* A boxed receiver (`@o.select(*a, &b)` where @o may be an Integer
        Array or a Struct) takes the same rewrite: the builtins' iterators
        of these names take no argument. Where the value may be an object
-       whose method of the name takes arguments (IO#each, Enumerator#each,
-       String#partition, a program's own method), the splat that is not
-       empty keeps the call as written, and the empty one makes the call
-       with no argument:
-         (r = recv; s = [*args]; s.length > 0 ? r.each(*s, &b) : r.each(&b)) */
+       whose method of the name takes arguments (IO#each, String#partition,
+       a program's own method), the splat that is not empty keeps the call
+       as written, past the builtins' ArgumentError, and the empty one makes
+       the call with no argument:
+         (r = recv; s = [*args]
+          s.length > 0 ? (builtin?(r) ? raise(ArgumentError, ..) : r.each(*s, &b)) : r.each(&b)) */
     /* (not in a program with a method_missing: the calls made here come
        after its hook took the calls it splits, and a value whose class has
        one reached no hook from them) */
@@ -25990,10 +26052,12 @@ int desugar_iter_splat_args(Compiler *c) {
           if (nt_str(nt, call, vis[k])) nt_node_set_str(nt, full, vis[k], nt_str(nt, call, vis[k]));
         nt_set_ignore_visibility(nt, full, nt_ignore_visibility(nt, call));
       }
+      int rz = isp_arity0_raise(&b, sn);
+      int kept = bs_if(&b, isp_builtin_recv_test(c, &b, call, nm, rn), &rz, 1, &full, 1);
       nt_node_set_ref(nt, call, "receiver", bs_read(&b, rn));
       nt_node_set_ref(nt, call, "arguments", -1);
       int gt = bs_len_gt(&b, sn, 0);
-      int sel = bs_if(&b, gt, &full, 1, &call, 1);
+      int sel = bs_if(&b, gt, &kept, 1, &call, 1);
       int body[3] = { wr, ws, sel };
       int st = bs_stmts(&b, body, 3);
       if (!b.ok || st < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -26012,17 +26076,7 @@ int desugar_iter_splat_args(Compiler *c) {
       changed = 1;
       continue;
     }
-    int head = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
-    int tail = nt_new_frozen_str_like(nt, -1, ", expected 0)");
-    if (head < 0 || tail < 0) b.ok = 0;
-    int len = bs_call(&b, bs_read(&b, sn), "length", NULL, 0);
-    int ns = bs_call(&b, len, "to_s", NULL, 0);
-    int m1 = bs_call(&b, head, "+", &ns, 1);
-    int msg = bs_call(&b, m1, "+", &tail, 1);
-    int cls = bs_new(&b, "ConstantReadNode");
-    if (cls >= 0) nt_node_set_str(nt, cls, "name", "ArgumentError");
-    int ra[2] = { cls, msg };
-    int rz = bs_call(&b, -1, "raise", ra, 2);
+    int rz = isp_arity0_raise(&b, sn);
     int chk = bs_new(&b, "IfNode"), chk_then = bs_stmts(&b, &rz, 1);
     int gt = bs_len_gt(&b, sn, 0);
     if (chk >= 0) {
@@ -26030,10 +26084,9 @@ int desugar_iter_splat_args(Compiler *c) {
       nt_node_set_ref(nt, chk, "statements", chk_then);
       nt_node_set_ref(nt, chk, "subsequent", -1);
     }
-    /* the count and the message are the builtins' own: a program that reopens
-       Array#length, Integer#> or String#+ does not reach into them */
-    int own[6] = { len, ns, m1, msg, gt, gt >= 0 ? nt_ref(nt, gt, "receiver") : -1 };
-    for (int q = 0; q < 6; q++) if (own[q] >= 0) nt_mark_builtin_call(nt, own[q]);
+    /* (the test is the builtins' own, as the count and message are) */
+    int own[2] = { gt, gt >= 0 ? nt_ref(nt, gt, "receiver") : -1 };
+    for (int q = 0; q < 2; q++) if (own[q] >= 0) nt_mark_builtin_call(nt, own[q]);
     /* the original call, its receiver read from the temp and no argument */
     nt_node_set_ref(nt, call, "receiver", bs_read(&b, rn));
     nt_node_set_ref(nt, call, "arguments", -1);
