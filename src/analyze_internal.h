@@ -890,6 +890,7 @@ int desugar_bare_spawn(Compiler *c);
 int desugar_json_state_to_json(Compiler *c);
 int desugar_copy_hook_supers(Compiler *c);
 int desugar_const_missing_reads(Compiler *c);
+int desugar_hook_const_sets(Compiler *c);
 int desugar_kw_init_zsuper(Compiler *c);
 int desugar_json_parse_core(Compiler *c);
 int desugar_bare_class_self_calls(Compiler *c);
