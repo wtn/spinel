@@ -5601,7 +5601,11 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
        position: run the statement emitter against a hoisted receiver, then
        evaluate to the receiver (combination family returns self) or nil
        (zip; a valued break routes through the brk wrapper instead). */
-    if (nm0 && nt_ref(nt0, id, "block") >= 0 && g_n_argov < MAX_ARG_OVERRIDE &&
+    /* (a block the statement form takes: a literal one, or a `&` that
+       forwards one. With any other, the statement form emits the call as a
+       value, which came back here, holding the receiver again each time.) */
+    int sblk0 = nm0 ? resolve_forwarded_block(c, nt_ref(nt0, id, "block")) : -1;
+    if (nm0 && sblk0 >= 0 && nt_kind(nt0, sblk0) == NK_BlockNode && g_n_argov < MAX_ARG_OVERRIDE &&
         (sp_streq(nm0, "combination") || sp_streq(nm0, "permutation") ||
          sp_streq(nm0, "repeated_combination") || sp_streq(nm0, "repeated_permutation") ||
          sp_streq(nm0, "each_slice") || sp_streq(nm0, "each_cons") ||
@@ -6398,6 +6402,33 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
                te, eb.p ? eb.p : "sp_box_nil()", te, te, nb.p ? nb.p : "0", sp_streq(name, "each_cons"));
     free(eb.p); free(nb.p);
     return 1;
+  }
+  /* The same with a forwarded block that is a proc, or none at run time
+     (`@o.each_slice(*a, &b)` in a proc form, b NULL where the call gave no
+     block): the windows go to the proc, and the call answers the receiver;
+     with no proc it answers their Enumerator. The block-form loops take a
+     literal block alone. */
+  { int blk0 = nt_ref(nt, id, "block");
+    int rfb = blk0 >= 0 && nt_kind(nt, blk0) == NK_BlockArgumentNode ? resolve_forwarded_block(c, blk0) : 0;
+    if (recv >= 0 && rt == TY_POLY && argc == 1 && blk0 >= 0 && nt_kind(nt, blk0) == NK_BlockArgumentNode &&
+        (rfb < 0 || nt_kind(nt, rfb) == NK_BlockArgumentNode) && is_each_window(name) &&
+        comp_ntype(c, id) == TY_POLY && !nt_argv_has_splat(nt, argv, argc) && !user_defines_or_reads(c, name)) {
+      int te = ++g_tmp, tn = ++g_tmp, tp = ++g_tmp, tg = ++g_tmp;
+      Buf eb; memset(&eb, 0, sizeof eb); emit_expr(c, recv, &eb);
+      Buf nb; memset(&nb, 0, sizeof nb); emit_int_expr(c, argv[0], &nb);
+      Buf pb; memset(&pb, 0, sizeof pb);
+      const char *fwd = forwarded_real_proc(blk0, rfb);
+      if (rfb >= 0) emit_forwarded_proc_arg(c, rfb, &pb);
+      else buf_puts(&pb, fwd ? fwd : "NULL");
+      buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = %s; sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); "
+                    "sp_RbVal _t%d = sp_box_obj(sp_poly_regroup(_t%d, _t%d, %d), SP_BUILTIN_ENUMERATOR); SP_GC_ROOT_RBVAL(_t%d); "
+                    "if (_t%d) { (void)sp_poly_enum_proc(_t%d, SP_PENUM_EACH, _t%d); _t%d = _t%d; } _t%d; })",
+                 te, eb.p ? eb.p : "sp_box_nil()", te, tn, nb.p ? nb.p : "0", tp, pb.p ? pb.p : "NULL", tp,
+                 tg, te, tn, sp_streq(name, "each_cons"), tg,
+                 tp, tg, tp, tg, te, tg);
+      free(eb.p); free(nb.p); free(pb.p);
+      return 1;
+    }
   }
   /* `poly.sort_by { |k, v| ... }` where poly is a hash/array read out of a
      container: materialize its elements (a hash yields [k, v] pairs) as a poly
