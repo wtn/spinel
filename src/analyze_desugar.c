@@ -16098,6 +16098,69 @@ static int fwd_cmp_normalize(Compiler *c, int call, int t) {
   return fwd_if(nt, either, ast_stmts(nt, &nil, 1), ast_stmts(nt, &other, 1));
 }
 
+/* `recv.sort(&b)` on a boxed receiver, in a program with a sort of its own,
+   becomes `(t = recv).is_a?(Array) ? t.sort(&b) : t.sort(&b)`: the Array's
+   call is rewritten to its block form in the next round (cmp_arr_arm), and
+   the other is the program's method with the block as written
+   (cmp_own_arm). */
+static int fwd_branch_on_array_recv(Compiler *c, int id, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count;
+  char tn[48];
+  snprintf(tn, sizeof tn, "__fwdr_%s", comp_node_tag(c, id));
+  int w = nt_new_node(nt, "LocalVariableWriteNode"), r = nt_new_node(nt, "LocalVariableReadNode");
+  if (w < 0 || r < 0) return 0;
+  nt_node_set_str(nt, w, "name", tn);
+  nt_node_set_ref(nt, w, "value", recv);
+  nt_node_set_str(nt, r, "name", tn);
+  scope_local_intern(comp_scope_of(c, id), tn);
+  nt_node_set_ref(nt, id, "receiver", r);
+  int own = nt_clone_subtree(nt, id);
+  if (own < 0) { nt_node_set_ref(nt, id, "receiver", recv); return 0; }
+  nt_node_set_int(nt, own, "cmp_own_arm", 1);
+  nt_node_set_int(nt, id, "cmp_arr_arm", 1);
+  /* (`::Array`: a module of the program may have an Array of its own) */
+  int kc = fwd_new_node_like(nt, id, "ConstantPathNode");
+  nt_node_set_ref(nt, kc, "parent", -1);
+  nt_node_set_str(nt, kc, "name", "Array");
+  int pred = fwd_new_call(nt, w, "is_a?", kc);
+  nt_mark_builtin_call(nt, pred);
+  /* (an Array or Hash subclass with the method of its own is the
+     program's: its method takes the block as written) */
+  for (int k = 0; k < c->nclasses && pred >= 0; k++) {
+    if (comp_ary_root(c, k) < 0 || comp_ary_is_str(c, k) || comp_arysub_name_is_array(c, id, k, nt_str(nt, id, "name"))) continue;
+    int sub = sus_class_const(c, k);
+    if (sub < 0) continue;
+    int isk = fwd_new_call(nt, nt_clone_subtree(nt, r), "is_a?", sub);
+    int both = nt_new_node(nt, "AndNode");
+    if (isk < 0 || both < 0) return 0;
+    nt_mark_builtin_call(nt, isk);
+    nt_node_set_ref(nt, both, "left", pred);
+    nt_node_set_ref(nt, both, "right", fwd_new_call(nt, isk, "!", -1));
+    pred = both;
+  }
+  int ifn = nt_new_node(nt, "IfNode");
+  int then = nt_new_node(nt, "StatementsNode");
+  int other = nt_new_node(nt, "StatementsNode");
+  int els = nt_new_node(nt, "ElseNode");
+  if (kc < 0 || pred < 0 || ifn < 0 || then < 0 || other < 0 || els < 0) return 0;
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  int call = ifn;
+  fwd_move_call(c, id, call, "IfNode");
+  nt_node_set_arr(nt, then, "body", &call, 1);
+  nt_node_set_arr(nt, other, "body", &own, 1);
+  nt_node_set_ref(nt, els, "statements", other);
+  nt_node_set_ref(nt, id, "predicate", pred);
+  nt_node_set_ref(nt, id, "statements", then);
+  nt_node_set_ref(nt, id, "subsequent", els);
+  if (line > 0) {
+    int ln[3] = { pred, own, w };
+    for (int k = 0; k < 3; k++) { nt_node_set_int(nt, ln[k], "node_line", line); nt_node_set_int(nt, ln[k], "node_file", file); }
+  }
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+
 int desugar_value_callable_forwards(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -16255,9 +16318,20 @@ int desugar_value_callable_forwards(Compiler *c) {
       int ccn = ty_is_array(crt) || ty_is_obj_array(crt) ? CORE_ARRAY : ty_is_hash(crt) ? CORE_HASH :
                 crt == TY_RANGE || crt == TY_FLOAT_RANGE || crt == TY_STR_RANGE || crt == TY_TIME_RANGE ||
                 crt == TY_OBJ_RANGE ? CORE_RANGE : -1;
-      /* (a boxed receiver's call is rewritten as it was before: its Array
-         runs the block form) */
-      if (crt != TY_POLY && !(ccn >= 0 && an_reopen_owner(c, id, ccn) < 0) && prog_may_own_name(nt, name, -1)) continue;
+      if (nt_int(nt, id, "cmp_own_arm", 0)) continue;
+      if (!nt_int(nt, id, "cmp_arr_arm", 0) &&
+          !(ccn >= 0 && an_reopen_owner(c, id, ccn) < 0) && prog_may_own_name(nt, name, -1)) {
+        /* a boxed receiver may be an Array beside the program's object:
+           the Array's call takes the rewrite, by a test where it runs,
+           unless the program reopens Array with the method. Another
+           boxed receiver's call is rewritten as it was before. */
+        if (crt != TY_POLY) continue;
+        if (!anon && !nt_safe_nav(nt, id) && an_reopen_owner(c, id, CORE_ARRAY) < 0 &&
+            fwd_branch_on_array_recv(c, id, recv)) {
+          changed = 1;
+          continue;
+        }
+      }
     }
     /* (the arm that keeps a comparator that is neither nil nor a callable) */
     int cmp_nilable = !anon && ct == TY_POLY && cmp_name;
@@ -16270,7 +16344,10 @@ int desugar_value_callable_forwards(Compiler *c) {
        call on its Array or Hash */
     { TyKind sk = TY_UNKNOWN;
       if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &sk) && sk != TY_UNKNOWN) rt = sk; }
-    if (rt == TY_POLY && !anon && recv_may_reach_program_method(c, id, rt, name) &&
+    /* (the Array arm of fwd_branch_on_array_recv is split already: a
+       second split sent a minmax's other arm to Enumerable's definition
+       with the program's object as self) */
+    if (rt == TY_POLY && !anon && !nt_int(nt, id, "cmp_arr_arm", 0) && recv_may_reach_program_method(c, id, rt, name) &&
         fwd_poly_split_on_array(c, id, recv, name)) {
       changed = 1;
       continue;
