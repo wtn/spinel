@@ -1,0 +1,35 @@
+miss Late
+"late"
+"late"
+miss Inner
+"inner"
+"inner"
+[:Maybe]
+[:Maybe]
+[:Own]
+"One Same"
+"Two Same"
+"One Same"
+"Fam Top"
+"auto First"
+"auto First"
+"auto Direct"
+"auto Direct"
+1
+"uninitialized constant Reg::Bad"
+2
+{a: 1}
+2
+1
+2
+3
+7
+7
+false
+"Circle Unit"
+"Square Unit"
+"Circle Unit"
+false
+1
+"Entry"
+"Entry"

@@ -40999,6 +40999,331 @@ static int dmu_unroll_loops(Compiler *c, int want) {
   return changed;
 }
 int desugar_table_loop_const_sets(Compiler *c) { return dmu_unroll_loops(c, DMU_CONST_SETS); }
+
+/* `const_set(name, v)` in a class-side const_missing, `name` the hook's
+   parameter: the constants the hook can define are the names the program
+   reads through it, so the call is
+   `case name when :A then K.const_set(:A, v) ... else v end`, one arm for
+   each name read as `K::A` (K the hook's class, or a class under it), as a
+   bare `A` in such a class's body, or passed by a `K.const_missing(:A)` the
+   program writes, that no statement of the program assigns and no builtin
+   has. A receiver that is a class by its name keeps it; self or none sets
+   on the class the name is read in where self is that class
+   (`self.equal?(C) ? C.const_set(:A, v) : v`), and is refused where a name
+   is read in a class and in a class under it, or where the hook's class
+   has classes under it and a call passes the hook a name only the run has.
+   A name the program reads nowhere is not defined: the else arm is the
+   value alone. A program with a const_set of its own keeps the calls. And
+   `const_set(:A, v)` with no receiver, in a class method of a class no
+   class of the program inherits from, is `K.const_set(:A, v)`. */
+typedef struct { char *cls; char *name; int str; } HcsPair;
+static int hcs_frame_of(const NodeTable *nt, const int *parent, int id) {
+  int p = parent[id];
+  while (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode) p = parent[p];
+  return p;
+}
+static const char *hcs_frame_leaf(const NodeTable *nt, int f) {
+  int cp = f >= 0 ? nt_ref(nt, f, "constant_path") : -1;
+  return cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+}
+static int hcs_put(char *buf, size_t cap, size_t *len, const char *t) {
+  size_t n = strlen(t);
+  if (*len + n + 1 > cap) return 0;
+  memcpy(buf + *len, t, n + 1);
+  *len += n;
+  return 1;
+}
+/* (a constant path as written: `A::B`) */
+static int hcs_path_text(const NodeTable *nt, int n, char *buf, size_t cap, size_t *len) {
+  NodeKind k = nt_kind(nt, n);
+  const char *nm = nt_str(nt, n, "name");
+  if (!nm) return 0;
+  if (k == NK_ConstantReadNode) return hcs_put(buf, cap, len, nm);
+  if (k != NK_ConstantPathNode) return 0;
+  int par = nt_ref(nt, n, "parent");
+  if (par >= 0 && !hcs_path_text(nt, par, buf, cap, len)) return 0;
+  return hcs_put(buf, cap, len, "::") && hcs_put(buf, cap, len, nm);
+}
+/* (class frame f by its name from Object: `::Outer::K`) */
+static int hcs_frame_text(const NodeTable *nt, const int *parent, int f, char *buf, size_t cap, size_t *len) {
+  int outer = hcs_frame_of(nt, parent, f), cp = nt_ref(nt, f, "constant_path");
+  if (cp < 0) return 0;
+  if (outer >= 0 && !hcs_frame_text(nt, parent, outer, buf, cap, len)) return 0;
+  /* (a header path from Object, `class ::A::K`, is not under the frame it is written in) */
+  int root = cp;
+  while (nt_kind(nt, root) == NK_ConstantPathNode && nt_ref(nt, root, "parent") >= 0) root = nt_ref(nt, root, "parent");
+  if (nt_kind(nt, root) == NK_ConstantPathNode) { *len = 0; buf[0] = 0; }
+  else if (!hcs_put(buf, cap, len, "::")) return 0;
+  return hcs_path_text(nt, cp, buf, cap, len);
+}
+static int hcs_in(char **v, int n, const char *x) {
+  for (int i = 0; x && i < n; i++) if (sp_streq(v[i], x)) return 1;
+  return 0;
+}
+/* (is a constant of leaf name x written by a statement of the program: a write, a class or module, a const_set or
+   an autoload of the name) */
+static int hcs_written(NodeTable *nt, const char *x) {
+  for (int id = 0; id < nt->count; id++) {
+    const char *wn = engine_written(nt, id);
+    if (wn) {
+      const char *l = strrchr(wn, ':');
+      if (sp_streq(l ? l + 1 : wn, x)) return 1;
+      continue;
+    }
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !is_const_set_name(nt_str(nt, id, "name")) ||
+        nt_int(nt, id, "hook_made", 0)) continue;   /* (an arm this step made for another const_set of the hook) */
+    int ac = 0;
+    const int *av = call_args(nt, id, &ac);
+    const char *set = ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
+    if (set && sp_streq(set, x)) return 1;
+  }
+  for (int k = 0; k < nt->nautoloads; k++) if (sp_streq(nt->autoloads[k].name, x)) return 1;
+  return 0;
+}
+static void hcs_pair(HcsPair **v, int *n, const char *cls, const char *name, int str) {
+  for (int i = 0; i < *n; i++) if (sp_streq((*v)[i].cls, cls) && sp_streq((*v)[i].name, name)) { (*v)[i].str |= str; return; }
+  *v = sp_xrealloc(*v, sizeof **v * (size_t)(*n + 1));
+  (*v)[*n].str = str;
+  (*v)[*n].cls = sp_xstrdup(cls);
+  (*v)[(*n)++].name = sp_xstrdup(name);
+}
+/* (the class-side def a node is in, and the class frame it is of: `def self.m` in a class body, a def in its
+   `class << self`) */
+static int hcs_cmethod_of(const NodeTable *nt, const int *parent, int id, int *frame) {
+  int p = parent[id];
+  while (p >= 0 && nt_kind(nt, p) != NK_DefNode) {
+    if (nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode || nt_kind(nt, p) == NK_SingletonClassNode) return -1;
+    p = parent[p];
+  }
+  if (p < 0) return -1;
+  int def = p, dr = nt_ref(nt, def, "receiver"), is_cm = dr >= 0 && nt_kind(nt, dr) == NK_SelfNode;
+  if (dr >= 0 && !is_cm) return -1;
+  p = parent[def];
+  while (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode && nt_kind(nt, p) != NK_SingletonClassNode &&
+         nt_kind(nt, p) != NK_DefNode) p = parent[p];
+  if (p >= 0 && nt_kind(nt, p) == NK_SingletonClassNode) {
+    int ex = nt_ref(nt, p, "expression");
+    if (dr >= 0 || ex < 0 || nt_kind(nt, ex) != NK_SelfNode) return -1;
+    is_cm = 1;
+    p = parent[p];
+    while (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode && nt_kind(nt, p) != NK_DefNode) p = parent[p];
+  }
+  if (!is_cm || p < 0 || nt_kind(nt, p) == NK_DefNode) return -1;
+  *frame = p;
+  return def;
+}
+/* (does subtree n write local `name`) */
+static int hcs_writes_local(const NodeTable *nt, int n, const char *name) {
+  if (n < 0 || n >= nt->count) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
+       k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableTargetNode) && sp_streq(nt_str(nt, n, "name"), name)) return 1;
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++) if (hcs_writes_local(nt, nt_ref_at(nt, n, j), name)) return 1;
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, j, &m);
+    for (int i = 0; i < m; i++) if (hcs_writes_local(nt, ids[i], name)) return 1;
+  }
+  return 0;
+}
+int desugar_hook_const_sets(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  int *parent = NULL;
+  /* (a const_set of the program's own is the method these calls run: they keep their form) */
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str(nt, d, "name") && is_const_set_name(nt_str(nt, d, "name"))) return 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !is_const_set_name(nt_str(nt, id, "name")) ||
+        nt_ref(nt, id, "block") >= 0) continue;
+    int ac = 0;
+    const int *av = call_args(nt, id, &ac);
+    if (ac != 2) continue;
+    int recv = nt_ref(nt, id, "receiver"), a0 = av[0], val = av[1];
+    NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
+    int on_self = recv < 0 || rk == NK_SelfNode;
+    if (!on_self && rk != NK_ConstantReadNode && rk != NK_ConstantPathNode) continue;
+    const char *lit = vis_arg_name(nt, a0);
+    if (!lit && nt_kind(nt, a0) != NK_LocalVariableReadNode) continue;
+    if (lit && !on_self) continue;
+    if (!parent && !(parent = an_parent_map(nt))) break;
+    int frame = -1, def = hcs_cmethod_of(nt, parent, id, &frame);
+    const char *kleaf = def >= 0 ? hcs_frame_leaf(nt, frame) : NULL;
+    if (!kleaf) continue;
+    /* the classes under the hook's: `class C < K`, by their last names */
+    char **dn = sp_xmalloc(sizeof *dn);
+    int *dsup = sp_xmalloc(sizeof *dsup);   /* (each one's superclass among them) */
+    int nd = 0, grew = 1;
+    dsup[nd] = -1;
+    dn[nd++] = sp_xstrdup(kleaf);
+    while (grew) {
+      grew = 0;
+      NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+        int sup = nt_ref(nt, k, "superclass");
+        const char *sl = sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL, *cl = hcs_frame_leaf(nt, k);
+        if (!sl || !cl || !hcs_in(dn, nd, sl) || hcs_in(dn, nd, cl)) continue;
+        dn = sp_xrealloc(dn, sizeof *dn * (size_t)(nd + 1));
+        dsup = sp_xrealloc(dsup, sizeof *dsup * (size_t)(nd + 1));
+        for (int i = 0; i < nd; i++) if (sp_streq(dn[i], sl)) dsup[nd] = i;
+        dn[nd++] = sp_xstrdup(cl);
+        grew = 1;
+      }
+    }
+    char *text = NULL;
+    size_t cap = 1 << 16, len = 0;
+    HcsPair *pv = NULL;
+    int np = 0, ok = 0;
+    if (lit) {
+      /* `const_set(:A, v)` with no receiver in a class method: the class's, where self is no other class */
+      text = sp_xmalloc(cap); text[0] = 0;
+      ok = recv < 0 && nd == 1 && hcs_frame_text(nt, parent, frame, text, cap, &len);
+      if (ok) {
+        NodeTable *tmp = sp_parse_snippet(text);
+        int st = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1, tn = 0;
+        const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+        int kr = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+        if (tmp) nt_free(tmp);
+        if (kr >= 0) { nt_node_set_ref(nt, id, "receiver", kr); changed = 1; free(parent); parent = NULL; }
+      }
+    }
+    else {
+      const char *pn = nt_str(nt, a0, "name"), *dname = nt_str(nt, def, "name");
+      int ps = nt_ref(nt, def, "parameters"), rn = 0;
+      const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+      const char *p0 = rn >= 1 ? nt_str(nt, rq[0], "name") : NULL;
+      ok = pn && dname && is_const_missing_name(dname) && p0 && sp_streq(p0, pn) && !hcs_writes_local(nt, nt_ref(nt, def, "body"), pn) &&
+           1;
+      /* the names read through the hook */
+      int dyn = 0;   /* (a call of the hook with a name only the run has) */
+      for (int r = 0; ok && r < n0; r++) {
+        NodeKind k = nt_kind(nt, r);
+        const char *nm = nt_str(nt, r, "name"), *cl = NULL;
+        int str = 0;
+        if (k == NK_CallNode && nm && is_const_missing_name(nm)) {
+          int rr = nt_ref(nt, r, "receiver"), an = 0;
+          const int *aa = call_args(nt, r, &an);
+          cl = rr >= 0 && nt_is_const_ref_kind(nt_kind(nt, rr)) ? nt_str(nt, rr, "name") : NULL;
+          nm = an == 1 ? vis_arg_name(nt, aa[0]) : NULL;
+          str = nm && nt_kind(nt, aa[0]) == NK_StringNode;
+          if (!nm) dyn = 1;
+        }
+        else if (k == NK_ConstantPathNode || k == NK_ConstantReadNode) {
+          int p = parent[r], rp = k == NK_ConstantPathNode ? nt_ref(nt, r, "parent") : -1;
+          NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
+          if (p < 0 || pk == NK_ConstantPathNode || pk == NK_ConstantPathTargetNode || pk == NK_DefinedNode || pk == NK_ClassNode ||
+              pk == NK_ModuleNode || (k == NK_ConstantPathNode && (rp < 0 || nt_ref(nt, p, "target") == r))) continue;
+          cl = k == NK_ConstantPathNode ? (nt_is_const_ref_kind(nt_kind(nt, rp)) ? nt_str(nt, rp, "name") : NULL)
+                                        : hcs_frame_leaf(nt, hcs_frame_of(nt, parent, r));
+        }
+        else continue;
+        if (!nm || !cl || nm[0] < 'A' || nm[0] > 'Z' || !hcs_in(dn, nd, cl)) continue;
+        if (comp_is_wellknown_const(nm) || is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm) ||
+            hcs_written(nt, nm)) continue;
+        hcs_pair(&pv, &np, on_self ? cl : kleaf, nm, str);
+      }
+      /* (the hook's class has classes under it, and a call passes the hook a name only the run has: self there
+         may be a class the name is not read in, whose constant a read in a class under it then finds; refused) */
+      if (ok && on_self && nd > 1 && dyn) {
+        char msg[500];
+        snprintf(msg, sizeof msg, "const_set(%s, ...) on self in const_missing: %s has subclasses and the program calls "
+                 "const_missing with a name known only at run time, so the class of the constant is not known here; write "
+                 "the class as the receiver (`%s.const_set(%s, ...)`)", pn, kleaf, kleaf, pn);
+        unsupported_feature_collect(c, id, msg);
+        ok = 0;
+      }
+      /* (a name read in a class and in a class under it, set on self: the lower read finds the upper class's
+         constant once that is set, which only the run tells; refused) */
+      for (int i = 0; ok && on_self && i < np; i++)
+        for (int j = 0; ok && j < np; j++) {
+          if (i == j || !sp_streq(pv[i].name, pv[j].name)) continue;
+          int a = -1, b = -1;
+          for (int q = 0; q < nd; q++) { if (sp_streq(dn[q], pv[i].cls)) a = q; if (sp_streq(dn[q], pv[j].cls)) b = q; }
+          for (int q = b >= 0 ? dsup[b] : -1; q >= 0; q = dsup[q]) {
+            if (q != a) continue;
+            char msg[700];
+            snprintf(msg, sizeof msg, "const_set(%s, ...) on self in const_missing: the program reads %s through %s and through "
+                     "its subclass %s, and which of the two has the constant is known only at run time; write the class as "
+                     "the receiver (`%s.const_set(%s, ...)`)", pn, pv[i].name, pv[i].cls, pv[j].cls, kleaf, pn);
+            unsupported_feature_collect(c, id, msg);
+            ok = 0;
+            break;
+          }
+        }
+      /* `case __hcs_n() when :A then K.const_set(:A, __hcs_v()) ... else __hcs_v() end` */
+      text = sp_xmalloc(cap); text[0] = 0;
+      ok = ok && hcs_put(text, cap, &len, "case __hcs_n()\n");
+      char *seen = sp_xcalloc((size_t)(np > 0 ? np : 1), 1);
+      for (int i = 0; ok && i < np; i++) {
+        if (seen[i]) continue;
+        int str = 0;
+        for (int j = i; j < np; j++) if (sp_streq(pv[j].name, pv[i].name)) str |= pv[j].str;
+        ok = hcs_put(text, cap, &len, "when :") && hcs_put(text, cap, &len, pv[i].name);
+        if (ok && str) ok = hcs_put(text, cap, &len, ", \"") && hcs_put(text, cap, &len, pv[i].name) && hcs_put(text, cap, &len, "\"");
+        ok = ok && hcs_put(text, cap, &len, " then ");
+        /* (set on self: the class the name is read in that self is, and the value alone for another self; a
+           class with none under it is self) */
+        for (int j = i; ok && j < np; j++) {
+          if (!sp_streq(pv[j].name, pv[i].name)) continue;
+          seen[j] = 1;
+          int f = -1;
+          for (int q = 0; q < n0 && f < 0; q++)
+            if ((nt_kind(nt, q) == NK_ClassNode || nt_kind(nt, q) == NK_ModuleNode) && sp_streq(hcs_frame_leaf(nt, q), pv[j].cls)) f = q;
+          char kt[1024]; size_t kl = 0; kt[0] = 0;
+          ok = f >= 0 && hcs_frame_text(nt, parent, f, kt, sizeof kt, &kl);
+          if (ok && on_self && nd > 1) ok = hcs_put(text, cap, &len, "self.equal?(") && hcs_put(text, cap, &len, kt) && hcs_put(text, cap, &len, ") ? ");
+          ok = ok && hcs_put(text, cap, &len, kt) && hcs_put(text, cap, &len, ".const_set(:") && hcs_put(text, cap, &len, pv[j].name) &&
+               hcs_put(text, cap, &len, ", __hcs_v())") && hcs_put(text, cap, &len, on_self && nd > 1 ? " : " : "");
+        }
+        ok = ok && hcs_put(text, cap, &len, on_self && nd > 1 ? "__hcs_v()\n" : "\n");
+      }
+      free(seen);
+      ok = ok && hcs_put(text, cap, &len, "else __hcs_v()\nend\n");
+      NodeTable *tmp = ok ? sp_parse_snippet(text) : NULL;
+      int st = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1, tn = 0, first = nt->count;
+      const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+      int cs = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+      if (tmp) nt_free(tmp);
+      if (cs >= 0) {
+        int last = nt->count, used = 0;
+        for (int q = first; q < last; q++) {
+          for (int j = 0, nr = nt_num_refs(nt, q); j < nr; j++) {
+            int ch = nt_ref_at(nt, q, j);
+            const char *cn = ch >= first && ch < last && nt_kind(nt, ch) == NK_CallNode ? nt_str(nt, ch, "name") : NULL;
+            if (cn && sp_streq(cn, "__hcs_n")) nt_replace_child(nt, q, ch, a0);
+          }
+          for (int j = 0, na = nt_num_arrs(nt, q); j < na; j++) {
+            int m = 0; const int *ids = nt_arr_at(nt, q, j, &m);
+            for (int i = 0; i < m; i++) {
+              int ch = ids[i];
+              const char *cn = ch >= first && ch < last && nt_kind(nt, ch) == NK_CallNode ? nt_str(nt, ch, "name") : NULL;
+              if (!cn || !sp_streq(cn, "__hcs_v")) continue;
+              nt_replace_child(nt, q, ch, used++ ? nt_clone_subtree(nt, val) : val);
+              ids = nt_arr_at(nt, q, j, &m);
+            }
+          }
+        }
+        for (int q = first, rused = 0; q < last; q++) {
+          if (nt_kind(nt, q) != NK_CallNode || !nt_str(nt, q, "name") || !is_const_set_name(nt_str(nt, q, "name"))) continue;
+          nt_node_set_int(nt, q, "hook_made", 1);
+          /* (`X.const_set(name, v)`: X as the hook has it) */
+          if (!on_self) nt_node_set_ref(nt, q, "receiver", rused++ ? nt_clone_subtree(nt, recv) : recv);
+        }
+        nt_node_set_ref(nt, id, "receiver", -1);
+        nt_node_set_ref(nt, id, "arguments", -1);
+        nt_swap_nodes(nt, id, cs);
+        nt_node_reset(nt, cs, "NilNode");   /* (the const_set, now in no tree) */
+        changed = 1;
+        free(parent); parent = NULL;
+      }
+    }
+    free(text);
+    for (int i = 0; i < np; i++) { free(pv[i].cls); free(pv[i].name); }
+    free(pv);
+    for (int i = 0; i < nd; i++) free(dn[i]);
+    free(dn); free(dsup);
+  }
+  free(parent);
+  return changed;
+}
+
 int desugar_table_loop_defines(Compiler *c) { return dmu_unroll_loops(c, DMU_DEFINES | DMU_CONST_SETS); }
 
 /* The name a Symbol or String literal spells (`:each`, "each"), else NULL. */
