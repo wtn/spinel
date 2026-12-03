@@ -172,6 +172,12 @@ class Delegator < BasicObject
   # (its Kernel copy has no hash; ::Kernel's is the identity's)
   def hash = __getobj__.hash
 
+  # spinel: the target's to_s and inspect, as 0.6.1 forwards them through
+  # method_missing (its Kernel copy has them undefined, where ::Kernel's are
+  # the delegator's own)
+  def to_s = __getobj__.to_s
+  def inspect = __getobj__.inspect
+
   #
   # Delegates ! to the +__getobj__+
   #
