@@ -5478,6 +5478,17 @@ int an_fwd_block_may_be_nil(Compiler *c, int id) {
 }
 
 /* (analyze.h) */
+int an_block_param_may_be_absent(Compiler *c, const char *name) {
+  if (!name) return 0;
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    Scope *s = &c->scopes[mi];
+    if (s->name && !s->is_proc_form && s->blk_param && sp_streq(s->blk_param, name) &&
+        (bp_method(c, mi, NULL) & BP_WITHOUT)) return 1;
+  }
+  return 0;
+}
+
+/* (analyze.h) */
 int an_fwd_block_always_nil(Compiler *c, int id) {
   int blk = nt_ref(c->nt, id, "block");
   return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && bp_site(c, id, blk, 0, -1, NULL) == BP_WITHOUT;
