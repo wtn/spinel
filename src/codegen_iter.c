@@ -2805,9 +2805,17 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
         NodeKind tty3_k = nt_kind(nt, bd3[bn3 - 1]);
         nx_tail_stmt = (tty3_k == NK_IfNode || tty3_k == NK_CaseNode ||
                                 nt_is_while_or_until_kind(tty3_k) ||
-                                tty3_k == NK_BeginNode || tty3_k == NK_NextNode ||
-                                tty3_k == NK_ReturnNode);
+                                tty3_k == NK_BeginNode || nt_is_jump(nt, bd3[bn3 - 1]));
       }
+      /* (a `break`, `redo` or `retry` at the end of a block whose `next`
+         values type the carrier another way than the yield, a method's yield
+         that other sites' blocks type: refused, as before such a tail was
+         accepted, where the conversion between the two did not compile or
+         read the value wrong) */
+      if (bn3 > 0 && nt_is_jump(nt, bd3[bn3 - 1]) && nt_kind(nt, bd3[bn3 - 1]) != NK_NextNode &&
+          nt_kind(nt, bd3[bn3 - 1]) != NK_ReturnNode && want_ty != nx_bt && want_ty != TY_POLY &&
+          !ty_is_unknown_or_void(want_ty))
+        unsupported_feature(c, bd3[bn3 - 1], "a `break`, `redo` or `retry` at the end of a block whose `next` values have another type than the yield's value");
       nx_tmp = ++g_tmp;
       snprintf(nxbuf, sizeof nxbuf, "_t%d", nx_tmp);
       g_ie_next_var = nxbuf;
