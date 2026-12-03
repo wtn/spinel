@@ -14747,6 +14747,26 @@ TyKind cplan_poly_arg_storage(Compiler *c, int id) {
   return r.as_ty;
 }
 
+/* See call_plan.h. */
+int cplan_poly_splat_reader_arm(Compiler *c, int id, int k, const char *name, TyKind ret, PolyArm *a) {
+  MethodLookup rml = { .def_class = -1 };
+  if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) return 0;
+  if (name_is_plain_setter(name) || !call_attr_target(c, id, k, name, CT_ATTR, &rml)) return 0;
+  int rdcls = rml.def_class;
+  const char *rn = comp_resolve_alias(c, k, name);
+  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
+  int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
+  TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
+  int nilbit = ivx >= 0 && oint_kind(ivt) && ivar_has_nilbit(c, rdcls, ivx);
+  int slot_oint = is_scalar_ret(ret) && oint_kind(ret) && node_is_oint(c, id);
+  memset(a, 0, sizeof *a);
+  a->kind = PA_READER; a->key = (short)k; a->mi = -1; a->def = (short)rdcls; a->vty = (unsigned char)ivt;
+  a->conv = nilbit && (ret == TY_POLY || slot_oint) ? PC_BOX_OR_NIL
+          : ivt == TY_STRBUF && ret == TY_STRING && cpoly_conv(ret, ivt) == PC_SAME ? PC_COPY
+          : cpoly_conv(ret, ivt);
+  return 1;
+}
+
 /* The arms the user-class loop of a poly dispatch with arguments writes. */
 static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, const int *argv,
                               TyKind ret, PolyPlan *p, int full) {
@@ -14849,6 +14869,16 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     /* an undef on k's chain below the method stops the lookup there: no arm,
        and k's values reach the default's NoMethodError, as a call on k does */
     if (mi >= 0 && cplan_undef_stops(c, id, k, name)) continue;
+    /* a lone splat on an attribute reader: the field where the splat is
+       empty, ArgumentError where it is not */
+    if (mi < 0 && kw_pos && has_splat_arg && argc == 1 && splat_a == 0 && kwh < 0) {
+      PolyArm ra;
+      if (cplan_poly_splat_reader_arm(c, id, k, name, ret, &ra)) {
+        cpoly_add(p, &cap, PA_READER, k, -1, (TyKind)ra.vty, ra.conv);
+        p->arm[p->n - 1].def = ra.def;
+      }
+      continue;
+    }
     if (mi < 0) continue;
     char arm_exp[600];
     int arm_fit = poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, splat_a, arm_exp, sizeof arm_exp);

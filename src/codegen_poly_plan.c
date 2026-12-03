@@ -984,6 +984,23 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
    plan cannot serve writes, and, into a scratch buffer, what a class with
    no arm in the plan still does (a callee note, a refusal, a temp it
    numbers). 1 when it wrote an arm. */
+/* Class k's arm where the dispatch's one argument is a splat and the name
+   is an attribute reader of the class: the field where the splat is empty
+   (the zero-argument dispatch's reader arm), ArgumentError where it is not. */
+static void emit_poly_splat_reader_arm(Compiler *c, int id, const char *name, const PolyUserArgs *U,
+                                       const PolyArm *a, Buf *b) {
+  Buf rb; memset(&rb, 0, sizeof rb);
+  emit_poly_user_arm0(c, id, name, U->ret, U->tv, U->tr, 0, plan_slot_oint(c, id, U->ret), a, &rb);
+  char head[32]; snprintf(head, sizeof head, " case %d:", (int)a->key);
+  size_t hl = strlen(head);
+  const char *body = rb.p && strncmp(rb.p, head, hl) == 0 ? rb.p + hl : NULL;
+  if (!body) { free(rb.p); unsupported(c, id, "a splat on an attribute reader, on a value of more than one type"); return; }
+  int sp = U->stk >= 0 ? U->stk : U->atmp[0];
+  buf_printf(b, " case %d: if (_t%d->len != 0) sp_raise_arity(_t%d->len, 0, 0, NULL); else {%s }", (int)a->key, sp, sp, body);
+  buf_puts(b, " break;");
+  free(rb.p);
+}
+
 static int poly_user_arm_n_replay(Compiler *c, int id, const char *name, const PolyUserArgs *U, int k,
                                   Buf *b) {
   const NodeTable *nt = c->nt;
@@ -1069,6 +1086,12 @@ static int poly_user_arm_n_replay(Compiler *c, int id, const char *name, const P
   if (mi < 0 && any_exc_reopen(c) && (class_has_exc_name(c, k) || class_is_exc_subclass(c, k))) {
     int xd = exc_arm_definer(c, k, name);
     if (xd >= 0) { defcls = xd; mi = call_target(c, id, xd, name, 0, NULL); }
+  }
+  if (mi < 0 && kw_pos && has_splat_arg && argc == 1 && splat_a == 0 && kwh < 0) {
+    PolyArm ra;
+    if (!cplan_poly_splat_reader_arm(c, id, k, name, ret, &ra)) return 0;
+    emit_poly_splat_reader_arm(c, id, name, U, &ra, b);
+    return 1;
   }
   if (mi < 0) return 0;
   /* the same widened arity a candidate was counted with above: a
@@ -1211,6 +1234,7 @@ static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, con
   int k = a->key;
   if (a->kind == PA_STRUCT_SET) { emit_poly_struct_set(c, id, U, k, b); return; }
   if (comp_native_binding_class(c, k, name) >= 0) { poly_user_arm_n_replay(c, id, name, U, k, b); return; }
+  if (a->kind == PA_READER) { emit_poly_splat_reader_arm(c, id, name, U, a, b); return; }
   int mi = a->mi;
   if (a->kind == PA_ARITY) {
     char arm_exp[600];
@@ -1289,6 +1313,8 @@ static int poly_user_arm_n_decide(Compiler *c, int id, const char *name, const P
     int xd = exc_arm_definer(c, k, name);
     if (xd >= 0) { defcls = xd; mi = call_target(c, id, xd, name, 0, NULL); }
   }
+  if (mi < 0 && U->kw_pos && U->has_splat_arg && U->argc == 1 && U->splat_a == 0 && U->kwh < 0)
+    return cplan_poly_splat_reader_arm(c, id, k, name, ret, a);
   if (mi < 0) return 0;
   char arm_exp[600];
   int arm_fit = poly_arm_count(c, &c->scopes[mi], U->kwh, U->pos_argc, U->splat_a, arm_exp, sizeof arm_exp);

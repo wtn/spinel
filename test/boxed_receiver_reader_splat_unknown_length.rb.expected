@@ -1,0 +1,23 @@
+3
+3
+nil
+"pt3"
+[3, 4]
+1.5
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+4
+40
+"other"
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+4
+3
+3
+nil
+"pt3"
+[3, 4]
+4
+40
+"other"
+3
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
