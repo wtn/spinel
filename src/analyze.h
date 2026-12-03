@@ -640,6 +640,7 @@ int subtree_writes_var(Compiler *c, int id, const char *nm, int kind);
    ahead of the first version of one of its histories, where the name is
    absent on that class and side? */
 int elab_method_late(Compiler *c, const char *name);
+void elab_late_stale(Compiler *c);
 /* Does a reflection reader that answers from the method table (respond_to?,
    method_defined?, defined?, a list of methods: not a Method's maker) name
    `name` among the methods of side sg (1 the class side), or one name any

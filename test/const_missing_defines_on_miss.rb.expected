@@ -1,0 +1,27 @@
+miss Late
+42
+42
+42
+miss Text
+"s"
+"s"
+miss List
+[1, 2]
+2
+7
+7
+miss Nope
+"uninitialized constant Lazy::Nope"
+"hook Off"
+2
+"early Flag"
+:on
+"Kid Maybe"
+"loader Table"
+[NameError, "uninitialized constant Later::Gone"]
+[NameError, "uninitialized constant Later::Direct"]
+"late Gone"
+"late Direct"
+"late InBlock"
+"uninitialized constant Before::Maybe"
+"then Maybe"

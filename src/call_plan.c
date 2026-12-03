@@ -18088,6 +18088,10 @@ static int ver_named_kind(const VerNamedAsks *q, int cls, int sg, const char *na
      core's hook raises nothing). (Not super: an entry of a subclass, whose
      history is its superclass's, would reach that history's version.) */
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
+  /* (const_missing with no version run, and none of the program's above it: Module's, the NameError its super
+     raises, emit_super_const_missing) */
+  if (sg && cls >= 0 && ar == 1 && !blk && is_const_missing_name(name) &&
+      cplan_super_target(c, -1, &c->scopes[to[nv - 1]], NULL) < 0) return last < nc - 1 ? VK_KEEP : VK_SUPER;
   for (int i = 0; shared && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
   if (cls >= 0 && (st = cplan_super_target(c, -1, &c->scopes[to[nv - 1]], NULL)) >= 0) {
     /* (a module's copy has the visibility the module's own table gives it) */
