@@ -1,0 +1,5 @@
+[11, 6, 11, 6]
+[[:own_sum, [5]], [:own_sum, []], [:own_sum, [5]], [:own_sum, []]]
+[11, 6, 11, 6]
+[[TypeError, "Array can't be coerced into Integer"], [TypeError, "Array can't be coerced into Integer"], [TypeError, "Array can't be coerced into Integer"], [TypeError, "Array can't be coerced into Integer"]]
+[[:hook, :sum, [5]], [:hook, :sum, []], [:hook, :sum, [5]], [:hook, :sum, []]]
