@@ -1623,6 +1623,44 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       return 1;
     }
   }
+  /* equal? with a Bignum on either side and an Integer or Bignum on the
+     other: identity, which a value in CRuby's Fixnum range has by value
+     (`(2**64 - 2**64 + 5).equal?(5)` is true) (sp_bigint_equal_p). Another
+     kind is never the same object. */
+  if (recv >= 0 && argc == 1 && sp_streq(name, "equal?")) {
+    Repr er = repr_of(c, recv), ea = repr_of(c, argv[0]);
+    int rbig = er.kind != RK_BOXED && (er.as_ty == TY_BIGINT || er.big);
+    int abig = ea.kind != RK_BOXED && (ea.as_ty == TY_BIGINT || ea.big);
+    int rint = er.kind != RK_BOXED && er.as_ty == TY_INT, aint = ea.kind != RK_BOXED && ea.as_ty == TY_INT;
+    if ((rbig && (abig || aint)) || (abig && rint)) {
+      int tq = ++g_tmp, tu = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = ", tq); emit_bigint_operand(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tq, tu);
+      emit_bigint_operand(c, argv[0], b);
+      buf_printf(b, "; sp_bigint_equal_p(_t%d, _t%d); })", tq, tu);
+      return 1;
+    }
+    if (rbig || (abig && er.kind != RK_BOXED)) {
+      /* a boxed other side compares by its kind; an unboxed one of another
+         kind is false */
+      int other = rbig ? argv[0] : recv;
+      Repr eo = rbig ? ea : er;
+      int tq = ++g_tmp, tv = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = ", tq); emit_bigint_operand(c, rbig ? recv : argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); ", tq);
+      if (eo.kind == RK_BOXED) {
+        buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, other, b);
+        buf_printf(b, "; _t%d.tag == SP_TAG_INT ? sp_bigint_equal_p(_t%d, sp_bigint_new_int(_t%d.v.i))"
+                      " : _t%d.tag == SP_TAG_BIGINT ? sp_bigint_equal_p(_t%d, sp_poly_as_bigint(_t%d))"
+                      " : (!_t%d && _t%d.tag == SP_TAG_NIL); })", tv, tq, tv, tv, tq, tv, tq, tv);
+      }
+      else {
+        buf_puts(b, "(void)("); emit_expr_for_effect(c, other, b);
+        buf_printf(b, "); (void)_t%d; 0; })", tq);
+      }
+      return 1;
+    }
+  }
   /* Symbol receiver: equal?/eql? compare the interned id */
   /* A statically-typed user object is_a? the universal ancestors */
   if (recv >= 0 && ty_is_object(rt) && argc == 1 &&
