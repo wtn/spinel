@@ -23304,6 +23304,9 @@ static int toplevel_def(Compiler *c, int id, const char *name) {
   return mi >= 0 && !c->scopes[mi].is_cmethod;
 }
 
+/* (arity_violation's second look at a call whose `&expr` may be nil: 0
+   reads it as no block, 1 as a block, -1 skips the call as below) */
+static int g_arity_blockarg_as = -1;
 static int arity_call_block(Compiler *c, int id, int non_nil, int *argc, int *kwh) {
   const NodeTable *nt = c->nt;
   *kwh = 0;
@@ -23321,7 +23324,9 @@ static int arity_call_block(Compiler *c, int id, int non_nil, int *argc, int *kw
   int blk = nt_ref(nt, id, "block");
   int with_block = 0;
   if (blk >= 0) {
-    if (nt_call_has_block_arg(nt, id)) { if (!block_arg_typed_nil(c, id)) return -1; }
+    if (nt_call_has_block_arg(nt, id)) {
+      if (!block_arg_typed_nil(c, id)) { if (g_arity_blockarg_as < 0) return -1; with_block = g_arity_blockarg_as; }
+    }
     else with_block = 1;
   }
   int anode = nt_ref(nt, id, "arguments");
@@ -23394,8 +23399,27 @@ static int class_arity_spec_row(Compiler *c, int id, const char *cls, const char
 /* Does call id pass a count CRuby refuses: then exp is the expected range,
    eval_recv whether the receiver is evaluated first, and given the count
    CRuby's message gives. */
+static int arity_violation_as(Compiler *c, int id, int non_nil, char *exp, size_t n, int *eval_recv,
+                              int *given);
+/* A count the builtin refuses, with its expected range in exp. A call whose
+   `&expr` may be nil at run time is a refused count where the bare and the
+   block forms refuse it alike, as Array#insert with no argument does
+   (`a.insert(&b)`): either way CRuby raises the same ArgumentError. */
 static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n, int *eval_recv,
                            int *given) {
+  if (arity_violation_as(c, id, non_nil, exp, n, eval_recv, given)) return 1;
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "block") < 0 || !nt_call_has_block_arg(nt, id) || block_arg_typed_nil(c, id)) return 0;
+  char e1[32]; int er1, g1;
+  g_arity_blockarg_as = 0;
+  int bare = arity_violation_as(c, id, non_nil, exp, n, eval_recv, given);
+  g_arity_blockarg_as = 1;
+  int blk = bare && arity_violation_as(c, id, non_nil, e1, sizeof e1, &er1, &g1);
+  g_arity_blockarg_as = -1;
+  return bare && blk && sp_streq(exp, e1) && *given == g1;
+}
+static int arity_violation_as(Compiler *c, int id, int non_nil, char *exp, size_t n, int *eval_recv,
+                              int *given) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
