@@ -3135,8 +3135,13 @@ int emit_builtin_class_op(Compiler *c, int id, const char *cls, const char *name
    inference rerun, as the sites below did inline. */
 enum { ARM_SITE_TAP = 1, ARM_SITE_EACH_SLICE, ARM_SITE_SPLIT, ARM_SITE_SCAN, ARM_SITE_STR_UPTO,
        ARM_SITE_COMB_CONS, ARM_SITE_FOLD_POLY, ARM_SITE_FOLD_POLY2, ARM_SITE_THEN, ARM_SITE_FOLD_PAIR };
-void arm_body_infer(Compiler *c, int site, int block, TyKind kind, const int *body, int n);
-void arm_node_infer(Compiler *c, int site, int block, TyKind kind, int node);
+/* The node types the arm set, put back by arm_body_end where the caller puts
+   the parameter's slot back: the same block may be emitted again outside the
+   arm (a proc made of it), with its parameter typed by its own slot. */
+typedef struct ArmSave ArmSave;
+ArmSave *arm_body_infer(Compiler *c, int site, int block, TyKind kind, const int *body, int n);
+ArmSave *arm_node_infer(Compiler *c, int site, int block, TyKind kind, int node);
+void arm_body_end(Compiler *c, ArmSave *s);
 /* codegen_view.c: a node's cached type overridden for one nested emission.
    view_push answers a token for the matching view_pop; a recovery point
    saves view_mark() and view_unwind()s back to it after a refusal.

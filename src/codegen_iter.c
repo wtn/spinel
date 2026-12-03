@@ -5630,7 +5630,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     if (use_shadow_t && !tap_escapes) {
       int tbody_bn = 0; const int *tbody_bb = body >= 0 ? nt_arr(nt, body, "body", &tbody_bn) : NULL;
       lv_set_storage_type(tlv0, et);
-      arm_body_infer(c, ARM_SITE_TAP, block, et, tbody_bb, tbody_bn);
+      ArmSave *tap_as = arm_body_infer(c, ARM_SITE_TAP, block, et, tbody_bb, tbody_bn);
       emit_indent(b, indent); buf_puts(b, tap_next ? "do {\n" : "{\n");
       emit_indent(b, indent + 1); emit_ctype(c, et, b);
       if (ro) buf_printf(b, " lv_%s = %s(_t%d);\n", p0, oint_arg(et), tr);
@@ -5638,6 +5638,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       emit_loop_body(c, body, b, indent + 1);
       emit_indent(b, indent); buf_puts(b, tap_next ? "} while (0);\n" : "}\n");
       lv_set_storage_type(tlv0, tsaved0);
+      arm_body_end(c, tap_as);
     }
     else {
       if (p0) {
@@ -5709,7 +5710,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     else if (use_shadow_es) {
       int esb_bn = 0; const int *esb_bb = body >= 0 ? nt_arr(nt, body, "body", &esb_bn) : NULL;
       lv_set_storage_type(clv0, rt);
-      arm_body_infer(c, ARM_SITE_EACH_SLICE, block, rt, esb_bb, esb_bn);
+      ArmSave *es_as = arm_body_infer(c, ARM_SITE_EACH_SLICE, block, rt, esb_bb, esb_bn);
       emit_indent(b, bodyIndent); buf_puts(b, "{\n"); bodyIndent++;
       emit_indent(b, bodyIndent); emit_ctype(c, rt, b);
       buf_printf(b, " lv_%s = sp_%sArray_slice(_t%d, _t%d, _t%d);\n", p0, k, ta, ti, ts);
@@ -5722,6 +5723,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       bodyIndent--;
       emit_indent(b, bodyIndent); buf_puts(b, "}\n");
       lv_set_storage_type(clv0, csaved0);
+      arm_body_end(c, es_as);
     }
     else {
       if (p0) { emit_indent(b, bodyIndent); buf_printf(b, "lv_%s = sp_%sArray_slice(_t%d, _t%d, _t%d);\n", p0, k, ta, ti, ts); }
@@ -5794,13 +5796,14 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       int ss0 = clv0->str_shared;
       clv0->str_shared = 1; comp_touch_scope(clv0->owner);
       lv_set_storage_type(clv0, TY_STRBUF);
-      arm_body_infer(c, ARM_SITE_SPLIT, block, TY_STRBUF, sb_bb, sb_bn);
+      ArmSave *sp_as = arm_body_infer(c, ARM_SITE_SPLIT, block, TY_STRBUF, sb_bb, sb_bn);
       emit_indent(b, spIndent); buf_puts(b, "{\n"); spIndent++;
       emit_indent(b, spIndent); buf_printf(b, "sp_String *lv_%s = sp_StrArray_get_e(_t%d, _t%d);\n", p0, tm, ti);
       emit_loop_body(c, body, b, spIndent);
       spIndent--;
       emit_indent(b, spIndent); buf_puts(b, "}\n");
       lv_set_storage_type(clv0, csaved0); { clv0->str_shared = ss0; comp_touch_scope(clv0->owner); }
+      arm_body_end(c, sp_as);
     }
     else {
       if (p0) {
@@ -5881,13 +5884,14 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       int ss0 = clv0->str_shared;   /* (see the split form) */
       clv0->str_shared = 1; comp_touch_scope(clv0->owner);
       lv_set_storage_type(clv0, TY_STRBUF);
-      arm_body_infer(c, ARM_SITE_SCAN, block, TY_STRBUF, scb_bb, scb_bn);
+      ArmSave *sc_as = arm_body_infer(c, ARM_SITE_SCAN, block, TY_STRBUF, scb_bb, scb_bn);
       emit_indent(b, bodyIndent); buf_puts(b, "{\n"); bodyIndent++;
       emit_indent(b, bodyIndent); buf_printf(b, "sp_String *lv_%s = %s;\n", p0, sc_get_e);
       emit_loop_body(c, body, b, bodyIndent);
       bodyIndent--;
       emit_indent(b, bodyIndent); buf_puts(b, "}\n");
       lv_set_storage_type(clv0, csaved0); { clv0->str_shared = ss0; comp_touch_scope(clv0->owner); }
+      arm_body_end(c, sc_as);
     }
     else {
       if (p0) {
@@ -5977,11 +5981,12 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
           int ss0 = slv->str_shared;   /* (see the split form) */
           slv->str_shared = 1; comp_touch_scope(slv->owner);
           lv_set_storage_type(slv, TY_STRBUF);
-          arm_body_infer(c, ARM_SITE_STR_UPTO, block, TY_STRBUF, sbb, sbn);
+          ArmSave *up_as = arm_body_infer(c, ARM_SITE_STR_UPTO, block, TY_STRBUF, sbb, sbn);
           emit_indent(b, indent + 1);
           buf_printf(b, "sp_String *lv_%s = sp_StrArray_get_e(_t%d, _t%d);\n", p0, ta, ti);
           emit_loop_body(c, body, b, indent + 1);
           lv_set_storage_type(slv, saved); { slv->str_shared = ss0; comp_touch_scope(slv->owner); }
+          arm_body_end(c, up_as);
         }
         else {
           emit_indent(b, indent + 1);
@@ -6338,7 +6343,7 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
       if (use_shadow_ec) {
         int bodyBn = 0; const int *bodyBb = body >= 0 ? nt_arr(nt, body, "body", &bodyBn) : NULL;
         lv_set_storage_type(clv_ec, rt);
-        arm_body_infer(c, ARM_SITE_COMB_CONS, block, rt, bodyBb, bodyBn);
+        ArmSave *cc_as = arm_body_infer(c, ARM_SITE_COMB_CONS, block, rt, bodyBb, bodyBn);
         emit_indent(b, indent + 1); buf_puts(b, "{\n");
         emit_indent(b, indent + 2); emit_ctype(c, rt, b);
         buf_printf(b, " lv_%s = sp_%sArray_slice(_t%d, _t%d, _t%d);\n", rpn, k, ta, ti, tnn);
@@ -6348,6 +6353,7 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
         emit_loop_body(c, body, b, indent + 2);
         emit_indent(b, indent + 1); buf_puts(b, "}\n");
         lv_set_storage_type(clv_ec, csaved_ec);
+        arm_body_end(c, cc_as);
       }
       else {
         emit_indent(b, indent + 1);

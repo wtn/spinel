@@ -540,13 +540,40 @@ static int arm_site_reads(int site) {
 
 /* a node typed after the body under the same arm (the pair call of a
    `map(&:sym)`), from its own fact (keyed by -2 - node) */
-void arm_node_infer(Compiler *c, int site, int block, TyKind kind, int node) {
-  arm_body_infer(c, site, -2 - node, kind, &node, 1);
+ArmSave *arm_node_infer(Compiler *c, int site, int block, TyKind kind, int node) {
   (void)block;
+  return arm_body_infer(c, site, -2 - node, kind, &node, 1);
 }
 
-void arm_body_infer(Compiler *c, int site, int block, TyKind kind, const int *body, int n) {
+struct ArmSave { int n, cap; int *nodes; TyKind *types; };
+static void arm_save_add(ArmSave *s, int node) {
+  if (s->n == s->cap) {
+    s->cap = s->cap ? s->cap * 2 : 32;
+    s->nodes = sp_xrealloc(s->nodes, sizeof *s->nodes * (size_t)s->cap);
+  }
+  s->nodes[s->n++] = node;
+}
+/* the nodes of a statement the arm types again (a def in it is typed apart) */
+static void arm_save_walk(const NodeTable *nt, int n, ArmSave *s, int depth) {
+  if (n < 0 || depth > 4096) return;
+  arm_save_add(s, n);
+  if (nt_kind(nt, n) == NK_DefNode) return;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) arm_save_walk(nt, _ch, s, depth + 1); }
+}
+
+void arm_body_end(Compiler *c, ArmSave *s) {
+  if (!s) return;
+  for (int i = 0; i < s->n; i++) if (s->nodes[i] < c->node_cap) comp_set_ntype(c, s->nodes[i], s->types[i]);
+  free(s->nodes); free(s->types); free(s);
+}
+
+ArmSave *arm_body_infer(Compiler *c, int site, int block, TyKind kind, const int *body, int n) {
   const ArmFact *rf = !g_arm_check && arm_site_reads(site) ? arm_fact_find(c, block, kind) : NULL;
+  ArmSave *sv = sp_xcalloc(1, sizeof *sv);
+  if (rf) for (int i = 0; i < rf->n; i++) arm_save_add(sv, rf->nodes[i]);
+  else for (int j = 0; j < n; j++) arm_save_walk(c->nt, body[j], sv, 0);
+  sv->types = sp_xmalloc(sizeof *sv->types * (size_t)(sv->n ? sv->n : 1));
+  for (int i = 0; i < sv->n; i++) sv->types[i] = sv->nodes[i] < c->node_cap ? c->ntype[sv->nodes[i]] : TY_UNKNOWN;
   if (rf) {
     /* the body's types under this arm, as the analysis recorded them */
     for (int i = 0; i < rf->n; i++) if (rf->nodes[i] < c->node_cap) comp_set_ntype(c, rf->nodes[i], rf->types[i]);
@@ -566,6 +593,7 @@ void arm_body_infer(Compiler *c, int site, int block, TyKind kind, const int *bo
           break;
         }
   }
+  return sv;
 }
 
 /* A constant receiver whose read effect already ran (saved is zero), or

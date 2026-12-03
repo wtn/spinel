@@ -2235,7 +2235,7 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   LocalVar *blv = (bsc && p0) ? scope_local(bsc, p0) : NULL;
   TyKind saved = blv ? blv->type : TY_UNKNOWN;
   if (blv) lv_set_storage_type(blv, TY_POLY);
-  arm_body_infer(c, ARM_SITE_FOLD_POLY, block, TY_POLY, bb, bn);
+  ArmSave *fp_as = arm_body_infer(c, ARM_SITE_FOLD_POLY, block, TY_POLY, bb, bn);
 
   int ta = ++g_tmp, tacc = ++g_tmp, ti = ++g_tmp, tr = ++g_tmp;
   /* the receiver, then the initial value, then the receiver's check: nil, a
@@ -2298,6 +2298,7 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   }
   buf_printf(b, " sp_sum_result(&_t%dS); })", tacc);
   if (blv) lv_set_storage_type(blv, saved);
+  arm_body_end(c, fp_as);
   return 1;
 }
 static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b);
@@ -6487,10 +6488,10 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     LocalVar *clv2 = (csc2 && p0p) ? scope_local(csc2, p0p) : NULL;
     TyKind csaved2 = clv2 ? clv2->type : TY_UNKNOWN;
     if (clv2) lv_set_storage_type(clv2, TY_POLY);
-    arm_body_infer(c, ARM_SITE_FOLD_POLY2, block, TY_POLY, bb2, bn2);
+    ArmSave *fp2_as = arm_body_infer(c, ARM_SITE_FOLD_POLY2, block, TY_POLY, bb2, bn2);
     int spair = tpair2 && np2 == 1 && nt_str(nt, block, "sym_proc_arg") ? nt_ref(nt, block, "sym_proc_pair") : -1;
     int tpacked2 = 0;
-    if (spair >= 0) arm_node_infer(c, ARM_SITE_FOLD_PAIR, block, TY_POLY, spair);
+    ArmSave *fpp_as = spair >= 0 ? arm_node_infer(c, ARM_SITE_FOLD_PAIR, block, TY_POLY, spair) : NULL;
     emit_indent(g_pre, g_indent + 1);
     buf_puts(g_pre, "{\n");
     if (gather2) {
@@ -6622,6 +6623,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "}\n");
     if (clv2) lv_set_storage_type(clv2, csaved2);
+    arm_body_end(c, fpp_as);
+    arm_body_end(c, fp2_as);
     buf_printf(b, "_t%d", tres2);
     return 1;
   }

@@ -1723,9 +1723,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         TyKind tsaved0 = tlv0 ? tlv0->type : TY_UNKNOWN;
         int use_shadow_th = tlv0 && tlv0->type != rtype && rtype != TY_UNKNOWN;
         /* Pin block param type early so body_ty is computed with correct cache */
+        ArmSave *th_as = NULL;
         if (use_shadow_th && tlv0) {
           lv_set_storage_type(tlv0, rtype);
-          arm_body_infer(c, ARM_SITE_THEN, blk, rtype, then_bb, then_bn);
+          th_as = arm_body_infer(c, ARM_SITE_THEN, blk, rtype, then_bb, then_bn);
         }
         /* the tail's type as the arm typed it (the fact just applied), or
            as the analysis settled it */
@@ -1754,6 +1755,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         emit_indent(g_pre, bodyIndent); buf_printf(g_pre, "_t%d = %s;\n", tres, vb.p ? vb.p : "0"); free(vb.p);
         if (use_shadow_th) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
         if (use_shadow_th && tlv0) lv_set_storage_type(tlv0, tsaved0);
+        arm_body_end(c, th_as);
         buf_printf(b, "_t%d", tres);
         return 1;
       }
