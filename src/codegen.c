@@ -18090,6 +18090,35 @@ void emit_obj_kernel_text(Compiler *c, int cid, int want_inspect, const char *ob
   else
     buf_printf(b, "sp_sprintf(\"#<%s:0x%%016llx>\", %s(unsigned long long)(uintptr_t)%s)", drn, darg, obj);
 }
+/* Module#const_missing at the end of a class method's super chain: CRuby's NameError for the receiving class and
+   the name (sp_raise_const_missing). The name is one plain argument, a bare super's one parameter, or the first of
+   a list the run counts, as emit_super_include_p reads its argument. */
+static void emit_super_const_missing(Compiler *c, int id, Scope *s, Buf *b) {
+  int sargs = nt_kind(c->nt, id) == NK_SuperNode ? nt_ref(c->nt, id, "arguments") : -1;
+  int san = 0;
+  const int *sav = sargs >= 0 ? nt_arr(c->nt, sargs, "arguments", &san) : NULL;
+  Buf gb; memset(&gb, 0, sizeof gb);
+  int ga = emit_super_gathered_args(c, id, s, 1, &gb);
+  Buf ab; memset(&ab, 0, sizeof ab);
+  if (ga >= 0) buf_printf(&ab, "_t%d->data[0]", ga);
+  else if (sargs >= 0) emit_boxed(c, sav[0], &ab);
+  else {
+    LocalVar *lv = scope_local(s, s->pnames[0]);
+    Buf lr; memset(&lr, 0, sizeof lr);
+    emit_local_ref(c, id, s->pnames[0], &lr);
+    emit_zsuper_boxed(c, lv, lv && lv->type != TY_UNKNOWN ? lv->type : TY_POLY, lr.p ? lr.p : "sp_box_nil()", &ab);
+    free(lr.p);
+  }
+  /* (the raise leads the text, which a typed slot reads as one: text_diverges) */
+  int tn = ++g_tmp;
+  buf_puts(b, "(sp_raise_const_missing(");
+  if (cmethod_takes_self_cls(c, s)) buf_puts(b, cmethod_self_cls(c, s));
+  else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
+  buf_printf(b, ", ({ %ssp_RbVal _t%d = %s; ", gb.p ? gb.p : "", tn, ab.p ? ab.p : "sp_box_nil()");
+  if (ga == -1) emit_super_blockarg_effect(c, id, b);
+  buf_printf(b, "_t%d; })), %s)", tn, raise_tail_value_node(c, id));
+  free(gb.p); free(ab.p);
+}
 /* Module#include? at the end of a class method's super chain: the receiving class's, as a dynamic receiver's
    default answers it (builtin_ops' TY_CLASS row) -- an override's `mod == R ? false : super` raised there. Its
    argument is one plain argument, a bare super's one parameter, or the first of a list the run counts; one that may
@@ -18352,6 +18381,8 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     }
     /* Module#include? at the end of the chain */
     if (cmi < 0 && barm == BSUP_INCLUDE_P) { emit_super_include_p(c, id, s, b); return; }
+    /* Module#const_missing at the end of the chain */
+    if (cmi < 0 && barm == BSUP_CONST_MISSING) { emit_super_const_missing(c, id, s, b); return; }
     /* `super` in a class-level ` override is Kernel#` too */
     if (cmi < 0 && barm == BSUP_BACKTICK) { emit_super_backtick(c, id, s, b); return; }
     if (cmi < 0) {

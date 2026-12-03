@@ -14280,6 +14280,9 @@ SP_NORETURN SP_COLD void sp_raise_nomethod_obj(const char *msg, sp_RbVal name, s
    read (sp_exc_msg_deferred), as CRuby's is, so the raise runs nothing of the
    program's */
 SP_NORETURN SP_COLD void sp_raise_super_nomethod(sp_Class cls, const char *name);
+/* Module#const_missing: the NameError of constant `name` (a Symbol or a
+   String) looked up in cls, with #name and #receiver */
+SP_NORETURN SP_COLD void sp_raise_const_missing(sp_Class cls, sp_RbVal name);
 /* A raise with an explicit `cause:` stages its cause (cz, NULL for
    `cause: nil`) through these _cz entries once its operands have run (see
    sp_raise_cls_cz). */
