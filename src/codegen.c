@@ -9372,7 +9372,19 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
   { int lblk = nt_ref(c->nt, create, "block");
     NodeKind lbk = nt_kind(c->nt, lblk);
     if (lbk == NK_BlockNode && a_block_is_lifted(c, create))
-      return proc_body_has_return(c, nt_ref(c->nt, lblk, "body")); }
+      return proc_body_has_return(c, nt_ref(c->nt, lblk, "body"));
+    /* so does the block of an `each` on a boxed receiver or an Enumerator
+       in a program that makes a collector's Enumerator: the arm for one
+       takes the block as a proc (an_each_collector_arm) */
+    if (lbk == NK_BlockNode && an_each_collector_arm(c, create)) {
+      int er = nt_ref(c->nt, create, "receiver");
+      /* (an Enumerator's each reads through its enum_each_wrap hop) */
+      if (er >= 0 && nt_kind(c->nt, er) == NK_CallNode && nt_str(c->nt, er, "enum_each_wrap") &&
+          nt_ref(c->nt, er, "receiver") >= 0)
+        er = nt_ref(c->nt, er, "receiver");
+      TyKind ert = comp_ntype(c, er);
+      if (ert == TY_POLY || ert == TY_ENUMERATOR) return proc_body_has_return(c, nt_ref(c->nt, lblk, "body"));
+    } }
   /* A Hash.new default block lowered to a proc runs when a key is missing,
      under whatever reads the hash: its `return` leaves the home frame too. */
   if (hash_new_block_is_proc(c, create))
