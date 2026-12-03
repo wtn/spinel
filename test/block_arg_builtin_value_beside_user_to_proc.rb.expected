@@ -1,0 +1,8 @@
+[3, 2, 1]
+"no implicit conversion of Integer into Proc"
+"no implicit conversion of Integer into Proc"
+"no implicit conversion of String into Proc"
+"no implicit conversion of Array into Proc"
+"no implicit conversion of Float into Proc"
+[1, 2, 3]
+3
