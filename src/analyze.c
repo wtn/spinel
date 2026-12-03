@@ -9445,38 +9445,92 @@ static int sym_proc_yield_block(Compiler *c, int lam, int lblk) {
   comp_grow_node_arrays(c);
   return lblk;
 }
-/* `recv.max(n) { }` (or min's) where the program defs an instance method of
-   the name: the call may reach that method, which the lowering to sort
-   below would take from it. The call becomes
-     recv.is_a?(Array) && !recv.is_a?(K1) && ... ? <the copy lowered> : <the call>
+/* `recv.max(n) { }` (or min's) where the program binds an instance method
+   of the name (a def, an alias, an alias_method or a define_method), or
+   defines a method_missing: the call may reach that method, which the
+   lowering to sort below would take from it. The call becomes
+     (recv.is_a?(Array) || recv.is_a?(Hash) || recv.is_a?(Range)) &&
+       !recv.is_a?(K1) && ... ? <the copy lowered> : <the call>
    for the classes and modules K1, ... whose bodies def it (an Array
    subclass's own method runs as its class's), and the copy is answered for
    the lowering; the call kept is marked (minmax_kept) and left to the
    dispatch. A def at the top level is Object's, below Array's own, and
-   asks nothing. -1 leaves the call to the lowering as it stands (no such
-   def, or an Array literal for the receiver), -2 leaves it alone: a def
-   in Array's own reopening, a singleton's or one not in a class body
-   answers for every Array. A receiver other than a variable, self or a
-   constant is read once, into a local the tests and the calls read. */
+   asks nothing; a method_missing runs for a call that no method takes,
+   and an Array, a Hash and a Range take max and min. -1 leaves the call to the lowering as it
+   stands (no such def, or an Array literal for the receiver), -2 leaves it
+   alone: a def in Array's own reopening, a singleton's or one not in a
+   class body answers for every Array. A receiver other than a variable,
+   self or a constant is read once, into a local the tests and the calls
+   read. The parents are the lowering's (lc), or the table's without one. */
+/* The class or module whose body binds the name at node bnd, for
+   minmax_n_branch: added to owners, or nothing for a binding at the top
+   level (Object's). -2 where no class body holds it, or it is Array's own. */
+static int minmax_owner(Compiler *c, LowerCtx *lc, const int **par, int bnd, int *owners, int *no) {
+  const NodeTable *nt = c->nt;
+  if (!*par) *par = lc ? lower_parents(c, lc) : comp_parent_map(c);
+  int p = (*par)[bnd];
+  while (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode &&
+         nt_kind(nt, p) != NK_SingletonClassNode && nt_kind(nt, p) != NK_DefNode &&
+         nt_kind(nt, p) != NK_BlockNode && nt_kind(nt, p) != NK_LambdaNode) p = (*par)[p];
+  if (p < 0) return 0;
+  if (nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode) return -2;
+  int cp = nt_ref(nt, p, "constant_path");
+  if (cp < 0 || *no == 16) return -2;
+  if (nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Array")) return -2;
+  /* (a class written with no superclass is no Array, Hash or Range, so the
+     receiver test leaves its objects to the call already: no test of it,
+     which would read a class a later line defines) */
+  if (nt_kind(nt, p) == NK_ClassNode && nt_ref(nt, p, "superclass") < 0) return 0;
+  owners[(*no)++] = cp;
+  return 0;
+}
 static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const char *nm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int owners[16], no = 0, any = 0;
   const int *par = NULL;
+  /* a constant naming a class or module of the program is that class's
+     own call (`Bag.max(1, &cmp)`), never a collection's */
+  if (nt_kind(nt, recv) == NK_ConstantReadNode && nt_str(nt, recv, "name")) {
+    const char *cn = nt_str(nt, recv, "name");
+    NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+      int cp = nt_ref(nt, k, "constant_path");
+      if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), cn)) return -2;
+    }
+    NT_FOREACH_KIND(nt, NK_ModuleNode, k) {
+      int cp = nt_ref(nt, k, "constant_path");
+      if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), cn)) return -2;
+    }
+  }
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    if (!dn || !sp_streq(dn, nm) || nt_ref(nt, d, "receiver") >= 0) continue;
+    if (dn && sp_streq(dn, "method_missing") && nt_ref(nt, d, "receiver") < 0) { any = 1; continue; }
+    if (!dn || !sp_streq(dn, nm)) continue;
+    /* a class-side one (`def self.max`) runs for a class or object that is
+       not an Array, a Hash or a Range, which the branch keeps for the call */
+    if (nt_ref(nt, d, "receiver") >= 0) { any = 1; continue; }
     any = 1;
-    if (!par) par = lower_parents(c, lc);
-    int p = par[d];
-    while (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode &&
-           nt_kind(nt, p) != NK_SingletonClassNode && nt_kind(nt, p) != NK_DefNode &&
-           nt_kind(nt, p) != NK_BlockNode && nt_kind(nt, p) != NK_LambdaNode) p = par[p];
-    if (p < 0) continue;
-    if (nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode) return -2;
-    int cp = nt_ref(nt, p, "constant_path");
-    if (cp < 0 || no == 16) return -2;
-    if (nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Array")) return -2;
-    owners[no++] = cp;
+    if (minmax_owner(c, lc, &par, d, owners, &no) < 0) return -2;
+  }
+  /* an alias of the name binds it as a def does, and so may an
+     alias_method or define_method of it or of a name not written out; one
+     sent to another receiver than self binds it on a class not read here */
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    /* (an alias of method_missing is one, as its def is) */
+    if (lit_name_is(nt, nt_ref(nt, a, "new_name"), "method_missing")) { any = 1; continue; }
+    if (!lit_name_is(nt, nt_ref(nt, a, "new_name"), nm)) continue;
+    any = 1;
+    if (minmax_owner(c, lc, &par, a, owners, &no) < 0) return -2;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, dc) {
+    /* (a define_method or alias_method of method_missing is one, as its def is) */
+    { const char *dcn = nt_str(nt, dc, "name"); int dan; const int *dav = nt_call_args(nt, dc, &dan);
+      if (dcn && (sp_streq(dcn, "define_method") || sp_streq(dcn, "alias_method")) && dan >= 1 &&
+          lit_name_is(nt, dav[0], "method_missing")) { any = 1; continue; } }
+    if (!dyn_def_binds_name(nt, dc, nm)) continue;
+    int dr = nt_ref(nt, dc, "receiver");
+    if (dr >= 0 && nt_kind(nt, dr) != NK_SelfNode) return -2;
+    any = 1;
+    if (minmax_owner(c, lc, &par, dc, owners, &no) < 0) return -2;
   }
   if (!any) return -1;
   NodeKind rk = nt_kind(nt, recv);
@@ -9491,13 +9545,30 @@ static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const ch
     nt_node_set_ref(nt, lowered, "receiver", ast_lvar_read(nt, hn));
     nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));
   }
-  int ary = nt_new_node(nt, "ConstantReadNode");
-  nt_node_set_str(nt, ary, "name", "Array");
-  int cond = ast_call_args(nt, held ? ast_lvar_write(nt, hn, recv) : nt_clone_subtree(nt, recv), "is_a?", &ary, 1);
+  static const char *const builtin[] = { "Array", "Hash", "Range" };
+  int cond = -1;
+  for (int k = 0; k < 3; k++) {
+    int bc = nt_new_node(nt, "ConstantReadNode");
+    nt_node_set_str(nt, bc, "name", builtin[k]);
+    int rd = !held ? nt_clone_subtree(nt, recv) : k == 0 ? ast_lvar_write(nt, hn, recv) : ast_lvar_read(nt, hn);
+    int test = ast_call_args(nt, rd, "is_a?", &bc, 1);
+    nt_mark_builtin_call(nt, test);   /* (the builtin's test, whatever is_a? the program gives) */
+    if (cond < 0) { cond = test; continue; }
+    int either = nt_new_node(nt, "OrNode");
+    nt_node_set_ref(nt, either, "left", cond);
+    nt_node_set_ref(nt, either, "right", test);
+    cond = either;
+  }
   for (int k = 0; k < no; k++) {
     int kc = nt_clone_subtree(nt, owners[k]);
+    /* (no object of a class whose statement has not run exists, so the test
+       reads the class without its presence check: a call ahead of a later
+       line's class raised NameError) */
+    nt_node_set_int(nt, kc, "class_test", 1);
     int rd = held ? ast_lvar_read(nt, hn) : nt_clone_subtree(nt, recv);
-    int not = ast_call(nt, ast_call_args(nt, rd, "is_a?", &kc, 1), "!", -1);
+    int isa = ast_call_args(nt, rd, "is_a?", &kc, 1);
+    nt_mark_builtin_call(nt, isa);
+    int not = ast_call(nt, isa, "!", -1);
     int both = nt_new_node(nt, "AndNode");
     nt_node_set_ref(nt, both, "left", cond);
     nt_node_set_ref(nt, both, "right", not);
@@ -9514,6 +9585,179 @@ static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const ch
   nt_node_set_ref(nt, id, "subsequent", els);
   comp_grow_node_arrays(c);
   return lowered;
+}
+static int sd_bcall(NodeTable *nt, const char *name, int recv, const int *args, int n);
+static int sd_if_n(NodeTable *nt, int pred, const int *then_, int nthen, const int *else_, int nelse);
+/* max(n) { cmp } / min(n) { cmp } at the call id: the n extremes by the
+   comparator -- sort { cmp } then take from the appropriate end (max
+   descends). A block argument read off a local, a constant or a Symbol
+   literal (`&pr`, `&:<=>`) goes to the sort the same way, which serves it
+   as its own (mode NMM_LOAD, a row of the load stage with lc); a block
+   argument of another expression does too after desugar_block_arg_order
+   (NMM_LATE, lc NULL). Where the program may give an object its own method
+   of the name, the call first branches on its receiver (minmax_n_branch).
+   1 when the call has the shape. */
+enum { NMM_LOAD, NMM_LATE };
+/* A temp's write of value, or (value < 0) its read, for lower_nminmax_cmp:
+   a local of scope sc, or of the scope the walk gives it (sc NULL, at the
+   load stage) */
+static int nmm_temp(NodeTable *nt, Scope *sc, const char *nm, int value) {
+  if (sc) return an_temp_node(nt, sc, nm, value);
+  int n = nt_new_node(nt, value >= 0 ? "LocalVariableWriteNode" : "LocalVariableReadNode");
+  nt_node_set_str(nt, n, "name", nm);
+  nt_node_set_int(nt, n, "depth", 0);
+  if (value >= 0) nt_node_set_ref(nt, n, "value", value);
+  return n;
+}
+static int lower_nminmax_cmp(Compiler *c, LowerCtx *lc, int id, int mode) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  int mblk = nt_ref(nt, id, "block");
+  if (!nm || !is_minmax_query(nm) || recv < 0 || mblk < 0 || nt_int(nt, id, "minmax_kept", 0)) return 0;
+  int margs = nt_ref(nt, id, "arguments");
+  int man = 0;
+  if (margs >= 0) nt_arr(nt, margs, "arguments", &man);
+  const char *mbty = nt_type(nt, mblk);
+  NodeKind mbk = nt_kind(nt, mblk);
+  int mex = mbk == NK_BlockArgumentNode ? nt_ref(nt, mblk, "expression") : -1;
+  NodeKind mek = mex >= 0 ? nt_kind(nt, mex) : NK_NONE;
+  if (man != 1 || !mbty || !(mbk == NK_BlockNode || mek == NK_LocalVariableReadNode || mek == NK_ConstantReadNode ||
+                             mek == NK_SymbolNode || (mode == NMM_LATE && mex >= 0)))
+    return 0;
+  Scope *sc = mode == NMM_LOAD ? NULL : comp_scope_of(c, id);
+  if (mode == NMM_LATE && !sc) return 0;
+  int first = nt->count, orig = id;
+  int own = minmax_n_branch(c, lc, id, recv, nm);
+  if (own == -2) return 1;
+  if (own >= 0) {
+    if (sc) {
+      char hn[48];
+      snprintf(hn, sizeof hn, "__minmax_recv_%d", orig);
+      scope_local_intern(sc, hn);
+      comp_grow_node_arrays(c);
+      comp_stamp_nodes_from(c, first, orig);
+    }
+    id = own;
+    recv = nt_ref(nt, id, "receiver");
+    mblk = nt_ref(nt, id, "block");
+    margs = nt_ref(nt, id, "arguments");
+  }
+  /* (on the builtin's call alone, the copy the branch lowers or the call
+     no program method takes) a nil count is the call with none (`max(nil)
+     { }` answers one element), which the sort with a block answers as it
+     is; and a 0 count is [], the comparator not called: first(0) of the
+     receiver, which takes the block argument and leaves it uncalled, so
+     its expression runs */
+  { int c0 = nt_arr(nt, margs, "arguments", &man)[0];
+    if (nt_kind(nt, c0) == NK_NilNode) { nt_node_set_ref(nt, id, "arguments", -1); return 1; }
+    if (nt_kind(nt, c0) == NK_IntegerNode && nt_int(nt, c0, "value", 1) == 0) {
+      int bx = nt_kind(nt, mblk) == NK_BlockArgumentNode ? nt_ref(nt, mblk, "expression") : -1;
+      nt_node_set_ref(nt, id, "block", -1);
+      /* (a block expression that is no plain read runs, after the receiver
+         and the count, which desugar_block_arg_order holds ahead of it) */
+      if (bx >= 0 && !nt_is_lvar_or_ivar_read_kind(nt_kind(nt, bx)) && nt_kind(nt, bx) != NK_SymbolNode &&
+          nt_kind(nt, bx) != NK_ConstantReadNode) {
+        int f0 = nt->count;
+        int nc = bo_shallow_copy(nt, id);
+        if (nc >= 0) {
+          nt_node_set_str(nt, nc, "name", "first");
+          nt_mark_builtin_call(nt, nc);
+          int body[2] = { bx, nc };
+          int stmts = ast_stmts(nt, body, 2);
+          nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+          nt_node_set_ref(nt, id, "body", stmts);
+          comp_grow_node_arrays(c);
+          comp_stamp_nodes_from(c, f0, id);
+          return 1;
+        }
+      }
+      nt_node_set_str(nt, id, "name", "first");
+      nt_mark_builtin_call(nt, id);
+      return 1;
+    } }
+  /* CRuby evaluates the count before the comparator runs: a count other
+     than an Integer literal is held in a temp ahead of the sort, and the
+     receiver ahead of it, and the call's node becomes the parentheses that
+     run them and then the call. A splat is held as a copy of its Array and
+     splatted again; after `&.`, the count runs only for a receiver other
+     than nil. */
+  int cnt = nt_arr(nt, margs, "arguments", &man)[0];
+  if (nt_kind(nt, cnt) != NK_IntegerNode) {
+    first = nt->count;
+    char rn[64], cn[64];
+    snprintf(rn, sizeof rn, "__nmr_%s", comp_node_tag(c, id));
+    snprintf(cn, sizeof cn, "__nmc_%s", comp_node_tag(c, id));
+    int splat = nt_kind(nt, cnt) == NK_SplatNode, safe = nt_safe_nav(nt, id);
+    /* (a splat's Array is copied, `[*counts]`, so a comparator that changes
+       it leaves the count as it was) */
+    int cval = cnt;
+    if (splat) {
+      cval = nt_new_node(nt, "ArrayNode");
+      nt_node_set_arr(nt, cval, "elements", &cnt, 1);
+    }
+    int wr = nmm_temp(nt, sc, rn, recv), wc = nmm_temp(nt, sc, cn, cval);
+    int nc = bo_shallow_copy(nt, id);
+    if (nc < 0) return 1;
+    int na = nt_new_node(nt, "ArgumentsNode"), rc = nmm_temp(nt, sc, cn, -1);
+    if (splat) {
+      int sp = nt_new_node(nt, "SplatNode");
+      nt_node_set_ref(nt, sp, "expression", rc);
+      rc = sp;
+    }
+    nt_node_set_arr(nt, na, "arguments", &rc, 1);
+    nt_node_set_ref(nt, nc, "receiver", nmm_temp(nt, sc, rn, -1));
+    nt_node_set_ref(nt, nc, "arguments", na);
+    int body[3], nb = 0;
+    body[nb++] = wr;
+    if (safe) {
+      nt_set_safe_nav(nt, nc, 0);
+      int test = sd_bcall(nt, "nil?", nmm_temp(nt, sc, rn, -1), NULL, 0);
+      int nil = nt_new_node(nt, "NilNode");
+      int tail[2] = { wc, nc };
+      body[nb++] = sd_if_n(nt, test, &nil, 1, tail, 2);
+    }
+    else { body[nb++] = wc; body[nb++] = nc; }
+    int stmts = ast_stmts(nt, body, nb);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", stmts);
+    comp_grow_node_arrays(c);
+    comp_stamp_nodes_from(c, first, id);
+    id = nc;
+    margs = na;
+  }
+  /* (the calls written here are the builtins', whatever sort, first, last
+     or reverse the program gives Array or Hash: max and min call none) */
+  int sortc = an_interpose_recv_call(c, id, "sort", -1);
+  if (sortc < 0) return 1;
+  nt_mark_builtin_call(nt, sortc);
+  nt_node_set_ref(nt, sortc, "block", mblk);
+  if (sp_streq(nm, "min")) {
+    nt_node_set_str(nt, id, "name", "first");
+    nt_node_set_ref(nt, id, "block", -1);
+  }
+  else {
+    int lastc = an_interpose_recv_call(c, id, "last", margs);
+    if (lastc < 0) return 1;
+    nt_mark_builtin_call(nt, lastc);
+    nt_node_set_str(nt, id, "name", "reverse");
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", -1);
+  }
+  nt_mark_builtin_call(nt, id);
+  return 1;
+}
+/* min(n) and max(n) with a block argument of another expression (`&cbs[0]`,
+   `&@cmp`, `&pick(i)`), lowered as lower_nminmax_cmp lowers a local's. This
+   runs after desugar_block_arg_order, which puts the receiver and the count
+   in temps ahead of a block expression that may act: `recv.min(cnt, &cmp)`
+   evaluates recv, cnt, then cmp, as CRuby does. */
+static void lower_nminmax_block_args(Compiler *c) {
+  static const char *const NAMES[] = { "min", "max", NULL };
+  int *calls, ncalls = an_calls_named_any(c, NAMES, c->nt->count, &calls);
+  for (int q = 0; q < ncalls; q++)
+    if (nt_kind(c->nt, calls[q]) == NK_CallNode) (void)lower_nminmax_cmp(c, NULL, calls[q], NMM_LATE);
+  free(calls);
 }
 /* The shapes of an iterator chain at the call id, lowered to the forms the
    Enumerable and Enumerator routes read: each_char.with_index, the
@@ -9590,42 +9834,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
      #each_entry stays for the Enumerable / struct enumerator path to
      materialize an Enumerator. */
 
-  /* max(n) { cmp } / min(n) { cmp }: the n extremes by the comparator --
-     sort { cmp } then take from the appropriate end (max descends). A block
-     argument read off a local, a constant or a Symbol literal (`&pr`,
-     `&:<=>`) goes to the sort the same way, which serves it as its own. */
-  if ((is_minmax_query(nm)) && recv >= 0 &&
-      nt_ref(nt, id, "block") >= 0) {
-    int margs = nt_ref(nt, id, "arguments");
-    int man = 0;
-    if (margs >= 0) nt_arr(nt, margs, "arguments", &man);
-    int mblk = nt_ref(nt, id, "block");
-    const char *mbty = mblk >= 0 ? nt_type(nt, mblk) : NULL;
-    NodeKind mbk = nt_kind(nt, mblk);
-    NodeKind mek = mbk == NK_BlockArgumentNode
-                   ? nt_kind(nt, nt_ref(nt, mblk, "expression")) : NK_NONE;
-    if (man == 1 && mbty && (mbk == NK_BlockNode || mek == NK_LocalVariableReadNode ||
-                             mek == NK_ConstantReadNode || mek == NK_SymbolNode) &&
-        !nt_int(nt, id, "minmax_kept", 0)) {
-      int own = minmax_n_branch(c, lc, id, recv, nm);
-      if (own == -2) return;
-      if (own >= 0) { id = own; mblk = nt_ref(nt, id, "block"); margs = nt_ref(nt, id, "arguments"); }
-      int sortc = an_interpose_recv_call(c, id, "sort", -1);
-      if (sortc < 0) return;
-      nt_node_set_ref(nt, sortc, "block", mblk);
-      if (sp_streq(nm, "min")) {
-        nt_node_set_str(nt, id, "name", "first");
-        nt_node_set_ref(nt, id, "block", -1);
-      }
-      else {
-        if (an_interpose_recv_call(c, id, "last", margs) < 0) return;
-        nt_node_set_str(nt, id, "name", "reverse");
-        nt_node_set_ref(nt, id, "arguments", -1);
-        nt_node_set_ref(nt, id, "block", -1);
-      }
-      return;
-    }
-  }
+  if (lower_nminmax_cmp(c, lc, id, NMM_LOAD)) return;
   /* transform_keys(mapping) [no block]: key k maps to mapping[k] when
      present, else stays -- exactly `{ |k| mapping.fetch(k, k) }`. The
      mapping expression is re-evaluated per key, which is correct (and only
@@ -39854,6 +40063,18 @@ static void desugar_block_arg_order(Compiler *c) {
     for (int k = 0; k < an; k++) {
       NodeKind ak = nt_kind(nt, av[k]);
       if (ak == NK_SplatNode) {
+        /* the elements as the argument list takes them, copied ahead of a
+           block expression that may change the Array (`max(*counts,
+           &pick(counts))` reads the count CRuby read) */
+        int sx = nt_ref(nt, av[k], "expression");
+        if ((bact || seq) && sx >= 0) {
+          int sp = nt_new_node(nt, "SplatNode"), arr = nt_new_node(nt, "ArrayNode");
+          nt_node_set_ref(nt, sp, "expression", sx);
+          nt_node_set_arr(nt, arr, "elements", &sp, 1);
+          nt_node_set_ref(nt, av[k], "expression", arr);
+          comp_grow_node_arrays(c);
+          c->nscope[sp] = c->nscope[arr] = c->nscope[av[k]];
+        }
         bo_hold_ref(&h, av[k], "expression");
       }
       else if (ak == NK_KeywordHashNode) {
@@ -44511,6 +44732,7 @@ static void an_phase_desugar_register(Compiler *c) {
   register_module_functions(c);
   register_locals(c);
   AN_STEP_V("desugar_block_arg_order", desugar_block_arg_order(c));   /* recv.m(a, &expr): receiver, args, then the block (#4992) */
+  AN_STEP_V("lower_nminmax_block_args", lower_nminmax_block_args(c));   /* recv.max(n, &expr) -> recv.sort(&expr).last(n).reverse */
   register_attr_versions(c);
   register_attrs(c);
   elab_absent_aliases(c);   /* the aliases of a method nothing answers: no method, and a NameError where they run */

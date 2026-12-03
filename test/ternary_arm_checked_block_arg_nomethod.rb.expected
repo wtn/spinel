@@ -1,0 +1,6 @@
+[:a, :b]
+[[:a, 3], [:b, 1]]
+[NoMethodError, :frobnicate]
+[:a, :b]
+[[:a, 3], [:b, 1]]
+[:a, :b]
