@@ -6871,16 +6871,18 @@ int static_block_given_cond(Compiler *c, int pred) {
 }
 
 /* Does the `{ |__fwd| yield __fwd }` a forwarded block became (g_block_id)
-   stand for the block of the proc form it is in? That block is the proc a
-   dispatch arm or a Method hands the form, NULL where the call gave none,
-   so whether it is there is asked where the form runs. Any other proc the
-   enclosing method was handed (`m(&f)`) is taken as given, as the
-   analysis types its calls. */
+   stand for a block held in a local Proc reference? That block is the proc
+   a dispatch arm or a Method hands a proc form, or the `&b` of a function
+   whose implicit `super` runs the super method's body under it, NULL where
+   the call gave none, so whether it is there is asked where it runs: `def
+   fwd(o, n, &b) = super` called both ways raised LocalJumpError for the
+   blockless call of `o.__send__(n, &b)`'s count arm. */
 int fwd_yield_proc_form_block(Compiler *c) {
   const char *ref = g_yield_proc_ref_fallback;
   if (!ref || strncmp(ref, "lv_", 3) != 0 || g_block_id < 0) return 0;
   Scope *s = comp_scope_of(c, g_block_id);
-  return s && s->is_proc_form && s->blk_param && sp_streq(ref + 3, s->blk_param);
+  if (s && s->is_proc_form && s->blk_param && sp_streq(ref + 3, s->blk_param)) return 1;
+  return an_block_param_may_be_absent(c, ref + 3);
 }
 /* The static answer of one arm's predicate of a statement if: 1 or 0 for
    a guard the compiler decides, -1 for a run-time one. */
