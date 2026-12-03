@@ -9679,6 +9679,39 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
     return 1;
   }
   free(rb.p);
+  /* sum(*a, &b) a forwarder sends (a dispatch of a program's own sum, whose
+     default takes a builtin's receiver): the splat is the initial value, 0
+     with no element and ArgumentError past one, and the forwarded block,
+     a proc or none, is called with each element, or no block adds them */
+  if (recv >= 0 && name && sp_streq(name, "sum") && argc == 1 && atmp && nt_kind(c->nt, argv[0]) == NK_SplatNode) {
+    const NodeTable *nt = c->nt;
+    int blk = nt_ref(nt, id, "block");
+    Buf pb; memset(&pb, 0, sizeof pb);
+    int ok = 1;
+    if (blk < 0) buf_puts(&pb, "NULL");
+    else if (nt_kind(nt, blk) != NK_BlockArgumentNode) ok = 0;
+    else {
+      int rfb = resolve_forwarded_block(c, blk);
+      if (rfb >= 0 && nt_kind(nt, rfb) == NK_BlockArgumentNode) ok = emit_forwarded_proc_arg(c, rfb, &pb);
+      else if (rfb < 0) { const char *fwd = forwarded_real_proc(blk, rfb); buf_puts(&pb, fwd ? fwd : "NULL"); }
+      else emit_proc_literal(c, rfb, &pb);   /* the caller's literal block, as a proc */
+    }
+    if (ok) {
+      int tp = ++g_tmp, ts = ++g_tmp;
+      char val[160];
+      snprintf(val, sizeof val, "(_t%d ? sp_poly_sum_init_proc(_t%d, _t%d, _t%d) : sp_poly_sum_seed(_t%d, _t%d))", tp, tv, ts, tp, tv, ts);
+      buf_printf(b, "%s { sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);"
+                    " sp_int _n%d = _t%d->len; if (_n%d > 1) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld, expected 0..1)\", (long long)_n%d));"
+                    " sp_RbVal _t%d = _n%d ? sp_PolyArray_get(_t%d, 0) : sp_box_int(0); SP_GC_ROOT_RBVAL(_t%d); _t%d = ",
+                 label ? " default:" : "", tp, pb.p ? pb.p : "NULL", tp,
+                 ts, atmp[0], ts, ts, ts, ts, atmp[0], ts, tr);
+      if (ret == TY_POLY) buf_puts(b, val); else emit_unbox_text(c, ret, val, b);
+      buf_puts(b, "; } break;");
+      free(pb.p);
+      return 1;
+    }
+    free(pb.p);
+  }
   if (recv >= 0 && name && argc > 0 && atmp && nt_kind(c->nt, argv[0]) == NK_SplatNode &&
       emit_poly_builtin_default_spread(c, id, recv, name, argc, argv, atmp, ret, tv, tr, label, b))
     return 1;
