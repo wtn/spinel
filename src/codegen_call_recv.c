@@ -3367,6 +3367,54 @@ else {
       unsupported_feature(c, id, "Array#delete of a user object defining == from a typed Array");
       { *out = 0; return 1; }
     }
+    /* delete(v, &b) with a forwarded proc, the call boxed: an Integer,
+       Float or String element deleted answers itself, and a value not there
+       answers the proc's call with v (nil without one). The proc was left
+       out, and the element's unboxed form went into the boxed slot, which
+       did not build. */
+    if (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && repr_of(c, id).kind == RK_BOXED &&
+        (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY || (rt == TY_STR_ARRAY && !subtree_has_side_effect(c, argv[0])))) {
+      Buf pp; memset(&pp, 0, sizeof pp);
+      int rb = resolve_forwarded_block(c, dblk), pok = 1;
+      if (rb == dblk) pok = emit_forwarded_proc_arg(c, dblk, &pp);
+      else if (rb >= 0) { int ht = poly_call_blk_proc(c, id, -1); if (ht >= 0) buf_printf(&pp, "_t%d", ht); else pok = 0; }
+      else { const char *fw = forwarded_real_proc(dblk, rb); buf_puts(&pp, fw ? fw : "NULL"); }
+      if (pok) {
+        int tp = ++g_tmp, tr = ++g_tmp, tk = ++g_tmp;
+        char tkn[24]; snprintf(tkn, sizeof tkn, "_t%d", tk);
+        buf_printf(b, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tp, pp.p ? pp.p : "NULL", tp);
+        int miss = df_never || needle_misses(c, recv, rt, argv[0]);
+        if (miss) {
+          buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+          buf_printf(b, "sp_RbVal %s = ", tkn); emit_boxed(c, argv[0], b);
+          buf_printf(b, "; _t%d ? sp_penum_call1(_t%d, %s) : sp_box_nil(); })", tp, tp, tkn);
+        }
+        else {
+          /* the value, boxed once: the search reads it (a String array's
+             reads the value, which runs no code), and the proc is handed it */
+          buf_printf(b, "sp_RbVal %s = ", tkn); emit_boxed(c, argv[0], b); buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); ", tkn);
+          Buf rdx; char tyx[32];
+          snprintf(tyx, sizeof tyx, "sp_%sArray *", k);
+          Buf dx; memset(&dx, 0, sizeof dx);
+          int cdx = hold_recv_open(c, recv, 0, tyx, "SP_GC_ROOT", &dx, &rdx);
+          if (rt == TY_INT_ARRAY) emit_int_array_delete(c, rdx.p, argv[0], dnil, tkn, &dx);
+          else if (rt == TY_STR_ARRAY) emit_str_array_delete(c, id, rdx.p, argv[0], rt, a0, &dx);
+          else buf_printf(&dx, "sp_FloatArray_delete_key(%s, %s)", rdx.p, tkn);
+          if (cdx) buf_puts(&dx, "; })");
+          free(rdx.p);
+          /* (a String element deleted is its handle, NULL where none was) */
+          buf_printf(b, "__typeof__(%s) _t%d = %s", dx.p, tr, dx.p);
+          free(dx.p);
+          char rtx[24]; snprintf(rtx, sizeof rtx, "_t%d", tr);
+          if (rt == TY_STR_ARRAY) { buf_printf(b, "; _t%d ? ", tr); emit_boxed_text(c, TY_STRING, rtx, b); buf_puts(b, " : "); }
+          else buf_printf(b, "; !_t%d.nil ? sp_box_%s(_t%d.v) : ", tr, rt == TY_INT_ARRAY ? "int" : "float", tr);
+          buf_printf(b, "_t%d ? sp_penum_call1(_t%d, %s) : sp_box_nil(); })", tp, tp, tkn);
+        }
+        free(pp.p);
+        { *out = 1; return 1; }
+      }
+      free(pp.p);
+    }
     if (df_never || needle_misses(c, recv, rt, argv[0])) {
       buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[0], b);
       buf_printf(b, "); %s; })", rt == TY_INT_ARRAY ? "sp_oint_nil()" : rt == TY_STR_ARRAY ? "(const char *)0" : "sp_ofloat_nil()");

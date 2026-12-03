@@ -37007,11 +37007,13 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
 }
 
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b);
+static int emit_hash_delete_fwd_proc(Compiler *c, int id, Buf *b);
 void emit_call_body(Compiler *c, int id, Buf *b) {
 #ifdef SP_EMIT_TRACE
   emit_trace_node(c, id, 'c');
 #endif
   if (emit_cext_call(c, id, b) || emit_missing_call(c, id, b)) return;
+  if (emit_hash_delete_fwd_proc(c, id, b)) return;
   /* (a boxed receiver's reader that leaves its `&b` unused is the blockless call, as the analysis types it:
      the emitters of a boxed receiver's builtins take no block, and the call fell through to a Hash's face) */
   { int r = nt_ref(c->nt, id, "receiver");
@@ -37026,6 +37028,32 @@ void emit_call_body(Compiler *c, int id, Buf *b) {
   if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);
 }
 
+/* A typed Hash's delete(k, &b) with a forwarded proc, the call boxed: the
+   value deleted, or the proc's call with k where the key was not there (nil
+   without one). The proc was left out, and a missing key answered nil. */
+static int emit_hash_delete_fwd_proc(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "delete")) return 0;
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+  if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  if (!ty_is_hash(comp_ntype(c, recv)) || repr_of(c, id).kind != RK_BOXED) return 0;
+  int argc = 0; const int *argv = call_args(nt, id, &argc);
+  if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) return 0;
+  if (comp_name_answered(c, "delete", 0)) return 0;
+  Buf pp; memset(&pp, 0, sizeof pp);
+  int rb = resolve_forwarded_block(c, blk), ok = 1;
+  if (rb == blk) ok = emit_forwarded_proc_arg(c, blk, &pp);
+  else if (rb >= 0) { int ht = poly_call_blk_proc(c, id, -1); if (ht >= 0) buf_printf(&pp, "_t%d", ht); else ok = 0; }
+  else { const char *fw = forwarded_real_proc(blk, rb); buf_puts(&pp, fw ? fw : "NULL"); }
+  if (!ok) { free(pp.p); return 0; }
+  int th = ++g_tmp, tk = ++g_tmp, tp = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", th, tk); emit_boxed(c, argv[0], b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Proc *_t%d = %s; sp_poly_delete_key_blk_bytes(_t%d, _t%d, _t%d); })",
+             tk, tp, pp.p ? pp.p : "NULL", th, tk, tp);
+  free(pp.p);
+  return 1;
+}
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   /* the class's own method in a builtin's receiver test (`__r.is_a?(K) ?
      __r.m { } : __enum_m(__r) { }`): the test has decided the receiver is
