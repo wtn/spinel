@@ -38265,6 +38265,14 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
              !splat_builtin_spec_range(c, id, cnm, &lo, &hi)) return 0;
     else { variadic = 0; spec = 1; }
   }
+  /* (a dynamic send's arm of a String iterator the list above has, with the
+     block a forwarded `&b` became: its arms keep the block at every count,
+     as the arm's own counts do, where `split(*a) { }` kept the splat whole
+     and took the list as its separator) */
+  else if (blk >= 0 && nt_int(nt, id, "dyn_arm", 0) && nt_kind(nt, blk) == NK_BlockNode) {
+    TyKind ek;
+    if (poly_str_fwd_iter(cnm, &ek)) odyn = 1;
+  }
   /* index, rindex and find_index take a value or a block: the empty splat
      is the block's form and one element the value's, which leaves the block
      unused. So the block goes on the arm with no arguments (a `&b` read is

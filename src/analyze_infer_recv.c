@@ -2436,6 +2436,11 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "split") &&
       argc <= 2 && nt_ref(nt, id, "block") < 0 && !an_user_recv_defines_method(c, name))
     { *out = TY_STR_ARRAY; return 1; }
+  /* ...and with a block it yields the pieces and answers the receiver,
+     which was typed nil, and the call answered nil */
+  if (recv >= 0 && rt == TY_POLY && sp_streq(name, "split") && argc <= 2 &&
+      nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode && !an_user_recv_defines_method(c, name))
+    { *out = TY_POLY; return 1; }
   /* blockless each_index / each_with_index on a poly value (an inner array read
      out of a container): a chained Enumerator, so `.map`/`.to_a` re-dispatch on
      it materializes (#3160). */

@@ -15847,6 +15847,16 @@ static int program_defines_method_named(Compiler *c, const char *name) {
    defines: the forward made now is not revisited, and a Mutex there may
    still widen to a boxed value that holds a program class's synchronize,
    whose yield would reach a block of the Mutex's count. */
+/* A String iterator no other builtin a boxed value holds answers, the
+   element it yields in *ek */
+int poly_str_fwd_iter(const char *name, TyKind *ek) {
+  static const char *const str_names[] = { "scan", "split", "each_line", "each_char",
+    "each_grapheme_cluster", "gsub", "sub", "gsub!", "sub!", "chars", "lines", "grapheme_clusters", NULL };
+  static const char *const num_names[] = { "each_byte", "each_codepoint", "bytes", "codepoints", NULL };
+  for (int k = 0; str_names[k]; k++) if (sp_streq(name, str_names[k])) { *ek = TY_STRING; return 1; }
+  for (int k = 0; num_names[k]; k++) if (sp_streq(name, num_names[k])) { *ek = TY_INT; return 1; }
+  return 0;
+}
 static int recv_may_reach_program_method(Compiler *c, int call, TyKind rt, const char *name) {
   int k = -1, own = 0;
   if (ty_is_object(rt)) k = ty_object_class(rt);
@@ -16277,6 +16287,16 @@ int desugar_value_callable_forwards(Compiler *c) {
          out of an Array) takes the same arm through its runtime check. */
       arity = 0;
     }
+    else if ((rt == TY_POLY || rt == TY_STRING) && poly_str_fwd_iter(name, &pty[0]) &&
+             !recv_may_reach_program_method(c, id, rt, name)) {
+      /* String's iterators that no Array, Hash or Range has (scan, split,
+         each_line, gsub) on a boxed receiver: one element, a String (an
+         Integer for each_byte and each_codepoint). Left as `&b`, the String
+         arm took the block as a literal one with no body: `scan(re, &b)`
+         answered the receiver and called no block, a nil b too, and
+         `split(" ", &b)` had no arm. */
+      arity = 1;
+    }
     else {
       arity = ty_block_yield(rt, name, pty, 4);
       if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, anon, pty);
@@ -16439,9 +16459,15 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (anon) nt_node_set_int(nt, blocknode, "fwd_yield", 1);
 
     nt_node_set_ref(nt, id, "block", blocknode);  /* call now takes a literal block */
+    /* (the calls of the name that shared the `&` -- a splat's arm per
+       count -- take the literal too, and below the same test of the block) */
+    int *sibs = NULL, nsib = 0;
     for (int j = 0; anon && j < n0; j++)
-      if (j != id && nt_kind(nt, j) == NK_CallNode && nt_ref(nt, j, "block") == blk && nt_str(nt, j, "name"))
-        nt_node_set_ref(nt, j, "block", nt_clone_subtree(nt, sp_streq(nt_str(nt, j, "name"), name) ? blocknode : blk));
+      if (j != id && nt_kind(nt, j) == NK_CallNode && nt_ref(nt, j, "block") == blk && nt_str(nt, j, "name")) {
+        int same = sp_streq(nt_str(nt, j, "name"), name);
+        nt_node_set_ref(nt, j, "block", nt_clone_subtree(nt, same ? blocknode : blk));
+        if (same) { sibs = sp_xrealloc(sibs, sizeof(int) * (size_t)(nsib + 1)); sibs[nsib++] = j; }
+      }
     /* a named `&blk` forward that became a yield: its read is orphaned, and
        must not count as a use of the parameter */
     if (anon && ex >= 0) nt_node_set_str(nt, ex, "name", ORPHANED_CALL_NAME);
@@ -16462,13 +16488,16 @@ int desugar_value_callable_forwards(Compiler *c) {
        Hash's or a Range's iterator (its Enumerator). One written in Ruby in
        the builtins asks block_given? of the enclosing method's block
        already, and is left to that. */
-    if (by_block_given)
+    if (by_block_given) {
       fwd_branch_on_block_given(c, id);
+      for (int q = 0; q < nsib; q++) fwd_branch_on_block_given(c, sibs[q]);
+    }
     else if (fill_nilable || blk_nilable) fwd_branch_on_callable(c, id, fill_test);
     /* a splat beside the forward was kept whole while the block was an
        `&` (a block goes on one arm only); the literal now spreads it */
     else if (anon) expand_static_splat_args(c, id, id + 1);
     if (ahead) { fwd_wrap_call(c, id, ahead, nahead); free(ahead); }
+    free(sibs);
     changed = 1;
   }
   free(calls);
