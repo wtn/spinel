@@ -1430,7 +1430,10 @@ void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *
    own method may yield. A `&` pass is left out the same way where the plan
    binds it as written with no program method run on the way
    (cplan_block_arg_builtin_binds) and it is an anonymous `&` or a local's
-   read, which leaving unread changes nothing; any other keeps the
+   read, which leaving unread changes nothing. A local whose check runs
+   ahead of the call, or that is bound as written in a program with no
+   to_proc (block_arg_checked_ahead), is left out too: the check has raised
+   for a value that is no block. Any other keeps the
    per-argument path. */
 int splat_mutator_block_ok(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -1441,7 +1444,7 @@ int splat_mutator_block_ok(Compiler *c, int id) {
   if (nt_kind(nt, blk) == NK_BlockNode) return 1;
   int fe = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -2;
   return (fe == -1 || (fe >= 0 && nt_kind(nt, fe) == NK_LocalVariableReadNode)) &&
-         cplan_block_arg_builtin_binds(c, id);
+         (cplan_block_arg_builtin_binds(c, id) || block_arg_checked_ahead(c, id));
 }
 
 int emit_array_splat_mutator(Compiler *c, int id, Buf *b) {
