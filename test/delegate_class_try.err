@@ -1,0 +1,4 @@
+spinel: /Users/wtn/Developer/Spinel/spinel-2/packages/delegate/delegate.rb:360: undefined method '__getobj__' for a Class: no class in the program defines a class method '__getobj__' (NoMethodError)
+spinel: /Users/wtn/Developer/Spinel/spinel-2/test/delegate_class_try.rb:29: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: /Users/wtn/Developer/Spinel/spinel-2/test/delegate_class_try.rb:173: unsupported call: node 605 (CallNode `owner`) recv=CallNode/ty44 argc=0
+spinel: 3 refusals, nothing written

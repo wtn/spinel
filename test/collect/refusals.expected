@@ -1514,12 +1514,38 @@ spinel: 1 refusal, nothing written
 == test/reject/delegate_class_in_method_body.rb [promote] rc=1
 spinel: test/reject/delegate_class_in_method_body.rb:27: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
 spinel: 1 refusal, nothing written
+== test/reject/delegate_class_own_def_with_package.rb [default] rc=1
+spinel: test/reject/delegate_class_own_def_with_package.rb:13: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_own_def_with_package.rb [promote] rc=1
+spinel: test/reject/delegate_class_own_def_with_package.rb:13: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/delegate_class_reflection.rb [default] rc=1
 spinel: test/reject/delegate_class_reflection.rb:101: unsupported `method_defined?` that can reach a class made from DelegateClass: the forwarding methods the call would define are not generated (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/delegate_class_reflection.rb [promote] rc=1
 spinel: test/reject/delegate_class_reflection.rb:101: unsupported `method_defined?` that can reach a class made from DelegateClass: the forwarding methods the call would define are not generated (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/delegate_class_stdlib_include_delegator.rb [default] rc=1
+spinel: test/reject/delegate_class_stdlib_include_delegator.rb:14: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_stdlib_include_delegator.rb [promote] rc=1
+spinel: test/reject/delegate_class_stdlib_include_delegator.rb:14: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_stdlib_prepend_delegator.rb [default] rc=1
+spinel: test/reject/delegate_class_stdlib_prepend_delegator.rb:14: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_stdlib_prepend_delegator.rb [promote] rc=1
+spinel: test/reject/delegate_class_stdlib_prepend_delegator.rb:14: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_stdlib_reflection.rb [default] rc=1
+spinel: test/reject/delegate_class_stdlib_reflection.rb:13: unsupported `method_defined?` that can reach a class made from DelegateClass: the forwarding methods the call would define are not generated (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_stdlib_reflection.rb [promote] rc=1
+spinel: test/reject/delegate_class_stdlib_reflection.rb:13: unsupported `method_defined?` that can reach a class made from DelegateClass: the forwarding methods the call would define are not generated (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_stdlib_reopen_basicobject.rb [default] rc=1
+spinel: test/reject/delegate_class_stdlib_reopen_basicobject.rb:13: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_stdlib_reopen_basicobject.rb [promote] rc=1
+spinel: test/reject/delegate_class_stdlib_reopen_basicobject.rb:13: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_stdlib_reopen_delegator.rb [default] rc=1
+spinel: test/reject/delegate_class_stdlib_reopen_delegator.rb:13: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_stdlib_reopen_delegator.rb [promote] rc=1
+spinel: test/reject/delegate_class_stdlib_reopen_delegator.rb:13: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/delegators_loop_table_changed.rb [default] rc=1
 spinel: test/reject/delegators_loop_table_changed.rb:13: def_instance_delegators with arguments other than a literal symbol list is not supported (write the names as symbols: `def_instance_delegators :@target, :name, ...`)
 == test/reject/delegators_loop_table_changed.rb [promote] rc=1

@@ -44070,13 +44070,20 @@ static int dc_base_ok(const NodeTable *nt, int n0, int base_node) {
   }
   return dc_delegator_untouched(nt, n0);
 }
+static int dc_stdlib;   /* the program defines no DelegateClass and holds the delegate package's */
 int desugar_delegate_class_gate(Compiler *c, LowerCtx *lc) {
   const NodeTable *nt = c->nt;
   dc_base_node = -1;
+  dc_stdlib = 0;
   const char *base_name = NULL;
-  int ndefs = 0;
+  int ndefs = 0, has_base = 0;
   for (int id = 0; id < lc->n0; id++) {
-    if (nt_kind(nt, id) != NK_DefNode) continue;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ClassNode) {
+      const char *cn = class_def_name(nt, id);
+      if (cn && sp_streq(cn, "DelegateClassBase")) has_base = 1;
+    }
+    if (k != NK_DefNode) continue;
     const char *dn = nt_str(nt, id, "name");
     if (!dn || !sp_streq(dn, "DelegateClass")) continue;
     ndefs++;
@@ -44086,15 +44093,19 @@ int desugar_delegate_class_gate(Compiler *c, LowerCtx *lc) {
     if (!bn || (base_name && !sp_streq(base_name, bn))) return 0;
     if (!base_name) { base_name = bn; dc_base_node = bn_node; }
   }
+  /* no definition of the program's own: the delegate package's
+     Delegator::DelegateClassBase, which forwards through method_missing, is
+     the class in between (packages/delegate) */
+  if (ndefs == 0 && has_base) { dc_stdlib = 1; return dc_delegator_untouched(nt, lc->n0); }
   return ndefs > 0 && dc_base_node >= 0 && dc_base_ok(nt, lc->n0, dc_base_node);
 }
 int desugar_delegate_class_left(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (dc_base_node < 0) return 0;
+  if (dc_base_node < 0 && !dc_stdlib) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !sp_streq(nm, "DelegateClass")) return 0;
   int rv = nt_ref(nt, id, "receiver");
-  if (rv >= 0 && !nt_is_const_ref_kind(nt_kind(nt, rv))) return 0;
+  if (rv >= 0 && (dc_stdlib || !nt_is_const_ref_kind(nt_kind(nt, rv)))) return 0;
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   if (!(ac == 1 && nt_is_const_ref_kind(nt_kind(nt, av[0])))) return 0;
   /* a superclass (`class X < DelegateClass(K)`), the value of a constant
@@ -44123,6 +44134,18 @@ int desugar_delegate_class_at(Compiler *c, LowerCtx *lc, int id) {
   c->nscope[na] = c->nscope[id];
   nt_node_set_str(ntd, cl, "name", "Class");
   int base[1] = { dc_base_node };
+  if (dc_stdlib) {
+    /* Delegator::DelegateClassBase */
+    int dr = nt_new_node(ntd, "ConstantReadNode");
+    int dp = dr >= 0 ? nt_new_node(ntd, "ConstantPathNode") : -1;
+    if (dp < 0) return 0;
+    comp_grow_node_arrays(c);
+    nt_node_set_str(ntd, dr, "name", "Delegator");
+    nt_node_set_str(ntd, dp, "name", "DelegateClassBase");
+    nt_node_set_ref(ntd, dp, "parent", dr);
+    c->nscope[dr] = c->nscope[dp] = c->nscope[id];
+    base[0] = dp;
+  }
   nt_node_set_arr(ntd, na, "arguments", base, 1);
   nt_node_set_ref(ntd, id, "receiver", cl);
   nt_node_set_ref(ntd, id, "arguments", na);
