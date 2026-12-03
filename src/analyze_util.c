@@ -5482,6 +5482,13 @@ int an_fwd_block_may_be_nil(Compiler *c, int id) {
 }
 
 /* (analyze.h) */
+int an_method_runs_blockless(Compiler *c, int mi) {
+  if (mi <= 0 || mi >= c->nscopes) return 1;
+  int bits = bp_method(c, mi, NULL);
+  return !(bits & BP_WITHOUT) ? 0 : (bits & BP_WITH) ? 1 : 2;
+}
+
+/* (analyze.h) */
 int an_block_param_may_be_absent(Compiler *c, const char *name) {
   if (!name) return 0;
   for (int mi = 1; mi < c->nscopes; mi++) {

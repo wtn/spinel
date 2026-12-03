@@ -11602,6 +11602,16 @@ static TyKind super_target_ret(Compiler *c, Scope *s, int mi, int id) {
     }
     return sret;
   }
+  /* a super that hands on the caller's block, in a method a call may enter
+     without one, reaches the parent blockless there: its value is then the
+     parent's blockless one, as a blockless call's (`block_given? ? xs.map {
+     |x| yield x } : xs.size` through `def walk(xs, &b) = super`) */
+  if (c->scopes[mi].yields && c->scopes[mi].ret_noblock != TY_UNKNOWN &&
+      (sblk < 0 || super_forwards_caller_block(c, id))) {
+    int nb = an_method_runs_blockless(c, (int)(s - c->scopes));
+    if (nb == 2) return (TyKind)c->scopes[mi].ret_noblock;
+    if (nb == 1 && !ty_is_unknown_or_void(sret)) return ty_unify(sret, (TyKind)c->scopes[mi].ret_noblock);
+  }
   /* A yielding parent's return is whatever its yield produces, decided per
      call site, so its own `ret` stays unknown. The block reaching it is the
      one this method is called with, so take that value's type. */
