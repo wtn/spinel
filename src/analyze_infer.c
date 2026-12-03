@@ -10925,6 +10925,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
         TyKind ball = yield_value_type(c, emi);
         c->an.yvt_unify_all = sv_ua;
         if (ball != bfirst && ball != TY_UNKNOWN) return TY_POLY; }
+      /* ...and so do a child's callers' blocks a bare `super` hands on (a
+         map block's Integer beside a direct call's count block) */
+      { TyKind vs = yield_value_type_via_super(c, emi);
+        if (!ty_is_unknown_or_void(vs) && !ty_is_unknown_or_void(bfirst) && vs != bfirst) return TY_POLY; }
       /* No call site could say what the block answers -- a method that
          declares `&blk` and calls it without ever yielding has none of the
          yield machinery's routes to one, and a module method reached through
