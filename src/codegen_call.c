@@ -12053,8 +12053,21 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       int attr_wr = poly_writer_attr_arms(c, id, name, argc, pos_argc, kwh, splat_a, ret,
                                           pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0], NULL) : TY_POLY,
                                           is_setter_val && !wr_empty, wbase, sizeof wbase);
-      int wr_src = attr_wr ? (wr_kw ? ++g_tmp : atmp[0]) : -1;
-      TyKind wr_ty = wr_kw ? TY_POLY : attr_wr ? atmp_ty[0] : TY_UNKNOWN;
+      /* (the writer's value out of a splat that is the whole list: its one
+         element, and ArgumentError for another count where the receiver's
+         class has the attr writer) */
+      int wr_splat = attr_wr && splat_a == 0;
+      int wr_src = attr_wr ? (wr_kw || wr_splat ? ++g_tmp : atmp[0]) : -1;
+      TyKind wr_ty = wr_kw || wr_splat ? TY_POLY : attr_wr ? atmp_ty[0] : TY_UNKNOWN;
+      if (wr_splat) {
+        int sp = stk >= 0 ? stk : atmp[0];
+        buf_printf(b, "if (_t%d->len != 1 && _t%d.tag == SP_TAG_OBJ) switch (_t%d.cls_id) {", sp, tv, tv);
+        for (int k = 0; k < c->nclasses; k++)
+          if (boxed_writer_attr_wins(c, k, wbase)) buf_printf(b, " case %d:", k);
+        buf_printf(b, " sp_raise_arity(_t%d->len, 1, 1, NULL); break; default: break; } ", sp);
+        buf_printf(b, "sp_RbVal _t%d = _t%d->len > 0 ? sp_PolyArray_get(_t%d, 0) : sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); ",
+                   wr_src, sp, sp, wr_src);
+      }
       if (attr_wr && wr_kw) {
         buf_printf(b, "sp_RbVal _t%d = ", wr_src); emit_kwh_pos_hash(c, &kw, 1, b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", wr_src);
@@ -12121,7 +12134,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         g_writer_arms_attr_only = 1;
         int sv_empty = g_writer_arms_empty_lit;
         g_writer_arms_empty_lit = wr_empty ? argv[0] + 1 : 0;
-        emit_boxed_writer_arms(c, wbase, name, objp, an, wr_ty, wr_kw ? -1 : argv[0], tv, wr_src, 0, 0, -1, b);
+        emit_boxed_writer_arms(c, wbase, name, objp, an, wr_ty, wr_kw || wr_splat ? -1 : argv[0], tv, wr_src, 0, 0, -1, b);
         g_writer_arms_empty_lit = sv_empty;
         g_writer_arms_attr_only = 0;
       }

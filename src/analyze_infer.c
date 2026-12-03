@@ -4367,7 +4367,9 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          and yields the argument's own temp, so no arm's return widens it.
          Only when some class has the writer -- otherwise the call is the
          NoMethodError the dispatch raises. */
-      if (argc == 1 && name_is_plain_setter(name) && nt_ref(nt, id, "block") < 0) {
+      /* (a forwarded `&blk` beside the value: a writer takes no block) */
+      if (argc == 1 && name_is_plain_setter(name) &&
+          (nt_ref(nt, id, "block") < 0 || nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode)) {
         int has_def = 0, has_user_def = 0, has_writer = 0;
         char sbase[256];
         int has_base = setter_base_name(name, sbase, sizeof sbase);
@@ -4599,7 +4601,8 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          stores, which the dispatch's writer arms put in the boxed result
          slot (emit_boxed_writer_arms beside the method arms) */
       if (found && !an_builtin_only && rt == TY_POLY && argc == 1 && name_is_plain_setter(name) &&
-          !call_is_setter_assign(nt, id) && nt_ref(nt, id, "block") < 0) {
+          !call_is_setter_assign(nt, id) &&
+          (nt_ref(nt, id, "block") < 0 || nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode)) {
         char wb[256];
         if (setter_base_name(name, wb, sizeof wb))
           for (int k = 0; k < c->nclasses; k++)

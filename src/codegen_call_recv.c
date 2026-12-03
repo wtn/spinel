@@ -17674,8 +17674,11 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
      cls_id switch over the writer arms, yielding the assigned value the way
      `[]=` below does. A name some class defines as a method instead takes
      the user-method dispatch, which yields the value itself. */
+  /* (a forwarded `&blk` beside the value, a forwarder's `o.__send__(m, v,
+     &blk)`: a synthesized writer takes no block, as in CRuby) */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && name_is_plain_setter(name) &&
-      nt_ref(nt, id, "block") < 0 && !recv_user_defines(c, name)) {
+      (nt_ref(nt, id, "block") < 0 || nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode) &&
+      !recv_user_defines(c, name)) {
     char base[256];
     int ncand = 0;
     if (setter_base_name(name, base, sizeof base))
