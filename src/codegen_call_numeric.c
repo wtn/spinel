@@ -691,7 +691,8 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      A Rational receiver only steps. */
   if (recv >= 0 && nt_ref(nt, id, "block") >= 0 &&
       (((is_integer_iteration(name)) &&
-        repr_as_ty(c, recv) == TY_INT) ||
+        (repr_as_ty(c, recv) == TY_INT ||
+         (repr_of(c, recv).big && !is_step_call(name)))) ||
        /* a Float steps too, and a boxed receiver's Float arm re-enters here
           in expression position (#4763) */
        (is_step_call(name) &&
@@ -707,7 +708,7 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     return 1;
   }
   if (recv >= 0 && nt_ref(nt, id, "block") < 0 && is_int_step(name) &&
-      int_or_boxed_operand(c, recv)) {
+      (int_or_boxed_operand(c, recv) || (repr_of(c, recv).big && argc == 0))) {
     int bounded = is_bounded_int_step(name);
     int up = is_upto_name(name);
     /* ...and where the blockless form is not kept as its Range for the call

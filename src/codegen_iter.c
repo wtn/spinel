@@ -6201,6 +6201,9 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
       tbr = ++g_tmp;
       emit_indent(b, indent);
       buf_printf(b, "sp_Bigint *_t%d = %s;\n", tr, lo.p ? lo.p : "NULL");
+      /* (a nilable Bignum's NULL is nil, which has no upto or downto) */
+      emit_indent(b, indent);
+      buf_printf(b, "if (!_t%d) (void)sp_poly_recv_i(\"%s\", sp_box_nil());\n", tr, name);
       emit_indent(b, indent);
       buf_printf(b, "%s _t%d = %s;\n", big_hi ? "sp_Bigint *" : ht == TY_FLOAT ? "sp_float" : "sp_int", tl, hi.p ? hi.p : "0");
       emit_indent(b, indent);
@@ -6226,6 +6229,13 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
       tbw = ++g_tmp;
       emit_indent(b, indent);
       buf_printf(b, "__typeof__(%s) _t%d = %s;\n", lo.p ? lo.p : "0", tr, lo.p ? lo.p : "0");
+      /* (a nilable Bignum limit's NULL is nil, CRuby's comparison ArgumentError: sp_int_step_lim) */
+      if (!tbr) {
+        int tq = ++g_tmp;
+        emit_indent(b, indent);
+        buf_printf(b, "sp_Bigint *_t%d = %s; if (!_t%d) (void)sp_int_step_lim(sp_box_nil(), %d);\n", tq, hi.p ? hi.p : "NULL", tq, up);
+        free(hi.p); memset(&hi, 0, sizeof hi); buf_printf(&hi, "_t%d", tq);
+      }
       LocalVar *plv = p0_orig ? scope_local(comp_scope_of(c, block), p0_orig) : NULL;
       if (g_promote_mode && !tbr && (!p0 || (plv && plv->type == TY_POLY))) {
         tbl = ++g_tmp; tpv = ++g_tmp;
@@ -6285,11 +6295,22 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     else {
       emit_indent(b, indent);
       if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
-        buf_printf(b, "for (sp_int _t%d = ", ti); buf_puts(b, lo.p);
-        buf_puts(b, "; ");
-        if (tbr) buf_printf(b, "_t%d >= 0 && ", tbr);
-        buf_printf(b, "_t%d %s ", ti, up ? "<=" : ">="); buf_puts(b, hi.p);
-        buf_printf(b, "; _t%d%s) {\n", ti, up ? "++" : "--");
+        /* a Float limit: the walk runs to its floor (upto) or ceiling
+           (downto), and at the word's end on the walk's side it stops, or,
+           with the limit still ahead, raises the RangeError the Integer
+           counter has past the word; `_t++` there wrapped round and walked
+           on. The walk's length is counted once (sp_int_flt_walk_n). */
+        int tn = ++g_tmp, tp = ++g_tmp, tk = ++g_tmp;
+        buf_printf(b, "int _t%d = 0; uintptr_t _t%d = ", tp, tn);
+        if (tbr) buf_printf(b, "_t%d < 0 ? 0 : ", tbr);
+        buf_puts(b, "sp_int_flt_walk_n("); buf_puts(b, lo.p);
+        buf_puts(b, ", "); buf_puts(b, hi.p); buf_printf(b, ", %d, &_t%d);\n", up, tp);
+        emit_indent(b, indent);
+        buf_printf(b, "for (uintptr_t _t%d = 0; _t%d < _t%d || (_t%d && (sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\"), 0)); _t%d++) {\n",
+                   tk, tk, tn, tp, tk);
+        emit_indent(b, indent + 1);
+        buf_printf(b, "sp_int _t%d = (sp_int)((uintptr_t)", ti); buf_puts(b, lo.p);
+        buf_printf(b, " %s _t%d);\n", up ? "+" : "-", tk);
       }
       else {
         /* an Integer limit is the counter's last value: the loop steps only
@@ -8835,7 +8856,8 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   if (op == ITER_OP_TIMES && (rt == TY_INT || rr.big)) {
     int t = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb);
-    if (rr.big || !emit_scalar_recv_maybe_nil(c, recv, "times", &rb)) emit_int_expr(c, recv, &rb);
+    if (rr.big) emit_int_recv_named(c, recv, "times", &rb);
+    else if (!emit_scalar_recv_maybe_nil(c, recv, "times", &rb)) emit_int_expr(c, recv, &rb);
     /* The count is evaluated ONCE, so a receiver that can change (or change
        something) between rounds has to be hoisted: spliced into the loop
        condition, `rng.next_int(n).times` re-rolled the die every round, and
