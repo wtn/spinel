@@ -1437,7 +1437,17 @@ int splat_mutator_block_ok(Compiler *c, int id) {
   int blk = nt_ref(nt, id, "block");
   if (blk < 0) return 1;
   const char *name = nt_str(nt, id, "name");
-  if (!name || an_user_defines_method(c, name)) return 0;
+  if (!name) return 0;
+  /* (a typed Array receiver runs the builtin, whatever another class of
+     the program defines by the name: only a reopened Array's own method
+     of the name is the one the call reaches) */
+  if (an_user_defines_method(c, name)) {
+    int recv = nt_ref(nt, id, "receiver"), ac = comp_core_class(c, CORE_ARRAY);
+    Repr rr = recv >= 0 ? repr_of(c, recv) : (Repr){0};
+    if (recv < 0 || rr.kind == RK_BOXED || !ty_is_array(rr.as_ty) ||
+        (ac >= 0 && call_target(c, -1, ac, name, CT_METHODS, NULL) >= 0))
+      return 0;
+  }
   if (nt_kind(nt, blk) == NK_BlockNode) return 1;
   int fe = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -2;
   return (fe == -1 || (fe >= 0 && nt_kind(nt, fe) == NK_LocalVariableReadNode)) &&
