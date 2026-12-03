@@ -1119,9 +1119,25 @@ sp_RbVal sp_FloatArray_rindex_poly(sp_FloatArray *a, sp_float v)  {SP_GC_ROOT(a)
    Bignum, Rational and Complex miss too, where CRuby's == can match: the
    family-wide trade, the Int arm fails the C build on the same shapes. A nil
    needle finds a nil element. */
-sp_RbVal sp_FloatArray_index_key(sp_FloatArray *a, sp_RbVal v)  {SP_GC_ROOT(a); if (v.tag == SP_TAG_FLT) return sp_FloatArray_index_poly(a, v.v.f); if (v.tag == SP_TAG_INT) return sp_FloatArray_index_poly(a, (sp_float)v.v.i); if (v.tag == SP_TAG_NIL) return sp_box_oint(sp_FloatArray_index_nil(a, 0)); return sp_box_nil(); }
-sp_RbVal sp_FloatArray_rindex_key(sp_FloatArray *a, sp_RbVal v) {SP_GC_ROOT(a); if (v.tag == SP_TAG_FLT) return sp_FloatArray_rindex_poly(a, v.v.f); if (v.tag == SP_TAG_INT) return sp_FloatArray_rindex_poly(a, (sp_float)v.v.i); if (v.tag == SP_TAG_NIL) return sp_box_oint(sp_FloatArray_index_nil(a, 1)); return sp_box_nil(); }
-sp_ofloat sp_FloatArray_delete_key(sp_FloatArray *a, sp_RbVal v) {SP_GC_ROOT(a); if (v.tag == SP_TAG_FLT) return sp_FloatArray_delete_o(a, v.v.f); if (v.tag == SP_TAG_INT) return sp_FloatArray_delete_o(a, (sp_float)v.v.i); if (v.tag == SP_TAG_NIL) { sp_FloatArray_delete_nil(a); return sp_ofloat_nil(); } return sp_ofloat_nil(); }
+/* an Integer past 2**53 that no double holds exactly equals no Float element
+   (2**53 + 1 is not 2.0**53), as CRuby compares them */
+static int sp_flt_holds_int(sp_int i) { sp_float f = (sp_float)i; return f < 9223372036854775808.0 && (sp_int)f == i; }
+/* a Bignum key: its double, where the double holds it exactly (2**70 is
+   2.0**70, 2**70 + 1 is no Float element); 0 otherwise */
+static int sp_flt_of_big_key(sp_RbVal v, sp_float *out) {
+  sp_Bigint *b = (sp_Bigint *)v.v.p;
+  if (!b) return 0;
+  SP_GC_ROOT(b);
+  sp_float d = sp_bigint_to_double(b);
+  if (!isfinite(d)) return 0;
+  sp_Bigint *bd = sp_bigint_new_double(d);
+  if (!bd || sp_bigint_cmp(b, bd) != 0) return 0;
+  *out = d;
+  return 1;
+}
+sp_RbVal sp_FloatArray_index_key(sp_FloatArray *a, sp_RbVal v)  {SP_GC_ROOT(a); if (v.tag == SP_TAG_BIGINT) { sp_float _bd; return sp_flt_of_big_key(v, &_bd) ? sp_FloatArray_index_poly(a, _bd) : sp_box_nil(); } if (v.tag == SP_TAG_FLT) return sp_FloatArray_index_poly(a, v.v.f); if (v.tag == SP_TAG_INT) return sp_flt_holds_int(v.v.i) ? sp_FloatArray_index_poly(a, (sp_float)v.v.i) : sp_box_nil(); if (v.tag == SP_TAG_NIL) return sp_box_oint(sp_FloatArray_index_nil(a, 0)); return sp_box_nil(); }
+sp_RbVal sp_FloatArray_rindex_key(sp_FloatArray *a, sp_RbVal v) {SP_GC_ROOT(a); if (v.tag == SP_TAG_BIGINT) { sp_float _bd; return sp_flt_of_big_key(v, &_bd) ? sp_FloatArray_rindex_poly(a, _bd) : sp_box_nil(); } if (v.tag == SP_TAG_FLT) return sp_FloatArray_rindex_poly(a, v.v.f); if (v.tag == SP_TAG_INT) return sp_flt_holds_int(v.v.i) ? sp_FloatArray_rindex_poly(a, (sp_float)v.v.i) : sp_box_nil(); if (v.tag == SP_TAG_NIL) return sp_box_oint(sp_FloatArray_index_nil(a, 1)); return sp_box_nil(); }
+sp_ofloat sp_FloatArray_delete_key(sp_FloatArray *a, sp_RbVal v) {SP_GC_ROOT(a); if (v.tag == SP_TAG_BIGINT) { sp_float _bd; return sp_flt_of_big_key(v, &_bd) ? sp_FloatArray_delete_o(a, _bd) : sp_ofloat_nil(); } if (v.tag == SP_TAG_FLT) return sp_FloatArray_delete_o(a, v.v.f); if (v.tag == SP_TAG_INT) return sp_flt_holds_int(v.v.i) ? sp_FloatArray_delete_o(a, (sp_float)v.v.i) : sp_ofloat_nil(); if (v.tag == SP_TAG_NIL) { sp_FloatArray_delete_nil(a); return sp_ofloat_nil(); } return sp_ofloat_nil(); }
 /* An Integer Array's elements for an FFI :int_array (const int64_t *): its
    own storage where sp_int is 64 bits; on a 32-bit target a widened copy,
    made as sp_PolyArray_ffi_int_data makes its own (sp_gc_alloc_nogc). The
