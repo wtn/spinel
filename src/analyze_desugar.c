@@ -16007,6 +16007,30 @@ static int fwd_poly_split_on_array(Compiler *c, int id, int recv, const char *na
   return 1;
 }
 
+/* Is ex, the `&` operand of call id, a read of the enclosing method's own
+   block parameter, which no write in the method or a block of it changes?
+   It is then nil exactly where block_given? is false. */
+static int fwd_unwritten_own_block(Compiler *c, int id, int ex) {
+  const NodeTable *nt = c->nt;
+  if (ex < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode) return 0;
+  Scope *ms = comp_scope_of(c, id);
+  const char *xn = nt_str(nt, ex, "name");
+  if (!ms || !ms->name || !ms->blk_param || !xn || !sp_streq(xn, ms->blk_param)) return 0;
+  if (comp_lvw_any_sc(c, (int)(ms - c->scopes), xn)) return 0;
+  static const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableTargetNode,
+                                 NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
+  for (int i = 0; i < 5; i++)
+    for (int w = comp_kind_first(c, wk[i]); w >= 0; w = comp_kind_next(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      /* (a block's write counts where the block is in this method: another
+         method's local of the name is another variable) */
+      if (wn && sp_streq(wn, xn) &&
+          (comp_scope_of(c, w) == ms ||
+           (nt_int(nt, w, "depth", 0) > 0 && (ms->def_node < 0 || nt_subtree_contains(nt, ms->def_node, w))))) return 0;
+    }
+  return 1;
+}
+
 int desugar_value_callable_forwards(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -16031,7 +16055,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        `{ |__fwd..| yield __fwd.. }` here, exactly as a named `&blk` becomes
        `{ |__fwd..| blk.call(__fwd..) }` below, and the yield does the rest. */
     int anon = ex < 0;
-    int hoist = 0, blk_nilable = 0;
+    int hoist = 0, blk_nilable = 0, own_nilable = 0;
     TyKind ct = TY_UNKNOWN;
     /* A named `&blk` forwarded from the method that declared it is the
        method's own block just as an anonymous `&` is: `blk.call(x)` inside a
@@ -16084,6 +16108,11 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (ct == TY_PROC && exk == NK_LocalVariableReadNode) {
       LocalVar *xlv = scope_local(comp_scope_of(c, ex), nt_str(nt, ex, "name"));
       blk_nilable = xlv && xlv->is_block_param;
+      /* ...and so is the method's own, read where it is no anonymous
+         forward (a send's arms each read it), where a call of the method
+         may give none: block_given? decides which form runs */
+      if (!blk_nilable && fwd_unwritten_own_block(c, id, ex) && an_fwd_block_may_be_nil(c, id) &&
+          fwd_method_called_blockless(c, comp_scope_of(c, id))) own_nilable = 1;
     }
     /* A poly local can hold a callable produced by an operation whose static
        type stays poly -- e.g. `procs.reduce(:>>)`, a composed Proc. Forward it
@@ -16280,7 +16309,20 @@ int desugar_value_callable_forwards(Compiler *c) {
     else {
       arity = ty_block_yield(rt, name, pty, 4);
       if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, anon, pty);
-      if (arity < 1) continue;  /* not a context-free iterator (or recv unresolved) */
+      if (arity < 1) {
+        /* not a context-free iterator (or recv unresolved): the call keeps
+           its `&`, but one that is nil wherever the method runs (each call
+           of it is blockless) is the blockless call, as `m(&nil)` is:
+           `def fwd(o, n, &b) = o.__send__(n, &b)` called blockless took the
+           block form of [3, 1].sort. A send already lowered to its arms
+           leaves its block to them. */
+        int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn);
+        if (!g_infer_optimistic && dn == 0 && an_fwd_block_always_nil(c, id)) {
+          nt_node_set_ref(nt, id, "block", -1);
+          changed = 1;
+        }
+        continue;
+      }
       if (fwd_own_block_to_inplace_iter(c, id, anon, ex, rt, name)) continue;
     }
 
@@ -16335,8 +16377,8 @@ int desugar_value_callable_forwards(Compiler *c) {
                        nt_str(nt, ex, "name") && sp_streq(nt_str(nt, ex, "name"), fms->blk_param));
     /* (the method's own block is tested by block_given? wherever it may be
        nil: read as a value, it is none where the method is inlined) */
-    int by_block_given = own && blockless_form &&
-                         (fwd_method_called_blockless(c, fms) || blk_nilable || fill_nilable);
+    int by_block_given = (own && blockless_form &&
+                          (fwd_method_called_blockless(c, fms) || blk_nilable || fill_nilable)) || own_nilable;
     if (by_block_given) fill_nilable = blk_nilable = 0;
     /* The hoist and the nil test below rewrite the `&` node in place, and
        the arms of a send share their send's (dyn_send_arms): this arm takes

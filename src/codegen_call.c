@@ -9510,9 +9510,11 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
      builtin. What the emission hoists is captured, for the arm. */
   BuiltinDefaultProbe pr = { name, argc, ret, bt, slot_o, 0, root_mi };
   /* a forwarded `&b` the builtin leaves unused is left out of its arm, whose
-     emitters take the call without one (an_builtin_answer asks the same) */
+     emitters take the call without one (an_builtin_answer asks the same);
+     so is count(v)'s, which counts the value */
   int dblk = nt_ref(nt, id, "block");
-  int drop_blk = omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_read_ignores_block(name));
+  int drop_blk = omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode &&
+                                (builtin_read_ignores_block(name) || (sp_streq(name, "count") && argc > 0)));
   if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
   /* Array#at, kept by name where a program class owns it */
   char *sv_nm = NULL;
@@ -27770,7 +27772,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           }
           else
             buf_printf(&hb, " sp_poly_store(_t%d, _t%d, _t%d); })", tr5, at5[0], at5[1]);
-          if (rr.kind != RK_BOXED && ret != TY_UNKNOWN &&
+          /* an Integer producer whose form is its sp_oint (a dispatch arm
+             beside one that may answer nil) unboxes to that form */
+          if (rr.kind != RK_BOXED && rr.opt_producer && oint_kind(ret))
+            buf_printf(b, "%s(%s)", oint_unbox(ret), hb.p ? hb.p : "sp_box_nil()");
+          else if (rr.kind != RK_BOXED && ret != TY_UNKNOWN &&
               (is_scalar_ret(ret) || ret == TY_STRING))
             emit_unbox_text(c, ret, hb.p ? hb.p : "sp_box_nil()", b);
           else buf_puts(b, hb.p ? hb.p : "sp_box_nil()");
