@@ -6049,11 +6049,27 @@ TyKind fold_seed_ntype(Compiler *c, int node) {
    walked an empty one. Rooting also fixes the order, which is Ruby's: the
    receiver first, then the seed, each evaluated exactly once. Shared by the
    typed-array, Hash and poly-receiver call sites, which each had the hazard. */
+/* sum's seed from a splatted argument (`sum(*a)` in a forwarder), as an
+   sp_RbVal expression: 0 for no element, the element for one, and
+   ArgumentError for more, as sum(init = 0) takes one. */
+void emit_splat_sum_seed(Compiler *c, int splat, Buf *b) {
+  int tsp = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = sp_splat_to_array(", tsp);
+  emit_boxed(c, nt_ref(c->nt, splat, "expression"), b);
+  buf_printf(b, "); SP_GC_ROOT_RBVAL(_t%d); sp_int _n%d = sp_poly_arr_len(_t%d);"
+                " if (_n%d > 1) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld, expected 0..1)\", (long long)_n%d));"
+                " _n%d ? sp_poly_arr_get(_t%d, 0) : sp_box_int(0); })",
+             tsp, tsp, tsp, tsp, tsp, tsp, tsp);
+}
 void emit_poly_sum_seed(Compiler *c, int recv, int seed, Buf *b) {
   int tr = ++g_tmp, ts = ++g_tmp;
   buf_puts(b, "({ ");
   tr = hold_operand(c, recv, TY_POLY, 1, tr, 1, " ", b);
-  if (seed >= 0) ts = hold_operand(c, seed, TY_POLY, 1, ts, 1, " ", b);
+  if (seed >= 0 && nt_kind(c->nt, seed) == NK_SplatNode && nt_ref(c->nt, seed, "expression") >= 0) {
+    buf_printf(b, "sp_RbVal _t%d = ", ts); emit_splat_sum_seed(c, seed, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ts);
+  }
+  else if (seed >= 0) ts = hold_operand(c, seed, TY_POLY, 1, ts, 1, " ", b);
   else buf_printf(b, "sp_RbVal _t%d = sp_box_int(0); ", ts);
   buf_printf(b, "sp_poly_sum_seed(_t%d, _t%d); })", tr, ts);
 }
