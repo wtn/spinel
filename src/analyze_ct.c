@@ -1423,6 +1423,7 @@ typedef struct {
   NodeTable *nt; const CtEnv *e; int frame, lexical, residual, value, apply, root;
   const CtFx *fx;
   CtProm *prom; int nprom, cprom;
+  const CtFx *dm;   /* a define_method's effect, whose block reads the loop parameters it was made in (dm->loop) */
 } CtBind;
 
 /* is nm a local of some frame of e's, or the name a promoted local is
@@ -1611,12 +1612,58 @@ static int ct_residual_node(const NodeTable *nt, int id, NodeKind k) {
   }
 }
 
+/* A define_method block's read of a parameter of a loop the method was made
+   in (`names.each { |n| define_method(n) { n } }`): the value it held then,
+   from the effect's snap, an Integer, a Symbol, nil, true or false, written
+   as the literal (each method made in the loop has its own) */
+static int ct_bind_loop_read(CtBind *b, int id) {
+  NodeTable *nt = b->nt;
+  const char *nm = nt_str(nt, id, "name");
+  const CtLocal *v = NULL;
+  for (int i = b->dm->nsnap - 1; nm && i >= 0 && !v; i--) if (sp_streq(b->dm->snap[i].name, nm)) v = &b->dm->snap[i];
+  if (!v || v->v.k != CT_VALUE) return 0;
+  Mv mv = v->v.mv;
+  if (mv.k != MV_NIL && mv.k != MV_TRUE && mv.k != MV_FALSE && mv.k != MV_INT && mv.k != MV_SYM) return 0;
+  if (!b->apply) return 1;
+  long long line = nt_int(nt, id, "node_line", -1), file = nt_int(nt, id, "node_file", -1), col = nt_int(nt, id, "node_col", -1);
+  nt_node_reset(nt, id, mv.k == MV_NIL ? "NilNode" : mv.k == MV_TRUE ? "TrueNode" : mv.k == MV_FALSE ? "FalseNode" :
+                        mv.k == MV_INT ? "IntegerNode" : "SymbolNode");
+  if (mv.k == MV_INT) nt_node_set_int(nt, id, "value", mv.i);
+  if (mv.k == MV_SYM) nt_node_set_str(nt, id, "value", mv.s);
+  if (line >= 0) nt_node_set_int(nt, id, "node_line", line);
+  if (file >= 0) nt_node_set_int(nt, id, "node_file", file);
+  if (col >= 0) nt_node_set_int(nt, id, "node_col", col);
+  return 1;
+}
+
+/* `defined?(n)` of a loop block's local n, in a define_method the loop makes: what n is, a local, which the
+   Symbol ct_bind_loop_read writes in its place is not. The question is the String CRuby answers. */
+static int ct_bind_loop_defined(CtBind *b, int id, int par) {
+  NodeTable *nt = b->nt;
+  const char *nm = nt_str(nt, id, "name");
+  const CtLocal *v = NULL;
+  for (int i = b->dm->nsnap - 1; nm && i >= 0 && !v; i--) if (sp_streq(b->dm->snap[i].name, nm)) v = &b->dm->snap[i];
+  if (!v || v->v.k != CT_VALUE || nt_ref(nt, par, "value") != id) return 0;
+  if (!b->apply) return 1;
+  long long line = nt_int(nt, par, "node_line", -1), file = nt_int(nt, par, "node_file", -1), col = nt_int(nt, par, "node_col", -1);
+  nt_node_reset(nt, par, "StringNode");
+  nt_node_set_str(nt, par, "content", "local-variable");
+  nt_node_set_int(nt, par, "fzl", 1);
+  if (line >= 0) nt_node_set_int(nt, par, "node_line", line);
+  if (file >= 0) nt_node_set_int(nt, par, "node_file", file);
+  if (col >= 0) nt_node_set_int(nt, par, "node_col", col);
+  return 1;
+}
+
 static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
   NodeTable *nt = b->nt;
   if (id < 0) return 1;
   for (int i = 0; b->fx && i < b->fx->nfold; i++) if (b->fx->fold[i] == id) return 1;   /* written as its Symbol */
   NodeKind k = nt_kind(nt, id);
-  int here = nt_int(nt, id, "depth", -1) == lv;
+  /* (a define_method made in loop blocks: the frame's locals are that
+     many scopes further out, the loop's parameters between) */
+  int loop = b->dm ? b->dm->loop : 0, d = (int)nt_int(nt, id, "depth", -1) - lv;
+  int here = d == loop, in_loop = loop > 0 && d >= 0 && d < loop;
   /* (a call on self in a residual runs the program's method of the name,
      no word of a class body's, which the steps before the walk read: a
      macro's call ct_exec_call leaves for a frame that defines nothing, or
@@ -1627,10 +1674,13 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
                   b->e->self_macro(b->e->host, nt_str(nt, id, "name")) >= 0;
   if (b->residual && !self_call && !ct_residual_node(nt, id, k)) return 0;
   switch (k) {
-  case NK_LocalVariableReadNode: return !here || ct_bind_read(b, id, lv, par, gpar);
+  case NK_LocalVariableReadNode:
+    /* (`defined?(n)` asks what n is: a local, which a literal is not, ct_bind_loop_defined) */
+    if (in_loop) return nt_kind(nt, par) == NK_DefinedNode ? ct_bind_loop_defined(b, id, par) : ct_bind_loop_read(b, id);
+    return !here || ct_bind_read(b, id, lv + loop, par, gpar);
   case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableOrWriteNode:
   case NK_LocalVariableAndWriteNode: case NK_LocalVariableTargetNode:
-    if (here) return 0;
+    if (here || in_loop) return 0;
     break;
   /* a scope of its own, which may read the frame in its header; the
      macro's block; a read of the frame by name */
@@ -1709,6 +1759,7 @@ static int ct_bind_fx(CtBind *b, Compiler *c, int list, const CtFx *f, int code)
   b->lexical = elab_stmt_list(c, b->e->frames[f->frame].def, NULL) == list;
   b->residual = f->k == CT_FX_RESIDUAL;
   b->fx = f->k == CT_FX_DEFINE_METHOD ? NULL : f;
+  b->dm = f->k == CT_FX_DEFINE_METHOD && f->loop ? f : NULL;
   b->value = f->k == CT_FX_LOCAL || f->k == CT_FX_CONST_SET;
   b->root = code;   /* (the statement itself, or its clone where the bindings are written) */
   return ct_bind(b, code, 0, f->k == CT_FX_DEFINE_METHOD ? f->site : -1, -1);

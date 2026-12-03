@@ -75,6 +75,8 @@ typedef struct { char *name; CtVal v; int wr, nw; } CtLocal;
 typedef struct {
   CtFxKind k; int site; char *name; int cls, names, block, frame, sg;
   int lam;     /* a define_method whose body is a lambda argument (block: the LambdaNode) */
+  int loop;    /* a define_method run in loop blocks (`names.each { |n| ... }`) of its frame: how many,
+                  its snap the locals as they stood then, the loop's parameters among them */
   int vcode;   /* a macro's const_set whose value the run does not know: the value's node + 1 (0: val holds it) */
   /* ...and in that code, the name argument of each send on self the run
      knows (fold[i], a node of the macro's body), spelled foldv[i] */

@@ -57,6 +57,7 @@ static void ct_fx_clear(CtFx *f) {
   free(f->name);
   for (int i = 0; i < f->nattrs; i++) free(f->attrs[i]);
   free(f->attrs);
+  for (int i = 0; f->loop && i < f->nsnap; i++) free(f->snap[i].name);   /* (a loop's snap owns its names) */
   free(f->snap);
 }
 
@@ -673,6 +674,12 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     f->block = blk;
     f->sg = sg;
     f->lam = lam;
+    f->loop = e->blk;
+    if (e->blk) {
+      /* (the loop frees its parameters' names when it ends: the snap keeps its own) */
+      ct_fx_snap(e, f);
+      for (int i = 0; i < f->nsnap; i++) f->snap[i].name = ct_strdup(f->snap[i].name);
+    }
     return 1;
   }
   if (lam) { blk = -1; argc = 2; }
@@ -743,8 +750,9 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
       for (int j = 0; j < sn && ok; j++) ok = nt_kind(nt, body[j]) == NK_CallNode && ct_exec_call(nt, e, body[j]);
     }
     e->blk--;
-    /* (attr_* only: a define_method's block would read the loop variable after the loop) */
-    for (int i = nfx0; ok && i < e->nfx; i++) ok = e->fx[i].k == CT_FX_ATTR;
+    /* (attr_* and define_method: a define_method's block reads the loop
+       variable as it stood when the method was made, its snap) */
+    for (int i = nfx0; ok && i < e->nfx; i++) ok = e->fx[i].k == CT_FX_ATTR || e->fx[i].k == CT_FX_DEFINE_METHOD;
     for (int k = 0; k < rn && arr.n > 0; k++) {
       CtLocal *o = ct_local(e, pn[k]);
       if (!o) continue;

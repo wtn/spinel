@@ -1,0 +1,21 @@
+["ann", "ann@example.com"]
+"hi, ann!"
+"yo, ann?"
+[:get, :a]
+[:has, :b]
+[:get, :b]
+["p1", "p2"]
+["q1", "q2"]
+[0, 10, 20]
+[3, 3]
+Account
+true
+["bo", "bo@example.com"]
+[1, 2, 3, 9]
+[1, 2, 3, 4, 5]
+[1, 2, 3, 6]
+[[1, 2], [3]]
+[1, 2]
+[3]
+["local-variable", "method", :qa]
+"local-variable"
