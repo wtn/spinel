@@ -15828,6 +15828,13 @@ static void fwd_wrap_call(Compiler *c, int id, int *stm, int n) {
   comp_stamp_new_scope(c, base, encl);
 }
 
+/* Does call id spread an argument (`*a`)? */
+static int fwd_call_has_splat(const NodeTable *nt, int id) {
+  int n = 0; const int *av = nt_call_args(nt, id, &n);
+  for (int k = 0; k < n; k++) if (nt_kind(nt, av[k]) == NK_SplatNode) return 1;
+  return 0;
+}
+
 /* Is ex, the `&` operand of call id, a read of the enclosing method's own
    block parameter, which no write in the method or a block of it changes?
    It is then nil exactly where block_given? is false. */
@@ -16108,6 +16115,14 @@ int desugar_value_callable_forwards(Compiler *c) {
         int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn);
         if (!g_infer_optimistic && dn == 0 && an_fwd_block_always_nil(c, id)) {
           nt_node_set_ref(nt, id, "block", -1);
+          changed = 1;
+        }
+        else if (!g_infer_optimistic && dn == 0 && blockless_form && !nt_int(nt, id, "fwd_bg_split", 0) && !fwd_call_has_splat(nt, id) &&
+                 fwd_unwritten_own_block(c, id, ex) && an_fwd_block_may_be_nil(c, id) &&
+                 fwd_method_called_blockless(c, comp_scope_of(c, id))) {
+          nt_node_set_int(nt, id, "fwd_bg_split", 1);
+          fwd_branch_on_block_given(c, id);
+          nt_node_set_int(nt, id, "fwd_bg_if", 1);
           changed = 1;
         }
         continue;

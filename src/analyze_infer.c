@@ -12713,6 +12713,10 @@ static TyKind infer_if_unless(Compiler *c, int id, NodeKind nk) {
   /* (the class test a missing-method split makes, whose arms are a method_missing that only raises and a call
      closed to its receiver: no type of their own, and the emitter's value is boxed) */
   if (nt_int(nt, id, "mm_if", 0) && (ty_is_unknown_or_void(joined))) return TY_POLY;
+  /* (and a call split on block_given? (desugar_value_callable_forwards):
+     an arm a boxed route emits, typed unknown here, boxes the other one too) */
+  if (nt_int(nt, id, "fwd_bg_if", 0) && !g_infer_optimistic && (ty_is_unknown_or_void(tt) || ty_is_unknown_or_void(et)))
+    return TY_POLY;
   return joined;
 }
 TyKind infer_uncached(Compiler *c, int id) {
