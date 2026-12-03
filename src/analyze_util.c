@@ -5049,7 +5049,11 @@ TyKind yield_value_type_via_super(Compiler *c, int mi) {
     else if (sb >= 0 && nt_kind(nt, sb) == NK_BlockArgumentNode && !call_forwards_own_block(c, y->sup_ids[ii]))
       ft = yvt_proc_arg_value(c, sb);
     else {
+      /* every caller's block of the child reaches mi through the one super,
+         so all of them count, not the first site's alone */
+      int sv_all = c->an.yvt_unify_all; c->an.yvt_unify_all = 1;
       ft = yield_value_type(c, cmi);
+      c->an.yvt_unify_all = sv_all;
       if (ft == TY_UNKNOWN) ft = yield_value_type_via_super(c, cmi);
     }
     if (ft == TY_VOID) ft = TY_NIL;
