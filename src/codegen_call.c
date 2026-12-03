@@ -445,6 +445,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
       pc = emit_inlined_param_target(c, m, m->pnames[i], rn.p, b); free(rn.p); }
     /* A param past the rest binds by name, never positionally. */
     int provided = L.from[i] == ARG_NODE ? argv2[L.arg[i]] : L.from[i] == ARG_KWH ? kwh : -1;
+    inline_param_mark_sym(c, m, m->pnames[i], provided, tag);
     /* Only bind from the keyword hash when the param was not already filled
        positionally -- otherwise a same-named key would clobber the positional. */
     if (kwh >= 0 && provided < 0 && !(kw_merged && ds_tmp >= 0)) {
@@ -5752,8 +5753,15 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
            !nt_int(nt, id, "dsend_splat_name", 0) &&
            !(nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode);
   int *seen = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
+  /* a name an inline binds to a Symbol literal its body never writes
+     (inline_param_mark_sym): the switch takes that name's case or its
+     default, so the other arms are left out -- their yields typed the
+     caller's block for names this site never sends */
+  const char *known = !mo && nt_kind(nt, sym) == NK_LocalVariableReadNode && nt_str(nt, sym, "name")
+                      ? ren_sym_of(nt_str(nt, sym, "name")) : NULL;
   for (int k = 0; k < narm; k++) {
     if (dt && nt_str(nt, arms[k], "dyn_name") && dsend_table_answers(c, nt_str(nt, arms[k], "dyn_name"))) continue;
+    if (known && (!nt_str(nt, arms[k], "dyn_name") || !sp_streq(nt_str(nt, arms[k], "dyn_name"), known))) continue;
     /* the arm is the frame of what is asked of it (--method-table-check):
        those questions are its call's, not the send's */
     MtabMark mt_was = mtab_push(c, arms[k]);
