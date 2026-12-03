@@ -44217,6 +44217,24 @@ int refuse_superclass_exprs_at(Compiler *c, LowerCtx *lc, int id) {
         return 1;
       }
     }
+    /* `class PartsList < DelegateClass(Array)`: delegate.rb's
+       Delegator::DelegateClassBase, which forwards through method_missing,
+       is the anonymous class in between */
+    if (rv < 0 && mn && sp_streq(mn, "DelegateClass") && nt_ref(ntc, sc, "block") < 0 && ac == 1 &&
+        (nt_kind(ntc, av[0]) == NK_ConstantReadNode || nt_kind(ntc, av[0]) == NK_ConstantPathNode)) {
+      int dr = nt_new_node(ntc, "ConstantReadNode");
+      int dp = dr >= 0 ? nt_new_node(ntc, "ConstantPathNode") : -1;
+      if (dp >= 0) {
+        nt_node_set_str(ntc, dr, "name", "Delegator");
+        nt_node_set_str(ntc, dp, "name", "DelegateClassBase");
+        nt_node_set_ref(ntc, dp, "parent", dr);
+        comp_grow_node_arrays(c);
+        c->nscope[dr] = c->nscope[dp] = c->nscope[sc];
+        nt_node_set_ref(ntc, id, "superclass", dp);
+        nt_node_set_int(ntc, id, "anon_super", 1);
+        return 1;
+      }
+    }
     what = "a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)";
   }
   int ln = (int)nt_int(ntc, id, "node_line", 0);
