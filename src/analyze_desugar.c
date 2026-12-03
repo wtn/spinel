@@ -33385,7 +33385,10 @@ static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm)
     if (nt_kind(nt, n) != NK_CallNode || c->nscope[n] != mi || !is_send_family(nt_str(nt, n, "name"))) continue;
     int dn = 0; const int *arms = nt_arr(nt, n, "dyn_send_arms", &dn);
     int has = 0;
-    for (int i = 0; i < dn && !has; i++) { const char *an = nt_str(nt, arms[i], "name"); has = an && sp_streq(an, nm); }
+    for (int i = 0; i < dn && !has; i++) {
+      const char *an = nt_str(nt, arms[i], "name"), *ad = nt_str(nt, arms[i], "dyn_name");
+      has = (an && sp_streq(an, nm)) || (ad && sp_streq(ad, nm));
+    }
     if (dn == 0 || has) continue;
     nt_node_set_arr(nt, n, "dyn_send_arms", NULL, 0);
     nt_node_set_int(nt, n, "dyn_send_complete", 0);
