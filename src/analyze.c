@@ -44644,6 +44644,7 @@ static void an_phase_class_structure(Compiler *c) {
   }
 
   AN_STEP_V("rewrite_ffi_dynamic_calls", rewrite_ffi_dynamic_calls(c));   /* Mod.Name / bare Name with no def -> the attached-function table */
+  AN_STEP_V("desugar_const_missing_reads", desugar_const_missing_reads(c));   /* M::Nope, M with a const_missing -> M.const_missing(:Nope) */
 
   /* `iterator?` is the deprecated alias of `block_given?`; rename it up front
      (implicit/self receiver) so the block-aware marking and codegen below serve

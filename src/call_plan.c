@@ -1602,6 +1602,7 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
   case CSA_ANCESTORS: return BSUP_ANCESTORS;
   case CSA_SUPERCLASS: return BSUP_SUPERCLASS;
   case CSA_INCLUDE_P: return BSUP_INCLUDE_P;
+  case CSA_CONST_MISSING: return BSUP_CONST_MISSING;
   default: break;
   }
   int bt_arg;

@@ -570,6 +570,94 @@ int desugar_kw_init_zsuper(Compiler *c) {
   return changed;
 }
 
+/* A constant read that names nothing, looked up in a class or module of the
+   program whose class side has a const_missing of the program's: the call
+   of it with the name, as CRuby makes on the miss. `P::NM` is
+   `P.const_missing(:NM)`; a bare `NM` is `K.const_missing(:NM)` for the
+   class K whose body is the read's lexical scope. A read `defined?` asks
+   about, an assignment's target, a class header's name or superclass and a
+   path's inner name keep their form, and so does a bare read at the top
+   level (Object's const_missing). */
+static int cmr_keeps_form(const NodeTable *nt, const int *par, int id) {
+  int p = par[id];
+  if (p < 0) return 1;
+  /* (a read in the operand of a defined?, at any depth -- `defined?((P::NM))`, `defined?(P::NM.m)`,
+     `defined?(P.m(P::NM))`, `defined?([P::NM])`: the operand is tested and not run. A def, a block or a
+     lambda in the operand is a body of its own.) */
+  for (int q = p; q >= 0; q = par[q]) {
+    NodeKind qk = nt_kind(nt, q);
+    if (qk == NK_DefinedNode) return 1;
+    if (qk == NK_DefNode || qk == NK_BlockNode || qk == NK_LambdaNode) break;
+  }
+  NodeKind pk = nt_kind(nt, p);
+  if (pk == NK_ConstantPathNode || pk == NK_ConstantPathTargetNode || pk == NK_DefinedNode ||
+      nt_is_class_or_mod_kind(pk)) return 1;
+  if (nt_kind(nt, id) == NK_ConstantPathNode && nt_ref(nt, p, "target") == id) return 1;
+  return 0;
+}
+int desugar_const_missing_reads(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = 0, changed = 0;
+  for (int mi = 1; mi < c->nscopes && !any; mi++)
+    any = c->scopes[mi].name && c->scopes[mi].class_id >= 0 && is_const_missing_name(c->scopes[mi].name);
+  if (!any) return 0;
+  const int *par = comp_parent_map(c);
+  for (int id = 0, hi = nt->count; id < hi; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_ConstantPathNode && k != NK_ConstantReadNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = k == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
+    /* (`::NM` is Object's, by either form it has by now) */
+    if (!nm || (k == NK_ConstantPathNode && recv < 0) || nt_int(nt, id, "root_anchored", 0) || id >= c->node_cap ||
+        cmr_keeps_form(nt, par, id)) continue;
+    /* (the read of a const_get getter, desugar_self_const_get's, is self's lookup: a subclass's, which the
+       lexical class's hook is not called for) */
+    const Scope *rs = k == NK_ConstantReadNode ? comp_scope_of(c, id) : NULL;
+    if (rs && rs->name && (!strncmp(rs->name, "__spinel_cg", 11) || !strncmp(rs->name, "__spinel_cd_", 12))) continue;
+    int ck = k == NK_ConstantPathNode ? const_node_class_index(c, recv) : elab_cvar_cref_at(c, id);
+    if (ck < 0 || ck >= c->nclasses) continue;
+    const ClassInfo *ci = &c->classes[ck];
+    const char *rn = class_ruby_name(c, ck);
+    if (ci->is_builtin_const || ci->is_native_class || ci->cext_extension || !rn || is_object_root(rn)) continue;
+    if (!comp_const_undefined(c, id) || call_target(c, -1, ck, "const_missing", CT_CMETHOD, NULL) < 0) continue;
+    /* (a read that runs ahead of the hook's def raises, as before) */
+    if (cplan_cmethod_later(c, id, ck, "const_missing")) continue;
+    char text[1200];
+    snprintf(text, sizeof text, "%s.const_missing(:%s)", rn, nm);
+    NodeTable *tmp = sp_parse_snippet(text);
+    if (!tmp) continue;
+    int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+    const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+    int call = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+    nt_free(tmp);
+    if (call < 0 || nt_kind(nt, call) != NK_CallNode) continue;
+    int args = nt_ref(nt, call, "arguments");
+    /* (a path's own receiver, as written; a bare read's class by its name from Object, held as the class it
+       is: made_class, past another class of the same last name) */
+    if (recv < 0) {
+      recv = nt_ref(nt, call, "receiver");
+      if (recv >= 0) nt_node_set_int(nt, recv, "made_class", ck + 1);
+      int root = recv;
+      while (root >= 0 && nt_kind(nt, root) == NK_ConstantPathNode && nt_ref(nt, root, "parent") >= 0) root = nt_ref(nt, root, "parent");
+      if (root >= 0 && nt_kind(nt, root) == NK_ConstantReadNode) nt_node_set_int(nt, root, "root_anchored", 1);
+    }
+    comp_grow_node_arrays(c);
+    for (int q = call; q < nt->count; q++) c->nscope[q] = c->nscope[id];
+    nt_node_set_ref(nt, call, "receiver", -1);
+    nt_node_set_ref(nt, call, "arguments", -1);
+    nt_node_reset(nt, call, "NilNode");   /* (the snippet's call, now in no tree) */
+    nt_node_reset_keep_loc(nt, id, "CallNode");
+    nt_node_set_str(nt, id, "name", "const_missing");
+    nt_node_set_ref(nt, id, "receiver", recv);
+    nt_node_set_ref(nt, id, "arguments", args);
+    nt_node_set_ref(nt, id, "block", -1);
+    nt_set_ignore_visibility(nt, id, 1);
+    par = comp_parent_map(c);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* `super` in a program's initialize_dup or initialize_clone reaches
    Object's, which calls initialize_copy with the original, as CRuby's does:
    the program's initialize_copy on the class's chain, or nothing. dup and

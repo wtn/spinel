@@ -93,6 +93,7 @@ typedef enum {
   BSUP_ANCESTORS,     /* Module#ancestors */
   BSUP_SUPERCLASS,    /* Class#superclass */
   BSUP_INCLUDE_P,     /* Module#include? */
+  BSUP_CONST_MISSING, /* Module#const_missing: the NameError */
   BSUP_BACKTICK,      /* Kernel#` (an_super_backtick_shape), from either side */
   /* an instance method's */
   BSUP_NATIVE_CTOR,   /* a native class's constructor, from a subclass's initialize (#9269) */

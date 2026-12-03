@@ -871,6 +871,7 @@ ClassSuperArm class_super_arm(const char *n) {
   if (sp_streq(n, "superclass")) return CSA_SUPERCLASS;
   if (sp_streq(n, "ancestors")) return CSA_ANCESTORS;
   if (sp_streq(n, "include?")) return CSA_INCLUDE_P;
+  if (is_const_missing_name(n)) return CSA_CONST_MISSING;
   return CSA_NONE;
 }
 int is_backtick_name(const char *n) { return n && sp_streq(n, "`"); }

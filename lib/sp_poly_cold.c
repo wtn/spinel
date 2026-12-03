@@ -4245,6 +4245,21 @@ SP_NORETURN SP_COLD void sp_raise_nomethod_obj(const char *msg, sp_RbVal name, s
   SP_UNREACHABLE();   /* sp_raise_exc longjmps */
 }
 
+SP_NORETURN SP_COLD void sp_raise_const_missing(sp_Class cls, sp_RbVal name) {
+  SP_GC_ROOT_RBVAL(name);
+  const char *n = sp_poly_to_s(name);
+  SP_GC_ROOT_STR(n);
+  const char *cn = sp_class_to_s(cls);
+  sp_Exception *e = sp_exc_new("NameError", !strcmp(cn, "Object") ? sp_sprintf("uninitialized constant %s", n)
+                                                                    : sp_sprintf("uninitialized constant %s::%s", cn, n));
+  SP_GC_ROOT(e);
+  e->xname = name;
+  e->xrecv = sp_box_class(cls);
+  e->has_recv = 1;
+  sp_raise_exc(e);
+  SP_UNREACHABLE();
+}
+
 SP_NORETURN SP_COLD void sp_raise_super_nomethod(sp_Class cls, const char *name) {
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
