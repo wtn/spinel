@@ -16125,6 +16125,24 @@ static int fwd_branch_on_array_recv(Compiler *c, int id, int recv) {
   nt_node_set_str(nt, kc, "name", "Array");
   int pred = fwd_new_call(nt, w, "is_a?", kc);
   nt_mark_builtin_call(nt, pred);
+  /* a Hash or a Range the same way, where the program does not reopen
+     the class with the method */
+  static const char *const more[] = { "Hash", "Range" };
+  static const int more_cn[] = { CORE_HASH, CORE_RANGE };
+  for (int k = 0; k < 2 && pred >= 0; k++) {
+    if (an_reopen_owner(c, id, more_cn[k]) >= 0) continue;
+    int kk = nt_new_node(nt, "ConstantPathNode");
+    if (kk < 0) return 0;
+    nt_node_set_ref(nt, kk, "parent", -1);
+    nt_node_set_str(nt, kk, "name", more[k]);
+    int test = fwd_new_call(nt, nt_clone_subtree(nt, r), "is_a?", kk);
+    int either = nt_new_node(nt, "OrNode");
+    if (test < 0 || either < 0) return 0;
+    nt_mark_builtin_call(nt, test);
+    nt_node_set_ref(nt, either, "left", pred);
+    nt_node_set_ref(nt, either, "right", test);
+    pred = either;
+  }
   /* (an Array or Hash subclass with the method of its own is the
      program's: its method takes the block as written) */
   for (int k = 0; k < c->nclasses && pred >= 0; k++) {
@@ -16242,6 +16260,19 @@ int desugar_value_callable_forwards(Compiler *c) {
     /* A poly local can hold a callable produced by an operation whose static
        type stays poly -- e.g. `procs.reduce(:>>)`, a composed Proc. Forward it
        as a value callable too (its `.call` dispatches at runtime) (#3167). */
+    /* a local that is nil where the call runs passes no block: on a boxed
+       receiver, whose arms have no `&b` form, sort, sort!, min, max and
+       minmax take their blockless form */
+    if (ct == TY_NIL && exk == NK_LocalVariableReadNode && !nt_safe_nav(nt, id)) {
+      const char *nn = nt_str(nt, id, "name");
+      int nr = nt_ref(nt, id, "receiver");
+      if (nn && nr >= 0 && (sp_streq(nn, "sort") || sp_streq(nn, "sort!") || sp_streq(nn, "min") ||
+                            sp_streq(nn, "max") || sp_streq(nn, "minmax")) && infer_type(c, nr) == TY_POLY) {
+        nt_node_set_ref(nt, id, "block", -1);
+        changed = 1;
+        continue;
+      }
+    }
     if (ct != TY_PROC && ct != TY_METHOD && ct != TY_POLY) continue;
     }
     const char *name = nt_str(nt, id, "name");
