@@ -16398,6 +16398,20 @@ int desugar_value_callable_forwards(Compiler *c) {
          out of an Array) takes the same arm through its runtime check. */
       arity = 0;
     }
+    else if (rt == TY_POLY && cmp_name && !anon && an_reopen_owner(c, id, CORE_ARRAY) < 0 &&
+             !(nt_safe_nav(nt, id) && recv_may_reach_program_method(c, id, rt, name))) {
+      /* sort, sort!, min, max and minmax on a boxed receiver (an Array
+         parameter its callers pass of more than one kind, an Array read
+         out of a mixed Array) yield two boxed values, as their arm for a
+         literal block reads them. Left as `&b`, no arm took the forward
+         and the call raised NotImplementedError. The method's own block
+         (`def least(a, &b) = a.min(&b)`) keeps its form, and so does a
+         `&.` call that a method of the program may take, and a call in
+         a program that reopens Array with the method: that method gets
+         the block as written. */
+      arity = 2;
+      pty[0] = pty[1] = TY_POLY;
+    }
     else {
       arity = ty_block_yield(rt, name, pty, 4);
       if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, anon, pty);
