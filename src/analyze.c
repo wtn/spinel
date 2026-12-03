@@ -1816,19 +1816,19 @@ void compute_reachable(Compiler *c, int typed) {
        through its #to_hash and #to_regexp the same way (rows 5 and 7) */
     c->uses_kw_to_hash = (has_kwsplat || has_hmerge || has_tryconv) && has_to_hash;
     c->uses_re_conv = has_tryconv && has_to_regexp;
-    /* a splat mutator's local `&b` converts through a program object's #to_proc (row 6,
-       emit_block_arg_user_conv) */
+    /* a builtin mutator's `&b` converts through a program object's #to_proc (row 6,
+       emit_block_arg_user_conv, mutator_block_conv) */
     if (!c->uses_blk_conv && an_user_defines_method(c, "to_proc")) {
       NT_FOREACH_KIND(c->nt, NK_CallNode, cid) {
         const char *cn = nt_str(c->nt, cid, "name");
-        int blk = nt_ref(c->nt, cid, "block"), an = 0;
+        int blk = nt_ref(c->nt, cid, "block");
         if (!cn || blk < 0 || nt_kind(c->nt, blk) != NK_BlockArgumentNode) continue;
         int bx = nt_ref(c->nt, blk, "expression");
-        if (bx < 0 || nt_kind(c->nt, bx) != NK_LocalVariableReadNode) continue;
+        if (bx < 0 || nt_kind(c->nt, bx) == NK_SymbolNode || nt_kind(c->nt, bx) == NK_NilNode) continue;
         if (!sp_streq(cn, "push") && !sp_streq(cn, "append") && !sp_streq(cn, "unshift") && !sp_streq(cn, "prepend") &&
             !sp_streq(cn, "insert") && !sp_streq(cn, "concat") && !sp_streq(cn, "<<")) continue;
-        const int *av = nt_call_args(c->nt, cid, &an);
-        if (nt_argv_has_splat(c->nt, av, an)) { c->uses_blk_conv = 1; break; }
+        c->uses_blk_conv = 1;
+        break;
       }
     }
     if (has_kint) { MARK_NAME("to_int"); MARK_NAME("to_str"); MARK_NAME("to_i"); }
@@ -44660,6 +44660,77 @@ static void desugar_block_arg_order(Compiler *c) {
   }
 }
 
+/* `o.push(f(v), &x)` in a program with a to_proc of its own: the builtin mutators call no block, but CRuby
+   converts x once the receiver and the arguments have run, a program object through its to_proc and another
+   value to its TypeError. The call becomes
+     (__bo_N_0 = recv; __bo_N_1 = arg; ...; __bo_N_b = __blk_conv(x); __bo_N_0.push(__bo_N_1, ..., &__bo_N_b))
+   holding an operand only where it runs code (bo_hoist), so every emitter of the mutator, an Array's or a
+   String's, runs the conversion in its turn (sp_poly_blk_conv). A method of the name the receiver may reach
+   takes the block itself: on an Array or a String a reopen's, on any other receiver any class's method or
+   method_missing. A Symbol, nil or a literal block needs none. */
+static void desugar_mutator_block_conv(Compiler *c) {
+  static const char *const N[] = { "push", "append", "unshift", "prepend", "insert", "concat", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!an_user_defines_method(c, "to_proc")) return;
+  int mm = -1, n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (!nm || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !str_in(nm, N)) continue;
+    int be = nt_ref(nt, blk, "expression");
+    if (be < 0) continue;
+    NodeKind bk = nt_kind(nt, be);
+    if (bk == NK_SymbolNode || bk == NK_NilNode || bk == NK_LambdaNode) continue;
+    /* (Array and String always answer the name, so a receiver typed one of them reaches only a reopen's own
+       method of the name, never a method_missing; any other receiver any class's method or method_missing) */
+    TyKind rt = infer_type(c, recv);
+    if (ty_is_array(rt) || rt == TY_STRING) {
+      if (comp_builtin_kind_reopen_mi(c, id, rt, nm) >= 0) continue;
+    }
+    else {
+      if (comp_name_answered(c, nm, 0)) continue;
+      if (mm < 0) mm = comp_name_answered(c, METHOD_MISSING_NAME, 0);
+      if (mm) continue;
+    }
+    int args = nt_ref(nt, id, "arguments");
+    int an = 0; const int *av0 = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int plain = 1;
+    for (int k = 0; k < an && plain; k++) {
+      NodeKind ak = nt_kind(nt, av0[k]);
+      if (ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode || ak == NK_KeywordHashNode) plain = 0;
+    }
+    if (!plain) continue;
+    Scope *sc = comp_scope_of(c, id);
+    if (!sc) continue;
+    int *av = an > 0 ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL;
+    for (int k = 0; k < an; k++) av[k] = av0[k];
+    int first = nt->count;
+    BoHoist h;
+    if (!bo_hoist_init(&h, c, sc, id, 0, 0, an + 4)) { free(av); continue; }
+    int nrecv = bo_hoist(&h, recv, 0);
+    for (int k = 0; k < an; k++) {
+      if (nt_kind(nt, av[k]) == NK_SplatNode) bo_hold_ref(&h, av[k], "expression");
+      else av[k] = bo_hoist(&h, av[k], 0);
+    }
+    int conv = sd_bcall(nt, "__blk_conv", -1, &be, 1);
+    int nbe = bo_hoist(&h, conv, 1);
+    nt_node_set_ref(nt, blk, "expression", nbe);
+    if (args >= 0) nt_node_set_arr(nt, args, "arguments", av, an);
+    free(av);
+    int nc = bo_shallow_copy(nt, id);
+    if (nc < 0) { free(h.stm); continue; }
+    nt_node_set_ref(nt, nc, "receiver", nrecv);
+    h.stm[h.ns++] = nc;
+    int stmts = ast_stmts(nt, h.stm, h.ns);
+    free(h.stm);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", stmts);
+    comp_stamp_nodes_from(c, first, id);
+    c->uses_blk_conv = 1;
+  }
+}
+
 /* Does the subtree under `n` write the variable a read of type-name prefix
    `pfx` ("LocalVariable", "InstanceVariable", ...) and name `name` reads? A
    def's body runs when called, under its own locals. */
@@ -49330,6 +49401,7 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_struct_index_ctor(c);
   register_module_functions(c);
   register_locals(c);
+  AN_STEP_V("desugar_mutator_block_conv", desugar_mutator_block_conv(c));   /* o.push(f(v), &x) with a program to_proc -> (holds; __b = __blk_conv(x); o.push(.., &__b)) */
   AN_STEP_V("desugar_block_arg_order", desugar_block_arg_order(c));   /* recv.m(a, &expr): receiver, args, then the block (#4992) */
   register_attr_versions(c);
   register_attrs(c);
