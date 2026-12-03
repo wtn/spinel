@@ -16007,6 +16007,178 @@ static int fwd_poly_split_on_array(Compiler *c, int id, int recv, const char *na
   return 1;
 }
 
+/* `if pred then <a> else <b> end`, each a StatementsNode */
+static int fwd_if(NodeTable *nt, int pred, int a, int b) {
+  int ifn = nt_new_node(nt, "IfNode"), els = nt_new_node(nt, "ElseNode");
+  if (ifn < 0 || els < 0 || pred < 0 || a < 0 || b < 0) return -1;
+  nt_node_set_ref(nt, els, "statements", b);
+  nt_node_set_ref(nt, ifn, "predicate", pred);
+  nt_node_set_ref(nt, ifn, "statements", a);
+  nt_node_set_ref(nt, ifn, "subsequent", els);
+  return ifn;
+}
+/* `raise K, "<pre>" + t.class.to_s + "<mid>" [+ u.class.to_s + "<post>"]` */
+static int fwd_cmp_raise(NodeTable *nt, const char *k, const char *pre, const char *tn, const char *mid, const char *un, const char *post) {
+  int msg = ast_str(nt, pre);
+  if (tn) {
+    msg = fwd_new_call(nt, msg, "+", fwd_new_call(nt, fwd_new_call(nt, ast_lvar_read(nt, tn), "class", -1), "to_s", -1));
+    msg = fwd_new_call(nt, msg, "+", ast_str(nt, mid));
+  }
+  if (un) {
+    msg = fwd_new_call(nt, msg, "+", fwd_new_call(nt, fwd_new_call(nt, ast_lvar_read(nt, tn), "class", -1), "to_s", -1));
+    msg = fwd_new_call(nt, msg, "+", ast_str(nt, "#to_proc gives "));
+    msg = fwd_new_call(nt, msg, "+", fwd_new_call(nt, fwd_new_call(nt, ast_lvar_read(nt, un), "class", -1), "to_s", -1));
+    msg = fwd_new_call(nt, msg, "+", ast_str(nt, post));
+  }
+  int ea[2] = { ast_const_read(nt, k), msg };
+  int rz = fwd_new_call(nt, -1, "raise", -1);
+  if (rz < 0) return -1;
+  nt_node_set_ref(nt, rz, "arguments", ast_args(nt, ea, 2));
+  return rz;
+}
+/* `t.is_a?(K)`, the builtin's */
+static int fwd_cmp_isa(NodeTable *nt, const char *tn, const char *k) {
+  int q = fwd_new_call(nt, ast_lvar_read(nt, tn), "is_a?", ast_const_read(nt, k));
+  nt_mark_builtin_call(nt, q);
+  return q;
+}
+/* What `&t` does with a comparator t that is not nil, ahead of the
+   rewritten `recv.m { |x, y| t.call(x, y) }`, as one statement that leaves
+   t a Proc or a Method:
+     if t.is_a?(Proc) || t.is_a?(Method) then nil
+     elsif t.is_a?(Symbol)
+       if t == :<=> then t = proc { |a, b| a <=> b } else raise NotImplementedError, ... end
+     elsif t.respond_to?(:to_proc)
+       u = t.to_proc
+       if u.is_a?(Proc) then t = u else raise TypeError, "can't convert K to Proc (K#to_proc gives C)" end
+     else raise TypeError, "no implicit conversion of K into Proc" end
+   The call it is made for is `call` (its scope takes the temp u). -1 when
+   it cannot be made. */
+static int fwd_cmp_normalize(Compiler *c, int call, int t) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *tn = nt_str(nt, t, "name");
+  Scope *sc = comp_scope_of(c, call);
+  if (!tn || !sc) return -1;
+  char un[64], an[64], bn[64];
+  snprintf(un, sizeof un, "%s_u", tn);
+  snprintf(an, sizeof an, "%s_a", tn);
+  snprintf(bn, sizeof bn, "%s_b", tn);
+  scope_local_intern(sc, un);
+  int reqs[2] = { nt_new_node(nt, "RequiredParameterNode"), nt_new_node(nt, "RequiredParameterNode") };
+  if (reqs[0] < 0 || reqs[1] < 0) return -1;
+  nt_node_set_str(nt, reqs[0], "name", an);
+  nt_node_set_str(nt, reqs[1], "name", bn);
+  int params = nt_new_node(nt, "ParametersNode"), bparams = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_arr(nt, params, "requireds", reqs, 2);
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  int cmp = fwd_new_call(nt, ast_lvar_read(nt, an), "<=>", ast_lvar_read(nt, bn));
+  int pblk = nt_new_node(nt, "BlockNode"), mk = fwd_new_call(nt, -1, "proc", -1);
+  if (pblk < 0 || mk < 0) return -1;
+  nt_node_set_ref(nt, pblk, "parameters", bparams);
+  nt_node_set_ref(nt, pblk, "body", ast_stmts(nt, &cmp, 1));
+  nt_node_set_ref(nt, mk, "block", pblk);
+  int set_sym = ast_lvar_write(nt, tn, mk);
+  int no_sym = fwd_cmp_raise(nt, "NotImplementedError", "a Symbol comparator other than :<=> is not supported", NULL, NULL, NULL, NULL);
+  int sym = fwd_if(nt, fwd_new_call(nt, ast_lvar_read(nt, tn), "==", ast_sym(nt, "<=>")),
+                   ast_stmts(nt, &set_sym, 1), ast_stmts(nt, &no_sym, 1));
+  int set_u = ast_lvar_write(nt, tn, ast_lvar_read(nt, un));
+  int bad_u = fwd_cmp_raise(nt, "TypeError", "can't convert ", tn, " to Proc (", un, ")");
+  int isu = fwd_new_call(nt, ast_lvar_read(nt, un), "is_a?", ast_const_read(nt, "Proc"));
+  nt_mark_builtin_call(nt, isu);
+  int pst[2] = { ast_lvar_write(nt, un, fwd_new_call(nt, ast_lvar_read(nt, tn), "to_proc", -1)),
+                 fwd_if(nt, isu, ast_stmts(nt, &set_u, 1), ast_stmts(nt, &bad_u, 1)) };
+  int no_conv = fwd_cmp_raise(nt, "TypeError", "no implicit conversion of ", tn, " into Proc", NULL, NULL);
+  int conv = fwd_if(nt, fwd_new_call(nt, ast_lvar_read(nt, tn), "respond_to?", ast_sym(nt, "to_proc")),
+                    ast_stmts(nt, pst, 2), ast_stmts(nt, &no_conv, 1));
+  int other = fwd_if(nt, fwd_cmp_isa(nt, tn, "Symbol"), ast_stmts(nt, &sym, 1), ast_stmts(nt, &conv, 1));
+  int either = nt_new_node(nt, "OrNode"), nil = nt_new_node(nt, "NilNode");
+  if (either < 0 || nil < 0) return -1;
+  nt_node_set_ref(nt, either, "left", fwd_cmp_isa(nt, tn, "Proc"));
+  nt_node_set_ref(nt, either, "right", fwd_cmp_isa(nt, tn, "Method"));
+  return fwd_if(nt, either, ast_stmts(nt, &nil, 1), ast_stmts(nt, &other, 1));
+}
+
+/* `recv.sort(&b)` on a boxed receiver, in a program with a sort of its own,
+   becomes `(t = recv).is_a?(Array) ? t.sort(&b) : t.sort(&b)`: the Array's
+   call is rewritten to its block form in the next round (cmp_arr_arm), and
+   the other is the program's method with the block as written
+   (cmp_own_arm). */
+static int fwd_branch_on_array_recv(Compiler *c, int id, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count;
+  char tn[48];
+  snprintf(tn, sizeof tn, "__fwdr_%s", comp_node_tag(c, id));
+  int w = nt_new_node(nt, "LocalVariableWriteNode"), r = nt_new_node(nt, "LocalVariableReadNode");
+  if (w < 0 || r < 0) return 0;
+  nt_node_set_str(nt, w, "name", tn);
+  nt_node_set_ref(nt, w, "value", recv);
+  nt_node_set_str(nt, r, "name", tn);
+  scope_local_intern(comp_scope_of(c, id), tn);
+  nt_node_set_ref(nt, id, "receiver", r);
+  int own = nt_clone_subtree(nt, id);
+  if (own < 0) { nt_node_set_ref(nt, id, "receiver", recv); return 0; }
+  nt_node_set_int(nt, own, "cmp_own_arm", 1);
+  nt_node_set_int(nt, id, "cmp_arr_arm", 1);
+  /* (`::Array`: a module of the program may have an Array of its own) */
+  int kc = fwd_new_node_like(nt, id, "ConstantPathNode");
+  nt_node_set_ref(nt, kc, "parent", -1);
+  nt_node_set_str(nt, kc, "name", "Array");
+  int pred = fwd_new_call(nt, w, "is_a?", kc);
+  nt_mark_builtin_call(nt, pred);
+  /* a Hash or a Range the same way, where the program does not reopen
+     the class with the method */
+  static const char *const more[] = { "Hash", "Range" };
+  static const int more_cn[] = { CORE_HASH, CORE_RANGE };
+  for (int k = 0; k < 2 && pred >= 0; k++) {
+    if (an_reopen_owner(c, id, more_cn[k]) >= 0) continue;
+    int kk = nt_new_node(nt, "ConstantPathNode");
+    if (kk < 0) return 0;
+    nt_node_set_ref(nt, kk, "parent", -1);
+    nt_node_set_str(nt, kk, "name", more[k]);
+    int test = fwd_new_call(nt, nt_clone_subtree(nt, r), "is_a?", kk);
+    int either = nt_new_node(nt, "OrNode");
+    if (test < 0 || either < 0) return 0;
+    nt_mark_builtin_call(nt, test);
+    nt_node_set_ref(nt, either, "left", pred);
+    nt_node_set_ref(nt, either, "right", test);
+    pred = either;
+  }
+  /* (an Array or Hash subclass with the method of its own is the
+     program's: its method takes the block as written) */
+  for (int k = 0; k < c->nclasses && pred >= 0; k++) {
+    if (comp_ary_root(c, k) < 0 || comp_ary_is_str(c, k) || comp_arysub_name_is_array(c, id, k, nt_str(nt, id, "name"))) continue;
+    int sub = sus_class_const(c, k);
+    if (sub < 0) continue;
+    int isk = fwd_new_call(nt, nt_clone_subtree(nt, r), "is_a?", sub);
+    int both = nt_new_node(nt, "AndNode");
+    if (isk < 0 || both < 0) return 0;
+    nt_mark_builtin_call(nt, isk);
+    nt_node_set_ref(nt, both, "left", pred);
+    nt_node_set_ref(nt, both, "right", fwd_new_call(nt, isk, "!", -1));
+    pred = both;
+  }
+  int ifn = nt_new_node(nt, "IfNode");
+  int then = nt_new_node(nt, "StatementsNode");
+  int other = nt_new_node(nt, "StatementsNode");
+  int els = nt_new_node(nt, "ElseNode");
+  if (kc < 0 || pred < 0 || ifn < 0 || then < 0 || other < 0 || els < 0) return 0;
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  int call = ifn;
+  fwd_move_call(c, id, call, "IfNode");
+  nt_node_set_arr(nt, then, "body", &call, 1);
+  nt_node_set_arr(nt, other, "body", &own, 1);
+  nt_node_set_ref(nt, els, "statements", other);
+  nt_node_set_ref(nt, id, "predicate", pred);
+  nt_node_set_ref(nt, id, "statements", then);
+  nt_node_set_ref(nt, id, "subsequent", els);
+  if (line > 0) {
+    int ln[3] = { pred, own, w };
+    for (int k = 0; k < 3; k++) { nt_node_set_int(nt, ln[k], "node_line", line); nt_node_set_int(nt, ln[k], "node_file", file); }
+  }
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+
 int desugar_value_callable_forwards(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -16088,6 +16260,19 @@ int desugar_value_callable_forwards(Compiler *c) {
     /* A poly local can hold a callable produced by an operation whose static
        type stays poly -- e.g. `procs.reduce(:>>)`, a composed Proc. Forward it
        as a value callable too (its `.call` dispatches at runtime) (#3167). */
+    /* a local that is nil where the call runs passes no block: on a boxed
+       receiver, whose arms have no `&b` form, sort, sort!, min, max and
+       minmax take their blockless form */
+    if (ct == TY_NIL && exk == NK_LocalVariableReadNode && !nt_safe_nav(nt, id)) {
+      const char *nn = nt_str(nt, id, "name");
+      int nr = nt_ref(nt, id, "receiver");
+      if (nn && nr >= 0 && (sp_streq(nn, "sort") || sp_streq(nn, "sort!") || sp_streq(nn, "min") ||
+                            sp_streq(nn, "max") || sp_streq(nn, "minmax")) && infer_type(c, nr) == TY_POLY) {
+        nt_node_set_ref(nt, id, "block", -1);
+        changed = 1;
+        continue;
+      }
+    }
     if (ct != TY_PROC && ct != TY_METHOD && ct != TY_POLY) continue;
     }
     const char *name = nt_str(nt, id, "name");
@@ -16122,7 +16307,10 @@ int desugar_value_callable_forwards(Compiler *c) {
       int ami = aci >= 0 ? call_target(c, id, aci, name, CT_METHODS, NULL) : -1;
       int fown = ami >= 0 && ami < c->nscopes && c->scopes[ami].def_node >= 0 &&
                  !nt_int(nt, c->scopes[ami].def_node, "node_bi", 0);
-      if (fsplat || fown) continue;
+      /* (a comparator's call on a class the program reopens with the name
+         is asked below, of the receiver's own class: prog_may_own_name) */
+      int is_fill = sp_streq(name, "fill");
+      if (fsplat || (fown && is_fill)) continue;
       NodeKind xk = anon ? NK_CallNode : nt_kind(nt, ex);
       if (!anon && (nt_is_const_ref_kind(xk))) {
         /* a constant is read where the block runs, after the receiver and
@@ -16130,8 +16318,10 @@ int desugar_value_callable_forwards(Compiler *c) {
         if (ct != TY_PROC && ct != TY_METHOD) continue;
       }
       else if (!anon) {
+        /* (a comparator's receiver that may assign it runs first, into a
+           temp, below) */
         if ((nt_is_lvar_or_ivar_read_kind(xk)) &&
-            (fwd_subtree_may_rebind(c, recv, ex) ||
+            ((is_fill && fwd_subtree_may_rebind(c, recv, ex)) ||
              fwd_subtree_may_rebind(c, nt_ref(nt, id, "arguments"), ex)))
           continue;
         hoist = 0;
@@ -16143,13 +16333,52 @@ int desugar_value_callable_forwards(Compiler *c) {
                          nt_str(nt, ex, "name") && sp_streq(nt_str(nt, ex, "name"), fs->blk_param));
       }
     }
+    /* A comparator in a boxed slot may be nil where the call runs (`cmp =
+       nil; cmp = proc { ... } if desc; xs.sort(&cmp)`), and nil passes no
+       block: the callable is read once into a temp, and the temp is tested
+       where the call runs (fwd_branch_on_callable), as fill's is. Without
+       the test the block called nil. */
+    int cmp_name = sp_streq(name, "sort") || sp_streq(name, "sort!") || sp_streq(name, "min") ||
+                   sp_streq(name, "max") || sp_streq(name, "minmax");
+    /* (on a receiver typed as an Array, a Hash or a Range whose class the
+       program reopens without the method, the builtin runs; on another, a
+       program that may give an object its own method of the name keeps the
+       `&b` form: the method takes the block as written) */
+    if (cmp_name) {
+      TyKind crt = infer_type(c, recv);
+      int ccn = ty_is_array(crt) || ty_is_obj_array(crt) ? CORE_ARRAY : ty_is_hash(crt) ? CORE_HASH :
+                crt == TY_RANGE || crt == TY_FLOAT_RANGE || crt == TY_STR_RANGE || crt == TY_TIME_RANGE ||
+                crt == TY_OBJ_RANGE ? CORE_RANGE : -1;
+      if (nt_int(nt, id, "cmp_own_arm", 0)) continue;
+      if (!nt_int(nt, id, "cmp_arr_arm", 0) &&
+          !(ccn >= 0 && an_reopen_owner(c, id, ccn) < 0) && prog_may_own_name(nt, name, -1)) {
+        /* a boxed receiver may be an Array beside the program's object:
+           the Array's call takes the rewrite, by a test where it runs,
+           unless the program reopens Array with the method. Another
+           boxed receiver's call is rewritten as it was before. */
+        if (crt != TY_POLY) continue;
+        if (!anon && !nt_safe_nav(nt, id) && an_reopen_owner(c, id, CORE_ARRAY) < 0 &&
+            fwd_branch_on_array_recv(c, id, recv)) {
+          changed = 1;
+          continue;
+        }
+      }
+    }
+    /* (the arm that keeps a comparator that is neither nil nor a callable) */
+    int cmp_nilable = !anon && ct == TY_POLY && cmp_name;
+    /* the test's write is the one read of the callable (no second temp:
+       fwd_hoist_callable's would be read by the test before its write ran) */
+    if (cmp_nilable) hoist = 0;
     int encl = c->nscope[id];
     TyKind rt = infer_type(c, recv);
     /* an Array or Hash subclass instance's call the builtin answers is the
        call on its Array or Hash */
     { TyKind sk = TY_UNKNOWN;
       if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &sk) && sk != TY_UNKNOWN) rt = sk; }
-    if (rt == TY_POLY && !anon && recv_may_reach_program_method(c, id, rt, name) &&
+    /* (the Array arm of fwd_branch_on_array_recv is split already: a
+       second split sent a minmax's other arm to Enumerable's definition
+       with the program's object as self) */
+    if (rt == TY_POLY && !anon && !nt_int(nt, id, "cmp_arr_arm", 0) && recv_may_reach_program_method(c, id, rt, name) &&
         fwd_poly_split_on_array(c, id, recv, name)) {
       changed = 1;
       continue;
@@ -16277,6 +16506,20 @@ int desugar_value_callable_forwards(Compiler *c) {
          out of an Array) takes the same arm through its runtime check. */
       arity = 0;
     }
+    else if (rt == TY_POLY && cmp_name && !anon && an_reopen_owner(c, id, CORE_ARRAY) < 0 &&
+             !(nt_safe_nav(nt, id) && recv_may_reach_program_method(c, id, rt, name))) {
+      /* sort, sort!, min, max and minmax on a boxed receiver (an Array
+         parameter its callers pass of more than one kind, an Array read
+         out of a mixed Array) yield two boxed values, as their arm for a
+         literal block reads them. Left as `&b`, no arm took the forward
+         and the call raised NotImplementedError. The method's own block
+         (`def least(a, &b) = a.min(&b)`) keeps its form, and so does a
+         `&.` call that a method of the program may take, and a call in
+         a program that reopens Array with the method: that method gets
+         the block as written. */
+      arity = 2;
+      pty[0] = pty[1] = TY_POLY;
+    }
     else {
       arity = ty_block_yield(rt, name, pty, 4);
       if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, anon, pty);
@@ -16342,7 +16585,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        the arms of a send share their send's (dyn_send_arms): this arm takes
        a copy of its own, or every other arm read the temp only this arm
        sets -- `send(m, &blk)` reached `any(&blk)` with no block. */
-    if ((hoist || fill_nilable || blk_nilable) && nt_str(nt, id, "dyn_name") &&
+    if ((hoist || fill_nilable || blk_nilable || cmp_nilable) && nt_str(nt, id, "dyn_name") &&
         nt_ref(nt, id, "block") == blk) {
       int cl = nt_clone_subtree(nt, blk);
       if (cl < 0) continue;
@@ -16355,8 +16598,28 @@ int desugar_value_callable_forwards(Compiler *c) {
        where nt_new_node aborts, so none is taken with temps pending) */
     int *ahead = NULL, nahead = 0;
     if (hoist) fwd_hoist_callable(c, id, blk, &ex, ex >= 0 && nt_kind(nt, ex) == NK_CallNode && !bo_may_act(c, ex), &ahead, &nahead);
+    /* (the receiver of a `&.` call, read ahead of the comparator's conversion) */
+    const char *cmp_safe_recv = NULL;
+    if (((cmp_nilable || (fill_nilable && cmp_name)) && nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex)) &&
+         fwd_subtree_may_rebind(c, recv, ex)) || (cmp_nilable && nt_safe_nav(nt, id))) {
+      /* the receiver may assign the comparator's local or instance
+         variable: it runs first, into a temp ahead of the test
+         (fwd_wrap_call). A `&.` call's receiver too: where it is nil the
+         call is nil and the comparator is not converted (`xs&.sort(&false)`
+         raises no TypeError for a nil xs). */
+      int owner = id, rv = recv;
+      while (nt_kind(nt, rv) == NK_CallNode && (nt_str(nt, rv, "enum_hop") || nt_str(nt, rv, "enum_recv"))) {
+        owner = rv;
+        rv = nt_ref(nt, rv, "receiver");
+      }
+      ahead = sp_xmalloc(sizeof(int) * 2);
+      int r = fwd_hoist_temp(c, id, 0, rv, ahead, &nahead);
+      nt_node_set_ref(nt, owner, "receiver", r);
+      if (nt_int(nt, id, "enum_self_result", -1) == rv) nt_node_set_int(nt, id, "enum_self_result", r);
+      if (nt_safe_nav(nt, id) && owner == id) cmp_safe_recv = nt_str(nt, r, "name");
+    }
     int fill_test = -1;
-    if (fill_nilable || blk_nilable) {
+    if (fill_nilable || blk_nilable || cmp_nilable) {
       /* the callable is read once, into the temp the test assigns */
       char tn[48];
       snprintf(tn, sizeof tn, "__fwdc_%s", comp_node_tag(c, id));
@@ -16464,7 +16727,32 @@ int desugar_value_callable_forwards(Compiler *c) {
        already, and is left to that. */
     if (by_block_given)
       fwd_branch_on_block_given(c, id);
-    else if (fill_nilable || blk_nilable) fwd_branch_on_callable(c, id, fill_test);
+    else if (cmp_nilable) {
+      /* `(t = cmp).nil? ? recv.sort : (<fwd_cmp_normalize>; recv.sort { |x,
+         y| t.call(x, y) })` */
+      int cbase = nt->count;
+      int isnil = fwd_new_call(nt, fill_test, "nil?", -1);
+      nt_mark_builtin_call(nt, isnil);
+      fwd_branch_on_callable(c, id, fwd_new_call(nt, isnil, "!", -1));
+      int then = nt_ref(nt, id, "statements"), tn = 0;
+      const int *tb = then >= 0 ? nt_arr(nt, then, "body", &tn) : NULL;
+      if (tb && tn == 1) {
+        int both[2] = { fwd_cmp_normalize(c, tb[0], ex), tb[0] };
+        if (both[0] >= 0 && cmp_safe_recv) {
+          /* `if r.nil? then nil else <the conversion> end` */
+          int rn = fwd_new_call(nt, ast_lvar_read(nt, cmp_safe_recv), "nil?", -1), nil = nt_new_node(nt, "NilNode");
+          nt_mark_builtin_call(nt, rn);
+          both[0] = fwd_if(nt, rn, ast_stmts(nt, &nil, 1), ast_stmts(nt, &both[0], 1));
+        }
+        if (both[0] >= 0) {
+          nt_node_set_arr(nt, then, "body", both, 2);
+          long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+          if (line > 0) { nt_node_set_int(nt, both[0], "node_line", line); nt_node_set_int(nt, both[0], "node_file", file); }
+          comp_stamp_scope_from(c, cbase, id);
+        }
+      }
+    }
+    else if (fill_nilable || blk_nilable || cmp_nilable) fwd_branch_on_callable(c, id, fill_test);
     /* a splat beside the forward was kept whole while the block was an
        `&` (a block goes on one arm only); the literal now spreads it */
     else if (anon) expand_static_splat_args(c, id, id + 1);
@@ -23520,6 +23808,15 @@ int desugar_builtin_enum_calls(Compiler *c) {
     if (builtin_enum_name_index(bname ? bname : name) < 0) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) continue;
+    /* sort, min, max and minmax with a `&cmp` whose type is not settled
+       yet (a method's value, read in a later round) wait for it:
+       desugar_value_callable_forwards makes the call's arms by the
+       comparator's type, and the copy made here hid the call from it */
+    if (!g_enum_late && (sp_streq(name, "sort") || sp_streq(name, "min") || sp_streq(name, "max") || sp_streq(name, "minmax"))) {
+      int cb = nt_ref(nt, id, "block");
+      int ce = cb >= 0 && nt_kind(nt, cb) == NK_BlockArgumentNode ? nt_ref(nt, cb, "expression") : -1;
+      if (ce >= 0 && nt_kind(nt, ce) != NK_SymbolNode && infer_type(c, ce) == TY_UNKNOWN) continue;
+    }
     TyKind rt = infer_type(c, recv);
     /* an Integer, a String or nil has no Enumerable at all: a call renamed
        to the builtin's name (detect to find) takes back the name it was
