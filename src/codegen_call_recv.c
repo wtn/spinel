@@ -17038,8 +17038,12 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       /* never nil, lifted where the slot holds its nil (a dispatch whose
          reader arm can answer nil) */
       int lo = node_is_oint(c, id);
-      buf_puts(b, lo ? "sp_oint_of(sp_poly_count(" : "sp_poly_count("); emit_expr(c, recv, b);
-      buf_puts(b, lo ? "))" : ")");
+      /* (and boxed where the slot is: a dispatch's builtin default arm
+         beside a program count that answers another kind) */
+      int bx = !lo && repr_of(c, id).kind == RK_BOXED;
+      buf_puts(b, lo ? "sp_oint_of(sp_poly_count(" : bx ? "sp_box_int(sp_poly_count(" : "sp_poly_count(");
+      emit_expr(c, recv, b);
+      buf_puts(b, lo || bx ? "))" : ")");
       { *out = 1; return 1; }
     }
   }
