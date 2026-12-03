@@ -1,0 +1,32 @@
+3
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+"s"
+nil
+2.5
+[1, :a]
+[:c, 3]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[:c, "s"]
+[:c, nil]
+[:c, 2.5]
+[:c, [1, :a]]
+[NoMethodError, "undefined method 'z=' for an instance of Array"]
+[NoMethodError, "undefined method 'z=' for an instance of Array"]
+[NoMethodError, "undefined method 'z=' for an instance of Array"]
+[NoMethodError, "undefined method 'z=' for an instance of Array"]
+[NoMethodError, "undefined method 'z=' for an instance of Array"]
+[NoMethodError, "undefined method 'z=' for an instance of Array"]
+[NoMethodError, "undefined method 'z=' for an instance of Array"]
+[1, :a]
+[:c, [1, :a]]
+7
+[:c, 7]
+[NoMethodError, "undefined method 'z=' for an instance of Array"]
+9
+4
+9
+[:c, 4]
+4
+[:c, 4]

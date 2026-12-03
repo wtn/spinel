@@ -17775,8 +17775,12 @@ int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int p
   int ret_fits = ret == TY_POLY ||
                  (pos_argc == 1 && ret != TY_UNKNOWN && is_scalar_ret(ret) &&
                   (ret == val_ty || (val_ty == TY_POLY && oint_kind(ret) && node_is_oint(c, id))));
-  if (is_setter_val || argc != 1 || !(pos_argc == 1 || wr_kw) || splat_a >= 0 || !(kwh < 0 || wr_kw) ||
-      !ret_fits || nt_ref(c->nt, id, "block") >= 0 || !name_is_plain_setter(name) ||
+  /* (one splat as the whole list, `o.__send__(:z=, *args)`: the writer takes
+     its one element, a boxed value) */
+  int wr_splat = splat_a == 0 && argc == 1 && pos_argc == 1 && kwh < 0 && ret == TY_POLY;
+  if (is_setter_val || argc != 1 || !(pos_argc == 1 || wr_kw) || (splat_a >= 0 && !wr_splat) || !(kwh < 0 || wr_kw) ||
+      !ret_fits || (nt_ref(c->nt, id, "block") >= 0 && nt_kind(c->nt, nt_ref(c->nt, id, "block")) != NK_BlockArgumentNode) ||
+      !name_is_plain_setter(name) ||
       !setter_base_name(name, wbase, cap))
     return 0;
   for (int k = 0; k < c->nclasses; k++)
