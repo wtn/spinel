@@ -2211,6 +2211,9 @@ static void emit_sum_elem_bind(Compiler *c, int block, const char *p0, const cha
   buf_puts(b, "; ");
 }
 
+/* (the call the split below emits as the dispatch, and the one it emits as
+   the builtin's walk) */
+static int g_sum_dispatch_id = -1, g_sum_walk_id = -1;
 int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
@@ -2222,9 +2225,30 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   /* concrete typed arrays keep the tuned integer/float/string path below */
   if (repr_of(c, recv).kind != RK_BOXED) return 0;
   /* (a program's own sum, which a value of one of its classes calls: the
-     dispatch takes it, beside the builtin's, where this walk took the object
-     for a collection and raised NoMethodError for to_a) */
-  if (user_defines_or_reads(c, "sum")) return 0;
+     dispatch takes an object of the program, and the walk any other value,
+     an Array, a Hash or a Range. Declined for each, the call raised
+     NoMethodError for an Array where a Range shared the receiver) */
+  if (id == g_sum_dispatch_id) return 0;
+  if (id != g_sum_walk_id && user_defines_or_reads(c, "sum")) {
+    int th = ++g_tmp;
+    Buf rb = {0, 0, 0}, db = {0, 0, 0}, wb = {0, 0, 0};
+    emit_boxed(c, recv, &rb);
+    int sv = g_n_argov;
+    view_bind_temp(recv, th);
+    int svd = g_sum_dispatch_id, svw = g_sum_walk_id;
+    g_sum_dispatch_id = id; emit_call(c, id, &db); g_sum_dispatch_id = svd;
+    g_sum_walk_id = id;
+    int walked = emit_sum_block_poly_expr(c, id, &wb);
+    g_sum_walk_id = svw;
+    view_unbind(sv);
+      if (!walked) { free(rb.p); free(db.p); free(wb.p); return 0; }
+    buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) ? ",
+               th, rb.p ? rb.p : "sp_box_nil()", th, th, th);
+    emit_boxed_text(c, repr_of(c, id).as_ty, db.p ? db.p : "sp_box_nil()", b);
+    buf_printf(b, " : %s; })", wb.p ? wb.p : "sp_box_nil()");
+    free(rb.p); free(db.p); free(wb.p);
+    return 1;
+  }
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (bn < 1) return 0;
