@@ -18142,7 +18142,11 @@ static sp_RbVal sp_poly_delete_key_blk_bytes(sp_RbVal recv, sp_RbVal key, sp_Pro
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT(blk);
   sp_int before = sp_poly_length(recv);
   sp_RbVal r = sp_poly_delete_key_bytes(recv, key);
-  if (sp_poly_length(recv) < before || !blk) return r;
+  /* (a String's delete takes sets and no block: its length says nothing) */
+  if (!blk || recv.tag != SP_TAG_OBJ ||
+      !(sp_poly_is_array_kind(recv.cls_id) || sp_poly_is_hash_kind(recv.cls_id)))
+    return r;
+  if (sp_poly_length(recv) < before) return r;
   return sp_penum_call1(blk, key);
 }
 static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk);

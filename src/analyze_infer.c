@@ -4136,7 +4136,15 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          Hash#store, on a boxed value: the runtime helper answers the
          string's (or the hash's) own result, and raises NoMethodError for
          anything else, so the type is the string form's (#4195). delete's
-         single-set form has its own rules. */
+         single-set form has its own rules. A block, or a forwarded `&b` of
+         a local or nil, goes unused by two sets or more, as codegen's helper
+         call has it. */
+      { int fb = nt_ref(nt, id, "block"), fx = fb >= 0 && nt_kind(nt, fb) == NK_BlockArgumentNode ? nt_ref(nt, fb, "expression") : -1;
+        if (argc >= 2 && fb >= 0 && (nt_kind(nt, fb) == NK_BlockNode ||
+            (fx >= 0 && (nt_kind(nt, fx) == NK_LocalVariableReadNode || nt_kind(nt, fx) == NK_NilNode)))) {
+          if (sp_streq(name, "count")) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
+          if (sp_streq(name, "delete") || sp_streq(name, "squeeze")) { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
+        } }
       if (argc >= 1 && nt_ref(nt, id, "block") < 0) {
         if (argc >= 2 && sp_streq(name, "count")) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
         if ((argc >= 2 && sp_streq(name, "delete")) || sp_streq(name, "squeeze"))

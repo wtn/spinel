@@ -27170,7 +27170,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     { const char *fpn = nt_str(nt, id, "name");
       int fpb = nt_call_block_arg(nt, id);
       const char *fpop = fpn ? poly_enum_op_for(fpn) : NULL;
-      if (fpop && recv >= 0 && grt == TY_POLY && fpb >= 0) {
+      /* (no argument written out, which the walk would drop:
+         `count("lo", "o", &b)`; a splat, `select!(*args, &b)`, goes on) */
+      int fpac = 0, fpplain = 0; const int *fpav = call_args(nt, id, &fpac);
+      for (int q = 0; q < fpac; q++) if (nt_kind(nt, fpav[q]) != NK_SplatNode) fpplain++;
+      if (fpop && recv >= 0 && grt == TY_POLY && fpb >= 0 && fpplain == 0) {
         Buf fpp; memset(&fpp, 0, sizeof fpp);
         /* a `&blk` forwarding the block of an inlined body is its caller's:
            a literal built into a proc, the caller's `&expr`, the real proc
@@ -27741,7 +27745,13 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
          string (or a hash) and raises this site's NoMethodError for anything
          else. Every operand is held in a rooted temp: they are siblings in
          one call, and an unrooted first is swept while the second builds. */
-      if (nm && recv >= 0 && grt == TY_POLY && nt_ref(nt, id, "block") < 0) {
+      /* (a block, or a forwarded `&b` of a local or nil, goes unused by two
+         sets or more: String's sets ignore it, and any other receiver's
+         method of the name raises for two arguments) */
+      int blk5 = nt_ref(nt, id, "block"), bx5 = blk5 >= 0 && nt_kind(nt, blk5) == NK_BlockArgumentNode ? nt_ref(nt, blk5, "expression") : -1;
+      int blk5_unused = blk5 < 0 || nt_kind(nt, blk5) == NK_BlockNode ||
+                        (bx5 >= 0 && (nt_kind(nt, bx5) == NK_LocalVariableReadNode || nt_kind(nt, bx5) == NK_NilNode));
+      if (nm && recv >= 0 && grt == TY_POLY && blk5_unused) {
         int an5 = 0; const int *av5 = call_args(nt, id, &an5);
         int splat5 = nt_argv_has_splat(nt, av5, an5);
         int op5 = sp_streq(nm, "count") ? 0 : sp_streq(nm, "delete") ? 1
@@ -27749,8 +27759,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
         /* squeeze's 1-set form has no other unresolved arm; count's goes to
            sp_poly_count_val and delete's to the hash/string delete arms */
         if (!splat5 && av5 && an5 <= 8 &&
-            ((op5 >= 0 && an5 >= 2) || (op5 == 2 && an5 == 1) ||
-             (sp_streq(nm, "store") && an5 == 2))) {
+            ((op5 >= 0 && an5 >= 2) || (blk5 < 0 && op5 == 2 && an5 == 1) ||
+             (blk5 < 0 && sp_streq(nm, "store") && an5 == 2))) {
           Buf hb; memset(&hb, 0, sizeof hb);
           int tr5 = ++g_tmp;
           buf_printf(&hb, "({ sp_RbVal _t%d = ", tr5);
@@ -27770,7 +27780,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           }
           else
             buf_printf(&hb, " sp_poly_store(_t%d, _t%d, _t%d); })", tr5, at5[0], at5[1]);
-          if (rr.kind != RK_BOXED && ret != TY_UNKNOWN &&
+          /* an Integer producer whose form is its sp_oint (a dispatch arm
+             beside one that may answer nil) unboxes to that form */
+          if (rr.kind != RK_BOXED && rr.opt_producer && oint_kind(ret))
+            buf_printf(b, "%s(%s)", oint_unbox(ret), hb.p ? hb.p : "sp_box_nil()");
+          else if (rr.kind != RK_BOXED && ret != TY_UNKNOWN &&
               (is_scalar_ret(ret) || ret == TY_STRING))
             emit_unbox_text(c, ret, hb.p ? hb.p : "sp_box_nil()", b);
           else buf_puts(b, hb.p ? hb.p : "sp_box_nil()");
