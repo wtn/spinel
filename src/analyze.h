@@ -1669,6 +1669,8 @@ int an_fwd_block_always_nil(Compiler *c, int id);
 /* Is `name` the `&` parameter of a method a call may enter without a block?
    (a block that may be NULL where the method runs) */
 int an_block_param_may_be_absent(Compiler *c, const char *name);
+/* May method mi run without a block: 0 never, 1 at some calls, 2 at every call */
+int an_method_runs_blockless(Compiler *c, int mi);
 /* A `Hash.new { }` default block lowered to a real proc (analyze_util.c);
    codegen emits it that way. */
 int hash_new_block_is_proc(Compiler *c, int id);
