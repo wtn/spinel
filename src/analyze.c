@@ -38319,11 +38319,14 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      (`size`, `keys`) ignores a block, so its one arm takes it too, and so
      does each reader that leaves a block unused at every count
      (builtin_read_ignores_block: `first(*args, &block)` in a delegator's
-     method_missing). */
+     method_missing). delete and squeeze too: each count's arm takes the
+     block, which an Array's or a Hash's delete of one calls and String's
+     sets ignore (`o.delete(*a, &b)` kept the splat whole, into a builtin of
+     fixed arity). */
   int none = !odyn && !spec && ctor < 0 && hi == 0;
   if (blk >= 0 && !subst && nt_kind(nt, blk) == NK_BlockArgumentNode &&
       (sp_streq(cnm, "[]") || sp_streq(cnm, "slice") || sp_streq(cnm, "fetch") || none ||
-       builtin_read_ignores_block(cnm))) {
+       builtin_read_ignores_block(cnm) || sp_streq(cnm, "delete") || sp_streq(cnm, "squeeze"))) {
     int bx = nt_ref(nt, blk, "expression");
     if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode) fwd_blk = 1;
   }

@@ -5330,8 +5330,19 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     char gen[512];
     /* delete(key) { |k| }: the block answers a key that was not there */
     int dblk = is_pdelete && nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, blk_tmp2) : -1;
+    /* (a forwarded `&b` of an inlined body: the proc its caller handed it,
+       or NULL, which deletes as the blockless call does) */
+    Buf fpb; memset(&fpb, 0, sizeof fpb);
+    int dfb = is_pdelete && dblk < 0 ? nt_ref(nt, id, "block") : -1;
+    if (dfb >= 0 && nt_kind(nt, dfb) == NK_BlockArgumentNode) {
+      int rb = resolve_forwarded_block(c, dfb);
+      if (rb == dfb) { if (!emit_forwarded_proc_arg(c, dfb, &fpb)) { free(fpb.p); memset(&fpb, 0, sizeof fpb); } }
+      else if (rb < 0) { const char *fw = forwarded_real_proc(dfb, rb); buf_puts(&fpb, fw ? fw : "NULL"); }
+    }
     if (is_pdelete && dblk >= 0)
       snprintf(gen, sizeof gen, "sp_poly_delete_key_blk_bytes(_t%d, %s, _t%d)", tv, ab.p ? ab.p : "sp_box_nil()", dblk);
+    else if (is_pdelete && fpb.p)
+      snprintf(gen, sizeof gen, "sp_poly_delete_key_blk_bytes(_t%d, %s, %s)", tv, ab.p ? ab.p : "sp_box_nil()", fpb.p);
     else if (is_pdelete)
       snprintf(gen, sizeof gen, "sp_poly_delete_key_bytes(_t%d, %s)", tv, ab.p ? ab.p : "sp_box_nil()");
     else if (tkl >= 0)
@@ -5348,7 +5359,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
       buf_printf(b, " default: _t%d = %s; break;", tr, gen);
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_KEYS, -1, TY_UNKNOWN, PC_SAME);
     }
-    free(ab.p);
+    free(ab.p); free(fpb.p);
   }
   else if (is_pmerge) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_MERGE, -1, TY_UNKNOWN, PC_SAME);
