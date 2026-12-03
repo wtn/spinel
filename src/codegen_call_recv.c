@@ -575,10 +575,51 @@ static int needle_misses(Compiler *c, int recv, TyKind rt, int node) {
    nil elements, which finds it where the array holds one and misses where
    it cannot, CRuby's answer either way. The strict slot's
    TypeError was wrong here -- `[1, 2].include?(b)` is false for a nil b. */
+/* An Integer needle of a Float Array search, guarded (fneedle_open): the
+   temp holding it as an sp_ofloat, which emit_elem_needle reads once */
+static int g_fneedle_tv;
 static void emit_elem_needle(Compiler *c, TyKind rt, int node, Buf *b) {
+  if (g_fneedle_tv && rt == TY_FLOAT_ARRAY) { buf_printf(b, "_t%d", g_fneedle_tv); g_fneedle_tv = 0; return; }
   /* the needle as the element kind's oint: a nil (literal or run-time)
      is the nil needle, which the _o searches read as the nil elements */
   emit_oint_expr(c, node, rt == TY_INT_ARRAY ? TY_INT : TY_FLOAT, b);
+}
+
+/* An Integer searched for in a Float Array equals a Float element exactly,
+   as CRuby compares them: 2**53 + 1 is not 2.0**53, though its double is.
+   A literal a double holds exactly needs no guard. */
+static int float_int_needle(Compiler *c, TyKind rt, int node) {
+  if (rt != TY_FLOAT_ARRAY || node < 0) return 0;
+  Repr r = repr_of(c, node);
+  if (r.kind == RK_BOXED || r.big || r.as_ty != TY_INT) return 0;
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, node) == NK_IntegerNode && !nt_str(nt, node, "bigval")) {
+    long long v = nt_int(nt, node, "value", 0);
+    if (v >= -(1LL << 53) && v <= (1LL << 53)) return 0;
+  }
+  return 1;
+}
+/* Opens `({ <needle as sp_ofloat _tv>; <exact> ? ` for such a needle and
+   returns 1; emit_elem_needle then writes _tv. The caller writes the search
+   and closes it with fneedle_close and the answer for no match. A nil needle
+   (an Integer that may be nil) searches as before. */
+static int fneedle_open(Compiler *c, TyKind rt, int node, Buf *b) {
+  if (!float_int_needle(c, rt, node)) return 0;
+  int tn = ++g_tmp, tv = ++g_tmp;
+  if (node_has_oint_form(c, node)) {
+    buf_printf(b, "({ sp_oint _t%d = ", tn); emit_oint_expr(c, node, TY_INT, b);
+    buf_printf(b, "; sp_ofloat _t%d = _t%d.nil ? sp_ofloat_nil() : sp_ofloat_of((sp_float)_t%d.v); "
+                  "(_t%d.nil || sp_int_flt_cmp(_t%d.v, _t%d.v) == 0) ? ", tv, tn, tn, tn, tn, tv);
+  }
+  else {
+    buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, node, b);
+    buf_printf(b, "; sp_ofloat _t%d = sp_ofloat_of((sp_float)_t%d); sp_int_flt_cmp(_t%d, _t%d.v) == 0 ? ", tv, tn, tn, tv);
+  }
+  g_fneedle_tv = tv;
+  return 1;
+}
+static void fneedle_close(int open, const char *none, Buf *b) {
+  if (open) buf_printf(b, " : %s; })", none);
 }
 
 /* Element `idx` (C text) of a typed array held in the temp `arr`, boxed for
@@ -2428,7 +2469,17 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
     /* an Integer or Float needle is read as its oint: a nil one counts the
        nil elements */
     int cscalar = !cbig && !cboxed && elem_nil_sentinel(c, recv, rt);
-    if (cbig) {
+    /* an Integer needle a double holds exactly counts as its Float; any
+       other counts none */
+    int cfi = !cbig && !cboxed && float_int_needle(c, rt, argv[0]);
+    if (cfi) {
+      buf_printf(b, " sp_int _t%d = ", tc);
+      fneedle_open(c, rt, argv[0], b);
+      buf_printf(b, "sp_FloatArray_count_o(_t%d, ", ta); emit_elem_needle(c, rt, argv[0], b); buf_puts(b, ")");
+      fneedle_close(1, "0", b); buf_puts(b, ";");
+      cbig = 1;   /* counted */
+    }
+    else if (cbig) {
       buf_printf(b, " sp_Bigint *_t%d = ", tv); emit_expr(c, argv[0], b);
       buf_printf(b, "; sp_int _t%d = 0;", tc);
       /* (a nil needle, a Bignum slot's NULL, counts the nil elements) */
@@ -2827,12 +2878,15 @@ static int emit_typed_index_query(Compiler *c, int id, int recv, TyKind rt, cons
   if ((ty_is_num_array(rt)) && node_has_oint_form(c, argv[0])) {
     /* a needle that can be nil searches with its nil (a nil needle finds
        the nil elements); the _o answer is boxed as the _poly one is */
+    int fo = fneedle_open(c, rt, argv[0], b);
     buf_printf(b, "sp_box_oint(sp_%sArray_%s_o(%s, ", k, is_rindex_name(name) ? "rindex" : "index", rix.p);
     emit_elem_needle(c, rt, argv[0], b);
     buf_puts(b, "))");
+    fneedle_close(fo, "sp_box_nil()", b);
   }
   else {
     /* a String Array holds the handle: its search takes the needle's handle, of either face */
+    int fo = fneedle_open(c, rt, argv[0], b);
     emit_elem_entry(b, 0, rt, k, fn, ""); buf_printf(b, "(%s, ", rix.p);
     /* the _poly search takes the plain element: the needle's oint form,
        which is never nil here, unwrapped */
@@ -2842,6 +2896,7 @@ static int emit_typed_index_query(Compiler *c, int id, int recv, TyKind rt, cons
     else if (typed_elem_held(rt) == TY_STRBUF) { Buf nb = expr_buf(c, argv[0]); emit_typed_elem_hold(c, argv[0], rt, nb.p ? nb.p : "NULL", b); free(nb.p); }
     else emit_expr(c, argv[0], b);
     buf_puts(b, ")");
+    fneedle_close(fo, "sp_box_nil()", b);
   }
   free(rix.p);
   if (cix) buf_puts(b, "; })");
@@ -3376,11 +3431,14 @@ else {
           buf_printf(b, "; !_t%d.nil ? sp_box_float(_t%d.v) : ", tdr, tdr);
         }
         else if (rt == TY_FLOAT_ARRAY) {
-          buf_printf(b, "({ sp_ofloat _t%d = sp_FloatArray_delete%s(%s, ", tdr, (df_boxed || held[0]) ? "_key" : "_on", rdb.p);
+          buf_printf(b, "({ sp_ofloat _t%d = ", tdr);
+          int fo = !(df_boxed || held[0]) && fneedle_open(c, rt, argv[0], b);
+          buf_printf(b, "sp_FloatArray_delete%s(%s, ", (df_boxed || held[0]) ? "_key" : "_on", rdb.p);
           if (held[0]) buf_puts(b, held);
           else if (df_boxed) emit_boxed(c, argv[0], b);
           else emit_elem_needle(c, rt, argv[0], b);
-          buf_printf(b, "); !_t%d.nil ? sp_box_float(_t%d.v) : ", tdr, tdr);
+          buf_puts(b, ")"); fneedle_close(fo, "sp_ofloat_nil()", b);
+          buf_printf(b, "; !_t%d.nil ? sp_box_float(_t%d.v) : ", tdr, tdr);
         }
         else if (a0 == TY_POLY || held[0]) {
           /* a boxed needle: a String compares, anything else is not
@@ -3428,11 +3486,13 @@ else {
     else if (rt == TY_STR_ARRAY) emit_str_array_delete(c, id, rdl.p, argv[0], rt, a0, b);
     else if (df_big) emit_float_array_delete_big(c, rdl.p, argv[0], b);
     else {
+      int fo = !df_boxed && fneedle_open(c, rt, argv[0], b);
       buf_printf(b, "sp_%sArray_delete%s(%s, ", k, df_boxed ? "_key" : rt == TY_FLOAT_ARRAY ? "_on" : "", rdl.p);
       if (df_boxed) emit_boxed(c, argv[0], b);
       else if (rt == TY_FLOAT_ARRAY) emit_elem_needle(c, rt, argv[0], b);
       else emit_expr(c, argv[0], b);
       buf_puts(b, ")");
+      fneedle_close(fo, "sp_ofloat_nil()", b);
     }
     free(rdl.p);
     if (cdl) buf_puts(b, "; })");
@@ -3567,8 +3627,10 @@ else {
        as a float array and crashed */
     Buf rfi;
     int cfi = hold_recv_open(c, recv, 0, "sp_FloatArray *", "SP_GC_ROOT", b, &rfi);
+    int fo = fneedle_open(c, rt, argv[0], b);
     buf_printf(b, "sp_FloatArray_include_o(%s, ", rfi.p);
     emit_elem_needle(c, rt, argv[0], b); buf_puts(b, ")");
+    fneedle_close(fo, "0", b);
     free(rfi.p);
     if (cfi) buf_puts(b, "; })");
     { *out = 1; return 1; }

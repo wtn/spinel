@@ -4004,7 +4004,19 @@ sp_RbVal sp_poly_delete_key(sp_RbVal recv, sp_RbVal key) {
           sp_FloatArray_delete_nil((sp_FloatArray *)recv.v.p);
           return sp_box_nil();
         }
+        /* a Bignum a double holds exactly deletes the elements of its
+           value (2**70 deletes 2.0**70); any other equals no element */
+        if (key.tag == SP_TAG_BIGINT) {
+          sp_Bigint *bk = sp_poly_as_bigint(key);
+          sp_float bd = bk ? sp_bigint_to_double(bk) : 0.0;
+          if (!bk || !sp_bigint_eq_f(bk, bd)) return sp_box_nil();
+          return sp_box_ofloat(sp_FloatArray_delete_o((sp_FloatArray *)recv.v.p, bd));
+        }
         if (key.tag != SP_TAG_FLT && key.tag != SP_TAG_INT) return sp_box_nil();
+        /* an Integer no double holds exactly equals no element (2**53 + 1
+           is not 2.0**53) */
+        if (key.tag == SP_TAG_INT &&
+            !((sp_float)key.v.i < 9223372036854775808.0 && (sp_int)(sp_float)key.v.i == key.v.i)) return sp_box_nil();
         return sp_box_ofloat(sp_FloatArray_delete_o((sp_FloatArray *)recv.v.p,
                                                     key.tag == SP_TAG_FLT ? key.v.f : (sp_float)key.v.i));  /* the element, not the key: -0.0 differs */
       }
