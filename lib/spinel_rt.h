@@ -2847,7 +2847,8 @@ static inline int sp_poly_is_str_subclass(sp_RbVal v) {
 /* ...and the handle a String box's to_s answers: its own, or that new
    String's for a subclass instance */
 static inline sp_String *sp_poly_to_s_strbuf(sp_RbVal v) {
-  if (sp_poly_is_str_subclass(v)) return sp_String_new_fresh(sp_String_cstr((sp_String *)v.v.p));
+  /* (its bytes copied first: new_fresh of a handle's own payload is that handle) */
+  if (sp_poly_is_str_subclass(v)) return sp_String_new_fresh(sp_str_dup(sp_String_cstr((sp_String *)v.v.p)));
   return (sp_String *)v.v.p;
 }
 /* --share-strings: to_s of a shared String handle that may be nil (NULL)
@@ -10182,8 +10183,10 @@ static void sp_PolyPolyHash_set(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v) {
     idx = (idx + 1) & h->mask;
   }
   /* An identity Hash stores the very value whose identity it hashed.
-     An ordinary Hash stores a frozen copy of a mutable String key. */
-  if (!h->ident) {
+     An ordinary Hash stores a frozen copy of a mutable String key; a String
+     subclass instance is stored as it is, of its own class, as CRuby's
+     rb_hash_key_str leaves one. */
+  if (!h->ident && !(SP_UNLIKELY(sp_bsub_cls_fn != NULL) && k.tag == SP_TAG_OBJ && sp_bsub_cls_fn(k) >= 0)) {
     const char *bytes = sp_rbval_string_bytes(k);
     if (bytes) k = sp_box_str_new(sp_hash_key_str(bytes));
   }

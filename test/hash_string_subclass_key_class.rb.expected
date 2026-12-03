@@ -1,0 +1,14 @@
+["a", SK, false, false]
+["b", String, true, true]
+false
+true
+[SK, String]
+[SK, false, false, true]
+[SK, true]
+1
+1
+2
+[true, String]
+[true, String]
+String
+SK
