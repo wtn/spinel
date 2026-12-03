@@ -1,0 +1,20 @@
+[1, 2, 3]
+to_proc
+[1, 4]
+[5, 6]
+[3, 5]
+to_proc
+[7, 8, 9]
+[9]
+to_proc
+[1, :a, :b, 2]
+[1, 2, 3, 4]
+to_proc
+[1, 5]
+can't convert D to Proc (D#to_proc gives Integer)
+no implicit conversion of Integer into Proc
+no implicit conversion of String into Proc
+no implicit conversion of Array into Proc
+to_proc
+[1, 9]
+[2, 9]
