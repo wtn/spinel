@@ -1,0 +1,12 @@
+6
+12
+[4, 2, 3]
+3
+[:hook, :sum, [5], nil]
+[:hook, :sum, [], 20]
+[:hook, :map, [], 3]
+[:hook, :count, [], nil]
+[:hook, :size, [], nil]
+[:hook, :nope, [], nil]
+1
+6

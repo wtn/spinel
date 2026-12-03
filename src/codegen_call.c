@@ -5375,7 +5375,11 @@ static void emit_dyn_name_sym(Compiler *c, int sym, Buf *b) {
    switch over the name's symbol for arm, a call of the arm's name, unless
    a case of its name came first (seen) or the arm does not resolve or
    cannot be emitted. */
-static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen, int *nseen, Buf *b) {
+/* mm_guard: the default's method_missing guard (a receiver of a class whose
+   method_missing the default calls), tested ahead of an arm for a name no
+   program method has: such a receiver goes to its method_missing, where the
+   arm's builtin took it as a container (`fwd(Hook.new, :sum, 5)` returned 5) */
+static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, const char *mm_guard, int *seen, int *nseen, Buf *b) {
   const NodeTable *nt = c->nt;
   TyKind at = repr_of(c, arm).as_ty;
   const char *nm = nt_str(nt, arm, "dyn_name");
@@ -5437,6 +5441,7 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
        `:name` is emitted: interning it here cost a table probe per arm per
        call (#4854). A name interned at run time resolves to the same id. */
     buf_printf(b, "case %d: { ", comp_sym_intern(c, nm));
+    if (mm_guard && !user_defines_or_reads(c, nm)) buf_printf(b, "if (%s) goto _dmm%d; ", mm_guard, t);
     if (pre.p && pre.len) buf_puts(b, pre.p);
     buf_printf(b, "_r%d = ", t);
     if (arm_oint) buf_printf(b, "%s(%s)", oint_box(at), body.p ? body.p : "sp_oint_nil()");
@@ -5757,6 +5762,36 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
      (inline_param_mark_sym): the switch takes that name's case or its
      default, so the other arms are left out -- their yields typed the
      caller's block for names this site never sends */
+  /* a name no arm takes, on a receiver whose class has a method_missing:
+     that call (desugar_dynamic_send's dsend_mm arm), its name the symbol */
+  int mm_arm = -1;
+  for (int k = 0; k < narm && mm_arm < 0; k++) if (nt_int(nt, arms[k], "dsend_mm", 0)) mm_arm = arms[k];
+  int mm_name = -1, mma = mm_arm >= 0 ? nt_ref(nt, mm_arm, "arguments") : -1, mmn = 0;
+  const int *mmv = mma >= 0 ? nt_arr(nt, mma, "arguments", &mmn) : NULL;
+  if (mmn > 0) mm_name = mmv[0];
+  /* (emitted as an arm is, under a probe whose preludes run in the case:
+     one that does not emit leaves the NoMethodError) */
+  volatile int mm_ok = 0;
+  Buf mm_pre = {0, 0, 0}, mm_body = {0, 0, 0}, mm_cond = {0, 0, 0};
+  if (!mo && !dt && mm_name >= 0) {
+    int sv_mm = g_n_argov;
+    ArmProbe ap; arm_probe_begin(c, &ap, &mm_pre);
+    /* (a name typed other than Symbol, `to_sym` of a value of several
+       kinds, reads as the symbol boxed) */
+    if (repr_of(c, mm_name).as_ty == TY_SYMBOL) view_bind_temp(mm_name, t);
+    else view_bind_temp_read(mm_name, "sp_box_sym", t);
+    int guard = nt_ref(nt, mm_arm, "dsend_mm_guard");
+    if (setjmp(g_unsup_recover) == 0) {
+      if (guard >= 0) emit_cond(c, guard, &mm_cond);
+      emit_boxed(c, mm_arm, &mm_body);
+      mm_ok = 1;
+    }
+    else arm_probe_dropped(&ap);
+    arm_probe_end(c, &ap, mm_ok);
+    view_unbind(sv_mm);
+  }
+  /* (the guard is tested in an arm when it needs no prelude of its own) */
+  const char *mm_guard = mm_ok && mm_cond.p && !(mm_pre.p && mm_pre.len) ? mm_cond.p : NULL;
   const char *known = !mo && nt_kind(nt, sym) == NK_LocalVariableReadNode && nt_str(nt, sym, "name")
                       ? ren_sym_of(nt_str(nt, sym, "name")) : NULL;
   for (int k = 0; k < narm; k++) {
@@ -5765,7 +5800,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     /* the arm is the frame of what is asked of it (--method-table-check):
        those questions are its call's, not the send's */
     MtabMark mt_was = mtab_push(c, arms[k]);
-    emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, b);
+    emit_dynamic_send_arm(c, arms[k], t, mo, mm_guard, seen, &nseen, b);
     mtab_pop(c, mt_was);
   }
   /* (a name of the send family itself, which CRuby re-sends by and no arm does (dsend_candidates), in a program
@@ -5787,34 +5822,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     view_unbind(sv_nargov);
     return 1;
   }
-  /* a name no arm takes, on a receiver whose class has a method_missing:
-     that call (desugar_dynamic_send's dsend_mm arm), its name the symbol */
-  int mm_arm = -1;
-  for (int k = 0; k < narm && mm_arm < 0; k++) if (nt_int(nt, arms[k], "dsend_mm", 0)) mm_arm = arms[k];
-  int mm_name = -1, mma = mm_arm >= 0 ? nt_ref(nt, mm_arm, "arguments") : -1, mmn = 0;
-  const int *mmv = mma >= 0 ? nt_arr(nt, mma, "arguments", &mmn) : NULL;
-  if (mmn > 0) mm_name = mmv[0];
-  /* (emitted as an arm is, under a probe whose preludes run in the case:
-     one that does not emit leaves the NoMethodError) */
-  volatile int mm_ok = 0;
-  Buf mm_pre = {0, 0, 0}, mm_body = {0, 0, 0}, mm_cond = {0, 0, 0};
-  if (!mo && mm_name >= 0) {
-    int sv_mm = g_n_argov;
-    ArmProbe ap; arm_probe_begin(c, &ap, &mm_pre);
-    /* (a name typed other than Symbol, `to_sym` of a value of several
-       kinds, reads as the symbol boxed) */
-    if (repr_of(c, mm_name).as_ty == TY_SYMBOL) view_bind_temp(mm_name, t);
-    else view_bind_temp_read(mm_name, "sp_box_sym", t);
-    int guard = nt_ref(nt, mm_arm, "dsend_mm_guard");
-    if (setjmp(g_unsup_recover) == 0) {
-      if (guard >= 0) emit_cond(c, guard, &mm_cond);
-      emit_boxed(c, mm_arm, &mm_body);
-      mm_ok = 1;
-    }
-    else arm_probe_dropped(&ap);
-    arm_probe_end(c, &ap, mm_ok);
-    view_unbind(sv_mm);
-  }
+  if (mm_guard) buf_printf(b, "_dmm%d: ", t);
   if (mm_ok) {
     buf_puts(b, "{ ");
     if (mm_pre.p && mm_pre.len) buf_puts(b, mm_pre.p);
