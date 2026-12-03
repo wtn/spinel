@@ -2903,6 +2903,8 @@ int node_is_empty_container(Compiler *c, int node);
 int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);
 int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent);   /* codegen_call.c */
 int block_arg_checked_ahead(Compiler *c, int id);                       /* codegen_call.c */
+int block_arg_user_conv(Compiler *c, int id);                           /* codegen_call.c */
+void emit_block_arg_user_conv(Compiler *c, int id, Buf *b);             /* codegen_call.c */
 void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 int an_empty_container_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);
