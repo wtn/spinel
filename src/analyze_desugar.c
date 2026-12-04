@@ -16172,22 +16172,13 @@ static int fwd_own_block_to_inplace_iter(Compiler *c, int id, int anon, int ex, 
    tuple and an accumulator are left untyped, as a literal block's
    parameter is typed from them. The method's own block (anon: the forward
    becomes a yield) is not forwarded to chunk_while or slice_when, whose
-   Enumerator runs it when forced, after the method has returned; nor is
-   the block parameter in an arm of a send with a run-time name
-   (fwd_send_arm_own_block). */
-/* Call id is an arm of a send with a run-time name (dyn_arm) and its `&b`
-   is the block parameter of its method, read as no value: the arms are
-   made after the method was chosen to be spliced at its callers, where
-   the block is the caller's literal one and the method has no Proc. */
-static int fwd_send_arm_own_block(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  int blk = nt_call_block_arg(nt, id);
-  int ex = blk >= 0 ? nt_ref(nt, blk, "expression") : -1;
-  if (ex < 0 || !nt_int(nt, id, "dyn_arm", 0) || nt_kind(nt, ex) != NK_LocalVariableReadNode) return 0;
-  Scope *ms = comp_scope_of(c, id);
-  const char *xn = nt_str(nt, ex, "name");
-  return ms && ms->name && ms->blk_param && ms->blk_param[0] && xn && sp_streq(xn, ms->blk_param) &&
-         !ms->blk_param_value_use;
+   Enumerator runs it when forced, after the method has returned. */
+/* Call id is a chunk_while or slice_when whose Enumerator is the call's
+   value (no to_a takes it at once): the Enumerator runs its block when
+   forced, after the method has returned. */
+static int fwd_lazy_run_call(Compiler *c, int id) {
+  const char *name = nt_str(c->nt, id, "name");
+  return name && (sp_streq(name, "chunk_while") || sp_streq(name, "slice_when")) && !an_chunk_family_to_a(c, id);
 }
 
 static int fwd_array_row_yield(Compiler *c, int id, TyKind rt, const char *name, int anon, TyKind *pty) {
@@ -16195,7 +16186,7 @@ static int fwd_array_row_yield(Compiler *c, int id, TyKind rt, const char *name,
   const int *av = call_args(c->nt, id, &argc);
   /* (a splat gives a count only the run knows: no row is read off it) */
   for (int k = 0; k < argc; k++) if (nt_kind(c->nt, av[k]) == NK_SplatNode) return 0;
-  if ((anon || fwd_send_arm_own_block(c, id)) && (sp_streq(name, "chunk_while") || sp_streq(name, "slice_when"))) return 0;
+  if (anon && fwd_lazy_run_call(c, id)) return 0;
   const IterRow *r = iter_row(BOP_ANY_ARRAY, name, argc, 0);
   if (!r || r->nyield < 1 || r->nyield > 4) return 0;
   for (int k = 0; k < r->nyield; k++)
@@ -16346,7 +16337,8 @@ int desugar_value_callable_forwards(Compiler *c) {
       Scope *ms = comp_scope_of(c, id);
       const char *xn = nt_str(nt, ex, "name");
       if (ms && ms->name && !ms->is_proc_form && ms->blk_param && ms->blk_param[0] && xn && sp_streq(xn, ms->blk_param) &&
-          !ms->blk_param_value_use && !fwd_blk_param_read_elsewhere(c, ms, xn, ex))
+          !ms->blk_param_value_use && !fwd_blk_param_read_elsewhere(c, ms, xn, ex) &&
+          !fwd_lazy_run_call(c, id))
         anon = 1;
     }
     if (anon) {
