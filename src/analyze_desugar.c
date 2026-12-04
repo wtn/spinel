@@ -21157,12 +21157,31 @@ int desugar_reopen_enumerable_super(Compiler *c) {
       for (int i = 0; i < npreq && ok; i++) ok = nt_kind(nt, preq[i]) == NK_RequiredParameterNode && nt_str(nt, preq[i], "name");
       if (!ok) continue;
       int bp = nt_ref(nt, ps, "block");
-      if (bp >= 0 && !(bname = nt_str(nt, bp, "name"))) continue;
+      if (bp >= 0 && nt_kind(nt, bp) != NK_BlockParameterNode) continue;
+      if (bp >= 0) bname = nt_str(nt, bp, "name");
+      if (bname && !bname[0]) bname = NULL;
     }
-    /* (a method with no `&b` hands its block to a bare super all the same,
-       and there is no name to read it by: left as it is) */
-    if (!bname) continue;
     if (rse_other_method(nt, n0, parent, nm)) continue;
+    /* (a method with no `&b`, or an anonymous `&`, hands its block to a
+       bare super all the same: it takes a block parameter of a hidden
+       name, which the super reads) */
+    if (!bname) {
+      if (ps < 0) {
+        ps = nt_new_node(nt, "ParametersNode");
+        if (ps < 0) continue;
+        nt_node_set_ref(nt, id, "parameters", ps);
+      }
+      int bp = nt_ref(nt, ps, "block");
+      if (bp < 0) {
+        bp = nt_new_node(nt, "BlockParameterNode");
+        if (bp < 0) continue;
+        nt_node_set_ref(nt, ps, "block", bp);
+      }
+      nt_node_set_str(nt, bp, "name", "__rse_blk");
+      bname = nt_str(nt, bp, "name");
+      preq = nt_arr(nt, ps, "requireds", &npreq);
+      comp_grow_node_arrays(c);
+    }
     rse_rewrite(nt, body, nm, sp_streq(cn, "Hash"), preq, npreq, bname, &changed);
   }
   free(parent);
