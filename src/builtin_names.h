@@ -798,7 +798,8 @@ enum {
   LR_ENUM_NAME,        /* desugar_builtin_enum_calls: a name for a builtins/enumerable.rb definition */
   LR_INDEX_BLOCK,      /* desugar_builtin_enum_calls: Array#index with a block */
   LR_WITH_OBJECT,      /* a stored Enumerator's with_object */
-  LR_TO_SET            /* to_set -> Set.new(recv.to_a) */
+  LR_TO_SET,           /* to_set -> Set.new(recv.to_a) */
+  LR_CHUNK_STREAM      /* desugar_endless_chunk: chunk_while / slice_when on a Range with no end */
 };
 /* the receiver: no condition, none, one, the constant recv_name, or a call
    named recv_name (on the constant recv_const when that is not NULL) */
