@@ -1,0 +1,28 @@
+true
+:wait_readable
+4
+"ping"
+true
+true
+true
+:wait_readable
+"late"
+4
+"back"
+nil
+EOFError
+Errno::EPIPE
+:wait_readable
+4
+"pipe"
+1
+"x"
+after nonblock=false true true
+1
+"y"
+after fcntl clear true true
+dup set nonblock true true
+nb toggle, no write between true true
+1
+"z"
+dup toggled after cache true true

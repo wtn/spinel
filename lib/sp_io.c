@@ -621,20 +621,35 @@ static void sp_io_park_fd_readable(int fd, const unsigned char *closed) {
    macOS FIFO probe, sp_io_nb_begin to sp_io_nb_end) holds sp_io_nb_mu, so a
    read(2) that set the flag sees it until it returns; so does sp_sock_accept's
    set of the flag and its first accept(2), and give_blocking's clear of
-   the flag on a spawn's descriptors (sp_process.c). */
+   the flag on a spawn's descriptors (sp_process.c). A socket's
+   read_nonblock and write_nonblock take none of this: recv(2) and send(2)
+   with MSG_DONTWAIT do not wait for that one call, and leave the open
+   file's flag, and so the dups that share it, as they were
+   (sp_io_nb_sock). */
+/* A reader-writer lock: each site above holds it exclusive, and a
+   socket's write_nonblock off Linux holds it shared from its F_GETFL to
+   its send(2) (sp_sock_write_nb_len), so the flag it read stays set for
+   the send while the sends themselves run side by side. */
 #ifdef SP_THREADS
-static pthread_mutex_t sp_io_nb_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_rwlock_t sp_io_nb_mu = PTHREAD_RWLOCK_INITIALIZER;
 #endif
 void sp_io_nb_lock(void) {
 #ifdef SP_THREADS
-  pthread_mutex_lock(&sp_io_nb_mu);
+  pthread_rwlock_wrlock(&sp_io_nb_mu);
 #endif
 }
 void sp_io_nb_unlock(void) {
 #ifdef SP_THREADS
-  pthread_mutex_unlock(&sp_io_nb_mu);
+  pthread_rwlock_unlock(&sp_io_nb_mu);
 #endif
 }
+#if !defined(__linux__)
+static void sp_io_nb_lock_shared(void) {
+#ifdef SP_THREADS
+  pthread_rwlock_rdlock(&sp_io_nb_mu);
+#endif
+}
+#endif
 
 #ifdef __APPLE__
 /* On macOS, once the reader of a named FIFO (a pipe's st_dev is 0) has
@@ -673,7 +688,7 @@ static int sp_io_fifo_state(sp_File *f) {
     char ch;
     ssize_t r;
 #ifdef SP_THREADS
-    pthread_mutex_lock(&sp_io_nb_mu);
+    pthread_rwlock_wrlock(&sp_io_nb_mu);
 #endif
     int fl = fcntl(fd, F_GETFL);
     if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
@@ -681,7 +696,7 @@ static int sp_io_fifo_state(sp_File *f) {
     int e = errno;
     if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl);
 #ifdef SP_THREADS
-    pthread_mutex_unlock(&sp_io_nb_mu);
+    pthread_rwlock_unlock(&sp_io_nb_mu);
 #endif
     if (r == 1) ungetc((unsigned char)ch, fp);
     else if (r == 0) ans = 0;
@@ -3103,9 +3118,16 @@ sp_int sp_sock_listen(sp_File *f, sp_int backlog) {SP_GC_ROOT(f);
    descriptor of a handle the caller holds a use of, for the call between.
    The two hold sp_io_nb_mu, so the call between must not raise: its read(2)
    is a plain one, which O_NONBLOCK keeps from waiting. */
+/* Is f a socket whose one non-blocking call can say so itself, recv(2)
+   or send(2) with MSG_DONTWAIT, with no flag to set on the open file and
+   no lock to hold? (Every other descriptor, a pipe or a file, takes
+   sp_io_nb_begin; a platform without MSG_DONTWAIT does too.) */
+static int sp_io_nb_sock(sp_File *f) {
+  return SP_MSG_DONTWAIT != 0 && (f->is_sock || f->own_buf == SP_OWN_SOCK);
+}
 static int sp_io_nb_begin(int fd) {
 #ifdef SP_THREADS
-  pthread_mutex_lock(&sp_io_nb_mu);
+  pthread_rwlock_wrlock(&sp_io_nb_mu);
 #endif
   int fl = fcntl(fd, F_GETFL);
   if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
@@ -3114,7 +3136,7 @@ static int sp_io_nb_begin(int fd) {
 static void sp_io_nb_end(int fd, int saved) {
   if (saved >= 0 && !(saved & O_NONBLOCK)) fcntl(fd, F_SETFL, saved);
 #ifdef SP_THREADS
-  pthread_mutex_unlock(&sp_io_nb_mu);
+  pthread_rwlock_unlock(&sp_io_nb_mu);
 #endif
 }
 
@@ -3421,7 +3443,10 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
     size_t want = (size_t)len < (size_t)pend ? (size_t)len : (size_t)pend;
     n = (ssize_t)sp_io_take(f, buf, want);
   }
-  if (n == 0) {   /* nothing held, or another reader took it first */
+  if (n == 0 && sp_io_nb_sock(f)) {   /* (a socket: no flag, no lock) */
+    do { n = recv(fileno(fp), buf, (size_t)len, SP_MSG_DONTWAIT); } while (n < 0 && errno == EINTR);
+  }
+  else if (n == 0) {   /* nothing held, or another reader took it first */
     int saved = sp_io_nb_begin(fileno(fp));
     do { n = read(fileno(fp), buf, (size_t)len); } while (n < 0 && errno == EINTR);
     int e = errno;
@@ -3458,10 +3483,43 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
 static sp_oint sp_sock_write_nb_len(sp_File *f, const char *data, size_t len, sp_bool exc) {SP_GC_ROOT(f);SP_GC_ROOT_STR(data);
   ssize_t n;
   int fd = sp_io_fd_use(f);
-  int saved = sp_io_nb_begin(fd);
-  do { n = write(fd, data ? data : "", len); } while (n < 0 && errno == EINTR);
-  int we = errno;
-  sp_io_nb_end(fd, saved);
+  int we = 0;
+  /* a socket: send(2) with MSG_DONTWAIT, no flag and no lock, a closed peer
+     write(2)'s EPIPE. Darwin and the BSDs sleep despite the flag once the
+     buffer is full, unless the open file is O_NONBLOCK (an accepted socket
+     is, sp_net_accept_unless), so there only such a socket sends directly,
+     and any other takes the flag path below. The flag is read for each
+     call: a dup that shares the open file, IO#nonblock= or IO#fcntl can
+     change it at any time, so the handle's cached answer (sp_io_own_nb)
+     does not hold. The read and the send hold sp_io_nb_mu shared: a clear
+     of the flag between them (IO#fcntl's F_SETFL holds it exclusive) left
+     the send asleep on a full buffer whose reader was the same thread. (A cap at the free space of the send buffer,
+     sp_sock_room, as the blocking write path has, still slept on an
+     AF_UNIX socket, whose bytes wait in the peer's receive buffer.) */
+  int direct = 0;
+  if (sp_io_nb_sock(f)) {
+#if defined(__linux__)
+    direct = 1;
+#else
+    sp_io_nb_lock_shared();
+    int fl = fcntl(fd, F_GETFL);
+    direct = fl >= 0 && (fl & O_NONBLOCK);
+    if (!direct) sp_io_nb_unlock();
+#endif
+  }
+  if (direct) {
+    do { n = send(fd, data ? data : "", len, SP_MSG_DONTWAIT); } while (n < 0 && errno == EINTR);
+    we = errno;
+#if !defined(__linux__)
+    sp_io_nb_unlock();
+#endif
+  }
+  else {
+    int saved = sp_io_nb_begin(fd);
+    do { n = write(fd, data ? data : "", len); } while (n < 0 && errno == EINTR);
+    we = errno;
+    sp_io_nb_end(fd, saved);
+  }
   sp_io_fd_unuse(f);
   errno = we;
   if (n >= 0) return sp_oint_of((sp_int)n);
@@ -3587,13 +3645,13 @@ sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
        waiting on a blocking descriptor. */
     int lfd = fileno(sp_io_use(f));
 #ifdef SP_THREADS
-    pthread_mutex_lock(&sp_io_nb_mu);
+    pthread_rwlock_wrlock(&sp_io_nb_mu);
 #endif
     sp_net_set_nonblock(lfd);
     int fd = sp_net_accept_nb(lfd);
     int e = errno;
 #ifdef SP_THREADS
-    pthread_mutex_unlock(&sp_io_nb_mu);
+    pthread_rwlock_unlock(&sp_io_nb_mu);
 #endif
     sp_io_unuse(f);
     if (fd >= 0) return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));
@@ -4139,7 +4197,15 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
 #if !defined(__APPLE__)
   if (so && set) fflush(stdout);
 #endif
+  /* a set of the open file's flags waits for a non-blocking read or write
+     of a handle that shares it (sp_io_nb_begin to sp_io_nb_end): cleared
+     between that call's set and its read(2) or write(2), the flag left it
+     blocked, and the other end's reader could be that same thread */
+  if (cmd == F_SETFL) sp_io_nb_lock();
   int r = fcntl(fileno(f->fp), (int)cmd, (long)arg);
+  int fe = errno;
+  if (cmd == F_SETFL) sp_io_nb_unlock();
+  errno = fe;
   if (r < 0) sp_file_raise_errno("fcntl", f->path ? f->path : "");
 #if defined(__APPLE__)
   if (so && set) sp_io_stdout_drain(sp_io_stdout());
