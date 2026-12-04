@@ -14154,7 +14154,27 @@ int desugar_to_proc_block_arg(Compiler *c) {
     else {
       if (ty_is_unknown_or_void(ct) || ct == TY_POLY || ct == TY_PROC || ct == TY_SYMBOL || ct == TY_NIL ||
           ct == TY_METHOD || ct == TY_CURRY || ty_is_hash(ct)) continue;
-      if (comp_builtin_kind_reopen_mi(c, id, ct, "to_proc") < 0 && !obj_tp) continue;
+      /* (a Range's too, which comp_builtin_kind_reopen_mi's kinds leave out:
+         `class Range; def to_proc`, `&(1..3)`) */
+      int rng_tp = 0;
+      if (ct == TY_RANGE || ct == TY_FLOAT_RANGE || ct == TY_STR_RANGE || ct == TY_TIME_RANGE || ct == TY_OBJ_RANGE) {
+        int rci = comp_core_class(c, core_of_type(TY_RANGE));
+        MethodLookup rml = { .def_class = -1 };
+        int rmi = rci >= 0 ? call_target(c, id, rci, "to_proc", 0, &rml) : -1;
+        rng_tp = rmi >= 0 && rml.def_class == rci;
+        /* (the program's Range methods run for an Integer Range: a Range of
+           Floats, Strings, Times or objects is refused here, where its `&`
+           passed no block) */
+        if (rng_tp && ct != TY_RANGE)
+          unsupported_feature(c, blk, ct == TY_STR_RANGE
+            ? "`&` on a Range of Strings, where the program defines Range#to_proc: only an Integer Range runs it"
+            : ct == TY_TIME_RANGE
+            ? "`&` on a Range of Times, where the program defines Range#to_proc: only an Integer Range runs it"
+            : ct == TY_OBJ_RANGE
+            ? "`&` on a Range of objects, where the program defines Range#to_proc: only an Integer Range runs it"
+            : "`&` on a Range of Floats, where the program defines Range#to_proc: only an Integer Range runs it");
+      }
+      if (comp_builtin_kind_reopen_mi(c, id, ct, "to_proc") < 0 && !rng_tp && !obj_tp) continue;
     }
     int st = -1, idx = -1;
     if (!tp_enclosing_stmt(c, id, &st, &idx)) continue;  /* can't hoist -> leave (reject) */
