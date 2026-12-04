@@ -8965,7 +8965,45 @@ static int lr_mixin_class(Compiler *c, LrMixin *m) {
    prepends a module the class includes). main's top-level include is an include into Object: its ancestors
    are the program's reopening of Object's; main's extend is its singleton's, whose chain holds the extends. */
 enum { LR_DUP_ASKING = 0x80 };   /* LrMixin.dup while its search runs */
+/* The mixins a chain's reader is inside of: mixin i of class cls (its record k), whose module's own chain is being
+   read at depth `depth`, and the one that read is inside of in turn. A module of that chain which a mixin of cls
+   before i brings, or cls's superclass, is among cls's ancestors already where i runs: CRuby's include leaves it
+   there, behind that earlier mixin's module, and puts in the rest (`module Dia; include L; include Rr; end` with L
+   and Rr both including Base1 has Base1 behind L). lr_outer_holds: is module mc such a one, of any of the mixins the
+   reader at `depth` is inside of? Only a mixin sure to run counts. */
+typedef struct LrOuter { LrClass *k; int i, cls, sg, depth; const struct LrOuter *up; } LrOuter;
+static const LrOuter *lr_outer;
+static const LrOuter *lr_outer_at(int depth) {
+  return lr_outer && depth > lr_outer->depth ? lr_outer : NULL;   /* (a reader that starts anew is inside of none) */
+}
+static int lr_outer_holds(Compiler *c, int mc, int depth) {
+  const LrOuter *top = lr_outer_at(depth), *sv = lr_outer;
+  int held = 0;
+  lr_outer = NULL;   /* (the asks below are readers of their own) */
+  for (const LrOuter *f = top; f && !held; f = f->up) {
+    LrMixin *m = &f->k->mix[f->i];
+    if (m->kind != LR_INCLUDE && m->kind != LR_EXTEND) continue;
+    LoadPoint p = elab_point_of(c, m->node);
+    for (int j = 0; j < f->i && !held; j++) {
+      LrMixin *e = &f->k->mix[j];
+      if (e->kind != m->kind || e->cond || e->may || e->unplaced || lr_mixin_class(c, e) < 0) continue;
+      held = e->mod == mc || lr_search(c, e->mod, 0, NULL, mc, p, 0, 0, NULL, 0) == ELAB_YES;
+    }
+    int sup = !held && !f->sg && m->kind == LR_INCLUDE && f->cls >= 0 && !comp_class_is_module(c, &c->classes[f->cls]) ? lr_super(c, f->cls) : -1;
+    if (sup >= 0) held = lr_search(c, sup, 0, NULL, mc, p, 0, 0, NULL, 0) == ELAB_YES;
+  }
+  lr_outer = sv;
+  return held;
+}
+static int lr_mixin_dup_ask(Compiler *c, int cls, int sg, LrClass *k, int i);
 static int lr_mixin_dup(Compiler *c, int cls, int sg, LrClass *k, int i) {
+  const LrOuter *sv = lr_outer;
+  lr_outer = NULL;   /* (its searches are readers of their own) */
+  int o = lr_mixin_dup_ask(c, cls, sg, k, i);
+  lr_outer = sv;
+  return o;
+}
+static int lr_mixin_dup_ask(Compiler *c, int cls, int sg, LrClass *k, int i) {
   LrMixin *m = &k->mix[i];
   if (lr_mixin_class(c, m) < 0) return ELAB_NO;
   /* (an ask while its own search runs answers unknown for the ask in
@@ -9197,12 +9235,18 @@ static int lr_search_mix(Compiler *c, int cls, int sg, LrClass *k, int i, const 
      LR_MIXIN_STOPS it keeps an undef's stop, which lr_search's end drops) */
   /* an unreopened builtin module (Comparable, Enumerable, Kernel, Math) cannot
      be or include a program module, nor has a method its core one lacks */
+  /* (...and so does one a mixin this search is inside of found there: lr_outer_holds) */
+  if (mc >= 0 && name && lr_outer_at(depth) && lr_outer_holds(c, mc, depth)) return ELAB_NO;
+  LrOuter fr = { k, i, cls, sg, depth, lr_outer_at(depth) };
+  const LrOuter *fsv = lr_outer;
+  if (name) lr_outer = &fr;
   int o = mc < 0 ? (!name && mod >= 0 && lr_builtin_mod_id(mc) ? ELAB_NO
                     : lr_builtin_mixin_lacks(lr_builtin_mixin_name(mc), name) ? ELAB_NO : ELAB_UNKNOWN)
         : !name && m->mod == mod ? ELAB_YES
         : !(how & LR_MIXIN_STOPS) ? lr_search(c, m->mod, 0, name, mod, p, late, vis, out, depth + 1)
         : depth >= lr_chain_bound(c) ? ELAB_UNKNOWN
         : lr_search_one(c, m->mod, 0, name, mod, p, late, vis, out, depth + 1, unsure, LR_MIXIN_STOPS);
+  lr_outer = fsv;
   if ((o == ELAB_YES || o == LR_STOP) && b == ELAB_YES) return o;
   /* (2: a mixin that may not have run holds the name: not a core module's, whose entries it cannot read) */
   if (o != ELAB_NO) *unsure = *unsure == 2 || o == ELAB_YES || o == LR_STOP ? 2 : 1;
@@ -9339,7 +9383,15 @@ static int lr_walk_mixin(Compiler *c, const LrWalker *w, void *ud, int cls, int 
   if (w->skip && w->skip(ud, cls, m)) return 0;
   if (dup == ELAB_UNKNOWN && w->unsure && (rc = w->unsure(ud, cls, m->ref))) return rc;
   if ((mod = lr_later(c, &m->mod, m->ref)) < 0) return w->mixin(ud, cls, m->ref);
-  return w->enter && w->enter(ud, mod, depth + 1) ? 0 : lr_walk(c, w, ud, mod, 0, depth + 1);
+  /* (one a mixin this walk is inside of found among the ancestors: lr_outer_holds) */
+  if (lr_outer_at(depth) && lr_outer_holds(c, mod, depth)) return 0;
+  if (w->enter && w->enter(ud, mod, depth + 1)) return 0;
+  LrOuter fr = { k, i, cls, sg, depth, lr_outer_at(depth) };
+  const LrOuter *fsv = lr_outer;
+  lr_outer = &fr;
+  rc = lr_walk(c, w, ud, mod, 0, depth + 1);
+  lr_outer = fsv;
+  return rc;
 }
 /* the mixins of one kind a class holds, latest first: pass 0 its prepends (a singleton's), 2 its includes (extends) */
 static int lr_walk_mixins(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, int pass, int depth) {
