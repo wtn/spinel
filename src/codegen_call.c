@@ -21657,6 +21657,31 @@ int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const
             ? c->classes[cid].parent : -1;
   if (pid >= 0 && !an_object_methods_listable(c, id, pid, name)) pid = -1;
   int t = ++g_tmp;
+  /* an object typed as the class may be one a `def obj.m` gave a singleton
+     class (self in the class's own method, a parameter): its list is picked
+     by the object's class at run time, each singleton class's as an object
+     typed as that class has it */
+  int nsg = 0;
+  if (pid < 0 && !c->classes[cid].is_singleton_of)
+    for (int k = 0; k < c->nclasses; k++)
+      if (c->classes[k].is_singleton_of == cid + 1 && c->classes[k].instantiated && !c->classes[k].is_value_type &&
+          an_object_methods_listable(c, id, k, name))
+        nsg++;
+  if (nsg) {
+    buf_printf(b, "({ void *_r%d = (void *)(", t);
+    emit_expr(c, recv, b);
+    buf_puts(b, "); ");
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!(c->classes[k].is_singleton_of == cid + 1 && c->classes[k].instantiated && !c->classes[k].is_value_type &&
+            an_object_methods_listable(c, id, k, name))) continue;
+      buf_printf(b, "_r%d && sp_class_le((sp_Class){sp_obj_cls_id_of(_r%d)}, (sp_Class){%d}) ? ", t, t, k);
+      emit_object_methods_list(c, id, k, name, pub, prot, sg, all, arg, b);
+      buf_puts(b, " : ");
+    }
+    emit_object_methods_list(c, id, cid, name, pub, prot, sg, all, arg, b);
+    buf_puts(b, "; })");
+    return 1;
+  }
   if (pid >= 0) {
     buf_printf(b, "({ void *_r%d = (void *)(", t);
     emit_expr(c, recv, b);
