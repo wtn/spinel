@@ -1,0 +1,6 @@
+test/warn_uplevel_nil_message.rb:8: warning: 1
+test/warn_uplevel_nil_message.rb:9: warning: 
+test/warn_uplevel_nil_message.rb:10: warning: 1.5
+next
+test/warn_uplevel_nil_message.rb:11: warning: 
+next

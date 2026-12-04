@@ -1331,16 +1331,19 @@ else {
       if (first >= 0 && g_n_argov < MAX_ARG_OVERRIDE && subtree_has_side_effect(c, first) &&
           !ty_is_nil_void_or_unknown(ft) &&
           fr.kind != RK_STRUCT && fr.kind != RK_VOBJ) {
+        /* (an Integer or a Float that can be nil is held with its nil:
+           the scalar read raised TypeError for a nil message) */
+        int so = oint_kind(ft) && node_is_oint(c, first);
         Buf fb; memset(&fb, 0, sizeof fb);
-        emit_expr(c, first, &fb);
+        if (so) emit_oint_expr(c, first, ft, &fb); else emit_expr(c, first, &fb);
         int t = ++g_tmp;
         emit_indent(b, indent);
-        emit_ctype(c, ft, b);
+        if (so) buf_puts(b, oint_ctype(ft)); else emit_ctype(c, ft, b);
         buf_printf(b, " _t%d = %s; ", t, fb.p ? fb.p : "");
-        emit_gc_root_tmp(c, ft, t, b);
+        if (!so) emit_gc_root_tmp(c, ft, t, b);
         buf_puts(b, "\n");
         free(fb.p);
-        view_bind_temp(first, t);
+        if (so) view_bind_temp_o(first, t); else view_bind_temp(first, t);
         up_held = 1;
       }
     }
