@@ -53,7 +53,8 @@ class Delegator < BasicObject
   # them from Kernel's (`super` in #methods and #public_methods)
   OWN_PUBLIC_METHODS = [:__getobj__, :__setobj__, :method_missing, :respond_to?,
                         :==, :!=, :eql?, :hash, :!, :methods, :public_methods,
-                        :protected_methods, :private_methods, :freeze, :frozen?].freeze
+                        :protected_methods, :private_methods, :freeze, :frozen?,
+                        :marshal_dump, :marshal_load].freeze
   private_constant :OWN_PUBLIC_METHODS
 
   # :stopdoc:
@@ -119,7 +120,7 @@ class Delegator < BasicObject
   # of this object's and +__getobj__+ methods.
   #
   def methods(all=true)
-    __getobj__.methods(all) | OWN_PUBLIC_METHODS # spinel: not `| super`
+    __getobj__.methods(all) | (all ? OWN_PUBLIC_METHODS : []) # spinel: not `| super` (whose list is empty for a false `all`)
   end
 
   #
@@ -127,7 +128,7 @@ class Delegator < BasicObject
   # of this object's and +__getobj__+ public methods.
   #
   def public_methods(all=true)
-    __getobj__.public_methods(all) | OWN_PUBLIC_METHODS # spinel: not `| super`
+    __getobj__.public_methods(all) | (all ? OWN_PUBLIC_METHODS : []) # spinel: not `| super` (whose list is empty for a false `all`)
   end
 
   #

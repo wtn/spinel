@@ -23,9 +23,9 @@ Changes:
 - No `Delegator.public_api`, which 0.6.1 only records for `DelegateClass`.
 - `hash` is the target's, as 0.6.1 forwards it (its Kernel copy has none).
 - `methods` and `public_methods` add the delegator's own public methods
-  (written out as a list) where 0.6.1 adds `super`, Kernel's. `protected_methods`
-  is the target's. `private_methods` is defined on `Delegator`, as a list of
-  its own private methods.
+  (written out as a list, and left out for a false `all`) where 0.6.1 adds
+  `super`, Kernel's. `protected_methods` is the target's. `private_methods` is
+  defined on `Delegator`, as a list of its own private methods.
 - `DelegateClass(superclass)` is left out. It builds its class by evaluating
   generated source (`class_eval` of a String) and singleton methods that call
   `super`, and `class Foo < DelegateClass(Bar)` needs a method call in
