@@ -4022,7 +4022,7 @@ static int dyn_anc_build(Compiler *c, DynAnc *d, int k, int depth);
    after k is not put in again, and moves the insertion point to it when
    no class lies between. A prepend puts them ahead of k, skipping one L
    already has there. Answers k's new position, or -1 when L is full. */
-static int dyn_anc_mix(Compiler *c, int *L, int *n, int cap, int kpos, const int *seq, int ns, int pre) {
+int dyn_anc_mix(Compiler *c, int *L, int *n, int cap, int kpos, const int *seq, int ns, int pre) {
   int at = pre ? -1 : kpos;
   for (int s = 0; s < ns; s++) {
     int m = seq[s], found = -1, sup_seen = 0;

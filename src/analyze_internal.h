@@ -219,6 +219,10 @@ int elem_block_params(Compiler *c, int call, int *recv_out);
 int nullable_elem_ivar_in(Compiler *c, int cid, const char *nm, ClassInfo **out);
 /* The calls named `name`, ascending: for (id = an_calls_named_first(c, nm);
    id >= 0; id = an_calls_named_next(id)). Check each node as before. */
+/* Put seq, a module's own ancestors, into the ancestor list L[0..*n) after
+   position kpos, as CRuby's include (pre: prepend) inserts them; k's new
+   position, or -1 when L would pass cap (analyze.c). */
+int dyn_anc_mix(Compiler *c, int *L, int *n, int cap, int kpos, const int *seq, int ns, int pre);
 int an_calls_named_first(Compiler *c, const char *name);
 int an_calls_named_next(int id);
 /* Does the program reach the method `name`: a call of it the program wrote, or a Symbol or String spelling it

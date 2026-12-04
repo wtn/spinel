@@ -1,0 +1,13 @@
+[:ext, [:side, [:inner, :deep]]]
+[:inner_tail, [:deep_tail, :k_tail]]
+true
+[]
+[:ext, [:side, [:inner, :deep]]]
+:other
+[:inner_tail, [:deep_tail, :k_tail]]
+[:ext, [:side, [:inner, :deep]]]
+:other
+[:inner_tail, [:deep_tail, :k_tail]]
+[:inner, :deep]
+[:inner_tail, [:deep_tail, :k_tail]]
+[:up, :k]
