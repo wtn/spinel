@@ -38303,6 +38303,56 @@ static int desugar_splat_view_scalars(Compiler *c) {
   return changed;
 }
 
+/* splat_dispatch_on_length's split of a call `r.m(*a, &b)` with a local
+   `&b`, where m without a block takes a count it does not take with one
+   (CRuby's tables: fill takes 1..3 values, or 0..2 beside a block, and its
+   one value is the fill without a block and the start with one): the
+   blockless copy and the call are each dispatched on the length, and the
+   call becomes `b ? <call's arms> : <copy's arms>`. A name whose blockless
+   counts the block form takes as well (each) keeps its arms. A false
+   `b` raises TypeError, as at the call. 0, the call left as it was, where
+   either declines. */
+static int splat_split_nil_block(Compiler *c, int id, int argc, int sp_at, const char *cnm, int blk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || argc > 24 || nt_int(nt, id, "nil_blk_split", 0)) return 0;
+  int bx = nt_ref(nt, blk, "expression");
+  if (bx < 0 || nt_kind(nt, bx) != NK_LocalVariableReadNode) return 0;
+  int bl, bh, pl, ph;
+  if (!builtin_name_arity_span(cnm, 1, &bl, &bh) || !builtin_name_arity_span(cnm, 0, &pl, &ph) ||
+      bh < 0 || ph < 0 || (pl >= bl && ph <= bh)) return 0;
+  int base = nt->count;
+  int encl = c->nscope[id];
+  int forms[2];
+  for (int f = 0; f < 2; f++) {
+    int cl = nt_clone_subtree(nt, id);
+    comp_grow_node_arrays(c);
+    comp_stamp_new_scope(c, base, encl);
+    nt_node_set_int(nt, cl, "nil_blk_split", 1);   /* (the block's copy is not split again) */
+    if (f == 1) nt_node_set_ref(nt, cl, "block", -1);
+    int n = 0; const int *av0 = nt_call_args(nt, cl, &n);
+    if (!av0 || n != argc) return 0;
+    int av[24];
+    for (int k = 0; k < n; k++) av[k] = av0[k];
+    if (!splat_dispatch_on_length(c, cl, av, n, sp_at, nt_ref(nt, av[sp_at], "expression"), NULL)) return 0;
+    forms[f] = cl;
+  }
+  base = nt->count;
+  int isn = sd_bcall(nt, "nil?", nt_clone_subtree(nt, bx), NULL, 0);
+  int te = ast_const_read(nt, "TypeError");
+  int rargs[2] = { te, nt_new_str_like(nt, -1, "no implicit conversion of FalseClass into Proc") };
+  int chk = sd_if(nt, isn, forms[1], sd_call(nt, "raise", -1, rargs, 2));
+  int arm = sd_if(nt, nt_clone_subtree(nt, bx), forms[0], chk);
+  int stmts = ast_stmts(nt, &arm, 1);
+  int paren = ast_paren(nt, stmts);
+  nt_set_itself_call(nt, id);
+  nt_node_set_ref(nt, id, "receiver", paren);
+  nt_node_set_ref(nt, id, "block", -1);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  comp_grow_node_arrays(c);
+  comp_stamp_new_scope(c, base, encl);
+  return 1;
+}
+
 /* `recv.m(pre, *a, post)` where a's length is only known at run time and m
    is a builtin taking lo..hi arguments. Expanding to the required count
    dropped every optional argument (`h.fetch(*[:k, 0])` ran fetch(:k) and
@@ -38340,6 +38390,11 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
              !splat_builtin_spec_range(c, id, cnm, &lo, &hi)) return 0;
     else { variadic = 0; spec = 1; }
   }
+  /* A dynamic send's `&b` that may be nil, on a name whose blockless form
+     takes a count its block form does not (fill: 1..3 values, 0..2 with a
+     block): each form gets its own arms, `b ? r.m(*a, &b) : r.m(*a)`, where
+     the block form's arms alone took a nil block (`fill(0)` yielded) */
+  if (odyn && splat_split_nil_block(c, id, argc, sp_at, cnm, blk)) return 1;
   /* index, rindex and find_index take a value or a block: the empty splat
      is the block's form and one element the value's, which leaves the block
      unused. So the block goes on the arm with no arguments (a `&b` read is
