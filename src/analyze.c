@@ -11530,6 +11530,17 @@ static int srange_reopen_defines(Compiler *c, int id, const char *nm) {
   if (c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy && builtin_method_known("Range", nm)) return 0;
   return 1;
 }
+/* Does call id find a method the program defines in Object (or in Kernel, or
+   a module Object includes), with no method of Range's own or Enumerable's
+   of that name in front of it? Such a method runs with the Range as self, as
+   it does for a Float Range: through to_a its self was the member Array. */
+static int srange_object_defines(Compiler *c, int id, const char *nm) {
+  if (builtin_instance_method_known("Range", nm)) return 0;
+  int oci = comp_core_class(c, CORE_OBJECT);
+  int mi = oci >= 0 ? call_target(c, id, oci, nm, 0, NULL) : -1;
+  return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+         !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0);
+}
 /* Range#to_set raises RangeError for an endless Range before it calls
    Enumerable's: put that test in front of the receiver of a to_set the
    program's Enumerable answers, `(raise RangeError, "..." if r.end.nil?;
@@ -11720,6 +11731,9 @@ static int desugar_str_range_methods(Compiler *c) {
        Range, where reject_range_reopen_nonint refuses it as it does for a
        Float Range. */
     if (srange_reopen_defines(c, id, nm)) continue;
+    /* and a method the program defines in Object runs with the Range as self
+       (`self.class` is Range), as it does on a Float Range */
+    if (srange_object_defines(c, id, nm)) continue;
     int toa = an_interpose_recv_call(c, id, "to_a", -1);
     if (toa < 0) continue;
     nt_node_set_int(nt, toa, "made_to_a", 1);
