@@ -27688,7 +27688,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       emit_call(c, id, &hcb);
       g_pp_hash_boxes = sv_ppb;
       Buf hval; memset(&hval, 0, sizeof hval);
-      if (hbox) emit_boxed_text(c, hft, hcb.p ? hcb.p : "", &hval);
+      /* (a call no Hash has is the raise alone, a boxed value as it stands) */
+      if (hbox && !(hcb.p && emitted_nomethod_token(hcb.p))) emit_boxed_text(c, hft, hcb.p ? hcb.p : "", &hval);
       else buf_puts(&hval, hcb.p ? hcb.p : "");
       free(hcb.p);
       if (hinl) {
@@ -37551,6 +37552,8 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
 }
 
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b);
+/* (the call whose two arms emit_call_body is writing: an arm is the call's own emission) */
+static int g_mm_read_skip = -1;
 void emit_call_body(Compiler *c, int id, Buf *b) {
 #ifdef SP_EMIT_TRACE
   emit_trace_node(c, id, 'c');
@@ -37565,6 +37568,32 @@ void emit_call_body(Compiler *c, int id, Buf *b) {
       nt_node_set_ref(wnt, id, "block", -1);
       if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);
       nt_node_set_ref(wnt, id, "block", blk);
+      return;
+    } }
+  /* (the same read where a class's method_missing may take the name: the blockless call on a builtin, the
+     call as written, block and all, on an object of the program) */
+  { int r = nt_ref(c->nt, id, "receiver");
+    if (g_mm_read_skip != id && r >= 0 && repr_of(c, r).as_ty == TY_POLY && repr_of(c, id).as_ty == TY_POLY &&
+        call_mm_block_read(c, id)) {
+      NodeTable *wnt = (NodeTable *)c->nt;
+      int blk = nt_ref(wnt, id, "block"), sv = g_mm_read_skip;
+      Buf rb = {0}, wpre = {0}, wval = {0}, npre = {0}, nval = {0};
+      emit_boxed(c, r, &rb);
+      g_mm_read_skip = id;
+      CgPre sv_pre = cg_pre_enter(&wpre, 0);
+      emit_call(c, id, &wval);
+      cg_pre_leave(sv_pre);
+      nt_node_set_ref(wnt, id, "block", -1);
+      sv_pre = cg_pre_enter(&npre, 0);
+      emit_call(c, id, &nval);
+      cg_pre_leave(sv_pre);
+      nt_node_set_ref(wnt, id, "block", blk);
+      g_mm_read_skip = sv;
+      int tr = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = %s; (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) ? ({ %s%s; }) : ({ %s%s; }); })",
+                 tr, rb.p ? rb.p : "sp_box_nil()", tr, tr, wpre.p ? wpre.p : "", wval.p ? wval.p : "sp_box_nil()",
+                 npre.p ? npre.p : "", nval.p ? nval.p : "sp_box_nil()");
+      free(rb.p); free(wpre.p); free(wval.p); free(npre.p); free(nval.p);
       return;
     } }
   if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);

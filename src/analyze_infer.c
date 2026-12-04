@@ -364,6 +364,27 @@ int call_ignored_block_drops(Compiler *c, int id) {
   }
   return 1;
 }
+/* `x.first(&b)` on a boxed receiver where call_ignored_block_drops is held back by a method_missing alone:
+   no class has a method of the name, and the receiver is a plain read, which the two arms of the call each
+   read (emit_call_body). include?, join and the predicates have arms of their own for the block. */
+int call_mm_block_read(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+  if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !builtin_read_ignores_block(name)) return 0;
+  /* (the reads whose answer is boxed in both arms; a predicate's arm is a C bool) */
+  static const char *const reads[] = { "first", "last", "take", "drop", "at", "dig", "slice", "values_at", NULL };
+  int listed = 0;
+  for (int k = 0; reads[k] && !listed; k++) listed = sp_streq(name, reads[k]);
+  if (!listed) return 0;
+  int bx = nt_ref(nt, blk, "expression");
+  if (bx >= 0 && nt_kind(nt, bx) != NK_LocalVariableReadNode && nt_kind(nt, bx) != NK_NilNode) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) return 0;
+  if (comp_name_answered(c, name, 0)) return 0;
+  return !call_ignored_block_drops(c, id);
+}
 TyKind an_builtin_answer(Compiler *c, int id) {
   int was = an_builtin_only, was_recv = an_bo_recv;
   if (!was) bomemo_new_gen();
@@ -3336,7 +3357,11 @@ TyKind infer_call(Compiler *c, int id) {
       TyKind t = infer_call(c, id);
       nt_node_set_ref(wnt, id, "block", blk);
       return t;
-    } }
+    }
+    /* (where a class of the program may take the name in its method_missing, the block is that class's:
+       the call is the blockless read on a builtin and the call as written on an object, boxed) */
+    if (r >= 0 && comp_ntype(c, r) == TY_POLY && call_mm_block_read(c, id)) return TY_POLY;
+  }
   /* a receiver that folded to a constant after the early rewrite of a
      singleton alias of a builtin's class method (`k = Integer; k.root(25)`) */
   if (c->has_cm_builtin_alias && !an_pure_reads && nt_ref(c->nt, id, "receiver") >= 0) rewrite_builtin_cm_alias_call(c, id);
