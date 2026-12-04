@@ -1,0 +1,10 @@
+[:test_a]
+[:test_a]
+true
+[:test_a]
+[ATest, [:test_a]]
+[BTest, [:test_b]]
+2
+[["T1", [:test_x]], ["T2", [:test_y, :test_z]]]
+[[:test_a], [:test_b]]
+[:test_b]

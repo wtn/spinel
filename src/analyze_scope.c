@@ -13154,6 +13154,18 @@ static int pivs_param(Compiler *c, Scope *s, const char *pn, char *set, int dept
   int init = pn && c->pivs->init_args && is_initialize_name(mn) && !s->is_cmethod && s->class_id >= 0 &&
              !class_is_exc_subclass(c, s->class_id);
   if (elems && (init || pivs_unfollowed(c))) return 0;
+  /* a class's own `self.inherited(k)`: Ruby calls it with each class defined
+     under the class, and a subclass's `super` hands on the same class. A
+     call of it by name or a Symbol :inherited may hand another value. */
+  if (!elems && pn && sp_streq(mn, "inherited") && s->is_cmethod && s->class_id >= 0 &&
+      !comp_class_is_module(c, &c->classes[s->class_id]) && s->nparams == 1 && s->pnames[0] &&
+      sp_streq(s->pnames[0], pn) && pivs_ix_first(c, PX_SYMBOL, "inherited") < 0) {
+    for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u))
+      if (sp_streq(nt_str(nt, u, "name") ? nt_str(nt, u, "name") : "", "inherited")) return 0;
+    for (int k = 0; k < c->nclasses; k++)
+      if (k != s->class_id && is_descendant(c, k, s->class_id) && !c->classes[k].is_singleton_of) set[k] = 1;
+    return 1;
+  }
   if (!init) for (int k = 0; PROTO[k]; k++) if (sp_streq(mn, PROTO[k])) return 0;
   if (init && c->pivs->hash_mode == 1 && !c->pivs->init_walk) {
     c->pivs->init_walk = 1;
@@ -13633,6 +13645,84 @@ static int pivs_var_stores(Compiler *c, NodeKind rk, const char *vn, int key, ch
   }
   return saw;
 }
+/* Does call u hand its receiver on: a block given the receiver (tap,
+   then, instance_eval), itself, or a push whose result is read again
+   (`$a.push(x).push(y)`, `b = $a << x`)? */
+static int pivs_call_hands_receiver(Compiler *c, int u) {
+  const char *un = nt_str(c->nt, u, "name");
+  if (!un) return 1;
+  static const char *const SELF_NAMES[] = { "tap", "then", "yield_self", "instance_eval", "instance_exec", "itself",
+                                            "freeze", "__send__", "send", "public_send", NULL };
+  for (int i = 0; SELF_NAMES[i]; i++) if (sp_streq(un, SELF_NAMES[i])) return 1;
+  int pushes = is_push_alias(un) || sp_streq(un, "unshift") || sp_streq(un, "prepend") || sp_streq(un, "insert") ||
+               sp_streq(un, "concat");
+  return pushes && (comp_recv_parent(c, u) >= 0 || comp_lwrite_of_value(c, u) >= 0);
+}
+/* The elements of the Array a global, a class variable or a constant read
+   `v` holds: what the values of its plain `=` writes hold, and what calls on
+   it push (pivs_local_push_ok). 0 where a read of the name is another call's
+   argument or another variable's value (it may gain elements there that this
+   walk does not see), where another store reaches it, or where no write is
+   in sight. Class variables and constants of one name are taken together. */
+static int pivs_var_elems(Compiler *c, int v, char *set, int depth) {
+  const NodeTable *nt = c->nt;
+  NodeKind rk = nt_kind(nt, v);
+  const char *vn = nt_str(nt, v, "name");
+  if (!vn) return 0;
+  int glob = rk == NK_GlobalVariableReadNode, cvar = rk == NK_ClassVariableReadNode;
+  if (glob) vn = comp_resolve_gvar(c, vn + 1);
+  if (!vn) return 0;
+  /* each read is the receiver of a call that pushes bounded values or stores
+     nothing (the variable-site index lists a global's reads; a class
+     variable's and a constant's are found by their kind) */
+  const char *ckey = !glob && !cvar ? const_key_at(c, v) : NULL;
+  if (!glob && !cvar && !ckey) return 0;
+  int nr = 0;
+  int e = glob ? comp_vsite_first(c, VS_READ, rk, vn, -1) : -1;
+  for (int r = glob ? comp_vsite_var(c, e) : comp_kind_first(c, rk); glob ? e >= 0 : r >= 0;
+       glob ? (e = comp_vsite_next(c, e), r = comp_vsite_var(c, e)) : (r = comp_kind_next(c, r))) {
+    if (r < 0 || nt_kind(nt, r) != rk) continue;
+    const char *rn = nt_str(nt, r, "name");
+    if (!rn) continue;
+    if (glob ? !sp_streq(comp_resolve_gvar(c, rn + 1), vn) : cvar ? !sp_streq(rn, vn) : !sp_streq(rn, vn)) continue;
+    int u = comp_recv_parent(c, r);
+    if (u < 0 || nt_kind(nt, u) != NK_CallNode || pivs_call_hands_receiver(c, u) || !pivs_local_push_ok(c, u, set, depth)) return 0;
+    nr++;
+  }
+  if (nr == 0) return 0;
+  if (!glob && !cvar) {
+    int saw = 0;
+    for (int w = const_writes_head(c, ckey); w >= 0; w = const_writes_next(c, w)) {
+      if (nt_kind(nt, w) != NK_ConstantWriteNode) return 0;
+      Scope *ws = comp_scope_of(c, w);
+      if (ws && ws->def_node >= 0 && ws->name && !ws->reachable) continue;
+      int val = nt_ref(nt, w, "value");
+      if (val < 0 || !pivs_elems(c, val, set, depth + 1)) return 0;
+      saw = 1;
+    }
+    return saw;
+  }
+  const NodeKind other[] = { glob ? NK_GlobalVariableOperatorWriteNode : NK_ClassVariableOperatorWriteNode,
+                             glob ? NK_GlobalVariableTargetNode : NK_ClassVariableTargetNode,
+                             glob ? NK_GlobalVariableOrWriteNode : NK_ClassVariableOrWriteNode,
+                             glob ? NK_GlobalVariableAndWriteNode : NK_ClassVariableAndWriteNode };
+  for (int k = 0; k < 4; k++)
+    for (int w = comp_kind_first(c, other[k]); w >= 0; w = comp_kind_next(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (wn && sp_streq(glob ? comp_resolve_gvar(c, wn + 1) : wn, vn)) return 0;
+    }
+  NodeKind wk = glob ? NK_GlobalVariableWriteNode : NK_ClassVariableWriteNode;
+  int saw = 0;
+  for (int w = comp_kind_first(c, wk); w >= 0; w = comp_kind_next(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(glob ? comp_resolve_gvar(c, wn + 1) : wn, vn)) continue;
+    Scope *ws = comp_scope_of(c, w);
+    if (ws && ws->def_node >= 0 && ws->name && !ws->reachable) continue;
+    if (!pivs_elems(c, nt_ref(nt, w, "value"), set, depth + 1)) return 0;
+    saw = 1;
+  }
+  return saw;
+}
 /* The branches of a conditional, a sequence or a logical operator: each of
    its value positions is visited at one level down (the walk has no depth of
    its own), a nil by absence as the missing value it is. */
@@ -13678,10 +13768,14 @@ static int pivs_branches(Compiler *c, int v, char *set, int depth, int elems) {
     }
     /* a global, its alias resolved, as an ivar */
     case NK_GlobalVariableReadNode: {
+      if (elems && !c->pivs->hash_mode) return pivs_var_elems(c, v, set, depth);
       if (!c->pivs->hash_mode || elems) return 0;
       const char *vn = nt_str(nt, v, "name");
       return vn && pivs_var_stores(c, NK_GlobalVariableReadNode, comp_resolve_gvar(c, vn + 1), -1, set, depth);
     }
+    /* a class variable's or a constant's Array, as a global's */
+    case NK_ClassVariableReadNode: case NK_ConstantReadNode:
+      return elems && !c->pivs->hash_mode ? pivs_var_elems(c, v, set, depth) : -1;
     case NK_CallNode: {
       if (!c->pivs->hash_mode) return -1;
       int ms[CPT_MAX], vals[64], nm = cplan_targets(c, v, ms, CPT_MAX);
