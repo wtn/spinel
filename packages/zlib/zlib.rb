@@ -354,6 +354,7 @@ module Zlib
       @last_flush = Zlib::NO_FLUSH
       @total_in = 0
       @total_out = 0
+      @pending = String.new
       @adler = 1
       @crc = 0
     end
@@ -367,13 +368,14 @@ module Zlib
 
     # What this call wrote: nothing for NO_FLUSH, the input so far as a block
     # for SYNC_FLUSH and FULL_FLUSH, the end of the stream for FINISH. With
-    # a block, the output goes to the block (when there is any) and the call
-    # answers nil, as CRuby's does; so do #flush and #finish.
+    # a block, the output goes to the block as OUT_STEP pieces fill
+    # (pending_chunks) and the call answers nil, as CRuby's does; so do
+    # #flush and #finish.
     def deflate(str = nil, mode = Zlib::NO_FLUSH)
       out = deflate_output(str, mode)
       @total_out += out.bytesize
-      return out unless block_given?
-      yield out unless out.empty?
+      return pending_take(out) unless block_given?
+      pending_chunks(out).each { |c| yield c }
       nil
     end
 
@@ -390,8 +392,8 @@ module Zlib
     def flush(mode = Zlib::SYNC_FLUSH)
       out = flush_output(mode)
       @total_out += out.bytesize
-      return out unless block_given?
-      yield out unless out.empty?
+      return pending_take(out) unless block_given?
+      pending_chunks(out).each { |c| yield c }
       nil
     end
 
@@ -414,8 +416,8 @@ module Zlib
     def finish
       out = finish_output
       @total_out += out.bytesize
-      return out unless block_given?
-      yield out unless out.empty?
+      return pending_take(out) unless block_given?
+      pending_chunks(out).each { |c| yield c }
       nil
     end
 
@@ -486,6 +488,33 @@ module Zlib
         @adler = Zlib.adler32(data, @adler)
       end
       out
+    end
+
+    # With a block, output goes to the block in pieces of OUT_STEP bytes as
+    # they fill, as CRuby's output buffer hands them on; the rest waits for
+    # the next call, a call without a block answers it ahead of its own, and
+    # the end of the stream hands the block what is left.
+    OUT_STEP = 16384
+
+    def pending_take(out)
+      return out if @pending.empty?
+      all = @pending << out
+      @pending = String.new
+      all
+    end
+
+    def pending_chunks(out)
+      @pending << out
+      chunks = []
+      while @pending.bytesize >= OUT_STEP
+        chunks << @pending.byteslice(0, OUT_STEP)
+        @pending = @pending.byteslice(OUT_STEP, @pending.bytesize - OUT_STEP)
+      end
+      if @finished && !@pending.empty?
+        chunks << @pending
+        @pending = String.new
+      end
+      chunks
     end
 
     # The window_bits of zlib: negative raw deflate, +16 gzip, +32 either
