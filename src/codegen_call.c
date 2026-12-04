@@ -21386,14 +21386,14 @@ static void refl_note_core_public(void *ud, const char *m, int vis) {
    #public_methods (pub) with: its class chain's own methods, then the core
    Struct/Data, Enumerable and Comparable surfaces it carries, then Object's.
    `singleton_only` stops at the singleton links (Object#singleton_methods). */
+static void refl_singleton_own(Compiler *c, int cid, int pub, int prot, int with_modules, ReflNames *r);
 static void refl_object_methods(Compiler *c, int cid, int pub, int prot, int singleton_only,
                                 ReflNames *r) {
   mtab_build_enter(c);
-  for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
-    if (singleton_only && !c->classes[k].is_singleton_of) break;
+  /* (singleton_methods: the layers' own, then their modules, CRuby's order) */
+  if (singleton_only) { refl_singleton_own(c, cid, pub, prot, 1, r); mtab_build_leave(c); return; }
+  for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++)
     refl_own_instance_methods(c, k, pub, prot, 0, 1, r);
-  }
-  if (singleton_only) { mtab_build_leave(c); return; }
   int sk = class_struct_kind(c, cid);
   ReflCoreCtx x = { r, pub };
   if (sk == 1) core_own_methods_each("Struct", 6, refl_note_core_public, &x);
@@ -21544,14 +21544,42 @@ int refl_names_may_list(Compiler *c, const ReflNames *r) {
    singleton_methods(false) answer for an instance of `cid`: the singleton
    methods the object has of its own (public and protected), and for
    public_methods the public ones of its class's own besides. */
+/* The singleton layers of `cid`, the object's own and those an `obj.extend`
+   put above it, the first made first, into lay; answers the count and sets
+   *base to the class below them (cid where it is no singleton class) */
+static int refl_singleton_layers(Compiler *c, int cid, int *lay, int cap, int *base) {
+  int n = 0, k = cid;
+  for (int g = 0; k >= 0 && g <= c->nclasses && c->classes[k].is_singleton_of && n < cap; g++) {
+    lay[n++] = k;
+    k = c->classes[k].parent;
+  }
+  *base = k;
+  for (int i = 0; i < n / 2; i++) { int t = lay[i]; lay[i] = lay[n - 1 - i]; lay[n - 1 - i] = t; }
+  return n;
+}
+/* The singleton methods of an instance of singleton class `cid`: each
+   layer's own, the first made first, then (with_modules) the modules the
+   layers mix in, the last extended first, as CRuby lists a singleton
+   class's methods ahead of those of the modules `extend` gave it */
+static void refl_singleton_own(Compiler *c, int cid, int pub, int prot, int with_modules, ReflNames *r) {
+  int lay[16], base;
+  int n = refl_singleton_layers(c, cid, lay, 16, &base);
+  for (int i = 0; i < n; i++) refl_own_instance_methods(c, lay[i], pub, prot, 0, 0, r);
+  /* (the module of the last extend first, as it is nearest in the ancestry) */
+  if (with_modules) for (int i = n - 1; i >= 0; i--) refl_own_instance_methods(c, lay[i], pub, prot, 0, 1, r);
+}
 static void refl_object_own_methods(Compiler *c, int id, int cid, const char *name, ReflNames *r) {
   int pub_only = sp_streq(name, "public_methods");
   int k = cid;
   mtab_build_enter(c);
   if (c->classes[cid].is_singleton_of) {
-    refl_own_instance_methods(c, cid, 1, !pub_only, 0, 0, r);
+    /* (public_methods(false) lists the modules `obj.extend` gave the
+       singleton class too, as CRuby's does; methods(false) and
+       singleton_methods(false) the singleton layers' own alone) */
+    refl_singleton_own(c, cid, 1, !pub_only, pub_only, r);
     for (int i = 0; i < r->n; i++) r->show[i] |= REFL_OWN;   /* (the object's own, whatever the class's cells say of the name) */
-    k = c->classes[cid].is_singleton_of - 1;
+    int lay[16];
+    (void)refl_singleton_layers(c, cid, lay, 16, &k);
   }
   if (pub_only && k >= 0) {
     refl_own_instance_methods(c, k, 1, 0, 0, 0, r);
