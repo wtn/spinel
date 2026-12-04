@@ -3333,17 +3333,30 @@ else {
           buf_printf(b, "({ sp_RbVal %s = ", held); emit_boxed(c, argv[0], b);
           buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); ", held);
         }
+        /* where the array can hold a nil, a hit is the array shortening:
+           a deleted nil answers nil, as a miss does */
+        int tdl = dnil ? ++g_tmp : -1;
         if (rt == TY_INT_ARRAY) {
-          buf_printf(b, "({ sp_oint _t%d = ", tdr);
+          buf_puts(b, "({ ");
+          if (tdl >= 0) buf_printf(b, "sp_int _t%d = sp_IntArray_length(%s); ", tdl, rdb.p);
+          buf_printf(b, "sp_oint _t%d = ", tdr);
           emit_int_array_delete(c, rdb.p, argv[0], dnil, held[0] ? held : NULL, b);
-          buf_printf(b, "; !_t%d.nil ? sp_box_int(_t%d.v) : ", tdr, tdr);
+          if (tdl >= 0)
+            buf_printf(b, "; sp_IntArray_length(%s) != _t%d ? (_t%d.nil ? sp_box_nil() : sp_box_int(_t%d.v)) : ",
+                       rdb.p, tdl, tdr, tdr);
+          else buf_printf(b, "; !_t%d.nil ? sp_box_int(_t%d.v) : ", tdr, tdr);
         }
         else if (rt == TY_FLOAT_ARRAY) {
-          buf_printf(b, "({ sp_ofloat _t%d = sp_FloatArray_delete%s(%s, ", tdr, (df_boxed || held[0]) ? "_key" : "_on", rdb.p);
+          buf_puts(b, "({ ");
+          if (tdl >= 0) buf_printf(b, "sp_int _t%d = sp_FloatArray_length(%s); ", tdl, rdb.p);
+          buf_printf(b, "sp_ofloat _t%d = sp_FloatArray_delete%s(%s, ", tdr, (df_boxed || held[0]) ? "_key" : "_on", rdb.p);
           if (held[0]) buf_puts(b, held);
           else if (df_boxed) emit_boxed(c, argv[0], b);
           else emit_elem_needle(c, rt, argv[0], b);
-          buf_printf(b, "); !_t%d.nil ? sp_box_float(_t%d.v) : ", tdr, tdr);
+          if (tdl >= 0)
+            buf_printf(b, "); sp_FloatArray_length(%s) != _t%d ? (_t%d.nil ? sp_box_nil() : sp_box_float(_t%d.v)) : ",
+                       rdb.p, tdl, tdr, tdr);
+          else buf_printf(b, "); !_t%d.nil ? sp_box_float(_t%d.v) : ", tdr, tdr);
         }
         else if (a0 == TY_POLY || held[0]) {
           /* a boxed needle: a String compares, anything else is not
@@ -4435,15 +4448,17 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
       int dbn = 0; const int *dbb = dbody >= 0 ? nt_arr(nt, dbody, "body", &dbn) : NULL;
       if (dbn >= 1) {
         Buf rb; int ch = hold_recv_open(c, recv, 0, "sp_PolyArray *", "SP_GC_ROOT", b, &rb);
-        int tdr = ++g_tmp, tdn = ++g_tmp;
+        int tdr = ++g_tmp, tdn = ++g_tmp, tdl = ++g_tmp;
         /* the value is bound once, for the delete and for the block's parameter */
         buf_puts(b, "({ "); tdn = hold_operand(c, argv[0], TY_POLY, 1, tdn, 1, " ", b);
+        /* a hit shortens the array: a deleted nil answers nil, as a miss does */
+        buf_printf(b, "sp_int _t%d = sp_PolyArray_length(%s); ", tdl, rb.p);
         buf_printf(b, "sp_RbVal _t%d = sp_PolyArray_delete(%s, _t%d);", tdr, rb.p, tdn);
-        free(rb.p);
         Buf pbind; memset(&pbind, 0, sizeof pbind);
         const char *pp0 = block_param_name(c, dblk, 0);
         if (pp0 && block_param_is_boxed(c, dblk, id, pp0)) buf_printf(&pbind, "lv_%s = _t%d; ", rename_local(pp0), tdn);
-        buf_printf(b, " _t%d.tag != SP_TAG_NIL ? _t%d : ", tdr, tdr);
+        buf_printf(b, " sp_PolyArray_length(%s) != _t%d ? _t%d : ", rb.p, tdl, tdr);
+        free(rb.p);
         emit_fallback_block_value(c, dbb, dbn, pbind.p, 1, "sp_box_nil()", 0, b);
         free(pbind.p);
         buf_puts(b, "; })");
