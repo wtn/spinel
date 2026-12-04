@@ -21616,6 +21616,29 @@ static int object_method_list_form(const char *name, int *prot, int *sg) {
   *sg = is_singleton_method_list(name);
   return 1;
 }
+/* The list of the boxed value _t<tv> that no class's case took, under the
+   `all` argument of methods / public_methods (an_object_methods_all_arg's
+   answer, `arg` its node): a builtin value's class list where it is truthy
+   (sp_value_methods_poly), and where it is not, a builtin value's own
+   (emit_value_own_methods), an instance of a class of the program refused
+   at run time. */
+static void emit_value_own_methods(int prot, const char *cls_c, Buf *b);
+static void emit_value_methods_poly_pick(Compiler *c, int tv, const char *name, int all, int arg, Buf *b) {
+  int prot = sp_streq(name, "methods");
+  if (all == 1) { buf_printf(b, "sp_value_methods_poly(_t%d, %d)", tv, prot); return; }
+  char cc[48];
+  snprintf(cc, sizeof cc, "sp_poly_class_name(_t%d)", tv);
+  if (all == 2) {
+    buf_puts(b, "((");
+    emit_cond(c, arg, b);
+    buf_printf(b, ") ? sp_value_methods_poly(_t%d, %d) : ", tv, prot);
+  }
+  buf_printf(b, "(sp_poly_is_user_obj(_t%d) ? (sp_raise_cls(\"NotImplementedError\", sp_sprintf(SPL(\"spinel: %s(false) of an"
+                " instance of %%s is not listed\"), %s)), (sp_PolyArray *)NULL) : ", tv, name, cc);
+  emit_value_own_methods(prot, cc, b);
+  buf_puts(b, all == 2 ? "))" : ")");
+}
+
 /* obj.methods / obj.public_methods / obj.singleton_methods on a boxed
    receiver that may be an instance of several classes of the program: each
    class's static list (emit_object_methods_list), picked by the object's
@@ -21657,7 +21680,14 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
                              argc > 0 ? argv[0] : -1, b);
     buf_puts(b, "; break;");
   }
-  buf_printf(b, " default: break; } if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", ta, name, tv);
+  if (sg || !poly_recv_builtin(c, id))
+    buf_printf(b, " default: break; } if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", ta, name, tv);
+  else {
+    /* a builtin value the receiver may hold (poly_recv_builtin): its class's list, as CRuby's */
+    buf_printf(b, " default: break; } if (!_t%d) _t%d = ", ta, ta);
+    emit_value_methods_poly_pick(c, tv, name, an_object_methods_all_arg(c, -1, argc, argv), argc > 0 ? argv[0] : -1, b);
+    buf_puts(b, ";");
+  }
   if (ct == TY_POLY_ARRAY) buf_printf(b, " _t%d; })", ta);
   else buf_printf(b, " sp_box_poly_array(_t%d); })", ta);
   return 1;
@@ -21753,6 +21783,35 @@ static void emit_value_methods_list(Compiler *c, const char *cls, int prot, cons
   buf_printf(b, "sp_value_methods(%d)", value_methods_index(cls, prot));
 }
 
+/* A builtin value's own list, methods(false) or public_methods(false) with
+   the receiver's class `cls_c` (C text): a builtin value has no singleton
+   methods, so methods(false) is empty; public_methods(false), which adds the
+   class's own public methods, is refused at run time. */
+static void emit_value_own_methods(int prot, const char *cls_c, Buf *b) {
+  if (prot) { buf_puts(b, "sp_PolyArray_new()"); return; }
+  buf_printf(b, "(sp_raise_cls(\"NotImplementedError\", sp_sprintf(SPL(\"spinel: public_methods(false) of an instance"
+                " of %%s is not listed\"), %s)), (sp_PolyArray *)NULL)", cls_c);
+}
+
+/* emit_value_methods_list under the `all` argument (an_object_methods_all_arg's
+   answer, with `arg` its node): the whole list for 1, the own one for 0, and
+   the one the truth of arg picks for 2. */
+static void emit_value_methods_pick(Compiler *c, const char *cls, int prot, const char *bv, int all, int arg,
+                                    Buf *b) {
+  if (all == 1) { emit_value_methods_list(c, cls, prot, bv, b); return; }
+  char cc[96];
+  if (bv && sp_streq(cls, "TrueClass")) snprintf(cc, sizeof cc, "(%s ? \"TrueClass\" : \"FalseClass\")", bv);
+  else snprintf(cc, sizeof cc, "\"%s\"", cls);
+  if (all == 0) { emit_value_own_methods(prot, cc, b); return; }
+  buf_puts(b, "((");
+  emit_cond(c, arg, b);
+  buf_puts(b, ") ? ");
+  emit_value_methods_list(c, cls, prot, bv, b);
+  buf_puts(b, " : ");
+  emit_value_own_methods(prot, cc, b);
+  buf_puts(b, ")");
+}
+
 /* sp_value_methods(k): a fresh Array of the names of class k/2 of
    value_methods_classes, its #methods for an odd k (refl_value_methods), one
    static table per list. sp_value_methods_poly(v, prot): the list of a boxed
@@ -21845,9 +21904,30 @@ int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
      (emit_poly_builtin_default): the list, for the receivers no arm took */
   if (!cls && rt == TY_POLY && g_arm.builtin_arm && g_arm.pd_skip == id && nt_kind(nt, recv) != NK_SelfNode &&
       (sp_streq(name, "methods") || sp_streq(name, "public_methods")) &&
-      an_object_methods_all_arg(c, -1, argc, argv) == 1) cls = "";
+      an_object_methods_all_arg(c, -1, argc, argv) >= 0) cls = "";
   if (!cls) return 0;
   int prot = sp_streq(name, "methods");
+  int all = an_object_methods_all_arg(c, -1, argc, argv), arg = argc > 0 ? argv[0] : -1;
+  if (!cls[0] && all != 1 && rt == TY_POLY && emit_poly_object_methods_reflection(c, id, name, recv, argc, argv, b))
+    return 1;
+  if (!cls[0] && all != 1) {
+    /* under methods(false) or a flag decided at run time: each class's list at this site, and a builtin value's
+       by the flag (emit_value_own_methods for its own) */
+    int tv = ++g_tmp, ta = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+    emit_boxed(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_PolyArray *_t%d = NULL; if (sp_poly_is_user_obj(_t%d)) switch (_t%d.cls_id) {", tv, ta, tv, tv);
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!c->classes[k].instantiated || c->classes[k].is_singleton_of || !an_object_methods_listable(c, id, k, name)) continue;
+      buf_printf(b, " case %d: _t%d = ", k, ta);
+      emit_object_methods_list(c, id, k, name, 1, prot, 0, all, arg, b);
+      buf_puts(b, "; break;");
+    }
+    buf_printf(b, " default: break; } if (!_t%d) _t%d = ", ta, ta);
+    emit_value_methods_poly_pick(c, tv, name, all, arg, b);
+    buf_printf(b, "; _t%d; })", ta);
+    return 1;
+  }
   if (!cls[0]) {
     /* an instance of a class whose list reads version cells here is listed at this site, where the cells are the
        call's (emit_object_methods_list); every other value by the shared helper's tables */
@@ -21891,9 +21971,9 @@ int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
     buf_printf(b, "({ sp_RbVal _v%d = ", t);
     emit_boxed(c, recv, b);
     buf_printf(b, "; _v%d.tag == SP_TAG_NIL ? ", t);
-    emit_value_methods_list(c, "NilClass", prot, NULL, b);
+    emit_value_methods_pick(c, "NilClass", prot, NULL, all, arg, b);
     buf_puts(b, " : ");
-    emit_value_methods_list(c, cls, prot, bv, b);
+    emit_value_methods_pick(c, cls, prot, bv, all, arg, b);
     buf_puts(b, "; })");
     return 1;
   }
@@ -21902,14 +21982,14 @@ int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
     buf_printf(b, "({ sp_bool _b%d = ", t);
     emit_expr(c, recv, b);
     buf_puts(b, "; ");
-    emit_value_methods_list(c, cls, prot, bv, b);
+    emit_value_methods_pick(c, cls, prot, bv, all, arg, b);
     buf_puts(b, "; })");
     return 1;
   }
   buf_puts(b, "({ (void)(");
   emit_expr_for_effect(c, recv, b);
   buf_puts(b, "); ");
-  emit_value_methods_list(c, cls, prot, NULL, b);
+  emit_value_methods_pick(c, cls, prot, NULL, all, arg, b);
   buf_puts(b, "; })");
   return 1;
 }
