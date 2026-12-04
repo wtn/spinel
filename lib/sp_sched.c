@@ -2113,7 +2113,6 @@ static sp_thread *sched_steal(int wid, int take) {
 #define SP_PLACE_SIBLINGS_DEFAULT 1
 #endif
 static int g_place_sib = -1;
-static struct { const void *creator; short wid; short n; } g_sib[64];   /* a creator's open group, by its address */
 static int sched_place_sibling(sp_thread *t) {
   if (g_place_sib < 0) {
     const char *e = getenv("SPINEL_PLACE_SIBLINGS");
@@ -2121,12 +2120,12 @@ static int sched_place_sibling(sp_thread *t) {
     if (g_place_sib > 32767) g_place_sib = 32767;
   }
   if (g_place_sib <= 1 || t->home_wid >= 0 || g_stw_active) return 0;
-  const void *cr = g_current ? (const void *)g_current : (const void *)&g_main_thread;
-  int slot = (int)(((uintptr_t)cr >> 6) % 64);
+  /* (the open group is the creator's own, so creators that start threads in turn keep theirs) */
+  sp_thread *cr = g_current ? g_current : &g_main_thread;
   int wid;
-  if (g_sib[slot].creator == cr && g_sib[slot].n < g_place_sib && g_sib[slot].wid > 0 &&
-      SP_ATOMIC_LOAD(&g_native_out[g_sib[slot].wid], __ATOMIC_RELAXED) != SP_OUT_NATIVE) {
-    wid = g_sib[slot].wid; g_sib[slot].n++;
+  if (cr->sib_wid > 0 && cr->sib_n < g_place_sib && cr->sib_wid <= g_helpers_spawned &&
+      SP_ATOMIC_LOAD(&g_native_out[cr->sib_wid], __ATOMIC_RELAXED) != SP_OUT_NATIVE) {
+    wid = cr->sib_wid; cr->sib_n++;
   } else {
     /* a new group: the helper with the fewest pinned threads, or a new one */
     int best = -1, bestn = 0;
@@ -2141,7 +2140,7 @@ static int sched_place_sibling(sp_thread *t) {
       if (g_helpers_spawned > before) best = g_helpers_spawned;
     }
     if (best < 0) return 0;
-    wid = best; g_sib[slot].creator = cr; g_sib[slot].wid = (short)wid; g_sib[slot].n = 1;
+    wid = best; cr->sib_wid = (short)wid; cr->sib_n = 1;
   }
   t->home_wid = (short)wid; t->placed = 1; SP_ATOMIC_FETCH_ADD(&g_wslot[wid].pinned, 1, __ATOMIC_RELAXED);
   lrq_push(wid, t);
@@ -6378,6 +6377,9 @@ static void sp_sched_fork_child(void) {
   /* the pool, the monitor, the collector's helpers: none run in the child */
   sp_active_workers = 1;
   g_workers_started = 0; g_helpers_spawned = 0; g_shutdown = 0;
+  /* (an open sibling group names a helper of the parent's) */
+  if (self) { self->sib_wid = 0; self->sib_n = 0; }
+  g_main_thread.sib_wid = 0; g_main_thread.sib_n = 0;
   g_sysmon_started = 0; g_sysmon_idle = 0;
   if (g_sysmon_pipe[0] >= 0) close(g_sysmon_pipe[0]);
   if (g_sysmon_pipe[1] >= 0) close(g_sysmon_pipe[1]);
