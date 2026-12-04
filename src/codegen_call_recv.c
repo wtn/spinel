@@ -70,6 +70,18 @@ static int block_param_is_boxed(Compiler *c, int blk, int site, const char *nm) 
   return lv && lv->type == TY_POLY;
 }
 
+/* Float Array#delete(v) of a Bignum v as an sp_ofloat, the needle tested
+   once ahead of the walk as count's is: one a Float holds exactly
+   (2**64 - 2**64 - 3) deletes the Float elements of its value, and any
+   other deletes nothing (nil) */
+static void emit_float_array_delete_big(Compiler *c, const char *arr, int arg, Buf *b) {
+  int tv = ++g_tmp, td = ++g_tmp;
+  buf_printf(b, "({ sp_Bigint *_t%d = ", tv);
+  emit_expr(c, arg, b);
+  buf_printf(b, "; sp_float _t%d = _t%d ? sp_bigint_to_double(_t%d) : 0.0; "
+                "!_t%d ? sp_FloatArray_delete_on(%s, sp_ofloat_nil()) : sp_bigint_eq_f(_t%d, _t%d) ? sp_FloatArray_delete_on(%s, sp_ofloat_of(_t%d)) : sp_ofloat_nil(); })",
+             td, tv, tv, tv, arr, tv, td, arr, td);
+}
 /* Integer Array#delete(v) as an sp_oint (nil for nothing deleted). A
    boxed needle that is not an Integer deletes nothing -- it cannot equal an
    element -- where passing the sp_RbVal as the element did not compile
@@ -77,6 +89,16 @@ static int block_param_is_boxed(Compiler *c, int blk, int site, const char *nm) 
 static void emit_int_array_delete(Compiler *c, const char *arr, int arg, int nil_elems, const char *held, Buf *b) {
   Repr ar = repr_of(c, arg);
   TyKind at = ar.as_ty;
+  if (!held && ar.kind != RK_BOXED && at == TY_BIGINT) {
+    /* a Bignum needle that fits a word deletes the elements of its value
+       (2**64 - 2**64 + 5 deletes the 5s); a larger one deletes nothing */
+    int tv = ++g_tmp;
+    buf_printf(b, "({ sp_Bigint *_t%d = ", tv);
+    emit_expr(c, arg, b);
+    buf_printf(b, "; !_t%d ? sp_IntArray_delete_on(%s, sp_oint_nil()) : sp_bigint_fits_int(_t%d) ? sp_IntArray_delete_o(%s, (sp_int)sp_bigint_to_int(_t%d)) : sp_oint_nil(); })",
+               tv, arr, tv, arr, tv);
+    return;
+  }
   if (held || ar.kind == RK_BOXED || at == TY_NIL) {
     /* a nil needle deletes the nil elements (the answer is nil either way).
        `held` is the needle already boxed in a temporary of the caller's,
@@ -417,7 +439,7 @@ static int value_kind_misses(Compiler *c, int node, TyKind ek) {
   TyKind t = comp_ntype(c, node);
   if (t == ek || ty_is_untyped(t)) return 0;
   int num = ty_is_numeric(ek);
-  if (num && (ty_is_int_or_float(t) || (t == TY_BIGINT && ek != TY_INT))) return 0;
+  if (num && (ty_is_int_or_float(t) || t == TY_BIGINT)) return 0;
   if (ek == TY_STRING && (ty_is_string(t))) return 0;
   if (!num && ek != TY_STRING) return 0;
   if (ty_is_object(t)) {
@@ -429,7 +451,6 @@ static int value_kind_misses(Compiler *c, int node, TyKind ek) {
            comp_method_in_chain(c, cid, "===", NULL) < 0 &&
            (comp_method_in_chain(c, cid, "<=>", NULL) < 0 || !class_is_comparable(c, cid));
   }
-  if (ek == TY_INT && t == TY_BIGINT) return 1;  /* no sp_int equals a Bignum */
   return t == TY_NIL || t == TY_BOOL || t == TY_INT || t == TY_BIGINT || t == TY_FLOAT ||
          t == TY_SYMBOL || t == TY_STRING || t == TY_STRBUF || t == TY_RANGE ||
          t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME || t == TY_REGEX ||
@@ -2408,16 +2429,35 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
        sp_RbVal into an sp_int for an Integer array (#4835). */
     Repr catr = repr_of(c, argv[0]);
     TyKind cat = catr.as_ty;
-    int cboxed = (catr.kind == RK_BOXED || cat == TY_NIL);
+    /* A Bignum needle is tested once, ahead of the loop: one that fits a
+       word (2**64 - 2**64 + 5) counts the Integer elements of its value,
+       one a Float holds exactly the Float elements of it, and any other
+       counts none, with no loop */
+    int cbig = catr.kind != RK_BOXED && cat == TY_BIGINT && (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY);
+    int cboxed = !cbig && (catr.kind == RK_BOXED || cat == TY_NIL);
     /* an Integer or Float needle is read as its oint: a nil one counts the
        nil elements */
-    int cscalar = !cboxed && elem_nil_sentinel(c, recv, rt);
-    if (cboxed) { buf_printf(b, " sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b); buf_puts(b, ";"); }
+    int cscalar = !cbig && !cboxed && elem_nil_sentinel(c, recv, rt);
+    if (cbig) {
+      buf_printf(b, " sp_Bigint *_t%d = ", tv); emit_expr(c, argv[0], b);
+      buf_printf(b, "; sp_int _t%d = 0;", tc);
+      /* (a nil needle, a Bignum slot's NULL, counts the nil elements) */
+      if (rt == TY_INT_ARRAY)
+        buf_printf(b, " if (!_t%d) _t%d = sp_IntArray_count_o(_t%d, sp_oint_nil());"
+                      " else if (sp_bigint_fits_int(_t%d)) _t%d = sp_IntArray_count_o(_t%d, sp_oint_of((sp_int)sp_bigint_to_int(_t%d)));",
+                   tv, tc, ta, tv, tc, ta, tv);
+      else
+        buf_printf(b, " if (!_t%d) _t%d = sp_FloatArray_count_o(_t%d, sp_ofloat_nil());"
+                      " else { sp_float _t%d = sp_bigint_to_double(_t%d); if (sp_bigint_eq_f(_t%d, _t%d)) _t%d = sp_FloatArray_count_o(_t%d, sp_ofloat_of(_t%d)); }",
+                   tv, tc, ta, ti, tv, tv, ti, tc, ta, ti);
+    }
+    else if (cboxed) { buf_printf(b, " sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b); buf_puts(b, ";"); }
     else if (cscalar) { buf_printf(b, " %s _t%d = ", oint_ctype(ty_array_elem(rt)), tv); emit_elem_needle(c, rt, argv[0], b); buf_puts(b, ";"); }
     else { emit_ctype(c, ty_array_elem(rt), b);
            buf_printf(b, " _t%d = ", tv); emit_expr(c, argv[0], b); buf_puts(b, ";"); }
-    buf_printf(b, " sp_int _t%d = 0;", tc);
-    if (cboxed) {
+    if (!cbig) buf_printf(b, " sp_int _t%d = 0;", tc);
+    if (cbig) { /* counted above */ }
+    else if (cboxed) {
       char idx[24], arr[24];
       snprintf(idx, sizeof idx, "_t%d", ti);
       snprintf(arr, sizeof arr, "_t%d", ta);
@@ -3290,6 +3330,8 @@ else {
     int dnil = elem_nil_sentinel(c, recv, rt);
     int df_never = rt == TY_FLOAT_ARRAY && !df_boxed && !ty_is_int_or_float(a0) &&
                    !(a0 == TY_NIL && dnil);
+    /* (a Bignum needle without a block is tested ahead of the walk, below) */
+    int df_big = rt == TY_FLOAT_ARRAY && a0 == TY_BIGINT && repr_of(c, argv[0]).kind != RK_BOXED;
     int dblk = nt_ref(nt, id, "block");
     if (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockNode) {
       int dbody = nt_ref(nt, dblk, "body");
@@ -3298,7 +3340,7 @@ else {
         unsupported_feature(c, id, "Array#delete of a user object defining == from a typed Array");
         { *out = 0; return 1; }
       }
-      if (dbn >= 1 && (df_never || needle_misses(c, recv, rt, argv[0]))) {
+      if (dbn >= 1 && ((df_never && !df_big) || needle_misses(c, recv, rt, argv[0]))) {
         /* nothing to delete: the block, handed the value, supplies the answer */
         const char *dp0 = block_param_name(c, dblk, 0);
         buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
@@ -3337,6 +3379,11 @@ else {
           buf_printf(b, "({ sp_oint _t%d = ", tdr);
           emit_int_array_delete(c, rdb.p, argv[0], dnil, held[0] ? held : NULL, b);
           buf_printf(b, "; !_t%d.nil ? sp_box_int(_t%d.v) : ", tdr, tdr);
+        }
+        else if (df_big && !held[0]) {
+          buf_printf(b, "({ sp_ofloat _t%d = ", tdr);
+          emit_float_array_delete_big(c, rdb.p, argv[0], b);
+          buf_printf(b, "; !_t%d.nil ? sp_box_float(_t%d.v) : ", tdr, tdr);
         }
         else if (rt == TY_FLOAT_ARRAY) {
           buf_printf(b, "({ sp_ofloat _t%d = sp_FloatArray_delete%s(%s, ", tdr, (df_boxed || held[0]) ? "_key" : "_on", rdb.p);
@@ -3378,7 +3425,7 @@ else {
       unsupported_feature(c, id, "Array#delete of a user object defining == from a typed Array");
       { *out = 0; return 1; }
     }
-    if (df_never || needle_misses(c, recv, rt, argv[0])) {
+    if ((df_never && !df_big) || needle_misses(c, recv, rt, argv[0])) {
       buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[0], b);
       buf_printf(b, "); %s; })", rt == TY_INT_ARRAY ? "sp_oint_nil()" : rt == TY_STR_ARRAY ? "(const char *)0" : "sp_ofloat_nil()");
       { *out = 1; return 1; }
@@ -3389,6 +3436,7 @@ else {
     int cdl = hold_recv_open(c, recv, 0, tyl, "SP_GC_ROOT", b, &rdl);
     if (rt == TY_INT_ARRAY) emit_int_array_delete(c, rdl.p, argv[0], dnil, NULL, b);
     else if (rt == TY_STR_ARRAY) emit_str_array_delete(c, id, rdl.p, argv[0], rt, a0, b);
+    else if (df_big) emit_float_array_delete_big(c, rdl.p, argv[0], b);
     else {
       buf_printf(b, "sp_%sArray_delete%s(%s, ", k, df_boxed ? "_key" : rt == TY_FLOAT_ARRAY ? "_on" : "", rdl.p);
       if (df_boxed) emit_boxed(c, argv[0], b);
@@ -7695,10 +7743,13 @@ else {
         /* a boxed argument against a typed hash: compared boxed, pair by
            pair, so a value of another kind is simply not found; passed raw,
            the sp_RbVal reached a const char * parameter (#4939) */
-        if (!poly && repr_of(c, argv[0]).kind == RK_BOXED) {
+        /* (a Bignum needle too: one that fits a word equals an Integer
+           value, and passed raw its pointer reached an sp_int parameter) */
+        int hbig = repr_of(c, argv[0]).kind != RK_BOXED && comp_ntype(c, argv[0]) == TY_BIGINT;
+        if (!poly && (repr_of(c, argv[0]).kind == RK_BOXED || hbig)) {
           int th = ++g_tmp, ta = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
           buf_puts(b, "({ "); th = hold_operand(c, recv, TY_POLY, 1, th, 1, " ", b);
-          ta = hold_operand(c, argv[0], TY_POLY, 0, ta, 1, " ", b);
+          ta = hold_operand(c, argv[0], TY_POLY, hbig, ta, 1, " ", b);
           buf_printf(b, "sp_bool _t%d = 0;", tr);
           buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_poly_length(_t%d); _t%d++) {"
                         " sp_RbVal _k, _v; sp_poly_hash_pair(_t%d, _t%d, &_k, &_v);"
