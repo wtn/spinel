@@ -1,0 +1,55 @@
+[X1, :l, [:l, :rr, :base1], :b1]
+[X2, :l, [:dia, :l, :rr, :base1], :b1]
+[X3, :l, [:dia, :rr, :l, :base1], :b1]
+[X4, :l, [:dia, :rr, :l, :base1], :b1]
+[X5, :l, [:dia, :rr, :l, :base1], :b1]
+[X6, :l, [:dia, :rr, :l, :base1], :b1]
+[X1, L, Rr, Base1]
+[X2, Dia, L, Rr, Base1]
+[X3, Dia, Rr, L, Base1]
+[X5, Dia, Rr, L, Base1]
+[X6, Dia, Rr, L, Base1]
+:l
+[:rr, :l, :base1]
+:l
+[:dia, :rr, :l, :base1]
+:l
+[:dia, :l, :rr, :base1]
+true
+true
+[:pre, :l]
+[Pre, G1, Dia, Rr, L, Base1]
+:l
+[:dia, :l, :rr, :base1]
+[G3, Dia, L, G2, Rr, Base1]
+:l
+[:dia, :rr, :l, :base1]
+[:deep, :l]
+[:dia, :rr, :l, :base1]
+[H1, Deep, Dia, Rr, L, Base1]
+:l
+[:c2, :dia, :rr, :l, :base1]
+[C2, Dia, Rr, L, Base1]
+true
+true
+true
+:l
+[C3, Rr, L, Base1]
+:l
+[C4, L, Rr, Base1]
+:l
+[C5, L, Base1]
+:l
+[C6, L, P1, Base1]
+:lone
+[C7, Lone, L, Base1]
+:p2
+[:rr, :base1]
+[C8, Rr, P2, Base1]
+:l
+[:dia, :rr, :l, :base1]
+:l
+[:dia, :l, :rr, :base1]
+:l
+[:rr, :l, :base1]
+:m2

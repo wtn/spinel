@@ -9130,17 +9130,39 @@ static const char *mixin_chain_end(Compiler *c, int ci, int cm, const char *name
    module's chain goes first and the end of it reaches that, unless what M's
    m reached is behind that already: a module mixed in before brings the
    same one, which the ancestors hold once, behind it. */
-static void include_chain_copy(Compiler *c, int ci, int mod_id, const int *made, int snap, int cm) {
+static void include_chain_copy(Compiler *c, int ci, int mod_id, const int *made, const unsigned char *held, int snap, int cm) {
   ClassInfo *mod = &c->classes[mod_id];
   for (int k = 0; k < mod->nprep_chain; k++) {
     int sf = -1, st = -1;
-    for (int s = 0; s < snap && (sf < 0 || st < 0); s++) {
+    /* (a link whose end has no copy here, a module among the class's
+       ancestors already through a superclass, goes on to the next of the
+       module's chain that has one: `class G3 < G2; include Dia; end` with
+       G2 including Rr has Dia's method reach L's, past Rr's) */
+    const char *tn = mod->prep_to[k];
+    for (int hop = 0; tn && st < 0 && hop <= mod->nprep_chain; hop++) {
+      int any = 0;
+      for (int s = 0; s < snap && st < 0; s++) {
+        const Scope *sc = &c->scopes[s];
+        if (sc->class_id != mod_id || sc->is_cmethod || !sc->name || !sp_streq(sc->name, tn)) continue;
+        any = 1;
+        if (made[s]) st = s;
+      }
+      if (st >= 0 || !any) break;
+      const char *nx = NULL;
+      for (int q = 0; q < mod->nprep_chain && !nx; q++) if (sp_streq(mod->prep_from[q], tn)) nx = mod->prep_to[q];
+      tn = nx;
+    }
+    for (int s = 0; s < snap && sf < 0; s++) {
       const Scope *sc = &c->scopes[s];
       if (sc->class_id != mod_id || sc->is_cmethod || !sc->name || !made[s]) continue;
       if (sp_streq(sc->name, mod->prep_from[k])) sf = s;
-      if (sp_streq(sc->name, mod->prep_to[k])) st = s;
     }
     if (sf < 0 || st < 0) continue;
+    /* (both are copies the class held before this mixin, of modules among
+       its ancestors already: CRuby leaves those where they are, in the
+       order the class put them, which the module's own order may differ
+       from) */
+    if (held && held[sf] && held[st]) continue;
     char from[320], key[320];
     const char *to = c->scopes[made[st] - 1].name;
     snprintf(from, sizeof from, "%s%s", cm ? "self." : "", c->scopes[made[sf] - 1].name);
@@ -9242,6 +9264,8 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
   /* the copies made, by their source, for a module's own guarded copies:
      a clone of one stands in front of the clone of what it stood in front of */
   int *made = sp_xcalloc((size_t)(snap > 0 ? snap : 1), sizeof(int));
+  /* (the sources whose copy the class held before this include) */
+  unsigned char *held = sp_xcalloc((size_t)(snap > 0 ? snap : 1), 1);
   int mod_mf = 0;   /* (the module has a module function) */
   for (int ms = 0; ms < snap && !mod_mf; ms++) mod_mf = c->scopes[ms].class_id == mod_id && c->scopes[ms].is_module_function;
   for (int ms = 0; ms < snap; ms++) {
@@ -9291,7 +9315,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
          brings the method: the module's chain reaches that copy, as the
          module is in the ancestors once) */
       int have = mixin_copy_held(c, ci, src, snap, LR_INCLUDE);
-      if (have >= 0) { made[ms] = have + 1; continue; }
+      if (have >= 0) { made[ms] = have + 1; held[ms] = 1; continue; }
       /* (none where its inner module is among the ancestors already,
          through the class's prepends or its superclasses' mixins: CRuby's
          include skips that module, so the module's chain ends there and a
@@ -9299,6 +9323,30 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       if (mixin_already_brought(c, ci, mixin_def_module(c, src), LR_INCLUDE, NULL, 0, NULL, -1)) continue;
       mixin_shadow_name(c, ci, src, inc_shadow, sizeof inc_shadow);
       dst_name = inc_shadow;
+    }
+    /* A method the module has from a module it includes (`module Rr;
+       include Base1; end`), where that inner module is among the class's
+       ancestors already, through a module included before (`include L`
+       with L including Base1) or a superclass: CRuby's include skips the
+       inner module, which stays where it is, behind the earlier module's
+       own methods. The copy of the inner module's method would stand in
+       front of them. */
+    if (!src->shadow && src->is_include_copy && !src->is_cmethod) {
+      int dm = mixin_def_module(c, src);
+      src = &c->scopes[ms];
+      if (dm >= 0 && dm != mod_id) {
+        const ClassInfo *cif = &c->classes[ci];
+        int *before = sp_xcalloc((size_t)(cif->nincluded_mods > 0 ? cif->nincluded_mods : 1), sizeof(int)), nb = 0;
+        for (int q = 0; q < cif->nincluded_mods; q++)
+          if (cif->included_mods[q] != mod_id) before[nb++] = cif->included_mods[q];
+        int brought = mixin_already_brought(c, ci, dm, LR_INCLUDE, before, nb, NULL, -1);
+        free(before);
+        if (brought) {
+          int have = mixin_copy_held(c, ci, src, snap, LR_INCLUDE);
+          if (have >= 0) { made[ms] = have + 1; held[ms] = 1; }
+          continue;
+        }
+      }
     }
     /* an include of a module whose method the class already has from the
        same definition (reached through another module included before) is
@@ -9470,8 +9518,9 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     if (m->guard_behind < 0) m->mixin_guarded = 0;   /* (nothing to stand in front of: unguarded) */
     comp_touch_scope_shape(c, d);
   }
-  include_chain_copy(c, ci, mod_id, made, snap, 0);
+  include_chain_copy(c, ci, mod_id, made, held, snap, 0);
   free(made);
+  free(held);
   mtab_leave(c);
 }
 
@@ -10505,6 +10554,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
   int did_clone = 0;
   int snap = c->nscopes;
   int *made = sp_xcalloc((size_t)(snap > 0 ? snap : 1), sizeof(int));
+  unsigned char *xheld = sp_xcalloc((size_t)(snap > 0 ? snap : 1), 1);   /* (the sources whose copy the class held before) */
   for (int ms = 0; ms < snap; ms++) {
     Scope *src = &c->scopes[ms];
     /* Only transplant instance methods; self.* on the module stay on it.
@@ -10525,7 +10575,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
     char hidden[256];
     if (src->shadow) {
       int have = mixin_copy_held(c, ci, src, snap, LR_EXTEND);
-      if (have >= 0) { made[ms] = have + 1; continue; }
+      if (have >= 0) { made[ms] = have + 1; xheld[ms] = 1; continue; }
       mixin_shadow_name(c, ci, src, hidden, sizeof hidden);
       specialize_cmethod_for(c, ms, hidden, mod_id, ci, 0, -1);
       int cp = comp_cmethod_in_class(c, ci, hidden);
@@ -10684,8 +10734,9 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
     int v = comp_method_vis(m, m->alias_new[i]);
     if (v != SP_VIS_PUBLIC) comp_cmethod_extend_vis_set(&c->classes[ci], m->alias_new[i], v);
   }
-  include_chain_copy(c, ci, mod_id, made, snap, 1);
+  include_chain_copy(c, ci, mod_id, made, xheld, snap, 1);
   free(made);
+  free(xheld);
   mtab_leave(c);
   return did_clone;
 }
@@ -12060,7 +12111,7 @@ static void process_prepend_body(Compiler *c, int ci, int body) {
       }
       /* M's own chain, in front of the class's own method: a super in M#m
          reaches what M includes before the class */
-      include_chain_copy(c, ci, mod_id, made, snap, 0);
+      include_chain_copy(c, ci, mod_id, made, NULL, snap, 0);
       free(made);
       if (cell && string_chain && (mx[j].conditional || earlier)) {
         char name[32];
