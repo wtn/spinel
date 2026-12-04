@@ -1425,6 +1425,21 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
     Scope *m = &c->scopes[mi];
     if (m->yields || (m->blk_param && m->blk_param[0])) return 1;
   }
+  /* A reopened Array, Hash or Range is never `.new`ed, and its own method of
+     the name answers a boxed one of its values (`class Array; def each(&b)`):
+     the dispatch keys the value to that arm. (A method of Object behind it
+     comes after the builtin's, as in CRuby's lookup.) */
+  int np = 0;
+  const int *pk = comp_prim_reopen_classes(c, &np);
+  for (int i = 0; i < np; i++) {
+    int k = pk[i], def = -1;
+    const char *cn = c->classes[k].name;
+    if (!cn || !(sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Range"))) continue;
+    int mi = comp_method_in_chain(c, k, name, &def);
+    if (mi < 0 || def != k) continue;
+    Scope *m = &c->scopes[mi];
+    if (m->yields || (m->blk_param && m->blk_param[0])) return 1;
+  }
   return 0;
 }
 
