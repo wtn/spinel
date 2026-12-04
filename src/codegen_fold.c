@@ -4696,7 +4696,9 @@ void emit_iter_step_cond(Compiler *c, const IterStep *st, int raw, Buf *cb) {
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
   if (bn == 0) { buf_puts(cb, "0"); return; }
   int arm = step_arm_begin();
-  if (raw) emit_expr(c, bb[bn - 1], cb);
+  /* (a boxed tail, a forwarded block's value, is no C test: by Ruby's
+     rules, raw or not) */
+  if (raw && repr_of(c, bb[bn - 1]).kind != RK_BOXED) emit_expr(c, bb[bn - 1], cb);
   else emit_cond(c, bb[bn - 1], cb);
   step_arm_end(c, arm);
 }
@@ -7829,6 +7831,31 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
       emit_ctype(c, pbt, g_pre);
       buf_printf(g_pre, " lv_%s = ", p0);
       emit_boxed_text(c, rr.elem, es_pr, g_pre);
+      buf_puts(g_pre, ";\n");
+    }
+    /* a slot that holds its nil (a forward's parameter that another arm
+       hands nil) takes the element as its oint */
+    else if (pblv && slot_is_oint(pblv) && oint_kind(pbt) && !ty_is_untyped(rr.elem) && rr.elem == pbt)
+      buf_printf(g_pre, "%s lv_%s = %s(%s);\n", oint_ctype(pbt), p0, oint_of(pbt), es_pr);
+    /* a String slot held as its handle (a forward's parameter another arm
+       hands a handle): the element taken into it as the count loop takes it */
+    else if (pblv && (pbt == TY_STRING || pbt == TY_STRBUF) && rr.elem == TY_STRING &&
+             (pbt == TY_STRBUF || repr_of_slot(c, pblv).handle)) {
+      buf_printf(g_pre, "sp_String *lv_%s = NULL; lv_%s = SP_STR_TO(lv_%s, sp_StrArray_get_e(_t%d, _t%d));\n",
+                 p0, p0, p0, trecv, ti);
+    }
+    /* a boxed element into a String slot held as its handle */
+    else if (pblv && (pbt == TY_STRING || pbt == TY_STRBUF) && rr.elem == TY_POLY &&
+             (pbt == TY_STRBUF || repr_of_slot(c, pblv).handle)) {
+      buf_printf(g_pre, "sp_String *lv_%s = NULL; lv_%s = SP_STR_TO(lv_%s, sp_poly_unbox_s(%s));\n",
+                 p0, p0, p0, es_pr);
+    }
+    /* a boxed element into a typed slot: unboxed to it */
+    else if (rr.elem == TY_POLY && !ty_is_untyped(pbt) && pbt != TY_POLY) {
+      emit_ctype(c, pbt, g_pre);
+      buf_printf(g_pre, " lv_%s = ", p0);
+      if (pblv && slot_is_oint(pblv) && oint_kind(pbt)) emit_unbox_nilable_text(c, pbt, es_pr, g_pre);
+      else emit_unbox_text(c, pbt, es_pr, g_pre);
       buf_puts(g_pre, ";\n");
     }
     else {

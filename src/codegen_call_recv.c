@@ -2465,7 +2465,31 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n",
                  ti, ti, k, trecv, ti);
       if (bp && sp_streq(k, "Str")) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "lv_%s = SP_STR_TO(lv_%s, sp_StrArray_get_e(_t%d, _t%d));\n", bp, bp, trecv, ti); }
-      else if (bp) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, ti); }
+      else if (bp) {
+        /* (a slot that holds its nil, a forward's parameter another arm
+           hands nil, takes the element as its oint) */
+        Scope *cbs = comp_scope_of(c, blk);
+        const char *craw = block_param_name(c, blk, 0);
+        LocalVar *clv = cbs && craw ? scope_local(cbs, craw) : NULL;
+        TyKind cet = ty_array_elem(rt);
+        emit_indent(g_pre, g_indent + 1);
+        if (clv && slot_is_oint(clv) && oint_kind(cet) && clv->type == cet)
+          buf_printf(g_pre, "lv_%s = %s(sp_%sArray_get(_t%d, _t%d));\n", bp, oint_of(cet), k, trecv, ti);
+        /* a boxed element into a typed slot: unboxed to it, a String slot
+           held as its handle through the handle */
+        else if (clv && cet == TY_POLY && !ty_is_untyped(clv->type) && clv->type != TY_POLY) {
+          char el[96]; snprintf(el, sizeof el, "sp_PolyArray_get(_t%d, _t%d)", trecv, ti);
+          if ((clv->type == TY_STRING || clv->type == TY_STRBUF) && (clv->type == TY_STRBUF || repr_of_slot(c, clv).handle))
+            buf_printf(g_pre, "lv_%s = SP_STR_TO(lv_%s, sp_poly_unbox_s(%s));\n", bp, bp, el);
+          else {
+            buf_printf(g_pre, "lv_%s = ", bp);
+            if (slot_is_oint(clv) && oint_kind(clv->type)) emit_unbox_nilable_text(c, clv->type, el, g_pre);
+            else emit_unbox_text(c, clv->type, el, g_pre);
+            buf_puts(g_pre, ";\n");
+          }
+        }
+        else buf_printf(g_pre, "lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, ti);
+      }
       /* The block value is a condition: route through emit_cond so a poly /
          nil / scalar predicate becomes a valid C truthiness test (e.g.
          `count(&:alive)` where the element method is poly-dispatched would

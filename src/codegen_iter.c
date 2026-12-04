@@ -2458,6 +2458,8 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
         snprintf(psrc, sizeof psrc, "(_fs%d ? sp_poly_index_poly(_t%d, sp_box_int(%d)) : sp_box_nil())",
                  poly_splat_tmp, poly_splat_tmp, k);
       if (ty_is_untyped(bt)) buf_puts(b, psrc);
+      /* (a parameter slot that holds its nil takes the element with it) */
+      else if (bl && slot_is_oint(bl) && oint_kind(bt)) emit_unbox_nilable_text(c, bt, psrc, b);
       else emit_unbox_text(c, bt, psrc, b);
     }
     else if (k < yc) {
