@@ -1289,6 +1289,20 @@ static const char *sp_zlib_out_str(sp_zlib_out *o) {
   return r;
 }
 
+/* The OS byte zlib's gzip wrapper writes: 19 on Apple's systems (zlib's
+   OS_CODE since 1.2.12), 3 (Unix) elsewhere */
+sp_int sp_zlib_os_code(void) {
+#ifdef __APPLE__
+  return 19;
+#else
+  return 3;
+#endif
+}
+/* zlib's XFL for `level`: 2 for the slowest, 4 for the fastest and level 0 */
+static int sp_zlib_gzip_xfl(int level) {
+  return level == 9 ? 2 : level >= 0 && level < 2 ? 4 : 0;
+}
+
 /* The FLG byte of a zlib header for `level` */
 static unsigned char sp_zlib_flg(int level) {
   int fl = level < 0 ? 2 : level < 2 ? 0 : level < 6 ? 1 : level == 6 ? 2 : 3;
@@ -1317,7 +1331,11 @@ const char *sp_zlib_deflate(const char *src, sp_int level, sp_int window_bits) {
     sp_zlib_out_byte(&o, sp_zlib_flg((int)level));
   }
   else if (kind == SP_Z_GZIP) {
-    static const unsigned char hdr[10] = { 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff };
+    /* no name and no time, as zlib's own gzip wrapper writes; XFL and the OS
+       byte as zlib sets them (sp_zlib_gzip_xfl, sp_zlib_os_code) */
+    unsigned char hdr[10] = { 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0 };
+    hdr[8] = (unsigned char)sp_zlib_gzip_xfl((int)level);
+    hdr[9] = (unsigned char)sp_zlib_os_code();
     sp_zlib_out_write(&o, hdr, 10);
   }
 
