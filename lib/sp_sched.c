@@ -2113,6 +2113,17 @@ static sp_thread *sched_steal(int wid, int take) {
 #define SP_PLACE_SIBLINGS_DEFAULT 1
 #endif
 static int g_place_sib = -1;
+/* SPINEL_PLACE_SIBLINGS above 1: main's worker runs the threads placed on
+   it (main's group), and a main that computes gives them slices as the
+   single worker's main does */
+static int sched_main_runs_own(void) {
+  return g_place_sib > 1 && SP_ATOMIC_LOAD(&g_lrq[0].head, __ATOMIC_ACQUIRE) != NULL;
+}
+/* threads live in main's group: the monitor times main as at SPINEL_WORKERS=1,
+   since a thread made runnable on main's queue signals no one */
+static int sched_main_shares(void) {
+  return g_place_sib > 1 && SP_ATOMIC_LOAD(&g_wslot[0].pinned, __ATOMIC_RELAXED) > 0;
+}
 static int sched_place_sibling(sp_thread *t) {
   if (g_place_sib < 0) {
     const char *e = getenv("SPINEL_PLACE_SIBLINGS");
@@ -2123,6 +2134,18 @@ static int sched_place_sibling(sp_thread *t) {
   /* (the open group is the creator's own, so creators that start threads in turn keep theirs) */
   sp_thread *cr = g_current ? g_current : &g_main_thread;
   int wid;
+  /* main's first K-1 children share main's own worker, as its group: main
+     and a thread it hands work to swap contexts there, where on a helper
+     each handoff was an OS sleep and wake. Main runs them while it waits,
+     and the monitor asks a main that computes to give them slices
+     (sched_main_runs_own). */
+  if (cr == &g_main_thread && SP_ATOMIC_LOAD(&g_wslot[0].pinned, __ATOMIC_RELAXED) < g_place_sib - 1) {
+    t->home_wid = 0; t->placed = 1; SP_ATOMIC_FETCH_ADD(&g_wslot[0].pinned, 1, __ATOMIC_RELAXED);
+    lrq_push(0, t);
+    sched_wake_home(0);
+    sp_sysmon_wake();   /* a monitor in its untimed wait times main from now on (sched_main_shares) */
+    return 1;
+  }
   if (cr->sib_wid > 0 && cr->sib_n < g_place_sib && cr->sib_wid <= g_helpers_spawned &&
       SP_ATOMIC_LOAD(&g_native_out[cr->sib_wid], __ATOMIC_RELAXED) != SP_OUT_NATIVE) {
     wid = cr->sib_wid; cr->sib_n++;
@@ -3295,7 +3318,7 @@ static void sp_safepoint_preempt(void) {
     SP_ATOMIC_STORE(&self->preempt_request, 0, __ATOMIC_RELEASE);
     g_npreempt--;
     sp_recompute_safepoint_flag();
-    if (g_worker_cap == 0) sp_sched_pass();
+    if (g_worker_cap == 0 || sched_main_runs_own()) sp_sched_pass();
     SCHED_UNLOCK();
     sp_fiber_fire_inject_if_pending();   /* a #raise one of them aimed at main */
     SCHED_LOCK();
@@ -4046,7 +4069,7 @@ static void *sp_sysmon_main(void *arg) {
        alone, set before this thread was created: g_workers_started goes up
        only once the start has returned, and a monitor that ran first read
        it as 0.) */
-    if (g_worker_cap == 0) {
+    if (g_worker_cap == 0 || sched_main_runs_own()) {
       int rq0, ru0; counts_approx(&rq0, &ru0);
       if (rq0 > 0 && !SP_ATOMIC_LOAD(&g_wslot[0].cur, __ATOMIC_ACQUIRE) &&
           SP_TH_STATE(&g_main_thread) == SP_TH_RUNNING) {
@@ -4147,7 +4170,7 @@ static void *sp_sysmon_main(void *arg) {
          first round comes here at once, before the start that created it
          may have set g_workers_started: an untimed wait then left main
          spinning on a flag no thread ran to set) */
-      if (!started && g_worker_cap == 0) {
+      if (!started && (g_worker_cap == 0 || sched_main_shares())) {
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
         double dt = SP_PREEMPT_QUANTUM;
@@ -4180,7 +4203,7 @@ static void *sp_sysmon_main(void *arg) {
         for (int i = 0; i < sp_active_workers; i++)
           if (g_wslot[i].active && wslot_since(i) > last_run) last_run = wslot_since(i);
         if ((last_run != 0.0 && now - last_run < SP_SYSMON_WARM) ||
-            (g_worker_cap == 0 && SP_TH_STATE(&g_main_thread) == SP_TH_RUNNING))
+            ((g_worker_cap == 0 || sched_main_shares()) && SP_TH_STATE(&g_main_thread) == SP_TH_RUNNING))
           dt = SP_PREEMPT_QUANTUM;
       }
       /* A floor keeps a deadline already due from becoming a zero wait; it is
