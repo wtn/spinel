@@ -32659,7 +32659,33 @@ static int emit_unused_blockarg_effect(Compiler *c, int id, Buf *b) {
   int blk = nt_ref(nt, id, "block");
   if (id == g_blkfx_skip || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   int ex = nt_ref(nt, blk, "expression");
-  if (ex < 0 || !subtree_has_side_effect(c, ex)) return 0;
+  if (ex < 0) return 0;
+  /* A `&expr` whose expression is nil alone passes no block (nil_block_arg),
+     and an Array's size and length take none, where no emitter of theirs
+     reads a call with one whose expression runs code: the call is written
+     as the blockless one, and the expression runs after its statements. */
+  int fx = subtree_has_side_effect(c, ex), brecv = nt_ref(nt, id, "receiver");
+  TyKind brt = brecv >= 0 ? comp_ntype(c, brecv) : TY_UNKNOWN;
+  if (nt_int(nt, id, "nil_block_arg", 0) ||
+      (fx && g_pre && is_len_alias(nt_str(nt, id, "name")) && (ty_is_array(brt) || ty_is_obj_array(brt)) &&
+       nt_ref(nt, id, "arguments") < 0 && cplan_user(c, id).mi < 0)) {
+    Buf cb = {0}, eb = {0};
+    int sv = g_blkfx_skip;
+    g_blkfx_skip = id;
+    nt_node_set_ref((NodeTable *)nt, id, "block", -1);
+    emit_call(c, id, &cb);
+    nt_node_set_ref((NodeTable *)nt, id, "block", blk);
+    g_blkfx_skip = sv;
+    if (fx && g_pre) {
+      emit_expr_for_effect(c, ex, &eb);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "(void)(%s);\n", eb.p ? eb.p : "0");
+    }
+    buf_puts(b, cb.p ? cb.p : "0");
+    free(cb.p); free(eb.p);
+    return 1;
+  }
+  if (!fx) return 0;
   const CallPlan pl = cplan_user(c, id);
   /* A builtin's method: the ones that take no block are known by their
      emission alone, which then never writes the expression. The call is

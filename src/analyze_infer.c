@@ -3316,6 +3316,18 @@ static int poly_cls_value_answers(Compiler *c, int id) {
   an_face_pop();
   return !ty_is_unknown_or_void(kt);
 }
+/* Is call `id` a builtin value's call with a `&expr` whose expression is nil alone (`s.split("-", &n)` with
+   `n = nil`)? It passes no block. Array.new and Array#fill have their own nil test where they run. */
+int call_block_arg_is_nil(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+  if (r < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  if (nt_int(nt, id, "nil_block_arg", 0)) return 1;
+  int ex = nt_ref(nt, blk, "expression");
+  const char *nm = nt_str(nt, id, "name");
+  if (ex < 0 || !nm || sp_streq(nm, "fill") || nt_kind_is_constant(nt_kind(nt, r))) return 0;
+  return infer_type(c, ex) == TY_NIL && builtin_class_of_type(comp_ntype(c, r)) != NULL;
+}
 TyKind infer_call(Compiler *c, int id) {
   int n; comp_autoloads(c, id, &n);
   if (n) return TY_NIL;
@@ -3333,6 +3345,16 @@ TyKind infer_call(Compiler *c, int id) {
       /* (boxed where they differ: the arms assign one slot) */
       return t == TY_UNKNOWN || bt == TY_UNKNOWN || t == bt ? t : TY_POLY;
     } }
+  /* (a builtin's call with a `&expr` whose expression is nil alone is the blockless call: desugar_value_callable_forwards,
+     which runs after the first types are in, so the same test is made here ahead of it) */
+  if (call_block_arg_is_nil(c, id)) {
+    NodeTable *wnt = (NodeTable *)c->nt;
+    int blk = nt_ref(wnt, id, "block");
+    nt_node_set_ref(wnt, id, "block", -1);
+    TyKind t = infer_call(c, id);
+    nt_node_set_ref(wnt, id, "block", blk);
+    return t;
+  }
   /* (a boxed receiver's reader that leaves its `&b` unused answers the blockless call, as it is emitted) */
   { int r = nt_ref(c->nt, id, "receiver");
     if (r >= 0 && nt_ref(c->nt, id, "block") >= 0 && comp_ntype(c, r) == TY_POLY && call_ignored_block_drops(c, id)) {
