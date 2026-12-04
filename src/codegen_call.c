@@ -27565,6 +27565,18 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           }
           fp_ok = 1; buf_puts(&fpp, fwd);
         }
+        /* count with a written argument counts the elements equal to it,
+           and CRuby leaves the block unused: the blockless call (the proc
+           counted by the block and took no argument, 0 for a nil proc) */
+        int fcc; const int *fcv = nt_call_args(nt, id, &fcc);
+        if (fp_ok && sp_streq(fpn, "count") && fcc >= 1 && !nt_argv_has_splat(nt, fcv, fcc)) {
+          free(fpp.p);
+          NodeTable *wnt = (NodeTable *)nt;
+          nt_node_set_ref(wnt, id, "block", -1);
+          emit_call(c, id, b);
+          nt_node_set_ref(wnt, id, "block", fpb);
+          return 1;
+        }
         if (fp_ok) {
           int fpt = ++g_tmp;
           Buf fpr; memset(&fpr, 0, sizeof fpr); emit_boxed(c, recv, &fpr);
@@ -27576,10 +27588,14 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
              forwarder): the helper starts from 0 */
           int fsc; const int *fsv = nt_call_args(nt, id, &fsc);
           if (sp_streq(fpn, "sum") && fsc == 1) {
-            buf_printf(&fcall, "sp_poly_sum_init_proc(%s, ", fpr.p ? fpr.p : "sp_box_nil()");
+            /* (the seed read once; a nil proc, a forwarder given no block,
+               adds the elements to it, where the helper called nil) */
+            int fst = ++g_tmp;
+            buf_printf(&fcall, "sp_RbVal _t%d = ", fst);
             if (nt_kind(nt, fsv[0]) == NK_SplatNode) emit_splat_sum_seed(c, fsv[0], &fcall);
             else emit_boxed(c, fsv[0], &fcall);
-            buf_printf(&fcall, ", _t%d); })", fpt);
+            buf_printf(&fcall, "; SP_GC_ROOT_RBVAL(_t%d); _t%d ? sp_poly_sum_init_proc(%s, _t%d, _t%d) : sp_poly_sum_seed(%s, _t%d); })",
+                       fst, fpt, fpr.p ? fpr.p : "sp_box_nil()", fst, fpt, fpr.p ? fpr.p : "sp_box_nil()", fst);
           }
           else buf_printf(&fcall, "sp_poly_enum_proc(%s, %s, _t%d); })", fpr.p ? fpr.p : "sp_box_nil()", fpop, fpt);
           free(fpr.p); free(fpp.p);
