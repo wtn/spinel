@@ -179,6 +179,7 @@ int mm_builtin_above_answers(Compiler *c, int k, const char *nm, int own);
 int mm_user(Compiler *c, int id, int k);
 int builtin_read_ignores_block(const char *nm);
 int call_ignored_block_drops(Compiler *c, int id);
+int call_mm_block_read(Compiler *c, int id);
 int class_inherits_builtin_exception(Compiler *c, int ci);
 /* 1 if super node n, in instance method mi `inspect` / `to_s` of a plain
    class, reaches Kernel's, which builds a new String each call. */

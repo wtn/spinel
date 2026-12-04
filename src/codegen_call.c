@@ -5722,7 +5722,10 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   /* a switch over the name's symbol, not an `if ... else if` chain: one arm
      per method name the program defines, and a chain of thousands nested
      each `else` a level deeper, past what clang's parser has stack for */
+  /* (where the switch's head starts: rewritten below once the method_missing arm is known) */
+  size_t sw_off = b->len;
   buf_printf(b, "; sp_RbVal _r%d; switch (_t%d) { ", t, t);
+  size_t sw_len = b->len - sw_off;
   if (sockr.p) {
     /* (its conversions in the case, where the held payload is read: a hold
        in front of the call converted it before it was held) */
@@ -5752,13 +5755,31 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
            !nt_int(nt, id, "dsend_splat_name", 0) &&
            !(nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode);
   int *seen = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
+  Buf mm_div = {0, 0, 0};
   for (int k = 0; k < narm; k++) {
     if (dt && nt_str(nt, arms[k], "dyn_name") && dsend_table_answers(c, nt_str(nt, arms[k], "dyn_name"))) continue;
     /* the arm is the frame of what is asked of it (--method-table-check):
        those questions are its call's, not the send's */
     MtabMark mt_was = mtab_push(c, arms[k]);
+    int nseen0 = nseen;
     emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, b);
     mtab_pop(c, mt_was);
+    /* a class of the program with a method_missing and no method of the
+       arm's name: an object of it takes method_missing in place of the
+       arm (the default arm), where the arm raised NoMethodError or ran a
+       builtin's method on it */
+    const char *anm = nseen > nseen0 ? nt_str(nt, arms[k], "dyn_name") : NULL;
+    if (anm && !mo && recv >= 0 && !nt_int(nt, arms[k], "dsend_mm", 0)) {
+      int any = 0;
+      for (int q = 0; q < c->nclasses; q++) {
+        if (c->classes[q].core_slot >= 0 || !c->classes[q].instantiated) continue;
+        if (mm_user(c, arms[k], q) == -1 || mm_answers(c, arms[k], q, anm, 0)) continue;
+        if (!any) buf_printf(&mm_div, " case %d: switch (_tR.cls_id) {", seen[nseen - 1]);
+        buf_printf(&mm_div, " case %d:", q);
+        any = 1;
+      }
+      if (any) buf_puts(&mm_div, " _tK = (sp_sym)-2; break; default: break; } break;");
+    }
   }
   /* (a name of the send family itself, which CRuby re-sends by and no arm does (dsend_candidates), in a program
      where a send is the method behind a guard's copies: refused where it runs, not master's NoMethodError) */
@@ -5807,6 +5828,20 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     arm_probe_end(c, &ap, mm_ok);
     view_unbind(sv_mm);
   }
+  /* The switch's key for such an object and name: one no case has, so the
+     default arm runs method_missing with the name. */
+  if (mm_ok && mm_div.p && mm_div.len) {
+    char *tail = sp_xstrdup(b->p + sw_off + sw_len);
+    b->len = sw_off; b->p[sw_off] = '\0';
+    int tk = ++g_tmp;
+    buf_printf(b, "; sp_RbVal _r%d; sp_sym _t%d; { sp_RbVal _tR = ", t, tk);
+    emit_boxed(c, recv, b);
+    buf_printf(b, "; sp_sym _tK = _t%d; if (_tR.tag == SP_TAG_OBJ) switch (_t%d) {%s default: break; } _t%d = _tK; } switch (_t%d) { ",
+               t, t, mm_div.p, tk, tk);
+    buf_puts(b, tail);
+    free(tail);
+  }
+  free(mm_div.p);
   if (mm_ok) {
     buf_puts(b, "{ ");
     if (mm_pre.p && mm_pre.len) buf_puts(b, mm_pre.p);
@@ -27688,7 +27723,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       emit_call(c, id, &hcb);
       g_pp_hash_boxes = sv_ppb;
       Buf hval; memset(&hval, 0, sizeof hval);
-      if (hbox) emit_boxed_text(c, hft, hcb.p ? hcb.p : "", &hval);
+      /* (a call no Hash has is the raise alone, a boxed value as it stands) */
+      if (hbox && !(hcb.p && emitted_nomethod_token(hcb.p))) emit_boxed_text(c, hft, hcb.p ? hcb.p : "", &hval);
       else buf_puts(&hval, hcb.p ? hcb.p : "");
       free(hcb.p);
       if (hinl) {
@@ -37551,6 +37587,8 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
 }
 
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b);
+/* (the call whose two arms emit_call_body is writing: an arm is the call's own emission) */
+static int g_mm_read_skip = -1;
 void emit_call_body(Compiler *c, int id, Buf *b) {
 #ifdef SP_EMIT_TRACE
   emit_trace_node(c, id, 'c');
@@ -37565,6 +37603,32 @@ void emit_call_body(Compiler *c, int id, Buf *b) {
       nt_node_set_ref(wnt, id, "block", -1);
       if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);
       nt_node_set_ref(wnt, id, "block", blk);
+      return;
+    } }
+  /* (the same read where a class's method_missing may take the name: the blockless call on a builtin, the
+     call as written, block and all, on an object of the program) */
+  { int r = nt_ref(c->nt, id, "receiver");
+    if (g_mm_read_skip != id && r >= 0 && repr_of(c, r).as_ty == TY_POLY && repr_of(c, id).as_ty == TY_POLY &&
+        call_mm_block_read(c, id)) {
+      NodeTable *wnt = (NodeTable *)c->nt;
+      int blk = nt_ref(wnt, id, "block"), sv = g_mm_read_skip;
+      Buf rb = {0}, wpre = {0}, wval = {0}, npre = {0}, nval = {0};
+      emit_boxed(c, r, &rb);
+      g_mm_read_skip = id;
+      CgPre sv_pre = cg_pre_enter(&wpre, 0);
+      emit_call(c, id, &wval);
+      cg_pre_leave(sv_pre);
+      nt_node_set_ref(wnt, id, "block", -1);
+      sv_pre = cg_pre_enter(&npre, 0);
+      emit_call(c, id, &nval);
+      cg_pre_leave(sv_pre);
+      nt_node_set_ref(wnt, id, "block", blk);
+      g_mm_read_skip = sv;
+      int tr = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = %s; (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) ? ({ %s%s; }) : ({ %s%s; }); })",
+                 tr, rb.p ? rb.p : "sp_box_nil()", tr, tr, wpre.p ? wpre.p : "", wval.p ? wval.p : "sp_box_nil()",
+                 npre.p ? npre.p : "", nval.p ? nval.p : "sp_box_nil()");
+      free(rb.p); free(wpre.p); free(wval.p); free(npre.p); free(nval.p);
       return;
     } }
   if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);
