@@ -41,7 +41,24 @@ void emit_penum_kind_test(Buf *b, int tv) {
    to its own arm (emit_poly_dispatch_key_top), so the builtin arm, a block
    walk over the container included, leaves it alone */
 void emit_arysub_own_name_exclusions(Compiler *c, int id, const char *name, Buf *b, int tv) {
-  if (!name || !program_has_arysub(c)) return;
+  if (!name) return;
+  /* So does an Array, a Hash or a Range whose reopened class defines `name`
+     itself (`class Hash; def keep_if(&b)`): the dispatch keys it to that
+     class's arm, and the builtin's walk over it ran the builtin's method.
+     (A method of Object or a module the class includes comes after the
+     builtin's own, as in CRuby's lookup, and leaves it be.) */
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *cn = c->classes[k].name;
+    if (!cn || !class_is_prim_reopen(c, k)) continue;
+    int arr = sp_streq(cn, "Array"), hash = sp_streq(cn, "Hash"), rng = sp_streq(cn, "Range");
+    if (!arr && !hash && !rng) continue;
+    int def = -1;
+    if (comp_method_in_chain(c, k, name, &def) < 0 || def != k) continue;
+    if (arr) buf_printf(b, " && !sp_poly_is_array_kind(_t%d.cls_id)", tv);
+    else if (hash) buf_printf(b, " && !sp_poly_is_hash_kind(_t%d.cls_id)", tv);
+    else buf_printf(b, " && _t%d.cls_id != SP_BUILTIN_RANGE && _t%d.cls_id != SP_BUILTIN_STR_RANGE && _t%d.cls_id != SP_BUILTIN_FLOAT_RANGE", tv, tv, tv);
+  }
+  if (!program_has_arysub(c)) return;
   for (int k = 0; k < c->nclasses; k++)
     if (comp_ary_root(c, k) >= 0 && !comp_arysub_name_is_array(c, id, k, name))
       buf_printf(b, " && sp_bsub_cls_of(_t%d) != %d", tv, k);
