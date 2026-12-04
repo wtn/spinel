@@ -10054,7 +10054,13 @@ int an_poly_object_methods_listable(Compiler *c, int id, const char *name, int a
     if (call_answers(c, id, k, name, 0, NULL)) return 0;
     if (an_object_methods_listable(c, id, k, name)) any = 1;
   }
-  return any;
+  /* (with no class of the program to list, a builtin value's list:
+     methods and public_methods with a true `all` are the value lists'
+     (an_value_methods_class), the other forms the dispatch's builtin
+     arm, emit_poly_object_methods_reflection) */
+  if (!any && (sp_streq(name, "methods") || sp_streq(name, "public_methods")) &&
+      an_object_methods_all_arg(c, -1, argc, argv) == 1) return 0;
+  return 1;
 }
 
 /* an_value_methods_class at call id: a boxed receiver's list, unless a
