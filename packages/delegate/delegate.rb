@@ -128,7 +128,10 @@ class Delegator < BasicObject
   # of this object's and +__getobj__+ public methods.
   #
   def public_methods(all=true)
-    __getobj__.public_methods(all) | (all ? OWN_PUBLIC_METHODS : []) # spinel: not `| super` (whose list is empty for a false `all`)
+    # spinel: for a false `all`, 0.6.1's `| super` adds the class's own public
+    # methods, which Spinel does not list for a class held in a value
+    __raise__ ::NotImplementedError, "spinel: a delegator's public_methods(false) is not listed" unless all
+    __getobj__.public_methods(all) | OWN_PUBLIC_METHODS # spinel: not `| super`
   end
 
   #

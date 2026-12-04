@@ -1,0 +1,26 @@
+true
+true
+false
+false
+[:&, :===, :=~, :^, :inspect, :nil?, :rationalize, :to_a, :to_c, :to_f, :to_h, :to_i, :to_r, :to_s, :|]
+[:&, :===, :^, :inspect, :to_s, :|]
+[:&, :===, :^, :inspect, :to_s, :|]
+false
+true
+true
+false
+[String, 135, true, true]
+[Array, 113, true, true]
+[Integer, 65, true, true]
+[Float, 47, true, true]
+[Symbol, 29, true, true]
+[NilClass, 15, true, true]
+[TrueClass, 6, true, true]
+[Hash, 73, true, true]
+[Range, 28, true, true]
+[Regexp, 18, true, true]
+[Rational, 28, true, true]
+[Time, 57, true, true]
+[Object, 0, true, true]
+true
+true
