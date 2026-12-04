@@ -5466,7 +5466,13 @@ static void sp_thread_raise_main_locked(const char *cls, const char *msg, void *
 static void sp_thread_deliver(sp_thread *t, int is_kill,
                               const char *cls, const char *msg, void *obj) {
   if (t == g_current) {
-    if (t == &g_main_thread) return;   /* killing the main thread from itself: unsupported, no-op */
+    /* #kill of the main thread is CRuby's exit: SystemExit raised in main,
+       its ensures run and its rescue may take it, and uncaught it ends the
+       program with status 0 after the at_exit hooks */
+    if (t == &g_main_thread) {
+      if (is_kill) sp_raise_cls("SystemExit", "exit");
+      return;   /* #raise of the main thread from itself: unsupported, no-op */
+    }
     if (is_kill) sp_fiber_raise_kill_self();   /* noreturn */
     sp_fiber_reraise(cls, msg, obj);           /* noreturn */
   }
@@ -5476,10 +5482,11 @@ static void sp_thread_deliver(sp_thread *t, int is_kill,
      runs on, and fired where any thread's is, at main's next wait or
      Thread.pass; a main parked in one is woken for it, as #wakeup wakes it.
      It was dropped, and a main waiting on a Queue the raiser was never going
-     to fill then deadlocked. #kill of main is still a no-op: CRuby ends the
-     process for it (see the Thread row in docs/limitations.md). */
+     to fill then deadlocked. #kill of main is CRuby's exit, a SystemExit
+     raised in main the same way. */
   if (t == &g_main_thread) {
-    if (!is_kill) sp_thread_raise_main_locked(cls, msg, obj);
+    if (is_kill) sp_thread_raise_main_locked("SystemExit", "exit", NULL);
+    else sp_thread_raise_main_locked(cls, msg, obj);
     SCHED_UNLOCK();
     return;
   }
