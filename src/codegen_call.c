@@ -5781,13 +5781,15 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
      table, a method_missing), that call evaluates them, so here they run
      where it is not taken: for the ArgumentError, and for a receiver the
      method_missing's guard turns away. */
-  Buf fx = {0};
+  Buf fx = {0}, bfx = {0};
+  int fx_args = 0;   /* an argument has an effect */
   if (!mo) {
     Buf *eo = g_pre;
     for (int k = 1; k < argc; k++) {
       int a = argv[k];
       if (nt_kind(nt, a) == NK_SplatNode && nt_ref(nt, a, "expression") >= 0) a = nt_ref(nt, a, "expression");
       if (!subtree_has_side_effect(c, a)) continue;
+      fx_args = 1;
       /* (what an argument hoists runs at the argument's place, after the arguments before it) */
       Buf ep = {0}, ef = {0};
       g_pre = &ep;
@@ -5807,6 +5809,11 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       g_pre = eo;
       if (ep.p && ep.len) buf_puts(&fx, ep.p);
       buf_printf(&fx, "(void)(%s); ", ef.p ? ef.p : "0");
+      /* (kept apart for a method_missing that takes no block: mm_bfx) */
+      if (!fx_args) {
+        if (ep.p && ep.len) buf_puts(&bfx, ep.p);
+        buf_printf(&bfx, "(void)(%s); ", ef.p ? ef.p : "0");
+      }
       free(ep.p); free(ef.p);
     }
   }
@@ -5858,6 +5865,20 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     else buf_printf(b, "{ %sif (_am%d) sp_raise_cls(\"ArgumentError\", _am%d); }\n", fx.p ? fx.p : "", t, t);
   }
   free(fx.p);
+  /* A method_missing that takes no block goes on without the `&expr`, which
+     CRuby has run by then: its effect is written ahead of the call, where the
+     arguments have none of their own. */
+  if (mm_ok && bfx.p) {
+    const CallPlan mp = cplan_user(c, mm_arm);
+    const Scope *mt = mp.mi >= 0 ? &c->scopes[mp.mi] : NULL;
+    if (mt && mp.dispatch == CP_DIRECT && !mt->yields && !mt->blk_param && !mt->is_lowered_yield) {
+      Buf nb = {0};
+      buf_printf(&nb, "({ %s%s; })", bfx.p, mm_body.p ? mm_body.p : "sp_box_nil()");
+      free(mm_body.p);
+      mm_body = nb;
+    }
+  }
+  free(bfx.p);
   if (mm_ok) {   /* (its `{` and preludes are written above: an mm arm is no `method` capture's) */
     /* (the guard's false side is the NoMethodError below) */
     if (mm_cond.p) buf_printf(b, "if (%s) { _r%d = %s; break; } }\n", mm_cond.p, t, mm_body.p ? mm_body.p : "sp_box_nil()");
@@ -32648,7 +32669,37 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   unhoist_dispatch_args(c, hn, hsv, hvw);
   return 1;
 }
+/* `m(a, &expr)` where the method the call binds takes no block: CRuby runs
+   expr, after the receiver and the arguments, and the call goes on without
+   it. Written ahead of the call where the receiver and the arguments have
+   no effect of their own (the order is then CRuby's). */
+static int g_blkfx_skip = -1;
+static int emit_unused_blockarg_effect(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (id == g_blkfx_skip || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  int ex = nt_ref(nt, blk, "expression");
+  if (ex < 0 || !subtree_has_side_effect(c, ex)) return 0;
+  const CallPlan pl = cplan_user(c, id);
+  if (pl.mi < 0 || pl.dispatch != CP_DIRECT) return 0;
+  const Scope *tm = &c->scopes[pl.mi];
+  if (tm->yields || tm->blk_param || tm->is_lowered_yield) return 0;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (recv >= 0 && subtree_has_side_effect(c, recv)) return 0;
+  for (int a = 0; a < argc; a++) if (subtree_has_side_effect(c, argv[a])) return 0;
+  buf_puts(b, "({ (void)(");
+  emit_expr_for_effect(c, ex, b);
+  buf_puts(b, "); ");
+  int sv = g_blkfx_skip;
+  g_blkfx_skip = id;
+  emit_call(c, id, b);
+  g_blkfx_skip = sv;
+  buf_puts(b, "; })");
+  return 1;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
+  if (emit_unused_blockarg_effect(c, id, b)) return;
   if (upl_call_site(c, id)) {
     int sv = g_upl_wrapped;
     g_upl_wrapped = id;
