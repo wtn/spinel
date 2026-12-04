@@ -14147,6 +14147,8 @@ int desugar_to_proc_block_arg(Compiler *c) {
     nt_node_set_str(nt, tpcall, "name", "to_proc");
     nt_node_set_ref(nt, tpcall, "arguments", -1);
     nt_node_set_ref(nt, tpcall, "block", -1);
+    /* (`&x` with x nil passes no block: the call is `x&.to_proc` where x may be nil, emit_nil_target_call) */
+    nt_node_set_int(nt, tpcall, "tproc_nil", 1);
     if (hoist_block_arg_temp(c, id, blk, "__tproc", tpcall, base, TY_PROC)) changed = 1;
   }
   free(calls);
