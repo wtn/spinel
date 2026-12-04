@@ -351,6 +351,7 @@ module Zlib
       @finished = false
       @closed = false
       @started = false
+      @last_flush = Zlib::NO_FLUSH
       @total_in = 0
       @adler = 1
       @crc = 0
@@ -380,10 +381,10 @@ module Zlib
       flush_output(mode)
     end
 
-    # A SYNC_FLUSH with nothing new since the last flush is a BufError, as
-    # zlib answers Z_BUF_ERROR to a call that cannot make progress; a
-    # FULL_FLUSH writes the empty block all the same. Past finish, a flush is
-    # a StreamError, as is #deflate.
+    # A flush with nothing new since the last one is a BufError, as zlib
+    # answers Z_BUF_ERROR to a call that cannot make progress, unless it
+    # ranks above that one (a FULL_FLUSH after a SYNC_FLUSH writes the empty
+    # block). Past finish, a flush is a StreamError, as is #deflate.
     def flush(mode = Zlib::SYNC_FLUSH)
       return flush_output(mode) unless block_given?
       out = flush_output(mode)
@@ -395,10 +396,11 @@ module Zlib
       return finish_output if mode == Zlib::FINISH
       return String.new if mode == Zlib::NO_FLUSH
       raise StreamError, "stream error" if @finished
-      raise BufError, "buffer error" if mode == Zlib::SYNC_FLUSH && @started && @buf.empty?
+      raise BufError, "buffer error" if @started && @buf.empty? && mode <= @last_flush
       body = block(0)
       out = @started ? String.new : header
       @started = true
+      @last_flush = mode
       out << body
       out
     end
@@ -491,7 +493,9 @@ module Zlib
     def header
       return String.new if raw?
       return [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff].pack("C*") if gzip?
-      [0x78, 0x9c].pack("C*")
+      # FLG names the level, as zlib's does
+      flg = @level < 0 ? 0x9c : @level < 2 ? 0x01 : @level < 6 ? 0x5e : @level == 6 ? 0x9c : 0xda
+      [0x78, flg].pack("C*")
     end
 
     def trailer
