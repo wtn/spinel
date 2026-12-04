@@ -6218,6 +6218,10 @@ static int emit_range_boxed_ends(Compiler *c, int id, int left, int right, int e
   buf_puts(b, "({ ");
   int first = emit_range_endpoint(c, left, b);
   int last = emit_range_endpoint(c, right, b);
+  /* String#upto's limit (desugar_string_upto) that is no String is its
+     TypeError, where a Range of a String and an Integer is "bad value" */
+  if (last >= 0 && range.kind != RK_BOXED && nt_int(c->nt, id, "made_upto", 0))
+    buf_printf(b, "(void)sp_poly_arg_str_chk(_t%d); ", last);
   buf_printf(b, "%s(", ctor);
   if (first >= 0) buf_printf(b, "_t%d", first); else buf_puts(b, "sp_box_nil()");
   buf_puts(b, ", ");
