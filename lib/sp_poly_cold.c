@@ -10526,6 +10526,17 @@ sp_PolyArray *sp_poly_values(sp_RbVal v) {
   return NULL;  /* unreachable: sp_raise_cls is noreturn */
 }
 
+/* What a typed `&` operand's #to_proc answered (__tp_check): a Proc passes,
+   anything else is CRuby's TypeError naming the object's class and the
+   answer's. */
+sp_Proc *sp_to_proc_check(sp_RbVal a, sp_RbVal obj) {
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC) return (sp_Proc *)a.v.p;
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(obj);
+  const char *cn = sp_poly_class_name(obj);
+  sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Proc (%s#to_proc gives %s)", cn, cn, sp_poly_class_name(a)));
+  return NULL;
+}
+
 sp_RbVal sp_poly_blk_conv(sp_RbVal v, int user_ok) {
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_SYM ||
       (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY ||

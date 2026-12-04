@@ -14198,6 +14198,7 @@ static sp_Proc *sp_poly_to_block(sp_RbVal v) {
    defines method_missing, which may answer it); any other value is the
    TypeError sp_poly_to_block raises (asked here, ahead of the call). */
 sp_RbVal sp_poly_blk_conv(sp_RbVal v, int user_ok);
+sp_Proc *sp_to_proc_check(sp_RbVal a, sp_RbVal obj);
 
 /* A Method read back out of a container has only its sp_BoundMethod: #owner
    and #source_location come from the facts its bind site stamped, and

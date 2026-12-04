@@ -1,0 +1,8 @@
+[TypeError, "can't convert Nl to Proc (Nl#to_proc gives NilClass)"]
+[TypeError, "can't convert Nl to Proc (Nl#to_proc gives NilClass)"]
+[TypeError, "can't convert Nl to Proc (Nl#to_proc gives NilClass)"]
+[TypeError, "can't convert Num to Proc (Num#to_proc gives Integer)"]
+false
+[2, 4]
+[TypeError, "can't convert Nl to Proc (Nl#to_proc gives NilClass)"]
+"can't convert Nl to Proc (Nl#to_proc gives NilClass)"

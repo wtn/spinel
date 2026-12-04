@@ -14275,15 +14275,41 @@ int desugar_to_proc_block_arg(Compiler *c) {
     if (cid < 0 || call_target(c, id, cid, "to_proc", CT_METHODS, NULL) < 0) continue;
     int st = -1, idx = -1;
     if (!tp_enclosing_stmt(c, id, &st, &idx)) continue;  /* can't hoist -> leave (reject) */
+    /* `__tproc = (__tpobj = x; __tp_check(__tpobj.to_proc, __tpobj))`: the
+       object is held once, and its #to_proc's answer is checked: one that is
+       not a Proc raises TypeError, `can't convert Nl to Proc (Nl#to_proc
+       gives NilClass)`, as CRuby's conversion does, where a nil taken as the
+       block passed none. One hoisted value, so the two run in order wherever
+       the hoist puts it. */
     int base = nt->count;
     int exclone = nt_clone_subtree(nt, ex);
+    char objn[48]; snprintf(objn, sizeof objn, "__tpobj_%s", comp_node_tag(c, id));
+    int ow = nt_new_node(nt, "LocalVariableWriteNode");
+    int r1 = nt_new_node(nt, "LocalVariableReadNode"), r2 = nt_new_node(nt, "LocalVariableReadNode");
     int tpcall = nt_new_node(nt, "CallNode");
-    if (exclone < 0 || tpcall < 0) continue;
-    nt_node_set_ref(nt, tpcall, "receiver", exclone);
+    int ts = nt_new_node(nt, "StatementsNode"), tpar = nt_new_node(nt, "ParenthesesNode");
+    if (exclone < 0 || ow < 0 || r1 < 0 || r2 < 0 || tpcall < 0 || ts < 0 || tpar < 0) continue;
+    nt_node_set_str(nt, ow, "name", objn);
+    nt_node_set_ref(nt, ow, "value", exclone);
+    nt_node_set_str(nt, r1, "name", objn);
+    nt_node_set_str(nt, r2, "name", objn);
+    nt_node_set_ref(nt, tpcall, "receiver", r1);
     nt_node_set_str(nt, tpcall, "name", "to_proc");
     nt_node_set_ref(nt, tpcall, "arguments", -1);
     nt_node_set_ref(nt, tpcall, "block", -1);
-    if (hoist_block_arg_temp(c, id, blk, "__tproc", tpcall, base, TY_PROC)) changed = 1;
+    int cargs[2] = { tpcall, r2 };
+    int chk = ast_call_args(nt, -1, "__tp_check", cargs, 2);
+    if (chk < 0) continue;
+    nt_node_set_ref(nt, chk, "block", -1);
+    nt_mark_builtin_call(nt, chk);
+    nt_pass_flag_set(nt, chk, NT_PF_DESUGAR_BUILTIN);
+    int both[2] = { ow, chk };
+    nt_node_set_arr(nt, ts, "body", both, 2);
+    nt_node_set_ref(nt, tpar, "body", ts);
+    if (hoist_block_arg_temp(c, id, blk, "__tproc", tpar, base, TY_PROC)) {
+      lv_set_type(scope_local_intern(comp_scope_of(c, id), objn), ct);
+      changed = 1;
+    }
   }
   free(calls);
   return changed;
