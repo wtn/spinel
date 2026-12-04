@@ -11678,6 +11678,9 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
     }
     nt_node_set_arr(nt, id, "dyn_send_arms", arms, narm);
+    /* (a send no method of the program takes at its count is lowered too,
+       to the dispatch's arity cases and its NoMethodError: dyn_send_none) */
+    nt_node_set_int(nt, id, "dyn_send_none", narm == 0);
     if (sock) nt_node_set_int(nt, id, "sock_send", 1);
     if (amiss.len) nt_node_set_str(nt, id, "dyn_arity_miss", amiss.p);
     free(amiss.p);

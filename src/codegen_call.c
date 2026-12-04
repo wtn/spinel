@@ -5620,7 +5620,7 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
 static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_send_arms", &narm);
-  if (narm <= 0) return 0;
+  if (narm <= 0 && !nt_int(nt, id, "dyn_send_none", 0)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1 || !argv) return 0;
   /* a `&.` send answers nil for a nil receiver: its guard
@@ -5707,7 +5707,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     view_bind_temp(sym, tp);
     /* the receiver as the arms read it: its temp, or the local a
        --share-strings receiver was evaluated into */
-    emit_boxed(c, dsr && !recv_held ? nt_ref(nt, arms[0], "receiver") : recv, &sockr);
+    emit_boxed(c, dsr && !recv_held && narm > 0 ? nt_ref(nt, arms[0], "receiver") : recv, &sockr);
   }
   if (dsr) g_pre = &npre;
   else buf_printf(b, "sp_sym _t%d = ", t);
@@ -5770,11 +5770,11 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     buf_printf(b, "case %d: { sp_raise_cls(\"NotImplementedError\", \"spinel: a send of %s by a name the run gives is not supported\"); "
                   "_r%d = sp_box_nil(); break; }\n", sid, send_family_names[i], t);
   }
-  if (!mo) emit_dynamic_send_arity_cases(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, seen, nseen, dt, b);
+  if (!mo) emit_dynamic_send_arity_cases(c, id, recv_held || !dsr || narm < 1 ? recv : nt_ref(nt, arms[0], "receiver"), t, seen, nseen, dt, b);
   free(seen);
   buf_puts(b, "default: ");
   if (dt) {
-    emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, b);
+    emit_dynamic_send_table_call(c, id, recv_held || !dsr || narm < 1 ? recv : nt_ref(nt, arms[0], "receiver"), t, b);
     view_pop(c, dsend_view);
     view_unbind(sv_nargov);
     return 1;
