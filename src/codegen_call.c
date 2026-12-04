@@ -21432,6 +21432,11 @@ static void refl_object_methods_v(Compiler *c, int cid, int pub, int prot, int p
      blank slate that includes Kernel) and BasicObject's; protected_methods
      no builtin's, as no core class has a protected instance method */
   if (!pub) {
+    /* (a reopened Object's methods, which every class under Object has,
+       where the chain does not hold it) */
+    int oc = comp_core_class(c, CORE_OBJECT), held = 0;
+    for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) held |= k == oc;
+    if (oc >= 0 && !held && !class_is_blank_slate(c, cid)) refl_own_instance_methods(c, oc, 0, prot, priv, 1, r);
     if (priv) {
       if (!class_is_blank_slate(c, cid) || elab_class_includes_kernel(c, cid))
         core_own_methods_each("Kernel", 6, refl_note_core_private, r);
@@ -21683,6 +21688,66 @@ static int object_method_list_form(const char *name, int *prot, int *sg) {
   *sg = is_singleton_method_list(name);
   return 1;
 }
+/* The list `name` of a builtin value _t<tv> no arm of the dispatch took,
+   into _t<ta> (left NULL where it has none here): a builtin value has no
+   singleton method, so methods(false) and singleton_methods are [];
+   methods and public_methods with a true `all` the value lists
+   (sp_value_methods_poly); and an `Object.new`'s protected_methods,
+   private_methods and public_methods(false) Object's own of the visibility
+   (a reopening's), with Kernel's and BasicObject's private methods in
+   private_methods. */
+static const char *const value_methods_classes[];
+static void emit_poly_builtin_method_list(Compiler *c, const char *name, int argc, const int *argv, int tv, int ta, Buf *b) {
+  int all = an_object_methods_all_arg(c, -1, argc, argv);
+  int tf = ++g_tmp;
+  buf_printf(b, " if (!_t%d && !sp_poly_is_user_obj(_t%d)) { sp_bool _t%d = ", ta, tv, tf);
+  if (all == 2) emit_cond(c, argv[0], b); else buf_puts(b, all ? "1" : "0");
+  buf_puts(b, "; (void)_t");
+  buf_printf(b, "%d;", tf);
+  int sg = sp_streq(name, "singleton_methods"), meth = sp_streq(name, "methods"), pubm = sp_streq(name, "public_methods");
+  if (sg) buf_printf(b, " _t%d = sp_PolyArray_new();", ta);
+  else if (meth || pubm) {
+    /* (the value lists' tables are written for a program that can ask for
+       them: not for a false `all`) */
+    if (all) buf_printf(b, " if (_t%d) _t%d = sp_value_methods_poly(_t%d, %d);", tf, ta, tv, meth);
+    if (meth) buf_printf(b, " if (!_t%d) _t%d = sp_PolyArray_new();", ta, ta);
+  }
+  if (!sg && !meth) {
+    /* an Object.new: Object's own lists, which a reopening of Object fills */
+    int oc = comp_core_class(c, CORE_OBJECT);
+    int prot = sp_streq(name, "protected_methods"), priv = sp_streq(name, "private_methods");
+    ReflNames rf = {0}, ro = {0};
+    mtab_build_enter(c);
+    if (oc >= 0) {
+      refl_own_instance_methods(c, oc, pubm, prot, priv, 0, &ro);
+      refl_own_instance_methods(c, oc, pubm, prot, priv, 1, &rf);
+    }
+    if (priv) {
+      core_own_methods_each("Kernel", 6, refl_note_core_private, &rf);
+      core_own_methods_each("BasicObject", 11, refl_note_core_private, &rf);
+    }
+    mtab_build_leave(c);
+    /* private_methods of a builtin value: its class's list, from the helper
+       emit_value_methods_helpers writes (sp_value_private_methods) */
+    if (priv) {
+      buf_printf(b, " if (!_t%d) _t%d = sp_value_private_methods(_t%d, _t%d); }", ta, ta, tv, tf);
+      return;
+    }
+    /* (protected_methods: no core class has a protected method, so every
+       builtin value's is Object's) */
+    if (prot) buf_printf(b, " if (!_t%d) _t%d = _t%d ? ", ta, ta, tf);
+    else buf_printf(b, " if (!_t%d && _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJECT) _t%d = _t%d ? ", ta, tv, tv, ta, tf);
+    if (pubm && all) buf_printf(b, "sp_value_methods_poly(_t%d, 0)", tv);
+    else if (pubm) buf_puts(b, "NULL");
+    else refl_emit_sym_array(c, oc, &rf, b);
+    buf_puts(b, " : ");
+    refl_emit_sym_array(c, oc, &ro, b);
+    buf_puts(b, ";");
+    refl_free(&rf); refl_free(&ro);
+  }
+  buf_puts(b, " }");
+}
+
 /* obj.methods / obj.public_methods / obj.singleton_methods on a boxed
    receiver that may be an instance of several classes of the program: each
    class's static list (emit_object_methods_list), picked by the object's
@@ -21724,7 +21789,9 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
                              argc > 0 ? argv[0] : -1, b);
     buf_puts(b, "; break;");
   }
-  buf_printf(b, " default: break; } if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", ta, name, tv);
+  buf_printf(b, " default: break; }");
+  emit_poly_builtin_method_list(c, name, argc, argv, tv, ta, b);
+  buf_printf(b, " if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", ta, name, tv);
   if (ct == TY_POLY_ARRAY) buf_printf(b, " _t%d; })", ta);
   else buf_printf(b, " sp_box_poly_array(_t%d); })", ta);
   return 1;
@@ -21853,12 +21920,15 @@ static void emit_value_methods_list(Compiler *c, const char *cls, int prot, cons
    its class's name; a BasicObject has no #methods, and a builtin class the
    lists do not hold is refused. Written, with their prototypes, when the
    finished program calls them (as pd_emit_used writes its helpers). */
+static void emit_value_private_methods_helper(Compiler *c, const char *const *texts, int ntexts, Buf *protos,
+                                              Buf *defs);
 void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntexts, Buf *protos,
                                 Buf *defs) {
   /* the lists the calls name (a typed site names its own by number) */
   enum { NVM = 2 * (int)(sizeof value_methods_classes / sizeof value_methods_classes[0]) };
   unsigned char used[NVM] = {0};
   int poly = 0, any = 0;
+  emit_value_private_methods_helper(c, texts, ntexts, protos, defs);
   for (int t = 0; t < ntexts; t++) {
     if (!texts[t]) continue;
     if (strstr(texts[t], "sp_value_methods_poly(")) poly = any = 1;
@@ -21918,6 +21988,57 @@ void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntext
   buf_puts(b, "    if (!strcmp(cn, \"BasicObject\")) sp_raise_poly_nomethod(prot ? \"methods\" : \"public_methods\", v);\n"
               "  }\n  sp_raise_cls(\"NotImplementedError\", sp_sprintf(SPL(\"spinel: the methods of an instance of %s are not listed\"),"
               " sp_poly_class_name(v)));\n  return NULL;\n}\n");
+}
+
+/* The private methods of a builtin value of class `cn` (all: its class's
+   and ancestors', Object's, Kernel's and BasicObject's among them; else its
+   class's own), and a reopening's of each, into r */
+static void refl_value_private_methods(Compiler *c, const char *cn, int all, ReflNames *r) {
+  mtab_build_enter(c);
+  int first = 1;
+  for (const char *p = core_class_ancestors(cn); p && *p && (all || first); first = 0) {
+    size_t l;
+    const char *next = core_ancestor_step(p, &l);
+    char an[64];
+    snprintf(an, sizeof an, "%.*s", (int)l, p);
+    int uk = comp_builtin_class_named(c, an);
+    if (uk >= 0 && c->classes[uk].is_builtin_const && c->classes[uk].enclosing_class < 0)
+      refl_own_instance_methods(c, uk, 0, 0, 1, all, r);
+    core_own_methods_each(p, l, refl_note_core_private, r);
+    p = next;
+  }
+  mtab_build_leave(c);
+}
+/* sp_value_private_methods(v, all): a boxed builtin value's private_methods,
+   one static table per class of value_methods_classes and per form, NULL
+   for a class the lists do not hold. Written when the program calls it. */
+static void emit_value_private_methods_helper(Compiler *c, const char *const *texts, int ntexts, Buf *protos,
+                                              Buf *defs) {
+  int used = 0;
+  for (int t = 0; t < ntexts && !used; t++) used = texts[t] && strstr(texts[t], "sp_value_private_methods(");
+  if (!used) return;
+  buf_puts(protos, "static sp_PolyArray *sp_value_private_methods(sp_RbVal v, int all);\n");
+  Buf *b = defs;
+  buf_puts(b, "static sp_PolyArray *sp_value_private_methods(sp_RbVal v, int all) {\n  const char *const *n = NULL;\n"
+              "  const char *cn = sp_poly_class_name(v);\n");
+  for (int i = 0; value_methods_classes[i]; i++) {
+    for (int all = 1; all >= 0; all--) {
+      ReflNames r = {0};
+      refl_value_private_methods(c, value_methods_classes[i], all, &r);
+      buf_printf(b, "  if (!n && %sall && !strcmp(cn, \"%s\")) { static const char *const t[] = { ", all ? "" : "!",
+                 value_methods_classes[i]);
+      for (int j = 0; j < r.n; j++) {
+        if (!(r.show[j] & REFL_SHOWN)) continue;
+        emit_str_literal(b, r.v[j]);
+        buf_puts(b, ", ");
+      }
+      buf_puts(b, "NULL }; n = t; }\n");
+      refl_free(&r);
+    }
+  }
+  buf_puts(b, "  if (!n) return NULL;\n  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);\n"
+              "  for (int i = 0; n[i]; i++) sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(n[i])));\n"
+              "  return a;\n}\n");
 }
 
 /* nil.methods / 1.public_methods / "s".methods(true) on a builtin value
