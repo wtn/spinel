@@ -9580,7 +9580,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   int gathered = row && (row->flags & BOPF_ARGV);
   if (nt_ref(nt, id, "block") >= 0 && argc == 0 && !omit_block && !gathered && !iter_hands_recv(name) &&
       !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0)) &&
-        (ret == TY_POLY || comp_value_dropped(c, id))) &&
+        (ret == TY_POLY || ret == TY_POLY_ARRAY || comp_value_dropped(c, id))) &&
       !(is_step_call(name) && ret == TY_POLY)) return 0;
   if (g_pd_skip == id || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;

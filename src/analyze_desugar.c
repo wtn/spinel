@@ -17229,6 +17229,10 @@ int desugar_enumerable_via_to_a(Compiler *c) {
        itself carries no mark and keeps answering its array. */
     if (how == 2) nt_node_set_str(nt, toa, "enum_recv", "1");
     nt_node_set_int(nt, toa, "range_hop", 1);   /* srange_member_hop */
+    /* the call on the pairs or members is the builtin's: CRuby's Hash#sort
+       and Range#sort sort their to_a without calling a reopened Array#sort
+       (core_reopen_answers) */
+    if (core_reopen_answers(c, id, TY_POLY_ARRAY, nm)) nt_mark_builtin_call(nt, id);
     for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
     changed = 1;
   }
