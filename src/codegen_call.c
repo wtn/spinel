@@ -9983,6 +9983,11 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
      argument's temp: the synthesized writers take the argument as it is,
      whatever the analysis recorded for an answer nothing reads */
   if (bt == TY_UNKNOWN && tr < 0 && argc == 1 && call_is_setter_assign(nt, id)) bt = atmp_ty[0];
+  /* a builtin value's method list, with an `all` flag too (Delegator's
+     `__getobj__.methods(all)` beside its own #methods): the boxed Array
+     emit_value_methods_reflection writes */
+  if (bt == TY_UNKNOWN && argc <= 1 && (sp_streq(name, "methods") || sp_streq(name, "public_methods")))
+    bt = TY_POLY_ARRAY;
   if (bt == TY_UNKNOWN) return 0;
   /* (--share-strings: an arm run for its effect, a setter's whose value is
      its argument's temp (tr < 0), answers into no slot of the call's type:
@@ -21810,6 +21815,24 @@ void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntext
    receiver that may hold nil picks NilClass's at run time, and a Boolean
    TrueClass's or FalseClass's by its value. The receiver is evaluated for
    its effects. */
+/* Does the program call `methods` or `public_methods` itself: a call it
+   writes, not in a def of either name (Delegator's own forward), nor a
+   dispatch arm a name it spells made (method_missing's `__send__` given a
+   Symbol in a constant)? Without one, no builtin value is listed, and the
+   lists' tables (about 100 KB) stay out of a program that requires
+   delegate and never asks. */
+static int prog_calls_method_list(Compiler *c) {
+  static const char *const nm[] = { "methods", "public_methods", NULL };
+  for (int i = 0; nm[i]; i++)
+    for (int id = an_calls_named_first(c, nm[i]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(c->nt, id) != NK_CallNode || !nt_str(c->nt, id, "name") || !sp_streq(nt_str(c->nt, id, "name"), nm[i])) continue;
+      if (!an_written_call(c, id) || nt_int(c->nt, id, "dyn_arm", 0)) continue;
+      Scope *s = comp_scope_of(c, id);
+      if (s && s->name && (sp_streq(s->name, "methods") || sp_streq(s->name, "public_methods"))) continue;
+      return 1;
+    }
+  return 0;
+}
 int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -21820,9 +21843,37 @@ int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
   const char *cls = an_value_methods_class_at(c, id, recv, rt, name, argc, argv);
   /* the builtin default of a boxed call beside a class's own `methods`
      (emit_poly_builtin_default): the list, for the receivers no arm took */
-  if (!cls && rt == TY_POLY && g_arm.builtin_arm && g_arm.pd_skip == id && nt_kind(nt, recv) != NK_SelfNode &&
-      (sp_streq(name, "methods") || sp_streq(name, "public_methods")) &&
+  int bdef = !cls && rt == TY_POLY && g_arm.builtin_arm && g_arm.pd_skip == id && nt_kind(nt, recv) != NK_SelfNode &&
+             prog_calls_method_list(c);
+  if (bdef && (sp_streq(name, "methods") || sp_streq(name, "public_methods")) &&
       an_object_methods_all_arg(c, -1, argc, argv) == 1) cls = "";
+  /* ...and `methods(all)` or `public_methods(all)` with a false or
+     run-time `all` there (Delegator's `__getobj__.methods(all)`): a builtin
+     value has no singleton method, so a false `all` answers [] for methods,
+     as CRuby's does. Where a class of the program is listed at the site,
+     its own list would be wanted: left alone. */
+  int pubm = sp_streq(name, "public_methods");
+  if (bdef && !cls && (pubm || sp_streq(name, "methods")) && argc == 1 && an_object_methods_all_arg(c, -1, argc, argv) != 1) {
+    int ncand = 0;
+    int *cand = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof *cand);
+    int *site = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof *site);
+    for (int k = 0; k < c->nclasses; k++)
+      if (c->classes[k].instantiated && !c->classes[k].is_singleton_of && an_object_methods_listable(c, id, k, name)) cand[ncand++] = k;
+    int nsite = cplan_list_site_classes(c, id, cand, ncand, site);
+    free(cand); free(site);
+    if (!nsite) {
+      int tv = ++g_tmp, tf = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+      emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_bool _t%d = ", tv, tf);
+      emit_cond(c, argv[0], b);
+      /* (a builtin value's own public methods are not listed: public_methods(false)'s refusal, as the bare call has it) */
+      if (pubm)
+        buf_printf(b, "; _t%d ? sp_value_methods_poly(_t%d, 0) : (sp_raise_cls(\"NotImplementedError\", \"spinel: Kernel#public_methods is not supported\"), (sp_PolyArray *)NULL); })", tf, tv);
+      else buf_printf(b, "; _t%d ? sp_value_methods_poly(_t%d, 1) : sp_PolyArray_new(); })", tf, tv);
+      return 1;
+    }
+  }
   if (!cls) return 0;
   int prot = sp_streq(name, "methods");
   if (!cls[0]) {

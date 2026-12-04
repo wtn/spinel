@@ -2654,6 +2654,32 @@ int an_object_methods_all_arg(Compiler *c, int cid, int argc, const int *argv) {
   return 2;
 }
 
+/* Can a def of `name` the program has answer it for a builtin value? A
+   top-level def, one in a module, a reopened builtin or a class the
+   program does not define can; an instance method of a class of the
+   program answers it for that class's instances alone, which a boxed
+   receiver's call asks of the classes it can hold
+   (an_value_methods_class_at). */
+static int an_value_methods_def_may_reach_value(Compiler *c, const char *name) {
+  if (an_builtin_only) return 0;
+  if (!an_user_defines_method(c, name)) return 0;
+  int found = 0;
+  for (int s = c->nscopes > 0 ? 0 : -1; s >= 0;
+       s = s == 0 ? an_scopes_named_first(c, name) : an_scopes_named_next(c, name, s)) {
+    Scope *sc = &c->scopes[s];
+    if (!sc->name || !sp_streq(sc->name, name)) continue;
+    found = 1;
+    int k = sc->class_id;
+    if (k < 0 || k >= c->nclasses) return 1;
+    if (sc->is_cmethod) continue;
+    ClassInfo *cl = &c->classes[k];
+    if (comp_class_is_module(c, cl) || is_builtin_reopen(cl->name) || cl->is_builtin_const || cl->def_node < 0)
+      return 1;
+  }
+  /* (a name defined by no def the index holds, an alias's: as before) */
+  return !found;
+}
+
 /* obj.methods / obj.public_methods (no argument, or `true`) on a builtin
    value typed `rt`: the core class whose instance it is, whose whole list
    core_class_methods.inc holds (a class that undefines inherited methods,
@@ -2678,7 +2704,7 @@ const char *an_value_methods_class(Compiler *c, int recv, TyKind rt, const char 
                  : ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
                  : rt == TY_POLY ? "" : NULL;
   if (!cn) return NULL;
-  if (!cn[0]) return an_user_defines_method(c, name) ? NULL : cn;
+  if (!cn[0]) return an_value_methods_def_may_reach_value(c, name) ? NULL : cn;
   for (const char *p = core_class_ancestors(cn); p && *p;) {
     size_t l;
     const char *next = core_ancestor_step(p, &l);
@@ -10082,7 +10108,30 @@ static int infer_methods_listed(Compiler *c, int id, int recv, TyKind rt, const 
       an_object_methods_listable(c, id, ty_object_class(rt), name))
     return 1;
   if (recv >= 0 && rt == TY_POLY && an_poly_object_methods_listable(c, id, name, argc, argv)) return 1;
-  return an_value_methods_class_at(c, id, recv, rt, name, argc, argv) != NULL;
+  if (an_value_methods_class_at(c, id, recv, rt, name, argc, argv) != NULL) return 1;
+  /* a boxed receiver beside a class's own `methods` or `public_methods`
+     (Delegator's): the arms answer that method's value, and the builtin
+     default a builtin value's list (emit_value_methods_reflection). An
+     Array, where each such method answers one or is not typed yet (its own
+     value can read this call: Delegator#methods is the target's list `|`
+     its own) */
+  if (recv >= 0 && rt == TY_POLY && argc <= 1 && nt_ref(c->nt, id, "block") < 0 &&
+      (sp_streq(name, "methods") || sp_streq(name, "public_methods")) && an_user_defines_method(c, name)) {
+    int nk = 0, any = 0;
+    const int *ks = poly_recv_classes(c, id, &nk);
+    for (int i = 0, n = ks ? nk : c->nclasses; i < n; i++) {
+      int k = ks ? ks[i] : i;
+      if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated) continue;
+      MethodLookup ml = { .def_class = -1 };
+      int mi = call_target(c, id, k, name, 0, &ml);
+      if (mi < 0) { if (ml.kind == ML_ATTR) return 0; continue; }
+      TyKind mr = c->scopes[mi].ret;
+      if (mr != TY_POLY_ARRAY && mr != TY_UNKNOWN && mr != TY_VOID) return 0;
+      any = 1;
+    }
+    return any;
+  }
+  return 0;
 }
 
 /* Complex(x, exception: false) or Rational(x, exception: false) can answer
