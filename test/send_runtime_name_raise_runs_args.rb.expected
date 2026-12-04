@@ -1,0 +1,33 @@
+[1, 1]
+[ArgumentError, 2]
+[NoMethodError, 3]
+[ArgumentError, 4]
+[NoMethodError, 5]
+[ArgumentError, 8]
+[NoMethodError, 11]
+[ArgumentError, 12]
+[NoMethodError, 13]
+[ArgumentError, 14]
+[[:zz, [15]], 15]
+a
+b
+[:a, [:b]]
+a
+b
+NoMethodError
+c
+d
+e
+ArgumentError
+blk
+NoMethodError
+blk
+ArgumentError
+f
+g
+blk
+NoMethodError
+f
+g
+blk
+ArgumentError

@@ -5501,9 +5501,10 @@ static void emit_dynamic_send_arity_cases(Compiler *c, int id, int rnode, int t,
           arity_message(msg, sizeof msg, given, w ? 1 : 0, w ? 1 : 0, "");
         }
         else continue;
-        buf_printf(&arms, "if (_ck%d == %d) sp_raise_cls(\"ArgumentError\", \"", side, k);
+        /* (raised by the default, after the send's arguments have run) */
+        buf_printf(&arms, "if (_ck%d == %d) _am%d = \"", side, k, t);
         emit_c_escaped(&arms, msg);
-        buf_puts(&arms, "\"); ");
+        buf_puts(&arms, "\"; ");
       }
     /* (interned only for a case written: a name's symbol is a number the table spells) */
     int sid = arms.len ? comp_sym_intern(c, name) : -1;
@@ -5722,7 +5723,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   /* a switch over the name's symbol, not an `if ... else if` chain: one arm
      per method name the program defines, and a chain of thousands nested
      each `else` a level deeper, past what clang's parser has stack for */
-  buf_printf(b, "; sp_RbVal _r%d; switch (_t%d) { ", t, t);
+  buf_printf(b, "; sp_RbVal _r%d; const char *_am%d = NULL; (void)_am%d; switch (_t%d) { ", t, t, t, t);
   if (sockr.p) {
     /* (its conversions in the case, where the held payload is read: a hold
        in front of the call converted it before it was held) */
@@ -5773,6 +5774,44 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   if (!mo) emit_dynamic_send_arity_cases(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, seen, nseen, dt, b);
   free(seen);
   buf_puts(b, "default: ");
+  /* A name that takes no arm raises here, and CRuby runs the send's
+     arguments before it raises: those with an effect are evaluated, once,
+     ahead of the ArgumentError an arity case chose (_am) and of the
+     NoMethodError. Where the default hands the call on (the run-time method
+     table, a method_missing), that call evaluates them, so here they run
+     where it is not taken: for the ArgumentError, and for a receiver the
+     method_missing's guard turns away. */
+  Buf fx = {0};
+  if (!mo) {
+    Buf *eo = g_pre;
+    for (int k = 1; k < argc; k++) {
+      int a = argv[k];
+      if (nt_kind(nt, a) == NK_SplatNode && nt_ref(nt, a, "expression") >= 0) a = nt_ref(nt, a, "expression");
+      if (!subtree_has_side_effect(c, a)) continue;
+      /* (what an argument hoists runs at the argument's place, after the arguments before it) */
+      Buf ep = {0}, ef = {0};
+      g_pre = &ep;
+      emit_expr_for_effect(c, a, &ef);
+      g_pre = eo;
+      if (ep.p && ep.len) buf_puts(&fx, ep.p);
+      buf_printf(&fx, "(void)(%s); ", ef.p ? ef.p : "0");
+      free(ep.p); free(ef.p);
+    }
+    /* (and the `&expr` after them) */
+    int fblk = nt_ref(nt, id, "block");
+    int fbx = fblk >= 0 && nt_kind(nt, fblk) == NK_BlockArgumentNode ? nt_ref(nt, fblk, "expression") : -1;
+    if (fbx >= 0 && subtree_has_side_effect(c, fbx)) {
+      Buf ep = {0}, ef = {0};
+      g_pre = &ep;
+      emit_expr_for_effect(c, fbx, &ef);
+      g_pre = eo;
+      if (ep.p && ep.len) buf_puts(&fx, ep.p);
+      buf_printf(&fx, "(void)(%s); ", ef.p ? ef.p : "0");
+      free(ep.p); free(ef.p);
+    }
+  }
+  if (dt && !mo) buf_printf(b, "{ if (_am%d) { %ssp_raise_cls(\"ArgumentError\", _am%d); } }\n", t, fx.p ? fx.p : "", t);
+  if (dt) { free(fx.p); memset(&fx, 0, sizeof fx); }
   if (dt) {
     emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, b);
     view_pop(c, dsend_view);
@@ -5807,9 +5846,19 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     arm_probe_end(c, &ap, mm_ok);
     view_unbind(sv_mm);
   }
-  if (mm_ok) {
-    buf_puts(b, "{ ");
-    if (mm_pre.p && mm_pre.len) buf_puts(b, mm_pre.p);
+  if (!mo) {
+    /* (the arguments' effects and the ArgumentError: see fx above) */
+    if (mm_ok) {
+      buf_puts(b, "{ ");
+      if (mm_pre.p && mm_pre.len) buf_puts(b, mm_pre.p);
+      if (mm_cond.p) buf_printf(b, "if (_am%d || !(%s)) { ", t, mm_cond.p);
+      else buf_printf(b, "if (_am%d) { ", t);
+      buf_printf(b, "%sif (_am%d) sp_raise_cls(\"ArgumentError\", _am%d); } ", fx.p ? fx.p : "", t, t);
+    }
+    else buf_printf(b, "{ %sif (_am%d) sp_raise_cls(\"ArgumentError\", _am%d); }\n", fx.p ? fx.p : "", t, t);
+  }
+  free(fx.p);
+  if (mm_ok) {   /* (its `{` and preludes are written above: an mm arm is no `method` capture's) */
     /* (the guard's false side is the NoMethodError below) */
     if (mm_cond.p) buf_printf(b, "if (%s) { _r%d = %s; break; } }\n", mm_cond.p, t, mm_body.p ? mm_body.p : "sp_box_nil()");
     else buf_printf(b, "_r%d = %s; } } _r%d; })", t, mm_body.p ? mm_body.p : "sp_box_nil()", t);
