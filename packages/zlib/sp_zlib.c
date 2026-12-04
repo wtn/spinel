@@ -14,9 +14,10 @@
    answer for the same reason.
 
    Inflate is complete: stored, fixed-Huffman and dynamic-Huffman blocks, with
-   the zlib and gzip wrappers and their checksums. Deflate is LZ77 with a hash
-   chain emitting fixed-Huffman blocks -- a valid stream any inflater reads,
-   at a ratio below zlib's own, which builds dynamic tables per block.
+   the zlib and gzip wrappers and their checksums. Deflate is LZ77 over a hash
+   chain, lazy from level 4 as zlib's is, into blocks each written stored,
+   in the fixed code or in codes built for its own symbols, whichever is
+   shortest: a ratio within a few bytes of zlib's, not its bytes.
    Both also work on a stream in pieces, with no state kept here. Deflate
    writes a block per flush, and inflate reads as far as the input it is
    given goes and says where it stopped: the Ruby side keeps the wrapper,
@@ -856,61 +857,6 @@ static void sp_zlib_bw_flush(sp_zlib_bw *w) {
   w->buf = 0; w->cnt = 0;
 }
 
-/* The fixed literal/length code of RFC 1951 3.2.6, one entry per symbol:
-   the length of the code in the top four bits, and below them the code
-   with its bits in reverse order, because Huffman codes go out
-   most-significant bit first, the one place DEFLATE reverses its own bit
-   order.
-     symbols   0-143: 8 bits, codes 0x30-0xbf
-     symbols 144-255: 9 bits, codes 0x190-0x1ff
-     symbols 256-279: 7 bits, codes 0x00-0x17
-     symbols 280-287: 8 bits, codes 0xc0-0xc7
-   Constants, not filled in on first use, for the reason the CRC rows give. */
-static const unsigned short sp_zlib_fixed_lit_code[288] = {
-  0x800c, 0x808c, 0x804c, 0x80cc, 0x802c, 0x80ac, 0x806c, 0x80ec, 0x801c, 0x809c,
-  0x805c, 0x80dc, 0x803c, 0x80bc, 0x807c, 0x80fc, 0x8002, 0x8082, 0x8042, 0x80c2,
-  0x8022, 0x80a2, 0x8062, 0x80e2, 0x8012, 0x8092, 0x8052, 0x80d2, 0x8032, 0x80b2,
-  0x8072, 0x80f2, 0x800a, 0x808a, 0x804a, 0x80ca, 0x802a, 0x80aa, 0x806a, 0x80ea,
-  0x801a, 0x809a, 0x805a, 0x80da, 0x803a, 0x80ba, 0x807a, 0x80fa, 0x8006, 0x8086,
-  0x8046, 0x80c6, 0x8026, 0x80a6, 0x8066, 0x80e6, 0x8016, 0x8096, 0x8056, 0x80d6,
-  0x8036, 0x80b6, 0x8076, 0x80f6, 0x800e, 0x808e, 0x804e, 0x80ce, 0x802e, 0x80ae,
-  0x806e, 0x80ee, 0x801e, 0x809e, 0x805e, 0x80de, 0x803e, 0x80be, 0x807e, 0x80fe,
-  0x8001, 0x8081, 0x8041, 0x80c1, 0x8021, 0x80a1, 0x8061, 0x80e1, 0x8011, 0x8091,
-  0x8051, 0x80d1, 0x8031, 0x80b1, 0x8071, 0x80f1, 0x8009, 0x8089, 0x8049, 0x80c9,
-  0x8029, 0x80a9, 0x8069, 0x80e9, 0x8019, 0x8099, 0x8059, 0x80d9, 0x8039, 0x80b9,
-  0x8079, 0x80f9, 0x8005, 0x8085, 0x8045, 0x80c5, 0x8025, 0x80a5, 0x8065, 0x80e5,
-  0x8015, 0x8095, 0x8055, 0x80d5, 0x8035, 0x80b5, 0x8075, 0x80f5, 0x800d, 0x808d,
-  0x804d, 0x80cd, 0x802d, 0x80ad, 0x806d, 0x80ed, 0x801d, 0x809d, 0x805d, 0x80dd,
-  0x803d, 0x80bd, 0x807d, 0x80fd, 0x9013, 0x9113, 0x9093, 0x9193, 0x9053, 0x9153,
-  0x90d3, 0x91d3, 0x9033, 0x9133, 0x90b3, 0x91b3, 0x9073, 0x9173, 0x90f3, 0x91f3,
-  0x900b, 0x910b, 0x908b, 0x918b, 0x904b, 0x914b, 0x90cb, 0x91cb, 0x902b, 0x912b,
-  0x90ab, 0x91ab, 0x906b, 0x916b, 0x90eb, 0x91eb, 0x901b, 0x911b, 0x909b, 0x919b,
-  0x905b, 0x915b, 0x90db, 0x91db, 0x903b, 0x913b, 0x90bb, 0x91bb, 0x907b, 0x917b,
-  0x90fb, 0x91fb, 0x9007, 0x9107, 0x9087, 0x9187, 0x9047, 0x9147, 0x90c7, 0x91c7,
-  0x9027, 0x9127, 0x90a7, 0x91a7, 0x9067, 0x9167, 0x90e7, 0x91e7, 0x9017, 0x9117,
-  0x9097, 0x9197, 0x9057, 0x9157, 0x90d7, 0x91d7, 0x9037, 0x9137, 0x90b7, 0x91b7,
-  0x9077, 0x9177, 0x90f7, 0x91f7, 0x900f, 0x910f, 0x908f, 0x918f, 0x904f, 0x914f,
-  0x90cf, 0x91cf, 0x902f, 0x912f, 0x90af, 0x91af, 0x906f, 0x916f, 0x90ef, 0x91ef,
-  0x901f, 0x911f, 0x909f, 0x919f, 0x905f, 0x915f, 0x90df, 0x91df, 0x903f, 0x913f,
-  0x90bf, 0x91bf, 0x907f, 0x917f, 0x90ff, 0x91ff, 0x7000, 0x7040, 0x7020, 0x7060,
-  0x7010, 0x7050, 0x7030, 0x7070, 0x7008, 0x7048, 0x7028, 0x7068, 0x7018, 0x7058,
-  0x7038, 0x7078, 0x7004, 0x7044, 0x7024, 0x7064, 0x7014, 0x7054, 0x7034, 0x7074,
-  0x8003, 0x8083, 0x8043, 0x80c3, 0x8023, 0x80a3, 0x8063, 0x80e3
-};
-
-/* The fixed distance code: each of the 30 symbols is its own number in
-   five bits, here with the bits reversed. */
-static const unsigned char sp_zlib_fixed_dist_code[30] = {
-   0, 16,  8, 24,  4, 20, 12, 28,  2, 18, 10, 26,  6, 22, 14,
-  30,  1, 17,  9, 25,  5, 21, 13, 29,  3, 19, 11, 27,  7, 23
-};
-
-/* A literal byte, or the end of the block, in the fixed code. */
-static void sp_zlib_emit_lit(sp_zlib_bw *w, unsigned sym) {
-  unsigned c = sp_zlib_fixed_lit_code[sym];
-  sp_zlib_bw_put(w, c & 0xfff, (int)(c >> 12));
-}
-
 /* The length symbol (0-28) of a match length of 3-258. Lengths 3-10 have
    a symbol each; after them every four symbols cover twice the lengths of
    the four before, so the top bit of len - 3 picks the group and the two
@@ -922,7 +868,6 @@ static int sp_zlib_len_sym(size_t len) {
   int top = 63 - SP_CLZ64(x);
   return 4 * (top - 1) + (int)((x >> (top - 2)) & 3);
 }
-
 /* The distance symbol (0-29) of a distance of 1-32768. Distances 1-4 have
    a symbol each; after them every two symbols cover twice the distances of
    the two before, so the top bit of d - 1 picks the pair and the bit under
@@ -934,25 +879,7 @@ static int sp_zlib_dist_sym(size_t d) {
   return 2 * top + (int)((x >> (top - 1)) & 1);
 }
 
-/* One match as one call to the writer: the length code, its extra bits,
-   the distance code and its extra bits, 31 bits at most. A symbol without
-   extra bits has a base equal to the value, so its extra part is zero. */
-static void sp_zlib_emit_match(sp_zlib_bw *w, size_t len, size_t dist) {
-  int ls = sp_zlib_len_sym(len), ds = sp_zlib_dist_sym(dist);
-  unsigned c = sp_zlib_fixed_lit_code[257 + ls];
-  int nbits = (int)(c >> 12);
-  uint64_t bits = c & 0xfff;
-  bits |= (uint64_t)(len - SP_Z_LEN_BASE[ls]) << nbits;
-  nbits += SP_Z_LEN_EXTRA[ls];
-  bits |= (uint64_t)sp_zlib_fixed_dist_code[ds] << nbits;
-  nbits += 5;
-  bits |= (uint64_t)(dist - SP_Z_DIST_BASE[ds]) << nbits;
-  nbits += SP_Z_DIST_EXTRA[ds];
-  sp_zlib_bw_put(w, bits, nbits);
-}
-
 #define SP_Z_HASH_BITS 15
-#define SP_Z_HASH_SIZE (1 << SP_Z_HASH_BITS)
 #define SP_Z_MIN_MATCH 3
 #define SP_Z_MAX_MATCH 258
 #define SP_Z_WINDOW    32768
@@ -961,88 +888,20 @@ static void sp_zlib_emit_match(sp_zlib_bw *w, size_t len, size_t dist) {
    reach, whichever of search and insert comes first, and the index is the
    low 16 bits of the position. */
 #define SP_Z_RING      (2 * SP_Z_WINDOW)
+/* Symbols a block holds before it is written, as zlib's default memory
+   level gives: each block gets codes fitted to its own part of the input. */
+#define SP_Z_BLOCK_SYMS 16383
+/* A match of the shortest length this far back costs more than its three
+   literals, as zlib reckons it */
+#define SP_Z_TOO_FAR   4096
 
-static unsigned sp_zlib_hash3(const unsigned char *p) {
-  return (unsigned)(((uint32_t)p[0] << 10) ^ ((uint32_t)p[1] << 5) ^ (uint32_t)p[2])
-         & (SP_Z_HASH_SIZE - 1);
+/* The hash of three bytes in `bits` bits, from the top of their product
+   with a large odd constant, so that a small table spreads as well */
+static unsigned sp_zlib_hash3(const unsigned char *p, int bits) {
+  uint32_t v = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16;
+  return (unsigned)((v * 2654435761u) >> (32 - bits));
 }
 
-/* Greedy LZ77 over a hash chain, emitted as one fixed-Huffman block. The
-   chain depth is what `level` buys: more candidates examined per position,
-   the same output format either way.
-
-   `prev` is a ring of SP_Z_RING entries, not an entry per input byte, and
-   `mask` turns a position into its entry. The search follows a chain only
-   from a position at most SP_Z_WINDOW behind the one it is at, and the
-   position that takes over that entry is SP_Z_RING further on, which the
-   search has not reached: an entry is never read once it has been
-   overwritten. An input that fits the ring has an entry per byte as it
-   always had, and its mask is all ones. The function is inlined into each
-   of its two calls so that this mask folds away there, and such an input is
-   searched by the code that searched it before. */
-static SP_INLINE void sp_zlib_deflate_body(sp_zlib_bw *w, const unsigned char *p, size_t n, int level, size_t mask) {
-  /* Z_DEFAULT_COMPRESSION is -1 and means level 6, which is the value nearly
-     every caller passes without knowing it: `Zlib.deflate(s)` takes the
-     default, and reading -1 as "below 0, so no matching" made the default the
-     one level that does not compress. */
-  if (level < 0) level = 6;
-  int depth = level == 0 ? 0 : (level <= 3 ? 16 : (level <= 6 ? 64 : 256));
-  int32_t *head = NULL, *prev = NULL;
-  if (depth > 0 && n >= SP_Z_MIN_MATCH) {
-    size_t ring = n < SP_Z_RING ? n : SP_Z_RING;
-    head = (int32_t *)malloc(sizeof(int32_t) * SP_Z_HASH_SIZE);
-    prev = (int32_t *)malloc(sizeof(int32_t) * ring);
-    if (!head || !prev) { free(head); free(prev); head = NULL; prev = NULL; depth = 0; }
-  }
-  if (head) for (size_t i = 0; i < SP_Z_HASH_SIZE; i++) head[i] = -1;
-
-  size_t i = 0;
-  while (i < n) {
-    size_t best_len = 0, best_dist = 0;
-    if (head && i + SP_Z_MIN_MATCH <= n) {
-      unsigned h = sp_zlib_hash3(p + i);
-      int32_t cand = head[h];
-      int tries = depth;
-      size_t limit = n - i;
-      if (limit > SP_Z_MAX_MATCH) limit = SP_Z_MAX_MATCH;
-      while (cand >= 0 && tries-- > 0) {
-        size_t d = i - (size_t)cand;
-        if (d > SP_Z_WINDOW) break;              /* chains are newest first */
-        const unsigned char *a = p + (size_t)cand, *b = p + i;
-        /* A candidate replaces the best match only by being longer, so it
-           has to agree with the input one byte past the best match: at the
-           very first byte when there is none yet. That byte is inside the
-           input, since a match of `limit` bytes ends the search. */
-        if (a[best_len] != b[best_len]) { cand = prev[cand & mask]; continue; }
-        size_t l = 0;
-        while (l + 8 <= limit && memcmp(a + l, b + l, 8) == 0) l += 8;
-        while (l < limit && a[l] == b[l]) l++;
-        if (l > best_len) { best_len = l; best_dist = d; if (l == limit) break; }
-        cand = prev[cand & mask];
-      }
-      if (best_len < SP_Z_MIN_MATCH) { best_len = 0; best_dist = 0; }
-    }
-
-    size_t advance = best_len ? best_len : 1;
-    if (best_len) sp_zlib_emit_match(w, best_len, best_dist);
-    else          sp_zlib_emit_lit(w, p[i]);
-    /* Every position the match covered still enters the chain: skipping them
-       is what makes a later match miss the only copy it had. */
-    if (head)
-      for (size_t k = i; k < i + advance && k + SP_Z_MIN_MATCH <= n; k++) {
-        unsigned h = sp_zlib_hash3(p + k);
-        prev[k & mask] = head[h];
-        head[h] = (int32_t)k;
-      }
-    i += advance;
-  }
-  sp_zlib_emit_lit(w, 256);   /* end of block */
-  free(head);
-  free(prev);
-}
-
-/* `n` bytes at `p` as one fixed-Huffman block, BFINAL set when `final`.
-   The bits of the block's end wait in `w`. */
 /* Level 0 stores the input, as zlib's does: stored blocks of up to 65535
    bytes, each LEN and its complement after the header's byte. */
 static void sp_zlib_stored_into(sp_zlib_bw *w, const unsigned char *p, size_t n, int final) {
@@ -1059,13 +918,362 @@ static void sp_zlib_stored_into(sp_zlib_bw *w, const unsigned char *p, size_t n,
   } while (n > 0);
 }
 
-static void sp_zlib_deflate_block_into(sp_zlib_bw *w, const unsigned char *p, size_t n, int level, int final) {
-  if (level == 0) { sp_zlib_stored_into(w, p, n, final); return; }
+/* ------------------------------------------------- Huffman codes for a block */
+
+typedef struct { uint32_t key; uint16_t sym; } sp_zlib_sf;
+
+static int sp_zlib_sf_cmp(const void *a, const void *b) {
+  const sp_zlib_sf *x = (const sp_zlib_sf *)a, *y = (const sp_zlib_sf *)b;
+  if (x->key != y->key) return x->key < y->key ? -1 : 1;
+  return (int)x->sym - (int)y->sym;
+}
+
+/* Code lengths of at most `limit` bits for the `n` symbols of `freq`, into
+   `len` (0 for a symbol that does not occur). Huffman's lengths come from
+   the two-queue method over the symbols sorted by count (Moffat and
+   Katajainen, in place); a length past the limit is then cut to it, and
+   the counts per length moved until the code is complete again, the
+   longest codes going to the rarest symbols. At least two symbols get a
+   code, as zlib gives them, so that an inflater sees a complete code. */
+static void sp_zlib_code_lengths(const uint32_t *freq, int n, int limit, unsigned char *len) {
+  sp_zlib_sf a[288];
+  int m = 0;
+  for (int i = 0; i < n; i++) { len[i] = 0; if (freq[i]) { a[m].key = freq[i]; a[m].sym = (uint16_t)i; m++; } }
+  for (int i = 0; m < 2 && i < n; i++)
+    if (!freq[i]) { a[m].key = 1; a[m].sym = (uint16_t)i; m++; }
+  qsort(a, (size_t)m, sizeof a[0], sp_zlib_sf_cmp);
+  /* two queues: leaves from `leaf` on, internal nodes from `root` on; each
+     key becomes its parent's index, then its depth */
+  a[0].key += a[1].key;
+  int root = 0, leaf = 2;
+  for (int next = 1; next < m - 1; next++) {
+    if (leaf >= m || a[root].key < a[leaf].key) { a[next].key = a[root].key; a[root++].key = (uint32_t)next; }
+    else a[next].key = a[leaf++].key;
+    if (leaf >= m || (root < next && a[root].key < a[leaf].key)) { a[next].key += a[root].key; a[root++].key = (uint32_t)next; }
+    else a[next].key += a[leaf++].key;
+  }
+  a[m - 2].key = 0;
+  for (int next = m - 3; next >= 0; next--) a[next].key = a[a[next].key].key + 1;
+  int avail = 1, used = 0, depth = 0, next = m - 1;
+  root = m - 2;
+  while (avail > 0) {
+    while (root >= 0 && (int)a[root].key == depth) { used++; root--; }
+    while (avail > used) { a[next--].key = (uint32_t)depth; avail--; }
+    avail = 2 * used; depth++; used = 0;
+  }
+  /* a[i].key is now the length of the i-th rarest symbol: count them per
+     length, fold the ones past the limit into it, and give codes back from
+     the limit up until the lengths fill the code space exactly */
+  int count[33] = {0};
+  for (int i = 0; i < m; i++) count[a[i].key > 32 ? 32 : a[i].key]++;
+  for (int l = limit + 1; l <= 32; l++) { count[limit] += count[l]; count[l] = 0; }
+  uint32_t total = 0;
+  for (int l = limit; l > 0; l--) total += (uint32_t)count[l] << (limit - l);
+  while (total != (1u << limit)) {
+    count[limit]--;
+    for (int l = limit - 1; l > 0; l--)
+      if (count[l]) { count[l]--; count[l + 1] += 2; break; }
+    total--;
+  }
+  int j = m;
+  for (int l = 1; l <= limit; l++)
+    for (int k = count[l]; k > 0; k--) len[a[--j].sym] = (unsigned char)l;
+}
+
+/* The canonical codes of RFC 1951 3.2.2 for the lengths `len`, each with
+   its bits reversed, since the writer puts out the low bit first and a
+   Huffman code goes out from its high bit. */
+static void sp_zlib_codes(const unsigned char *len, int n, uint16_t *code) {
+  int count[16] = {0};
+  for (int i = 0; i < n; i++) count[len[i]]++;
+  count[0] = 0;
+  unsigned next[16];
+  unsigned c = 0;
+  for (int l = 1; l < 16; l++) { c = (c + (unsigned)count[l - 1]) << 1; next[l] = c; }
+  for (int i = 0; i < n; i++) {
+    if (!len[i]) { code[i] = 0; continue; }
+    unsigned v = next[len[i]]++, r = 0;
+    for (int b = 0; b < len[i]; b++) { r = (r << 1) | (v & 1); v >>= 1; }
+    code[i] = (uint16_t)r;
+  }
+}
+
+/* One block's symbols: a literal byte as itself, a match as the top bit
+   with the length above bit 16 and the distance below it. */
+#define SP_Z_SYM_MATCH 0x80000000u
+
+/* The bits the block's symbols take in the code `ll` / `dl`, extra bits
+   included, the end of block counted in `lf`. */
+static size_t sp_zlib_body_bits(const uint32_t *lf, const uint32_t *df,
+                                const unsigned char *ll, const unsigned char *dl) {
+  size_t bits = 0;
+  for (int i = 0; i < 286; i++) bits += (size_t)lf[i] * (ll[i] + (i > 256 ? SP_Z_LEN_EXTRA[i - 257] : 0));
+  for (int i = 0; i < 30; i++)  bits += (size_t)df[i] * (dl[i] + SP_Z_DIST_EXTRA[i]);
+  return bits;
+}
+
+/* The symbols in the codes given, then the end of the block */
+static void sp_zlib_put_syms(sp_zlib_bw *w, const uint32_t *sym, size_t nsym,
+                             const uint16_t *lc, const unsigned char *ll,
+                             const uint16_t *dc, const unsigned char *dl) {
+  for (size_t k = 0; k < nsym; k++) {
+    uint32_t s = sym[k];
+    if (!(s & SP_Z_SYM_MATCH)) { sp_zlib_bw_put(w, lc[s], ll[s]); continue; }
+    size_t len = (s >> 16) & 0x1ff, dist = s & 0xffff;
+    int ls = sp_zlib_len_sym(len), ds = sp_zlib_dist_sym(dist);
+    sp_zlib_bw_put(w, lc[257 + ls], ll[257 + ls]);
+    sp_zlib_bw_put(w, len - SP_Z_LEN_BASE[ls], SP_Z_LEN_EXTRA[ls]);
+    sp_zlib_bw_put(w, dc[ds], dl[ds]);
+    sp_zlib_bw_put(w, dist - SP_Z_DIST_BASE[ds], SP_Z_DIST_EXTRA[ds]);
+  }
+  sp_zlib_bw_put(w, lc[256], ll[256]);
+}
+
+/* The order the code-length code's lengths go out in (RFC 1951 3.2.7) */
+static const unsigned char SP_Z_CL_ORDER[19] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
+
+/* Writes one block of `nsym` symbols covering the `nbytes` input bytes at
+   `p`, in whichever form takes the fewest bits, as zlib chooses: stored,
+   the fixed code, or codes built for the block's own counts. */
+static void sp_zlib_write_block(sp_zlib_bw *w, const uint32_t *sym, size_t nsym,
+                                const unsigned char *p, size_t nbytes, int final) {
+  uint32_t lf[286] = {0}, df[30] = {0};
+  for (size_t k = 0; k < nsym; k++) {
+    uint32_t s = sym[k];
+    if (!(s & SP_Z_SYM_MATCH)) { lf[s]++; continue; }
+    lf[257 + sp_zlib_len_sym((s >> 16) & 0x1ff)]++;
+    df[sp_zlib_dist_sym(s & 0xffff)]++;
+  }
+  lf[256] = 1;
+
+  /* the fixed code (RFC 1951 3.2.6) */
+  unsigned char fl[288], fdl[30];
+  for (int i = 0; i < 288; i++) fl[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+  for (int i = 0; i < 30; i++) fdl[i] = 5;
+  size_t fixed_bits = 3 + sp_zlib_body_bits(lf, df, fl, fdl);
+
+  /* the block's own code, and the code its lengths go out in */
+  unsigned char ll[286], dl[30];
+  sp_zlib_code_lengths(lf, 286, 15, ll);
+  sp_zlib_code_lengths(df, 30, 15, dl);
+  int hlit = 286, hdist = 30;
+  while (hlit > 257 && !ll[hlit - 1]) hlit--;
+  while (hdist > 1 && !dl[hdist - 1]) hdist--;
+  unsigned char lens[316];
+  int nl = 0;
+  for (int i = 0; i < hlit; i++) lens[nl++] = ll[i];
+  for (int i = 0; i < hdist; i++) lens[nl++] = dl[i];
+  /* the lengths as runs: 16 repeats the last length 3-6 times, 17 and 18
+     give 3-10 and 11-138 zeros */
+  uint16_t rl[316];
+  int nr = 0;
+  uint32_t cf[19] = {0};
+  for (int i = 0; i < nl;) {
+    int v = lens[i], run = 1;
+    while (i + run < nl && lens[i + run] == v) run++;
+    i += run;
+    if (v == 0) {
+      while (run >= 11) { int r = run > 138 ? 138 : run; rl[nr++] = (uint16_t)(18 | (r - 11) << 8); cf[18]++; run -= r; }
+      if (run >= 3) { rl[nr++] = (uint16_t)(17 | (run - 3) << 8); cf[17]++; run = 0; }
+    }
+    else {
+      rl[nr++] = (uint16_t)v; cf[v]++; run--;
+      while (run >= 3) { int r = run > 6 ? 6 : run; rl[nr++] = (uint16_t)(16 | (r - 3) << 8); cf[16]++; run -= r; }
+    }
+    while (run-- > 0) { rl[nr++] = (uint16_t)v; cf[v]++; }
+  }
+  unsigned char cl[19];
+  sp_zlib_code_lengths(cf, 19, 7, cl);
+  int hclen = 19;
+  while (hclen > 4 && !cl[SP_Z_CL_ORDER[hclen - 1]]) hclen--;
+  size_t dyn_bits = 3 + 14 + 3 * (size_t)hclen + sp_zlib_body_bits(lf, df, ll, dl);
+  for (int i = 0; i < 19; i++) dyn_bits += (size_t)cf[i] * (cl[i] + (i == 16 ? 2 : i == 17 ? 3 : i == 18 ? 7 : 0));
+
+  /* stored: the header, the pad to a byte, LEN and NLEN per 65535 bytes */
+  size_t chunks = nbytes ? (nbytes + 65534) / 65535 : 1;
+  size_t stored_bits = (size_t)(-(w->cnt + 3) & 7) + 3 + chunks * 32 + 8 * nbytes + (chunks - 1) * 8;
+
+  if (stored_bits <= fixed_bits && stored_bits <= dyn_bits) {
+    sp_zlib_stored_into(w, p, nbytes, final);
+    return;
+  }
   sp_zlib_bw_put(w, final ? 1 : 0, 1);   /* BFINAL */
-  sp_zlib_bw_put(w, 1, 2);               /* BTYPE 01: fixed Huffman */
+  if (fixed_bits <= dyn_bits) {
+    uint16_t fc[288], fdc[30];
+    sp_zlib_codes(fl, 288, fc);
+    sp_zlib_codes(fdl, 30, fdc);
+    sp_zlib_bw_put(w, 1, 2);             /* BTYPE 01: fixed */
+    sp_zlib_put_syms(w, sym, nsym, fc, fl, fdc, fdl);
+    return;
+  }
+  uint16_t lc[286], dc[30], cc[19];
+  sp_zlib_codes(ll, 286, lc);
+  sp_zlib_codes(dl, 30, dc);
+  sp_zlib_codes(cl, 19, cc);
+  sp_zlib_bw_put(w, 2, 2);               /* BTYPE 10: dynamic */
+  sp_zlib_bw_put(w, (uint64_t)(hlit - 257), 5);
+  sp_zlib_bw_put(w, (uint64_t)(hdist - 1), 5);
+  sp_zlib_bw_put(w, (uint64_t)(hclen - 4), 4);
+  for (int i = 0; i < hclen; i++) sp_zlib_bw_put(w, cl[SP_Z_CL_ORDER[i]], 3);
+  for (int i = 0; i < nr; i++) {
+    int s = rl[i] & 0xff, x = rl[i] >> 8;
+    sp_zlib_bw_put(w, cc[s], cl[s]);
+    if (s == 16) sp_zlib_bw_put(w, (uint64_t)x, 2);
+    else if (s == 17) sp_zlib_bw_put(w, (uint64_t)x, 3);
+    else if (s == 18) sp_zlib_bw_put(w, (uint64_t)x, 7);
+  }
+  sp_zlib_put_syms(w, sym, nsym, lc, ll, dc, dl);
+}
+
+/* ------------------------------------------------------------- matching */
+
+/* What a level buys, as zlib's table has it: how many candidates a search
+   follows, the length that ends a search at once, and, from level 4 on,
+   the length under which the next position is tried before a match is
+   taken (lazy matching). Levels 1-3 take each match as found. */
+static const unsigned short SP_Z_CHAIN[10] = { 0, 4, 8, 32, 16, 32, 128, 256, 1024, 4096 };
+static const unsigned short SP_Z_NICE[10]  = { 0, 8, 16, 32, 16, 32, 128, 128, 258, 258 };
+static const unsigned short SP_Z_LAZY[10]  = { 0, 0, 0, 0, 4, 16, 16, 32, 128, 258 };
+
+typedef struct {
+  sp_zlib_bw *w;
+  const unsigned char *p;
+  uint32_t *sym;   /* SP_Z_BLOCK_SYMS of them */
+  size_t nsym;
+  size_t start;    /* the first input byte of the block being gathered */
+} sp_zlib_blk;
+
+/* A symbol into the block, the block written once it is full; `at` is the
+   input position just past what the symbol covers. */
+static SP_INLINE void sp_zlib_blk_add(sp_zlib_blk *b, uint32_t s, size_t at) {
+  b->sym[b->nsym++] = s;
+  if (b->nsym == SP_Z_BLOCK_SYMS) {
+    sp_zlib_write_block(b->w, b->sym, b->nsym, b->p + b->start, at - b->start, 0);
+    b->nsym = 0;
+    b->start = at;
+  }
+}
+
+/* LZ77 over a hash chain into blocks. `prev` is a ring of SP_Z_RING
+   entries, not an entry per input byte, and `mask` turns a position into
+   its entry. The search follows a chain only from a position at most
+   SP_Z_WINDOW behind the one it is at, and the position that takes over
+   that entry is SP_Z_RING further on, which the search has not reached: an
+   entry is never read once it has been overwritten. An input that fits the
+   ring has an entry per byte, and its mask is all ones. The function is
+   inlined into each of its two calls so that this mask folds away there. */
+static SP_INLINE void sp_zlib_deflate_body(sp_zlib_blk *b, size_t n, int level, size_t mask) {
+  const unsigned char *p = b->p;
+  int depth = SP_Z_CHAIN[level], nice = SP_Z_NICE[level], lazy = SP_Z_LAZY[level];
+  int32_t *head = NULL, *prev = NULL;
+  /* a table no bigger than twice the input: clearing a whole one for a
+     short input cost more than the search */
+  int hbits = SP_Z_HASH_BITS;
+  while (hbits > 8 && ((size_t)1 << (hbits - 1)) >= n) hbits--;
+  size_t hsize = (size_t)1 << hbits;
+  if (n >= SP_Z_MIN_MATCH) {
+    size_t ring = n < SP_Z_RING ? n : SP_Z_RING;
+    head = (int32_t *)malloc(sizeof(int32_t) * hsize);
+    prev = (int32_t *)malloc(sizeof(int32_t) * ring);
+    if (!head || !prev) { free(head); free(prev); head = NULL; prev = NULL; }
+  }
+  if (head) memset(head, 0xff, sizeof(int32_t) * hsize);   /* -1: no position */
+
+  /* the position after the last one that entered the chain */
+  size_t inserted = 0;
+#define SP_Z_INSERT_TO(end) do { \
+    if (head) for (; inserted < (end) && inserted + SP_Z_MIN_MATCH <= n; inserted++) { \
+      unsigned h_ = sp_zlib_hash3(p + inserted, hbits); \
+      prev[inserted & mask] = head[h_]; head[h_] = (int32_t)inserted; } \
+    if (inserted < (end)) inserted = (end); } while (0)
+
+  /* a match found at the position before, held while this one is tried */
+  size_t held_len = 0, held_dist = 0;
+  size_t i = 0;
+  while (i < n) {
+    SP_Z_INSERT_TO(i);
+    size_t best_len = 0, best_dist = 0;
+    if (head && i + SP_Z_MIN_MATCH <= n) {
+      int32_t cand = head[sp_zlib_hash3(p + i, hbits)];
+      int tries = depth;
+      size_t limit = n - i;
+      if (limit > SP_Z_MAX_MATCH) limit = SP_Z_MAX_MATCH;
+      /* only a longer match than the held one can replace it */
+      size_t want = held_len;
+      while (cand >= 0 && tries-- > 0) {
+        size_t d = i - (size_t)cand;
+        if (d > SP_Z_WINDOW) break;              /* chains are newest first */
+        const unsigned char *x = p + (size_t)cand, *y = p + i;
+        /* A candidate replaces the best match only by being longer, so it
+           has to agree with the input one byte past the best match. That
+           byte is inside the input, since a match of `limit` bytes ends the
+           search. */
+        size_t at = best_len > want ? best_len : want;
+        if (at >= limit) break;
+        if (x[at] != y[at]) { cand = prev[cand & mask]; continue; }
+        size_t l = 0;
+        while (l + 8 <= limit && memcmp(x + l, y + l, 8) == 0) l += 8;
+        while (l < limit && x[l] == y[l]) l++;
+        if (l > best_len) { best_len = l; best_dist = d; if (l >= (size_t)nice) break; }
+        cand = prev[cand & mask];
+      }
+      if (best_len < SP_Z_MIN_MATCH || (best_len == SP_Z_MIN_MATCH && best_dist > SP_Z_TOO_FAR)) {
+        best_len = 0; best_dist = 0;
+      }
+    }
+
+    if (held_len && held_len >= best_len) {
+      /* the held match, from the position before, is as long: take it */
+      size_t from = i - 1;
+      sp_zlib_blk_add(b, SP_Z_SYM_MATCH | (uint32_t)held_len << 16 | (uint32_t)held_dist, from + held_len);
+      i = from + held_len;
+      held_len = 0;
+      continue;
+    }
+    if (held_len) {
+      /* this one is longer: the byte before goes out as a literal */
+      sp_zlib_blk_add(b, p[i - 1], i);
+      held_len = 0;
+    }
+    if (best_len && best_len < (size_t)lazy && i + 1 < n) {
+      held_len = best_len; held_dist = best_dist;
+      i++;
+      continue;
+    }
+    if (best_len) {
+      sp_zlib_blk_add(b, SP_Z_SYM_MATCH | (uint32_t)best_len << 16 | (uint32_t)best_dist, i + best_len);
+      i += best_len;
+    }
+    else {
+      sp_zlib_blk_add(b, p[i], i + 1);
+      i++;
+    }
+  }
+#undef SP_Z_INSERT_TO
+  free(head);
+  free(prev);
+}
+
+/* `n` bytes at `p` as blocks of compressed data, the last with BFINAL set
+   when `final`. An input with nothing in it and no BFINAL to carry writes
+   nothing. The bits of the last block's end wait in `w`. */
+static void sp_zlib_deflate_block_into(sp_zlib_bw *w, const unsigned char *p, size_t n, int level, int final) {
+  /* Z_DEFAULT_COMPRESSION is -1 and means level 6, which is the value nearly
+     every caller passes without knowing it: `Zlib.deflate(s)` takes the
+     default, and reading -1 as "below 0, so no matching" made the default the
+     one level that does not compress. */
+  if (level < 0) level = 6;
+  if (level > 9) level = 9;
+  if (level == 0) { sp_zlib_stored_into(w, p, n, final); return; }
+  uint32_t *sym = (uint32_t *)malloc(sizeof(uint32_t) * SP_Z_BLOCK_SYMS);
+  if (!sym) { w->o->err = 1; return; }
+  sp_zlib_blk b;
+  b.w = w; b.p = p; b.sym = sym; b.nsym = 0; b.start = 0;
   /* two calls, two inlined bodies: the mask is a constant in each */
-  if (n <= SP_Z_RING) sp_zlib_deflate_body(w, p, n, level, ~(size_t)0);
-  else                sp_zlib_deflate_body(w, p, n, level, SP_Z_RING - 1);
+  if (n <= SP_Z_RING) sp_zlib_deflate_body(&b, n, level, ~(size_t)0);
+  else                sp_zlib_deflate_body(&b, n, level, SP_Z_RING - 1);
+  if (b.nsym || final || n == 0) sp_zlib_write_block(w, sym, b.nsym, p + b.start, n - b.start, final);
+  free(sym);
 }
 
 /* The output as a length-set BINARY string on the GC heap, its buffer
@@ -1088,7 +1296,7 @@ static unsigned char sp_zlib_flg(int level) {
   return (unsigned char)(f + 31 - ((0x78 << 8) | f) % 31);
 }
 
-/* The whole of `src` as one fixed-Huffman block, in the wrapper that
+/* The whole of `src` as compressed blocks, in the wrapper that
    `window_bits` names: a zlib stream, a gzip member, or raw deflate. NULL,
    with the error message set, when the output cannot be allocated. */
 const char *sp_zlib_deflate(const char *src, sp_int level, sp_int window_bits) {SP_GC_ROOT_STR(src);
@@ -1141,13 +1349,13 @@ const char *sp_zlib_deflate(const char *src, sp_int level, sp_int window_bits) {
   return sp_zlib_out_str(&o);
 }
 
-/* `src` as one raw fixed-Huffman block, for a stream written in pieces
+/* `src` as raw compressed blocks, for a stream written in pieces
    (Zlib::Deflate#deflate with a flush): no wrapper, which the Ruby side
    writes around the blocks with the checksum it keeps. The last block has
    BFINAL set. Any other ends on a byte, after the empty stored block that
    zlib's sync flush writes (00 00 ff ff), so an inflater has all of it at
-   once. A block's matches stay inside it: each starts with an empty
-   window, as zlib's full flush does. */
+   once. A call's matches stay inside its input: each call starts with an
+   empty window, as zlib's full flush does. */
 const char *sp_zlib_deflate_block(const char *src, sp_int level, sp_int final) {SP_GC_ROOT_STR(src);
   sp_zlib_err = NULL;
   size_t n = src ? sp_str_byte_len(src) : 0;

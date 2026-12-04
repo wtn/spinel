@@ -12,12 +12,12 @@
 #   GzipReader take a whole stream.
 # * deflate writes a block per flush: Deflate#deflate with SYNC_FLUSH or
 #   FULL_FLUSH, Deflate#flush and GzipWriter#flush answer what was written
-#   so far, ending on a byte. Each block starts with an empty window (what
+#   so far, ending on a byte. Each flush starts with an empty window (what
 #   zlib calls FULL_FLUSH), so a match never reaches back past a flush.
-# * deflate emits fixed-Huffman blocks. The output is a valid stream every
-#   inflater reads, at a ratio below zlib's own, which builds a dynamic table
-#   per block. Zlib::BEST_COMPRESSION buys a deeper match search, not a
-#   different format.
+# * deflate writes each block stored, in the fixed code or in codes built
+#   for the block, whichever is shortest, as zlib does: a ratio within a few
+#   bytes of zlib's, though not its bytes. A higher level buys a deeper
+#   match search, and from level 4 lazy matching.
 # * no preset dictionaries, no Zlib::ZStream introspection (total_in,
 #   total_out, #avail_in), no #set_dictionary, no #params.
 # * GzipReader reads a whole member; a multi-member .gz stops after the first,
