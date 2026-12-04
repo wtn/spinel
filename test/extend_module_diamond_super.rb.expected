@@ -1,0 +1,4 @@
+[:r, [:l, [:base1, :k]]]
+[:r, [:l, [:base1, :k]]]
+[:ext, [:side, [:inner, :k2]]]
+[:r, [:l, [:base1, :k]]]

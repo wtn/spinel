@@ -4270,15 +4270,8 @@ static int scope_copy_to_class(Compiler *c, int ms, int newci, const char *nm, i
                             SCM_COPY_SHADOW | SCM_COPY_REACHABLE | SCM_COPY_PARAM_TYPES);
 }
 
-static void sg_transplant_module_d(Compiler *c, int mod_ci, int newci, int depth);
-/* Copy module `mod_ci`'s instance methods onto subclass `newci` (obj.extend),
-   and those of the modules it includes, which an extended object answers
-   too: `module Ext; include Inner; end` hands Inner's methods on. The
-   modules' includes are not copied into them yet (register_includes runs
-   later), so their include statements are read here. */
-static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
-  sg_transplant_module_d(c, mod_ci, newci, 0);
-}
+/* Copy module `mod_ci`'s instance methods onto subclass `newci` (obj.extend). */
+static void sg_transplant_module(Compiler *c, int mod_ci, int newci);
 /* The modules module `mod_ci`'s body includes, the last include first (it
    is nearer in the ancestry), into out; answers the count */
 static int sg_module_includes(Compiler *c, int mod_ci, int *out, int cap) {
@@ -4299,7 +4292,45 @@ static int sg_module_includes(Compiler *c, int mod_ci, int *out, int cap) {
   }
   return n;
 }
-static void sg_transplant_module_d(Compiler *c, int mod_ci, int newci, int depth) {
+/* Module `mod_ci` and the modules it includes, in its ancestry's order
+   (`module Ext; include Inner; include Side; end` is Ext, Side, Inner, then
+   Inner's), each once, appended to out from *n; to a depth of 8. An
+   extended object answers each, and `super` in one reaches the next, so
+   each is a link of its own (register_singleton_defs). The modules'
+   includes are not copied into them yet (register_includes runs later), so
+   their include statements are read here. */
+/* (mod_ci's own ancestry into L: each include, in the order written, puts
+   the included module's ancestry in after mod_ci, skipping one already
+   there, as CRuby's include does (dyn_anc_mix): `module Dia; include L;
+   include Rr; end`, both including Base1, is Dia, Rr, L, Base1, not Base1
+   under Rr) */
+static int sg_module_ancestry_list(Compiler *c, int mod_ci, int *L, int cap, int depth) {
+  if (cap < 1) return 0;
+  int n = 0;
+  L[n++] = mod_ci;
+  int inc[16];
+  int ni = depth < 8 ? sg_module_includes(c, mod_ci, inc, 16) : 0;
+  /* (sg_module_includes lists the last include first) */
+  for (int i = ni - 1; i >= 0; i--) {
+    if (inc[i] == mod_ci) continue;
+    int sub[64];
+    int ns = sg_module_ancestry_list(c, inc[i], sub, 64, depth + 1);
+    int seq[64], nq = 0;
+    for (int j = 0; j < ns; j++) if (sub[j] != mod_ci) seq[nq++] = sub[j];
+    if (dyn_anc_mix(c, L, &n, cap, 0, seq, nq, 0) < 0) break;
+  }
+  return n;
+}
+static void sg_module_ancestry(Compiler *c, int mod_ci, int *out, int *n, int cap, int depth) {
+  int L[64];
+  int nl = sg_module_ancestry_list(c, mod_ci, L, 64, depth);
+  for (int j = 0; j < nl && *n < cap; j++) {
+    int dup = 0;
+    for (int i = 0; i < *n && !dup; i++) dup = out[i] == L[j];
+    if (!dup) out[(*n)++] = L[j];
+  }
+}
+static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
   /* Record the membership the way `include` does, so the extended object
      answers is_a?(Mod) -- it reported false, because only the methods were
      transplanted and nothing said the synthesized subclass was a member
@@ -4317,9 +4348,6 @@ static void sg_transplant_module_d(Compiler *c, int mod_ci, int newci, int depth
     src->is_transplanted_source = 1;   /* the module original is copied away */
     { c->scopes[dst_idx].origin_module_ci = mod_ci + 1; comp_touch_scope(c->scopes[dst_idx].idx); }  /* #owner names the module (#3662) */
   }
-  int inc[16];
-  int ni = depth < 8 ? sg_module_includes(c, mod_ci, inc, 16) : 0;
-  for (int i = 0; i < ni; i++) sg_transplant_module_d(c, inc[i], newci, depth + 1);
 }
 
 /* Stamp the node that BRINGS a synthesized singleton subclass into being with
@@ -4810,9 +4838,23 @@ void register_singleton_defs(Compiler *c) {
          the FIRST argument ends up closest), so build the links back to front:
          the last one made is the one the binding points at. */
       int newci = -1;
+      /* (and a link for each module the module includes, below it; a module
+         an argument linked already is not linked again, as CRuby leaves a
+         module once in the ancestry) */
+      int anc[64], na = 0;
+      /* (the modules an earlier extend of the binding linked count as
+         linked: `x.extend(A); x.extend(B)` with both including D) */
+      for (int k = sg_map_last(&m, wnode), g = 0; k >= 0 && k < c->nclasses && c->classes[k].is_singleton_of &&
+           g <= c->nclasses; k = c->classes[k].parent, g++)
+        for (int q = 0; q < c->classes[k].nincluded_mods && na < 64; q++) anc[na++] = c->classes[k].included_mods[q];
+      int linked = na;
       for (int j = an - 1; j >= 0; j--) {
-        newci = sg_chain_link(c, &m, wnode, parent_ci);
-        sg_transplant_module(c, const_node_class_index(c, args[j]), newci);
+        int start = na;
+        sg_module_ancestry(c, const_node_class_index(c, args[j]), anc, &na, 64, 0);
+        for (int i = na - 1; i >= start && i >= linked; i--) {
+          newci = sg_chain_link(c, &m, wnode, parent_ci);
+          sg_transplant_module(c, anc[i], newci);
+        }
       }
       sg_mark_activation(nt, id, newci);
       continue;
