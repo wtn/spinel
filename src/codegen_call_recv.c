@@ -6394,6 +6394,16 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     /* The re-entry below is the SAME node, and neither the type nor the pin
        stops it reaching this arm again. Latch the node. */
     int sv_rd = g_poly_redispatch_id; g_poly_redispatch_id = id;
+    /* A value an Array reopening's arm did not take (a Hash, whose sort
+       is its pairs' sort) is sorted by the builtin, as CRuby's Enumerable
+       sorts its to_a: the re-entry binds the builtin's own method, not
+       the program's Array#sort */
+    int bi_mark = 0;
+    { int aci = comp_core_class(c, CORE_ARRAY);
+      int ami = aci >= 0 && !cplan_builtin_call(c, id) ? call_target(c, id, aci, name, CT_METHODS, NULL) : -1;
+      bi_mark = ami >= 0 && ami < c->nscopes && c->scopes[ami].def_node >= 0 &&
+                !nt_int(nt, c->scopes[ami].def_node, "node_bi", 0); }
+    if (bi_mark) nt_mark_builtin_call((NodeTable *)nt, id);
     if (ret_recv) {
       Buf vb; memset(&vb, 0, sizeof vb);
       emit_call(c, id, &vb);
@@ -6401,6 +6411,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       free(vb.p);
     }
     else emit_call(c, id, b);
+    if (bi_mark) nt_clear_builtin_call((NodeTable *)nt, id);
     g_poly_redispatch_id = sv_rd;
     view_pop(c, fv);
     view_pop(c, v);
