@@ -14554,6 +14554,11 @@ static int fwd_one_plain_arg(const NodeTable *nt, int id) {
   return ac == 1 && av && nt_kind(nt, av[0]) != NK_SplatNode && nt_kind(nt, av[0]) != NK_KeywordHashNode;
 }
 
+/* each_slice(n) and each_cons(n): a size, then one Array per step */
+static int slice_cons_iter(const char *name) {
+  return sp_streq(name, "each_slice") || sp_streq(name, "each_cons");
+}
+
 /* Is ex a read of the named `&blk` of the method holding call id? */
 static int fwd_own_named_block(Compiler *c, int id, int ex) {
   const NodeTable *nt = c->nt;
@@ -16396,7 +16401,8 @@ int desugar_value_callable_forwards(Compiler *c) {
       }
     }
     else if (rt == TY_POLY && fwd_poly_recv_one_param_iter(name) &&
-             (anon || (blockless_form && nt_ref(nt, id, "arguments") < 0 && fwd_own_named_block(c, id, ex) &&
+             (anon || (blockless_form && (nt_ref(nt, id, "arguments") < 0 || (slice_cons_iter(name) && fwd_one_plain_arg(nt, id))) &&
+                      fwd_own_named_block(c, id, ex) &&
               !hash_two_value_iter(name) && !recv_may_reach_program_method(c, id, rt, name)) || sp_streq(name, "each_char") || sp_streq(name, "each_line") ||
               sp_streq(name, "each_byte"))) {
       /* A poly receiver (`@mutex.synchronize { @items.dup }.each(&)`, a
@@ -16409,8 +16415,9 @@ int desugar_value_callable_forwards(Compiler *c) {
          `{ |__fwd| yield __fwd }` with a poly parameter. The method's
          named `&blk` read beside the forward (`blk.nil?`) is the caller's
          block as well, and goes the same way, where the call has its
-         blockless form for a caller that gives none and no argument
-         (each_slice(n)'s two arms have no common type yet). A Hash's
+         blockless form for a caller that gives none, and no argument but
+         each_slice's or each_cons's size (a `method_missing` handing its
+         own block on through `__send__`, which reads it in a `super` too). A Hash's
          select, filter, reject and to_h yield two (hash_two_value_iter):
          their two-value forward is kept, and so is a call a method of the
          program may answer. */
