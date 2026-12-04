@@ -1466,18 +1466,38 @@ spinel: 1 refusal, nothing written
 == test/reject/file_read_other_options.rb [promote] rc=1
 spinel: test/reject/file_read_other_options.rb:8: File.read with options other than an encoding (UTF-8 or BINARY) is not supported
 spinel: 1 refusal, nothing written
-== test/reject/forward_args_builtin_destructure.rb [default] rc=1
-spinel: test/reject/forward_args_builtin_destructure.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/forward_args_builtin_destructure.rb [promote] rc=1
-spinel: test/reject/forward_args_builtin_destructure.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/forward_args_builtin_optional.rb [default] rc=1
-spinel: test/reject/forward_args_builtin_optional.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/forward_args_builtin_optional.rb [promote] rc=1
-spinel: test/reject/forward_args_builtin_optional.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/forwarding_builtin_uneven_calls.rb [default] rc=1
-spinel: test/reject/forwarding_builtin_uneven_calls.rb:1: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
-== test/reject/forwarding_builtin_uneven_calls.rb [promote] rc=1
-spinel: test/reject/forwarding_builtin_uneven_calls.rb:1: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_keywords_through_chain.rb [default] rc=1
+spinel: test/reject/forward_dots_keywords_through_chain.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_keywords_through_chain.rb [promote] rc=1
+spinel: test/reject/forward_dots_keywords_through_chain.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_block_computed_send.rb [default] rc=1
+spinel: test/reject/forward_dots_symbol_block_computed_send.rb:3: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_block_computed_send.rb [promote] rc=1
+spinel: test/reject/forward_dots_symbol_block_computed_send.rb:3: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_block_method_object.rb [default] rc=1
+spinel: test/reject/forward_dots_symbol_block_method_object.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_block_method_object.rb [promote] rc=1
+spinel: test/reject/forward_dots_symbol_block_method_object.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_block_send_chain.rb [default] rc=1
+spinel: test/reject/forward_dots_symbol_block_send_chain.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_block_send_chain.rb [promote] rc=1
+spinel: test/reject/forward_dots_symbol_block_send_chain.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_block_through_chain.rb [default] rc=1
+spinel: test/reject/forward_dots_symbol_block_through_chain.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_block_through_chain.rb [promote] rc=1
+spinel: test/reject/forward_dots_symbol_block_through_chain.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_block_yielded_through.rb [default] rc=1
+spinel: test/reject/forward_dots_symbol_block_yielded_through.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_block_yielded_through.rb [promote] rc=1
+spinel: test/reject/forward_dots_symbol_block_yielded_through.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_proc_called_in_block.rb [default] rc=1
+spinel: test/reject/forward_dots_symbol_proc_called_in_block.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_proc_called_in_block.rb [promote] rc=1
+spinel: test/reject/forward_dots_symbol_proc_called_in_block.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_proc_variable.rb [default] rc=1
+spinel: test/reject/forward_dots_symbol_proc_variable.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_dots_symbol_proc_variable.rb [promote] rc=1
+spinel: test/reject/forward_dots_symbol_proc_variable.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forwarding_super_include_p_keywords.rb [default] rc=1
 spinel: test/reject/forwarding_super_include_p_keywords.rb:6: M.include?: a bare `super` into Module#include? from a `(...)` method whose calls pass keywords is not supported; see docs/limitations.md
 spinel: 1 refusal, nothing written

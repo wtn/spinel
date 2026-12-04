@@ -20247,9 +20247,191 @@ static int fwd_enumerated(const NodeTable *nt, const char *nm) {
    each): JSON's generator, display, comparison, hashing, splat, `**` and
    Enumerable call them with what the builtin of the name takes
    (test/forward_args_builtin_uncalled*.rb) */
+/* Can a call that `...` forwarder `name` cannot take as a rest reach it
+   through outer `...` forwarders? Two kinds: a Symbol's block (`&:name`,
+   which the load phase made a one-value block, where the Symbol's own Proc
+   takes each yielded value: `each_with_index(&:itself)` raises
+   ArgumentError), and keywords (`outer(chomp: true)`), which the rest would
+   pass on as a positional Hash. Such a forward keeps the refusal. A caller
+   is matched as fwd_call_names matches one (`send(:outer, &:itself)`
+   too). Each outer forwarder is searched once (`seen`, which also ends a
+   cycle such as `def chomp(...) = @s.chomp(...)` meeting its own call);
+   past four outer forwarders, or 64 of them, the chain is taken as one
+   that may carry such a call. */
+typedef struct { const char *v[64]; int n; } FwdSeen;
+/* A literal Symbol or String's text, or NULL */
+static const char *fwd_lit_name(const NodeTable *nt, int a) {
+  if (a < 0) return NULL;
+  if (nt_kind(nt, a) == NK_SymbolNode) return nt_str(nt, a, "value");
+  if (nt_kind(nt, a) == NK_StringNode) return nt_str(nt, a, "content");
+  return NULL;
+}
+/* Can forwarder `name` be called other than by a call fwd_call_names
+   matches? `method(:outer)` (or public_method, instance_method,
+   public_instance_method, singleton_method) of its name or a computed one,
+   a send of a computed name that passes a block or keywords, and an
+   `alias` or `alias_method` of it make a
+   call whose block this pass does not see: `method(:outer).call(&:itself)`
+   passes the Symbol's block on as `outer(&:itself)` would. */
+static int fwd_indirect_reach(const NodeTable *nt, const char *name) {
+  static const char *const METHOD_OF[] = { "method", "public_method", "instance_method",
+    "public_instance_method", "singleton_method", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    if (str_in(cn, METHOD_OF)) {
+      if (ac < 1 || !av) continue;
+      const char *lit = fwd_lit_name(nt, av[0]);
+      if (!lit || sp_streq(lit, name)) return 1;
+    } else if (is_send_family(cn)) {
+      /* (a computed send that passes neither a block nor keywords, as
+         `def method_missing(m, *a) = @c.__send__(m, *a)` does, carries
+         neither on) */
+      if (ac < 1 || !av || fwd_lit_name(nt, av[0])) continue;
+      if (nt_ref(nt, id, "block") >= 0) return 1;
+      if (nt_kind(nt, av[ac - 1]) == NK_KeywordHashNode) return 1;
+    } else if (sp_streq(cn, "alias_method") && ac >= 2 && av) {
+      const char *lit = fwd_lit_name(nt, av[1]);
+      if (!lit || sp_streq(lit, name)) return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    const char *old = fwd_lit_name(nt, nt_ref(nt, id, "old_name"));
+    if (!old || sp_streq(old, name)) return 1;
+  }
+  return 0;
+}
+/* Does call `id` pass a block that can be a Symbol's Proc? `&x` for a
+   variable, an ivar, a block parameter or another expression can hold
+   `:itself.to_proc`, which reaches the builtin as the one-value block the
+   load phase makes; `&nil`, a literal block, and `&proc { }`, `&lambda { }`
+   or `&-> { }` are the program's own blocks. The enclosing def's own block
+   parameter returns 2: the walk goes on to that def's callers. */
+static int fwd_block_arg_unsafe(const NodeTable *nt, int id) {
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  int e = nt_ref(nt, blk, "expression");
+  /* (the enclosing def's own block parameter: `def wrap(&blk) =
+     ...(&blk)`, or an anonymous `&` such as a forwarder already lowered to
+     `(*, &)` passes: its callers pass it, 2) */
+  const int *par = nt_parents((NodeTable *)nt);
+  int d = par[id];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode && nt_kind(nt, d) != NK_BlockNode && nt_kind(nt, d) != NK_LambdaNode) d = par[d];
+  int pn = d >= 0 && nt_kind(nt, d) == NK_DefNode ? nt_ref(nt, d, "parameters") : -1;
+  int bp = pn >= 0 ? nt_ref(nt, pn, "block") : -1;
+  const char *bn = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
+  if (e < 0) return bp >= 0 ? 2 : 1;
+  NodeKind ek = nt_kind(nt, e);
+  if (ek == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, e, "name");
+    if (vn && bn && sp_streq(vn, bn)) return 2;
+  }
+  if (ek == NK_NilNode || ek == NK_LambdaNode) return 0;
+  if (ek == NK_CallNode && nt_ref(nt, e, "receiver") < 0) {
+    const char *en = nt_str(nt, e, "name");
+    int eb = nt_ref(nt, e, "block");
+    if (en && (sp_streq(en, "proc") || sp_streq(en, "lambda")) && eb >= 0 && nt_kind(nt, eb) == NK_BlockNode &&
+        !nt_int(nt, eb, "sym_proc_block", 0)) return 0;
+  }
+  return 1;
+}
+/* Can literal block `blk` hand its values to a block or Proc held
+   elsewhere, which can be a Symbol's? A `yield`, a `super` (which passes
+   the block), a `&` argument, a read of the enclosing def's block
+   parameter, a call that runs a Proc (`@p.call(*a)`, `pr[*a]`, a send),
+   or a call of a program method that takes a block can:
+   `def w3 = outer { |*a| yield(*a) }` called as `w3(&:itself)`. */
+static int fwd_has_yield(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  if (nt_kind(nt, node) == NK_YieldNode) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); )
+    if (fwd_has_yield(nt, ch)) return 1;
+  return 0;
+}
+/* Is there a def of `name` that takes a block (a `&b` parameter or a
+   `yield` in its body)? */
+static int fwd_def_takes_block(const NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, name)) continue;
+    int pn = nt_ref(nt, d, "parameters");
+    if ((pn >= 0 && nt_ref(nt, pn, "block") >= 0) || fwd_has_yield(nt, nt_ref(nt, d, "body"))) return 1;
+  }
+  return 0;
+}
+static int fwd_block_body_passes_on(const NodeTable *nt, int node, const char *bname) {
+  /* (calls that can run a Proc held elsewhere with the block's values:
+     `@p.call(*a)`, `pr.(*a)`, `pr[*a]`, `pr === a`, `obj.instance_exec(*a,
+     &pr)` and the like) */
+  static const char *const RUNS_PROC[] = { "call", "[]", "===", "to_proc", "curry", "instance_exec",
+    "instance_eval", "send", "__send__", "public_send", "method", "yield", NULL };
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_YieldNode || k == NK_ForwardingSuperNode || k == NK_SuperNode || k == NK_BlockArgumentNode) return 1;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, node, "name");
+    if (cn && (str_in(cn, RUNS_PROC) || fwd_def_takes_block(nt, cn))) return 1;
+  }
+  if (k == NK_LocalVariableReadNode && bname) {
+    const char *vn = nt_str(nt, node, "name");
+    if (vn && sp_streq(vn, bname)) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); )
+    if (fwd_block_body_passes_on(nt, ch, bname)) return 1;
+  return 0;
+}
+static int fwd_literal_block_unsafe(const NodeTable *nt, int id) {
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_int(nt, blk, "sym_proc_block", 0)) return 0;
+  const int *par = nt_parents((NodeTable *)nt);
+  int d = par[id];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
+  int pn = d >= 0 ? nt_ref(nt, d, "parameters") : -1;
+  int bp = pn >= 0 ? nt_ref(nt, pn, "block") : -1;
+  const char *bname = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
+  return fwd_block_body_passes_on(nt, nt_ref(nt, blk, "body"), bname);
+}
+static int fwd_chain_unsafe(const NodeTable *nt, const char *name, int depth, FwdSeen *seen) {
+  if (!name) return 0;
+  for (int q = 0; q < seen->n; q++)
+    if (sp_streq(seen->v[q], name)) return 0;
+  if (depth > 4 || seen->n >= 64) return 1;
+  seen->v[seen->n++] = name;
+  if (fwd_indirect_reach(nt, name)) return 1;
+  const int *par = nt_parents((NodeTable *)nt);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int skip;
+    if (!fwd_call_names(nt, id, name, &skip)) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    int bu = fwd_block_arg_unsafe(nt, id);
+    if (bu == 1 || fwd_literal_block_unsafe(nt, id)) return 1;
+    if (bu == 2) {
+      int d = par[id];
+      while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
+      if (d < 0 || fwd_chain_unsafe(nt, nt_str(nt, d, "name"), depth + 1, seen)) return 1;
+    }
+    if (depth > 0) {
+      int blk = nt_ref(nt, id, "block");
+      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_int(nt, blk, "sym_proc_block", 0)) return 1;
+      if (ac >= 1 + skip && av && nt_kind(nt, av[ac - 1]) == NK_KeywordHashNode) return 1;
+    }
+    if (ac < 1 || !av || nt_kind(nt, av[ac - 1]) != NK_ForwardingArgumentsNode) continue;
+    int d = par[id];
+    while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
+    if (d < 0) continue;
+    int pn = nt_ref(nt, d, "parameters");
+    if (pn < 0 || nt_kind(nt, nt_ref(nt, pn, "keyword_rest")) != NK_ForwardingParameterNode) continue;
+    if (fwd_chain_unsafe(nt, nt_str(nt, d, "name"), depth + 1, seen)) return 1;
+  }
+  return 0;
+}
 static int fwd_uncalled_rest(const char *nm) {
+  /* (respond_to? calls respond_to_missing? with the builtin's arguments) */
   static const char *const NAMES[] = { "to_json", "to_s", "inspect", "==", "<=>", "hash", "eql?", "to_a",
-    "to_hash", "each", NULL };
+    "to_hash", "each", "respond_to_missing?", NULL };
   return str_in(nm, NAMES);
 }
 /* One pass over the `...` forwarders, in source order. With `wait`, one
@@ -20344,6 +20526,20 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
           if (!fwd_uncalled_rest(dname)) { ok = 0; break; }
           nt_node_set_int(nt, def, "fwd_builtin", 1);
           sh = 1 | (sp_streq(dname, "each") ? 4 : 0);
+        }
+        /* ...and a forward into a builtin on another receiver
+           (`def chomp(...) = @s.chomp(...)`) whose calls differ in their
+           positional count: the builtin takes each count, spread from the
+           rest, as a written `@s.chomp(*a, &b)` does; keywords keep the
+           refusal below */
+        else if (arity == -1 && !is_super && nt_ref(nt, id, "receiver") >= 0 &&
+                 nt_kind(nt, nt_ref(nt, id, "receiver")) != NK_SelfNode && !any_call_passes_keywords(nt, dname) &&
+                 !fwd_chain_unsafe(nt, dname, 0, &(FwdSeen){ .n = 0 })) {
+          /* (the block channel always: a block can reach the forwarder
+             through an outer `...` forward, which no call of its own name
+             shows, and a nil one leaves the builtin blockless) */
+          nt_node_set_int(nt, def, "fwd_builtin", 1);
+          sh = 1 | 4;
         }
         else {
           if (arity < 0)
