@@ -34,7 +34,8 @@ is a user guarantee.
   A new thread, whether main or another thread starts it, is placed on the
   helper with the fewest threads, and a helper is added for it while the
   count allows. It stays on the worker it first ran on, not the one that
-  started it.
+  started it. With `SPINEL_PLACE_SIBLINGS=K` the threads one creator starts
+  go to one helper in groups of K instead (see the table below).
 - **Real parallelism, no GVL.** Two threads run Ruby code on two cores
   simultaneously. There is no implicit per-object lock, so unsynchronized
   shared mutation is a data race (see [By design](#by-design) below).
@@ -231,6 +232,7 @@ These are deliberate consequences of real parallelism, listed in
 | variable | effect |
 |---|---|
 | `SPINEL_WORKERS` | number of OS workers; overrides the online-core autodetect (min 1). Read at the first `Thread.new`, so a program can set it itself: `ENV["SPINEL_WORKERS"] = "1"` before spawning caps its own pool, and `... = "1" unless ENV["SPINEL_WORKERS"]` declares a default the environment still overrides |
+| `SPINEL_PLACE_SIBLINGS` | `K` places the threads one creator starts on one helper in groups of K, a new group on the helper with the fewest threads (default 1: each thread on the helper with the fewest). Two threads that hand work to each other through a `Queue`, `Mutex` or `ConditionVariable` pay an OS sleep and wake on each handoff when they run on two helpers, and a context swap when they share one, so `2` suits a program that starts its threads in pairs (a reader and a writer, a producer and a consumer). Threads that compute share the helper too: with `2`, eight CPU-bound threads started back to back run on four helpers and take about twice as long. Read at the first `Thread.new` |
 | `SPINEL_PREEMPT_SIGNAL` | the signal the monitor uses to preempt a busy worker (default `SIGURG`) |
 | `RUBY_THREAD_TIMESLICE` | the timeslice in milliseconds, as CRuby reads it (default 10; CRuby's is 100). A thread woken onto a worker that runs more CPU-bound threads waits behind their timeslices: a shorter one lets it run sooner, but costs those threads throughput whether anything wakes or not. Read at the first `Thread.new` |
 | `SPINEL_WAKE_PREEMPT` | `1` puts a woken thread at the front of its worker's queue, behind any woken before it, and the thread running there yields to it at its next safepoint, instead of the woken one waiting out the timeslices ahead of it. Off by default: it costs nothing where nothing wakes, but where wakes are frequent the threads it preempts lose throughput. Read at the first `Thread.new` |
