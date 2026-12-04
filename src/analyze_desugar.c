@@ -6294,13 +6294,14 @@ static int fwd_method_called_blockless(Compiler *c, Scope *ms);
 static void fwd_branch_on_block_given(Compiler *c, int id);
 
 /* Does the program's reopening of Array or Hash define `name`, where call
-   `id`, on a receiver of type rt (an Array, a Hash, or a value of several
-   classes), may reach it? Such a method (`class Array; def sort(&b)`)
+   `id`, on a receiver of type rt (an Array, a Hash, a value of several
+   classes, or one of no type yet: a block parameter, typed after these
+   rewrites run), may reach it? Such a method (`class Array; def sort(&b)`)
    takes a `&callable` as written, a lambda with its own arity, where the
    rewrites for the builtin's emitters wrap it in a block of the builtin's
    yield shape. */
 static int core_reopen_answers(Compiler *c, int id, TyKind rt, const char *name) {
-  int poly = rt == TY_POLY;
+  int poly = rt == TY_POLY || rt == TY_UNKNOWN;
   int cores[2] = { poly || ty_is_array(rt) || ty_is_obj_array(rt) ? CORE_ARRAY : -1,
                    poly || ty_is_hash(rt) ? CORE_HASH : -1 };
   for (int k = 0; k < 2; k++) {
