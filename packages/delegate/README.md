@@ -24,9 +24,12 @@ Changes:
 - `hash` is the target's, as 0.6.1 forwards it (its Kernel copy has none).
 - `methods` and `public_methods` add the delegator's own public methods
   (written out as a list, and left out of `methods(false)`) where 0.6.1 adds
-  `super`, Kernel's. `public_methods(false)` raises NotImplementedError: its
-  `super` lists the class's own public methods, which Spinel does not list for
-  a class held in a value. `protected_methods` is the target's.
+  `super`, Kernel's. A SimpleDelegator's `public_methods(false)` adds
+  `__setobj__` and `__getobj__`, SimpleDelegator's own public methods, as its
+  `super` does. For a subclass of SimpleDelegator, or of Delegator, it raises
+  NotImplementedError: its `super` lists the class's own public methods, which
+  Spinel does not list for a class held in a value. `protected_methods` is the
+  target's.
   `private_methods` is defined on `Delegator`, as a list of its own private
   methods.
 - `DelegateClass(superclass)` is left out. It builds its class by evaluating
@@ -48,6 +51,8 @@ Known gaps:
 - The delegator's own part of `methods`, `public_methods` and
   `private_methods` is the written-out list above, so it leaves out the
   methods a `Delegator` subclass defines, which 0.6.1 gets from Kernel's.
+  A SimpleDelegator's `public_methods(false)` leaves out a singleton method
+  defined on it (`def s.extra`), which 0.6.1's `super` lists.
 
 Tests: `test/*.rb`, with snapshots from CRuby 4.0.9 run with
 `--enable-frozen-string-literal`.
