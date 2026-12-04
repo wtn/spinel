@@ -2229,6 +2229,10 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   const char *p0r = p0 ? rename_local(p0) : NULL;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc > 1) return 0;
+  /* a splatted argument (`sum(*a)` in a forwarder) is the initial value
+     when it has one element, and 0 when it has none */
+  int isplat = argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode ? nt_ref(nt, argv[0], "expression") : -1;
+  if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && isplat < 0) return 0;
   /* pin the block param to poly before typing the body, so `x.<user method>`
      resolves to the runtime dynamic-dispatch path rather than a static one. */
   Scope *bsc = p0 ? comp_scope_of(c, block) : NULL;
@@ -2243,7 +2247,8 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
      value), raised as CRuby does once the operands ran */
   buf_puts(b, "({ "); tr = hold_operand(c, recv, TY_POLY, 0, tr, 1, " ", b);
   buf_printf(b, "sp_RbVal _t%d = ", tacc);
-  if (argc == 1) emit_boxed(c, argv[0], b);
+  if (isplat >= 0) emit_splat_sum_seed(c, argv[0], b);
+  else if (argc == 1) emit_boxed(c, argv[0], b);
   else buf_puts(b, "sp_box_int(0)");
   /* a String's sum is its checksum, the argument its bit width, and the
      block is not called: no elements, the checksum as the starting value */
