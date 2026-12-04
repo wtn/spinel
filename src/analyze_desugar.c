@@ -16422,6 +16422,17 @@ int desugar_value_callable_forwards(Compiler *c) {
     /* A poly local can hold a callable produced by an operation whose static
        type stays poly -- e.g. `procs.reduce(:>>)`, a composed Proc. Forward it
        as a value callable too (its `.call` dispatches at runtime) (#3167). */
+    /* An expression that is nil alone (`n = nil`, `s.split("-", &n)`) passes
+       no block to a builtin's method, as a written `&nil` does
+       (desugar_nil_block_arg_at): the call loses the block argument. One
+       that runs code stays, marked, and the call is typed and written as
+       the blockless one with the expression run beside it
+       (emit_unused_blockarg_effect). */
+    if (ct == TY_NIL && call_block_arg_is_nil(c, id)) {
+      if (simple_ref) { nt_node_set_ref(nt, id, "block", -1); changed = 1; }
+      else if (!nt_int(nt, id, "nil_block_arg", 0)) { nt_node_set_int(nt, id, "nil_block_arg", 1); changed = 1; }
+      continue;
+    }
     if (ct != TY_PROC && ct != TY_METHOD && ct != TY_POLY) continue;
     }
     const char *name = nt_str(nt, id, "name");

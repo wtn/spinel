@@ -400,6 +400,7 @@ int pivs_hash_stores_widened(Compiler *c);
    does: the iterator's name in buf, 1 for such a call name. */
 int pivs_enum_iter(const char *name, char *buf, size_t n);
 int subtree_has_side_effect(Compiler *c, int id);   /* codegen_util.c */
+int call_block_arg_is_nil(Compiler *c, int id);   /* analyze_infer.c */
 int call_unused_block(Compiler *c, int id);   /* codegen_util.c */
 
 /* Nil narrowing (analyze.c): the facts for a round of the nullable marking,
