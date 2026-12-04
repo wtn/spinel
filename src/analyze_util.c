@@ -5552,6 +5552,11 @@ static int bp_method(Compiler *c, int mi, int *cut) {
   return bits;
 }
 /* (analyze.h) */
+int an_fwd_block_always_nil(Compiler *c, int id) {
+  int blk = nt_ref(c->nt, id, "block");
+  return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && bp_site(c, id, blk, 0, -1, NULL) == BP_WITHOUT;
+}
+/* (analyze.h) */
 int an_fwd_block_may_be_nil(Compiler *c, int id) {
   int blk = nt_ref(c->nt, id, "block");
   return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && (bp_site(c, id, blk, 0, -1, NULL) & BP_WITHOUT);

@@ -1682,6 +1682,9 @@ int is_proc_literal(Compiler *c, int id);
    any other value (a parameter, an ivar, a call's answer, a local set
    under a branch) may be. */
 int an_fwd_block_may_be_nil(Compiler *c, int id);
+/* Does call id's `&` operand hold nil at each call of its method: a block parameter no call of the method
+   fills, or a local only nil is written to? It then hands on no block, wherever the call goes. */
+int an_fwd_block_always_nil(Compiler *c, int id);
 /* A `Hash.new { }` default block lowered to a real proc (analyze_util.c);
    codegen emits it that way. */
 int hash_new_block_is_proc(Compiler *c, int id);

@@ -323,10 +323,12 @@ int an_read_only_inference(void) { return an_builtin_only || an_pure_reads; }
 static int an_bo_recv = -1;
 int an_builtin_reading(int recv) { return an_builtin_only && recv >= 0 && recv == an_bo_recv; }
 /* The Array / Hash / String reads that leave a block they are given unused,
-   so the call answers as it would without one. */
+   so the call answers as it would without one, and insert, Array's and
+   String's, which leaves it unused too (`__send__(n, *args, &b)` in a
+   method_missing hands one on). */
 int builtin_read_ignores_block(const char *nm) {
   static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
-    "pack", "at", "dig", "include?", "join", NULL };
+    "pack", "at", "dig", "include?", "join", "insert", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return 0;
 }
@@ -356,7 +358,9 @@ int call_ignored_block_drops(Compiler *c, int id) {
   if (bx >= 0 && nt_kind(nt, bx) != NK_LocalVariableReadNode && nt_kind(nt, bx) != NK_NilNode) return 0;
   if (comp_name_answered(c, name, 0)) return 0;
   /* (a method_missing of a class the receiver may be, or of a builtin's reopening, may take the block: where
-     the receiver's classes are not known, any class's) */
+     the receiver's classes are not known, any class's. Not a block that is nil at each call: none goes to a
+     method_missing either, as `def s(o, m, *a, &b) = o.__send__(m, *a, &b)` called without one hands on) */
+  if (an_fwd_block_always_nil(c, id)) return 1;
   const ClsSet *set = cls_fact_node(c, nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv);
   for (int k = 0; k < c->nclasses; k++) {
     if (set && !set->all && !cls_set_has(set, k) && c->classes[k].core_slot < 0) continue;
