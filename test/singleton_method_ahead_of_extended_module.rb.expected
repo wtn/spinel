@@ -1,0 +1,10 @@
+[:sing, [:l, :k]]
+[:sing, [:l, [:base1, :k]]]
+[:sing, [:l, [:base1, :k]]]
+true
+true
+[:dsm, [:l, [:m2, :k]]]
+:m2
+[:scls, [:base1, :k]]
+[:first, [:base1, [:l, :k]]]
+[:tag, [:first, [:base1, [:l, :k]]]]

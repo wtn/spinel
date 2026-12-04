@@ -3983,11 +3983,30 @@ static void sg_retarget(Compiler *c, int wnode, const char *snm, int ci) {
 /* wnode -> synthesized subclass index map, so every singleton def/extend on
    one binding shares one subclass. comp_class_index cannot be trusted mid-pass
    (its index excludes classes added during this pass). */
-typedef struct { int *wkey, *wci, n, cap, seq; } SgMap;
+/* whold: the link that holds the binding's own methods (`def obj.m`, a
+   define_singleton_method, `class << obj`), -1 while it has none. */
+typedef struct { int *wkey, *wci, *whold, n, cap, seq; } SgMap;
 /* The subclass a binding currently ends at, or -1. */
 static int sg_map_last(SgMap *m, int wnode) {
   for (int i = 0; i < m->n; i++) if (m->wkey[i] == wnode) return m->wci[i];
   return -1;
+}
+static int sg_map_hold(SgMap *m, int wnode) {
+  for (int i = 0; i < m->n; i++) if (m->wkey[i] == wnode) return m->whold[i];
+  return -1;
+}
+/* Sets the binding's last link and its holder (an entry the caller made) */
+static void sg_map_set(SgMap *m, int wnode, int last, int hold) {
+  for (int i = 0; i < m->n; i++) if (m->wkey[i] == wnode) { m->wci[i] = last; m->whold[i] = hold; return; }
+}
+static void sg_map_add(SgMap *m, int wnode, int ci) {
+  if (m->n >= m->cap) {
+    m->cap = m->cap ? m->cap * 2 : 8;
+    m->wkey = sp_xrealloc(m->wkey, sizeof(int) * (size_t)m->cap);
+    m->wci = sp_xrealloc(m->wci, sizeof(int) * (size_t)m->cap);
+    m->whold = sp_xrealloc(m->whold, sizeof(int) * (size_t)m->cap);
+  }
+  m->wkey[m->n] = wnode; m->wci[m->n] = ci; m->whold[m->n] = -1; m->n++;
 }
 
 /* Add a LINK to the binding's singleton chain. Each extended module gets its
@@ -4015,18 +4034,41 @@ static int sg_chain_link(Compiler *c, SgMap *m, int wnode, int parent_ci) {
   /* the binding's type is the LAST link: retarget on every addition */
   sg_retarget(c, wnode, snm, newci);
   for (int i = 0; i < m->n; i++) if (m->wkey[i] == wnode) { m->wci[i] = newci; return newci; }
-  if (m->n >= m->cap) {
-    m->cap = m->cap ? m->cap * 2 : 8;
-    m->wkey = sp_xrealloc(m->wkey, sizeof(int) * (size_t)m->cap);
-    m->wci = sp_xrealloc(m->wci, sizeof(int) * (size_t)m->cap);
+  sg_map_add(m, wnode, newci);
+  return newci;
+}
+
+/* A binding's own methods stand in front of the modules extended into it,
+   whichever came first, as CRuby's singleton class stands in front of them:
+   `def d.who = [:sing, super]` and then `d.extend(L)` calls the singleton's
+   who first, and its super L's. The holder is the binding's last link, a
+   new one made on the modules' links where the last is a module's, and an
+   extend puts its links under the holder: a new holder above them takes a
+   copy of the methods the old one had, which the object's state before the
+   extend keeps. */
+static int scope_copy_to_class(Compiler *c, int ms, int newci, const char *nm, int sg);   /* below */
+static int sg_new_holder(Compiler *c, SgMap *m, int wnode, int parent_ci, int old_hold) {
+  int newci = sg_chain_link(c, m, wnode, parent_ci);
+  if (old_hold >= 0) {
+    int snap = c->nscopes;
+    for (int ms = 0; ms < snap; ms++) {
+      Scope *src = &c->scopes[ms];
+      if (src->class_id != old_hold || src->is_cmethod || !src->name) continue;
+      if (comp_method_in_class(c, newci, src->name) >= 0) continue;
+      char *nm = sp_xstrdup(src->name);
+      scope_copy_to_class(c, ms, newci, nm, 0);
+      free(nm);
+    }
   }
-  m->wkey[m->n] = wnode; m->wci[m->n] = newci; m->n++;
+  sg_map_set(m, wnode, newci, newci);
   return newci;
 }
 
 static int sg_get_or_make(Compiler *c, SgMap *m, int wnode, int parent_ci) {
   int cur = sg_map_last(m, wnode);
-  if (cur >= 0) return cur;
+  if (cur >= 0 && cur == sg_map_hold(m, wnode)) return cur;
+  /* (the last link is an extended module's: the methods go on a holder in front of it) */
+  if (cur >= 0) return sg_new_holder(c, m, wnode, parent_ci, -1);
   char snm[128];
   snprintf(snm, sizeof snm, "%s__sg_%s", c->classes[parent_ci].name ? c->classes[parent_ci].name : "Obj", comp_node_tag(c, wnode));
   ClassInfo *sc = comp_class_new(c, snm, wnode);
@@ -4037,8 +4079,8 @@ static int sg_get_or_make(Compiler *c, SgMap *m, int wnode, int parent_ci) {
   /* retarget the `= Parent.new(...)` receiver to the synthesized class so the
      binding's type becomes ty_object(newci) and .new builds it. */
   sg_retarget(c, wnode, snm, newci);
-  if (m->n >= m->cap) { m->cap = m->cap ? m->cap * 2 : 8; m->wkey = sp_xrealloc(m->wkey, sizeof(int) * (size_t)m->cap); m->wci = sp_xrealloc(m->wci, sizeof(int) * (size_t)m->cap); }
-  m->wkey[m->n] = wnode; m->wci[m->n] = newci; m->n++;
+  sg_map_add(m, wnode, newci);
+  sg_map_set(m, wnode, newci, newci);
   return newci;
 }
 
@@ -4782,11 +4824,15 @@ void register_singleton_defs(Compiler *c) {
       /* `extend(A, B)` leaves A nearest the object (CRuby inserts the list so
          the FIRST argument ends up closest), so build the links back to front:
          the last one made is the one the binding points at. */
+      /* (under the binding's own methods: the links go on the holder's parent, and a new holder in front) */
+      int hold = sg_map_hold(&m, wnode);
+      if (hold >= 0 && hold == sg_map_last(&m, wnode)) sg_map_set(&m, wnode, c->classes[hold].parent, -1);
       int newci = -1;
       for (int j = an - 1; j >= 0; j--) {
         newci = sg_chain_link(c, &m, wnode, parent_ci);
         sg_transplant_module(c, const_node_class_index(c, args[j]), newci);
       }
+      if (hold >= 0) newci = sg_new_holder(c, &m, wnode, parent_ci, hold);
       sg_mark_activation(nt, id, newci);
       continue;
     }
@@ -4810,7 +4856,7 @@ void register_singleton_defs(Compiler *c) {
         comp_sym_intern(c, nt_str(nt, av[0], "content"));
     }
   }
-  free(m.wkey); free(m.wci);
+  free(m.wkey); free(m.wci); free(m.whold);
   mtab_leave(c);
 }
 
