@@ -1641,6 +1641,10 @@ typedef struct CplanTreeFacts {
    holds every name the program defines and every class it subclasses */
 int cplan_block_self_untold(Compiler *c, const int *par, int n, int node, const CplanTreeFacts *tf);
 TyKind cplan_poly_arg_storage(Compiler *c, int id);
+/* Class k's arm in call id's poly dispatch of name, whose one argument is a
+   splat, where the name is an attribute reader of the class: a PA_READER arm
+   into *a (its field's class, type and conversion into ret), or 0. */
+int cplan_poly_splat_reader_arm(Compiler *c, int id, int k, const char *name, TyKind ret, PolyArm *a);
 /* The re-entry of a call on an object whose static class cannot answer the
    name while one of its subclasses can (#4023). Computed afresh. */
 PolyPlan cplan_poly_sub(Compiler *c, int id);
