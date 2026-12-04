@@ -1,0 +1,14 @@
+Enumerator
+[[:a, 1], [:b, 2], [:c, 3]]
+[[:b, 2], [:c, 3]]
+Enumerator
+[[:a, 1], [:b, 2], [:c, 3]]
+[[:a, 1], [:b, 2]]
+[[:b, 2], [:c, 3]]
+Enumerator
+[1, 2, 3]
+Enumerator
+[1, 2, 3]
+[2, 4, 6]
+Enumerator
+[1]
