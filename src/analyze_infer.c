@@ -10041,7 +10041,8 @@ static int infer_enum_desugar_call(const NodeTable *nt, int id, const char *name
    instance. */
 int an_poly_object_methods_listable(Compiler *c, int id, const char *name, int argc, const int *argv) {
   if (!name || (!sp_streq(name, "methods") && !sp_streq(name, "public_methods") &&
-                !sp_streq(name, "singleton_methods"))) return 0;
+                !sp_streq(name, "singleton_methods") && !sp_streq(name, "protected_methods") &&
+                !sp_streq(name, "private_methods"))) return 0;
   if (nt_ref(c->nt, id, "block") >= 0 || an_object_methods_all_arg(c, -1, argc, argv) < 0 ||
       cplan_core_method(c, id, CORE_OBJECT, name) >= 0) return 0;
   int nk = 0;
@@ -10077,7 +10078,8 @@ static int infer_methods_listed(Compiler *c, int id, int recv, TyKind rt, const 
                                 const int *argv) {
   if (recv >= 0 && ty_is_object(rt) &&
       (sp_streq(name, "methods") || sp_streq(name, "public_methods") ||
-       sp_streq(name, "singleton_methods")) &&
+       sp_streq(name, "singleton_methods") || sp_streq(name, "protected_methods") ||
+       sp_streq(name, "private_methods")) &&
       an_object_methods_all_arg(c, ty_object_class(rt), argc, argv) >= 0 &&
       an_object_methods_listable(c, id, ty_object_class(rt), name))
     return 1;

@@ -1,0 +1,25 @@
+[:aprot, :kprot, :mprot]
+[:kprot]
+[:kpriv]
+true
+true
+true
+true
+true
+true
+true
+false
+false
+[:kprot, :sprot]
+[:kpriv, :spriv]
+[[:kprot, :sprot], [:kpriv, :spriv]]
+[:kprot, :xprot]
+[:kpriv, :xpriv]
+true
+[[:kprot], [:kpriv]]
+[:eprot]
+[:epriv]
+true
+true
+[true, [:kpriv]]
+[true, [:epriv]]
