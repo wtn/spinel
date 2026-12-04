@@ -6417,6 +6417,27 @@ int desugar_hash_iter_with_index(Compiler *c) {
 static int fwd_method_called_blockless(Compiler *c, Scope *ms);
 static void fwd_branch_on_block_given(Compiler *c, int id);
 
+/* Does the program's reopening of Array or Hash define `name`, where call
+   `id`, on a receiver of type rt (an Array, a Hash, a value of several
+   classes, or one of no type yet: a block parameter, typed after these
+   rewrites run), may reach it? Such a method (`class Array; def sort(&b)`)
+   takes a `&callable` as written, a lambda with its own arity, where the
+   rewrites for the builtin's emitters wrap it in a block of the builtin's
+   yield shape. */
+static int core_reopen_answers(Compiler *c, int id, TyKind rt, const char *name) {
+  int poly = rt == TY_POLY || rt == TY_UNKNOWN;
+  int cores[2] = { poly || ty_is_array(rt) || ty_is_obj_array(rt) ? CORE_ARRAY : -1,
+                   poly || ty_is_hash(rt) ? CORE_HASH : -1 };
+  for (int k = 0; k < 2; k++) {
+    if (cores[k] < 0) continue;
+    int ci = comp_core_class(c, cores[k]);
+    int mi = ci >= 0 ? call_target(c, id, ci, name, CT_METHODS, NULL) : -1;
+    if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+        !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0)) return 1;
+  }
+  return 0;
+}
+
 /* `inject(seed, :op) { }` folds by the operator, and its block, written or
    handed on, goes unused (Enumerable#inject's own rule). The fold emitters
    ran the block instead when the operator was known only at run time, and a
@@ -6478,7 +6499,10 @@ int desugar_reduce_proc_arg(Compiler *c) {
        spliced into that method's body naming the caller's `b` from a frame
        that no longer has it (`'lv_b' undeclared`). */
     { TyKind rt0 = infer_type(c, nt_ref(nt, id, "receiver"));
-      if (ty_is_object(rt0)) continue; }
+      if (ty_is_object(rt0)) continue;
+      /* (and so does an Array or a Hash whose reopening defines the
+         name: core_reopen_answers) */
+      if (core_reopen_answers(c, id, rt0, nm)) continue; }
     int ex = nt_ref(nt, blk, "expression");
     if (ex < 0) continue;
     const char *exty = nt_type(nt, ex);
@@ -16866,6 +16890,9 @@ int desugar_value_callable_forwards(Compiler *c) {
       arity = 0;
     }
     else {
+      /* (an Array or a Hash whose reopening defines the name takes the
+         callable as written: core_reopen_answers) */
+      if (!anon && core_reopen_answers(c, id, rt, name)) continue;
       arity = ty_block_yield(rt, name, pty, 4);
       if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, anon, pty);
       if (arity < 1) continue;  /* not a context-free iterator (or recv unresolved) */
