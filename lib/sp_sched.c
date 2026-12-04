@@ -2096,6 +2096,58 @@ static sp_thread *sched_steal(int wid, int take) {
   return NULL;
 }
 #endif
+#ifdef SP_THREADS
+/* SPINEL_PLACE_SIBLINGS=K: the threads one creator starts go to one helper
+   in groups of K. A started thread runs on its home worker for good (the
+   TLS its frames cache, home_wid), so two threads that hand work to each
+   other through a Queue, a Mutex or a ConditionVariable and were placed on
+   different helpers pay an OS sleep and wake on each handoff, where on one
+   helper the handoff is a context swap. The least-pinned placement below
+   (sched_place_unstarted) put the two threads of a pair a creator starts
+   back to back on two helpers. A group shares one helper, which costs the
+   parallelism of siblings that compute: K=2 halves it for threads started
+   back to back. A new group goes to the helper with the fewest pinned
+   threads, or to a new helper once each has one. 1 (or unset) is off.
+   PRE: sched lock held. */
+#ifndef SP_PLACE_SIBLINGS_DEFAULT
+#define SP_PLACE_SIBLINGS_DEFAULT 1
+#endif
+static int g_place_sib = -1;
+static int sched_place_sibling(sp_thread *t) {
+  if (g_place_sib < 0) {
+    const char *e = getenv("SPINEL_PLACE_SIBLINGS");
+    g_place_sib = e && *e ? atoi(e) : SP_PLACE_SIBLINGS_DEFAULT;
+    if (g_place_sib > 32767) g_place_sib = 32767;
+  }
+  if (g_place_sib <= 1 || t->internal || t->home_wid >= 0 || g_stw_active) return 0;
+  /* (the open group is the creator's own, so creators that start threads in turn keep theirs) */
+  sp_thread *cr = g_current ? g_current : &g_main_thread;
+  int wid;
+  if (cr->sib_wid > 0 && cr->sib_n < g_place_sib && cr->sib_wid <= g_helpers_spawned &&
+      SP_ATOMIC_LOAD(&g_native_out[cr->sib_wid], __ATOMIC_RELAXED) != SP_OUT_NATIVE) {
+    wid = cr->sib_wid; cr->sib_n++;
+  } else {
+    /* a new group: the helper with the fewest pinned threads, or a new one */
+    int best = -1, bestn = 0;
+    for (int i = 1; i <= g_helpers_spawned; i++) {
+      if (SP_ATOMIC_LOAD(&g_native_out[i], __ATOMIC_RELAXED) == SP_OUT_NATIVE) continue;
+      int np = SP_ATOMIC_LOAD(&g_wslot[i].pinned, __ATOMIC_RELAXED);
+      if (best < 0 || np < bestn) { best = i; bestn = np; }
+    }
+    if ((best < 0 || bestn > 0) && g_helpers_spawned < g_worker_cap) {
+      int before = g_helpers_spawned;
+      sp_sched_spawn_helper();
+      if (g_helpers_spawned > before) best = g_helpers_spawned;
+    }
+    if (best < 0) return 0;
+    wid = best; cr->sib_wid = (short)wid; cr->sib_n = 1;
+  }
+  t->home_wid = (short)wid; t->placed = 1; SP_ATOMIC_FETCH_ADD(&g_wslot[wid].pinned, 1, __ATOMIC_RELAXED);
+  lrq_push(wid, t);
+  sched_wake_home(wid);
+  return 1;
+}
+#endif
 static sp_thread *sched_pick(int wid) {
   sp_thread *t;
 #ifdef SP_THREADS
@@ -3533,7 +3585,8 @@ static sp_thread *thread_spawn(sp_Fiber *f, sp_RbVal arg, int internal) {
   /* (#8702) main places the new thread on its worker now, as
      the picker would (sched_place_unstarted): onto that worker's own queue,
      which it runs without the scheduler lock. */
-  if (g_current == &g_main_thread && g_worker_cap > 0) {
+  if (g_worker_cap > 0 && sched_place_sibling(t)) {}
+  else if (g_current == &g_main_thread && g_worker_cap > 0) {
     if (!sched_place_unstarted(0, t)) { rq_push(t); SCHED_WAKE(); }
   }
   /* a thread another thread starts is placed the same way, so the pool grows
@@ -6324,6 +6377,9 @@ static void sp_sched_fork_child(void) {
   /* the pool, the monitor, the collector's helpers: none run in the child */
   sp_active_workers = 1;
   g_workers_started = 0; g_helpers_spawned = 0; g_shutdown = 0;
+  /* (an open sibling group names a helper of the parent's) */
+  if (self) { self->sib_wid = 0; self->sib_n = 0; }
+  g_main_thread.sib_wid = 0; g_main_thread.sib_n = 0;
   g_sysmon_started = 0; g_sysmon_idle = 0;
   if (g_sysmon_pipe[0] >= 0) close(g_sysmon_pipe[0]);
   if (g_sysmon_pipe[1] >= 0) close(g_sysmon_pipe[1]);
