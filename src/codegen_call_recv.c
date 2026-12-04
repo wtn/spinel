@@ -5649,6 +5649,25 @@ static void emit_poly_split_args(Compiler *c, int argc, const int *argv, int tv,
   buf_puts(b, " }); })");
 }
 
+/* The re-entry of call id onto the Array a Hash's pairs, a Range's members
+   or a boxed value's elements make (the redispatches below): where the
+   program reopens Array with the name, the call is marked to bind the
+   builtin's own method, as CRuby's Enumerable runs its own work on its
+   to_a without calling the Array's methods. 1 when marked; the caller
+   clears the mark after the re-entry (nt_clear_builtin_call). */
+static int ary_reopen_bi_mark(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || cplan_builtin_call(c, id)) return 0;
+  int aci = comp_core_class(c, CORE_ARRAY);
+  int ami = aci >= 0 ? call_target(c, id, aci, name, CT_METHODS, NULL) : -1;
+  if (ami < 0 || ami >= c->nscopes || c->scopes[ami].def_node < 0 ||
+      nt_int(nt, c->scopes[ami].def_node, "node_bi", 0)) return 0;
+  nt_mark_builtin_call((NodeTable *)nt, id);
+  return 1;
+}
+
+
 /* emit_array_call past its prefix arms, under the empty-receiver views */
 static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -6396,14 +6415,8 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     int sv_rd = g_poly_redispatch_id; g_poly_redispatch_id = id;
     /* A value an Array reopening's arm did not take (a Hash, whose sort
        is its pairs' sort) is sorted by the builtin, as CRuby's Enumerable
-       sorts its to_a: the re-entry binds the builtin's own method, not
-       the program's Array#sort */
-    int bi_mark = 0;
-    { int aci = comp_core_class(c, CORE_ARRAY);
-      int ami = aci >= 0 && !cplan_builtin_call(c, id) ? call_target(c, id, aci, name, CT_METHODS, NULL) : -1;
-      bi_mark = ami >= 0 && ami < c->nscopes && c->scopes[ami].def_node >= 0 &&
-                !nt_int(nt, c->scopes[ami].def_node, "node_bi", 0); }
-    if (bi_mark) nt_mark_builtin_call((NodeTable *)nt, id);
+       sorts its to_a (ary_reopen_bi_mark) */
+    int bi_mark = ary_reopen_bi_mark(c, id);
     if (ret_recv) {
       Buf vb; memset(&vb, 0, sizeof vb);
       emit_call(c, id, &vb);
@@ -15527,6 +15540,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
        not the pair array the redispatch iterates (#2417) */
     int ewi = svn && sp_streq(svn, "each_with_index") && nt_ref(c->nt, id, "block") >= 0;
     char *sv_nm = fa ? nt_node_swap_str((NodeTable *)c->nt, id, "name", "select") : NULL;
+    int hbi = ary_reopen_bi_mark(c, id);
     if (ewi) {
       Buf db; memset(&db, 0, sizeof db);
       emit_call(c, id, &db);
@@ -15540,6 +15554,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
       buf_puts(b, "; })");
     }
     else emit_call(c, id, b);
+    if (hbi) nt_clear_builtin_call((NodeTable *)c->nt, id);
     if (fa) nt_node_restore_str((NodeTable *)c->nt, id, "name", sv_nm);
     view_pop(c, v);
     view_unbind(g_n_argov - 1);
@@ -15580,7 +15595,9 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
     free(rb.p);
     view_bind_temp(recv, ta);
     int v = view_push(c, recv, TY_INT_ARRAY);
+    int rbi = ary_reopen_bi_mark(c, id);
     emit_call(c, id, b);
+    if (rbi) nt_clear_builtin_call((NodeTable *)c->nt, id);
     view_pop(c, v);
     view_unbind(g_n_argov - 1);
     return 1;

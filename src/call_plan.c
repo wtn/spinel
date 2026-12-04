@@ -307,7 +307,22 @@ int cplan_root_switch(Compiler *c, int id, int scls) {
 
 /* See call_plan.h. */
 int cplan_builtin_call(const Compiler *c, int id) {
-  return nt_pass_flag(c->nt, id, NT_PF_BUILTIN_ONLY) != 0;
+  if (nt_pass_flag(c->nt, id, NT_PF_BUILTIN_ONLY)) return 1;
+  /* A call a desugar moved onto the receiver's to_a (made_to_a: an
+     Enumerable method of a Hash or a Range, rewritten as `to_a.sort`) is the Enumerable method's own work on that Array, which
+     CRuby does without calling the Array's methods: a reopened Array#sort
+     of the program's is not its target. */
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0) return 0;
+  /* (or onto a program class's Enumerable element array, the __enum_to_a
+     a desugar puts under the call) */
+  const char *rn = nt_kind(c->nt, recv) == NK_CallNode ? nt_str(c->nt, recv, "name") : NULL;
+  if (!nt_int(c->nt, recv, "made_to_a", 0) && !(rn && strncmp(rn, "__enum_to_a", 11) == 0)) return 0;
+  const char *nm = nt_str(c->nt, id, "name");
+  int aci = nm ? comp_core_class(c, CORE_ARRAY) : -1;
+  int ami = aci >= 0 ? call_target((Compiler *)c, -1, aci, nm, CT_METHODS, NULL) : -1;
+  return ami >= 0 && ami < c->nscopes && c->scopes[ami].def_node >= 0 &&
+         !nt_int(c->nt, c->scopes[ami].def_node, "node_bi", 0);
 }
 
 /* The answer per name and arity, kept as user_defines_or_reads keeps its
