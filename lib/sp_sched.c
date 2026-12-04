@@ -2119,7 +2119,7 @@ static int sched_place_sibling(sp_thread *t) {
     g_place_sib = e && *e ? atoi(e) : SP_PLACE_SIBLINGS_DEFAULT;
     if (g_place_sib > 32767) g_place_sib = 32767;
   }
-  if (g_place_sib <= 1 || t->home_wid >= 0 || g_stw_active) return 0;
+  if (g_place_sib <= 1 || t->internal || t->home_wid >= 0 || g_stw_active) return 0;
   /* (the open group is the creator's own, so creators that start threads in turn keep theirs) */
   sp_thread *cr = g_current ? g_current : &g_main_thread;
   int wid;
