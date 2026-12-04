@@ -1905,8 +1905,9 @@ def cmd_pack(prj, targets, outdir)
 "        "CFLAGS ?= -O2#{cflags} -Ilib -Ilib/regexp -Ilib/regexp/shim
 "        "LIBS ?=#{libs}
 "        "#{threaded ? pack_pthread_probe(name) : ""}"        "# String#crypt is libc crypt(3): a separate library on glibc, inside
-"        "# libSystem on Darwin. The recipient's platform decides, not the packer's.
-"        "ifneq ($(shell uname -s),Darwin)
+"        "# libSystem on Darwin and libc on OpenBSD. The recipient's platform
+"        "# decides, not the packer's.
+"        "ifeq ($(filter Darwin OpenBSD,$(shell uname -s)),)
 "        "LIBS += -lcrypt
 "        "endif
 "        "
@@ -2059,15 +2060,22 @@ def cmd_test(prj, files, regen)
     # `nproc` is GNU coreutils; BSD/macOS answers via sysctl.
     nproc = `nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null`.to_i
     nproc = 1 if nproc < 1
+    # One script per compile command, and xargs hands each script's path
+    # to sh: xargs -I caps the substituted command at 255 bytes, and only
+    # FreeBSD's and macOS's take -S to raise it (OpenBSD's does not).
     cf = File.join(tdir, ".compile-cmds")
-    File.write(cf, cmds.join("\n") + "\n")
-    # One compile command per input line. GNU xargs takes the delimiter
-    # explicitly (-d); BSD xargs has no -d, but -I already reads one
-    # line per command -- it just caps the substituted command at 255
-    # bytes unless -S raises the limit (65522 is the documented max),
-    # and GNU rejects -S. Pick the flag set by flavor.
-    flavor = `xargs --version 2>/dev/null`.include?("GNU") ? "-d '\\n'" : "-S 65522"
-    system("xargs -P #{nproc} #{flavor} -I CMD sh -c CMD < #{cf}")
+    scripts = []
+    cmds.each_index do |k|
+      sf = File.join(tdir, ".compile-#{k}.sh")
+      File.write(sf, cmds[k] + "\n")
+      scripts.push("\"" + sf + "\"")
+    end
+    File.write(cf, scripts.join("\n") + "\n")
+    system("xargs -P #{nproc} -n 1 sh < '#{cf}'")
+    cmds.each_index do |k|
+      sf = File.join(tdir, ".compile-#{k}.sh")
+      File.delete(sf) if File.exist?(sf)
+    end
     File.delete(cf) if File.exist?(cf)
   end
   # Phase 2: run each binary and compare, serial and in order (execution is
