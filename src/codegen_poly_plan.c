@@ -4531,6 +4531,23 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
        (cplan_poly_arg_storage, RS_SLOT_POLY), and the String arms below
        bound it to a `const char *` parameter, C that did not compile */
     if ((ty_is_string(at)) && atmp_ty[0] == TY_POLY) at = TY_POLY;
+    /* key? and has_key? are a Hash's: an Array and a Range have neither, so
+       their arms raise CRuby's NoMethodError, where the element arms below
+       compared the key with the elements and answered false */
+    if (!is_membership_alias(name)) {
+      buf_printf(b, " case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_FLT_ARRAY: case SP_BUILTIN_STR_ARRAY:"
+                    " case SP_BUILTIN_SYM_ARRAY: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY:"
+                    " case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE:"
+                    " sp_raise_poly_nomethod(\"%s\", _t%d); break;", name, tv);
+      if (at == TY_STRING) {
+        buf_printf(b, " case SP_BUILTIN_STR_INT_HASH: _t%d = %ssp_StrIntHash_has_key((sp_StrIntHash *)_t%d.v.p, %s)%s; break;", tr, ibo, tv, strarg, ibc);
+        buf_printf(b, " case SP_BUILTIN_STR_STR_HASH: _t%d = %ssp_StrStrHash_has_key((sp_StrStrHash *)_t%d.v.p, %s)%s; break;", tr, ibo, tv, strarg, ibc);
+        buf_printf(b, " case SP_BUILTIN_STR_POLY_HASH: _t%d = %ssp_StrPolyHash_has_key((sp_StrPolyHash *)_t%d.v.p, %s)%s; break;", tr, ibo, tv, strarg, ibc);
+      }
+      if (at == TY_SYMBOL)
+        buf_printf(b, " case SP_BUILTIN_SYM_POLY_HASH: _t%d = %ssp_SymPolyHash_has_key((sp_SymPolyHash *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
+    }
+    else {
     switch (at) {
     case TY_INT:
       buf_printf(b, " case SP_BUILTIN_INT_ARRAY: _t%d = %ssp_IntArray_include((sp_IntArray *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
@@ -4631,6 +4648,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       emit_boxed_text(c, atmp_ty[0] == TY_STRBUF ? TY_STRBUF : at, tn, b);
       /* a pointer array compares through its boxed elements (#4486) */
       buf_printf(b, "; _t%d = %ssp_poly_arr_include_eq(_t%d, _t%d)%s; break; }", tr, ibo, tv, tbox, ibc);
+    }
     }
     /* Every hash kind the arms above did not claim: the key boxed and
        looked up by the storage's key kind (a key of another kind is
