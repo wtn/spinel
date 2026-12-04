@@ -353,6 +353,7 @@ module Zlib
       @started = false
       @last_flush = Zlib::NO_FLUSH
       @total_in = 0
+      @total_out = 0
       @adler = 1
       @crc = 0
     end
@@ -369,8 +370,9 @@ module Zlib
     # a block, the output goes to the block (when there is any) and the call
     # answers nil, as CRuby's does; so do #flush and #finish.
     def deflate(str = nil, mode = Zlib::NO_FLUSH)
-      return deflate_output(str, mode) unless block_given?
       out = deflate_output(str, mode)
+      @total_out += out.bytesize
+      return out unless block_given?
       yield out unless out.empty?
       nil
     end
@@ -386,8 +388,9 @@ module Zlib
     # ranks above that one (a FULL_FLUSH after a SYNC_FLUSH writes the empty
     # block). Past finish, a flush is a StreamError, as is #deflate.
     def flush(mode = Zlib::SYNC_FLUSH)
-      return flush_output(mode) unless block_given?
       out = flush_output(mode)
+      @total_out += out.bytesize
+      return out unless block_given?
       yield out unless out.empty?
       nil
     end
@@ -409,8 +412,9 @@ module Zlib
     # finished and its input still buffered: nothing is written down before
     # the native call answers.
     def finish
-      return finish_output unless block_given?
       out = finish_output
+      @total_out += out.bytesize
+      return out unless block_given?
       yield out unless out.empty?
       nil
     end
@@ -434,6 +438,12 @@ module Zlib
 
     def total_in
       @total_in + @buf.bytesize
+    end
+
+    # The bytes written so far, header and checksum included
+    def total_out
+      raise Error, "stream is not ready" if @closed
+      @total_out
     end
 
     def finished?
