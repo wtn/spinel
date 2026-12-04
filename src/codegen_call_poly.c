@@ -102,6 +102,21 @@ static void poly_sync_arg_after_recv(Compiler *c, int node, int tn, Buf *mv) {
 }
 
 int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
+  /* A `&b` that forwards no block at an inlined site given none (a send
+     forwarder's arm, `o.first(*a, &b)` from `fwd(xs, :first)`) is no block:
+     the arms below are the blockless call's. With the block kept, the zero-
+     argument reductions declined and the call raised NoMethodError. */
+  { int fbk = nt_ref(nt, id, "block");
+    if (fbk >= 0 && nt_kind(nt, fbk) == NK_BlockArgumentNode) {
+      int frb = resolve_forwarded_block(c, fbk);
+      if (frb < 0 && !forwarded_real_proc(fbk, frb)) {
+        NodeTable *wnt = (NodeTable *)nt;
+        nt_node_set_ref(wnt, id, "block", -1);
+        int done = emit_call_poly_builtin_arms(c, id, b, nt, name, recv, argc, argv, rt);
+        nt_node_set_ref(wnt, id, "block", fbk);
+        if (done) return done;
+      }
+    } }
   /* Array-reduction methods on a boxed array element of a poly array (e.g.
      `runs.map { |r| r.sum }` over chunk_while runs). The runtime helper switches
      on the element's cls_id. Skipped when a user class defines the same method
