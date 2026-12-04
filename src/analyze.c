@@ -14198,6 +14198,12 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
            block form returns what Enumerator#each returns */
         else if (strncmp(ern, "__to_enum_", 10) == 0) ern += 10;
         int source = nt_ref(nt, er, "receiver");
+        /* (a boxed source a method of the program may take the call of -- a
+           method_missing that sends it on without its block -- keeps the
+           chain: the block given that call would be dropped there, where
+           the Enumerator's each runs the builtin) */
+        if (!wo_poly && !wo_enum && infer_type(c, source) == TY_POLY && an_user_defines_method(c, "method_missing") &&
+            !an_name_binder_free(c, ern)) return 0;
         /* Keep an Enumerator's each_slice/each_cons chained onto `.each` so
            sp_Enumerator_regroup streams groups lazily instead of draining
            the source via to_a before the first block iteration. */
