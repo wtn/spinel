@@ -11158,6 +11158,25 @@ static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int ca
    names among them. */
 #define DSEND_BUILTIN_ARM_CAP 1024
 
+/* Kernel's methods that yield the receiver itself (tap, then, yield_self) */
+static const char *const dsend_self_yield_names[] = { "tap", "then", "yield_self", NULL };
+/* Can name be written as a run of the program's literal names (dsn.lits),
+   `"ta" + "p"` for tap? A computed name is one the program builds from its
+   literals, so a name no run of them spells is not one it builds. */
+static int dsend_lits_can_spell(Compiler *c, const char *name) {
+  size_t n = strlen(name);
+  if (n == 0 || n > 64) return 0;
+  unsigned char ok[65] = { 1 };
+  for (size_t i = 0; i < n; i++) {
+    if (!ok[i]) continue;
+    for (int k = 0; k < c->dsn.lits.n; k++) {
+      const char *l = c->dsn.lits.key[k];
+      size_t ln = l ? strlen(l) : 0;
+      if (ln && i + ln <= n && memcmp(name + i, l, ln) == 0) ok[i + ln] = 1;
+    }
+  }
+  return ok[n];
+}
 static int desugar_dynamic_send_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -11341,7 +11360,25 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          `pick("A").public_send(name)` raised NoMethodError on A. */
       if ((rt == TY_UNKNOWN || rt == TY_NIL) && g_infer_optimistic) continue;
       no_lit_relower = (!ty_is_untyped(rt) || ndef >= 256);
-      if (ty_is_object(rt)) { obj_recv = ty_object_class(rt); nown = dsend_receiver_names(c, obj_recv, 1, &own); }
+      if (ty_is_object(rt)) {
+        obj_recv = ty_object_class(rt); nown = dsend_receiver_names(c, obj_recv, 1, &own);
+        /* Kernel's tap, then and yield_self hand the block the receiver:
+           arms only for a send that passes a block (`&b`) and whose name the
+           program's literals can spell. As arms of every computed send with
+           a block they joined the receiver into the block's parameter, and a
+           block written at the send is every arm's, where a program
+           method's yield beside the builtin's did not build */
+        if (nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode)
+          for (int k = 0; dsend_self_yield_names[k]; k++) {
+            const char *yn = dsend_self_yield_names[k];
+            if (!dsend_lits_can_spell(c, yn)) continue;
+            int dup = 0;
+            for (int j = 0; j < nown && !dup; j++) dup = sp_streq(own[j], yn);
+            if (dup || comp_method_in_chain(c, obj_recv, yn, NULL) >= 0) continue;
+            own = sp_xrealloc(own, sizeof(char *) * (size_t)(nown + 1));
+            own[nown++] = sp_xstrdup(yn);
+          }
+      }
       else if (ty_is_untyped(rt)) {
         int cap = 0; ANameHash seen; memset(&seen, 0, sizeof seen);
         /* the methods of the classes the receiver can be an instance of
