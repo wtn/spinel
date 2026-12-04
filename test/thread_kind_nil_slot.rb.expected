@@ -49,3 +49,7 @@ io nil first: undefined method 'fileno' for nil
 io set: Integer
 true
 :done
+orw nil: undefined method 'alive?' for nil
+orw live: FalseClass
+orw nil random: undefined method 'seed' for nil
+orw live random: Integer

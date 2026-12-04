@@ -16463,6 +16463,16 @@ static int cplan_nil_runs_other(Compiler *c, int call, TyKind rt, const char *na
   int nmi = cplan_nil_closed_method(c, call, name, NULL);
   if (nmi < 0) nmi = pmi;
   if (nmi < 0) return 0;
+  /* (a handle's class (cplan_nil_thread_kind) is the program's only where
+     it reopens it: otherwise the call runs the runtime's method, never
+     nil's) */
+  if (cplan_nil_thread_kind(rt)) {
+    const char *hn = rt == TY_QUEUE ? "Queue" : rt == TY_MUTEX ? "Mutex" : rt == TY_CONDVAR ? "ConditionVariable"
+                   : rt == TY_THREAD ? "Thread" : rt == TY_FIBER ? "Fiber" : "Random";
+    int hk = comp_builtin_class_named(c, hn);
+    int own = hk >= 0 ? call_target(c, call, hk, name, 0, NULL) : -1;
+    return own != nmi && (own >= 0 || nilcls);
+  }
   int k = rt == TY_STRING ? comp_core_class(c, CORE_STRING)
         : ty_is_array(rt) ? comp_core_class(c, CORE_ARRAY)
         : ty_is_hash(rt) ? comp_core_class(c, CORE_HASH)
@@ -16519,8 +16529,19 @@ static int cplan_nil_arg_converts(Compiler *c, int id) {
    (`@stops[1]` answered nil, `@stops.first(2)` crashed), and a String
    mutator's frozen check read it as a frozen String (FrozenError, "can't
    modify frozen String: nil"), where CRuby raises NoMethodError; it is
-   tested as a local's is. */
-static int cplan_nil_ivar_tested(Compiler *c, int r, TyKind rt, const char *nm) {
+   tested as a local's is. And a handle's (cplan_nil_thread_kind) that a
+   write of the program may leave nil, where the program gives NilClass a
+   method of the name: ivar_nil_recv_guard leaves the call to that method,
+   and the runtime's call read the NULL handle (a Random's seed answered
+   0) where CRuby runs it. */
+static int cplan_nil_ivar_tested(Compiler *c, int id, int r, TyKind rt, const char *nm) {
+  if (cplan_nil_thread_kind(rt)) {
+    int ncid = comp_core_class(c, CORE_NILCLASS);
+    Scope *s = comp_scope_of(c, r);
+    const char *ivn = nt_str(c->nt, r, "name");
+    return ncid >= 0 && call_target(c, id, ncid, nm, 0, NULL) >= 0 && s && s->class_id >= 0 && ivn &&
+           ivar_any_write_may_nil(c, s->class_id, ivn);
+  }
   return (ty_is_array(rt) || ty_is_obj_array(rt) || (rt == TY_STRING && an_str_mutator_name(nm))) &&
          nil_fact_why(c, r) == NFW_IVAR;
 }
@@ -16613,7 +16634,7 @@ int cplan_nil(Compiler *c, int id) {
              cplan_nil_arg_converts(c, id);
   /* (and see cplan_nil_ivar_tested) */
   NodeKind rk = nt_kind(nt, r);
-  int ivar_tested = rk == NK_InstanceVariableReadNode && cplan_nil_ivar_tested(c, r, rt, nm);
+  int ivar_tested = rk == NK_InstanceVariableReadNode && cplan_nil_ivar_tested(c, id, r, rt, nm);
   if ((rk == NK_InstanceVariableReadNode && !conv && !ivar_tested) || rk == NK_ClassVariableReadNode) return CN_NONE;
   /* a local or a global is tested in its slot, where a mutator writes
      back: a slot that holds the pointer, or a shared String's handle; one

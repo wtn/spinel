@@ -155,3 +155,23 @@ class Fz
 end
 fz = Fz.new
 p fz.stop, fz.go
+# ||= is a write that may leave the slot nil too, where its value is nil
+class OrW
+  def put(x) = @t ||= x
+  def al = @t.alive?
+end
+xr = OrW.new
+xr.put(nil)
+try_value("orw nil") { xr.al }
+xr.put(Thread.new { 1 }.join)
+try_value("orw live") { xr.al }
+class OrR
+  def initialize = @r = nil
+  def put(x) = @r ||= x
+  def sd = @r.seed
+end
+yr = OrR.new
+yr.put(nil)
+try_value("orw nil random") { yr.sd }
+yr.put(Random.new(4))
+try_value("orw live random") { yr.sd }

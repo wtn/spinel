@@ -30768,7 +30768,7 @@ static int ivar_any_write_may_nil_scan(Compiler *c, int cid, const char *ivn) {
   return 0;
 }
 static struct { const NodeTable *nt; unsigned version; int count; int n; const char *name[64]; int cid[64]; char ans[64]; } ivar_wmn_memo;
-static int ivar_any_write_may_nil(Compiler *c, int cid, const char *ivn) {
+int ivar_any_write_may_nil(Compiler *c, int cid, const char *ivn) {
   const NodeTable *nt = c->nt;
   if (ivar_wmn_memo.nt != nt || ivar_wmn_memo.version != nt->version || ivar_wmn_memo.count != nt->count) {
     ivar_wmn_memo.nt = nt; ivar_wmn_memo.version = nt->version; ivar_wmn_memo.count = nt->count; ivar_wmn_memo.n = 0;
