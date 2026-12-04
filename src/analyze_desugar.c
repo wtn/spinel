@@ -16247,14 +16247,12 @@ static int fwd_filter_arm(const NodeTable *nt, int id) {
          fwd_inplace_filter(nt_str(nt, id, "name"));
 }
 
-/* recv reads an instance variable or a parameter of its method: a slot a
-   later call may widen */
+/* recv reads a variable, a slot a later call may widen: a local (a
+   parameter, or one set from it), an instance, class or global variable */
 static int fwd_recv_may_widen(Compiler *c, int recv) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  if (nt_kind(nt, recv) == NK_InstanceVariableReadNode) return 1;
-  if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
-  LocalVar *lv = scope_local(comp_scope_of(c, recv), nt_str(nt, recv, "name"));
-  return lv && lv->is_param;
+  NodeKind k = nt_kind((NodeTable *)c->nt, recv);
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode ||
+         k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode;
 }
 
 /* cond && !recv.is_a?(K) for each of the n classes K of ks */
@@ -16288,8 +16286,12 @@ static int fwd_and_not_classes(Compiler *c, int cond, int recv, const int *ks, i
 static int fwd_poly_split_on_array(Compiler *c, int id, int recv, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_int(nt, id, "fwd_ary_arm", 0) || nt_int(nt, id, "fwd_ary_kept", 0) || nt_int(nt, id, "fwd_hash_arm", 0)) return 0;
-  if (!nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) ||
-      (iter_row(BOP_ANY_HASH, name, -1, 0) && !fwd_inplace_filter(name))) return 0;
+  /* (a filter's receiver may be a class or a global variable too: its read
+     is a variable's, as the tests and the arms read it again) */
+  NodeKind rk = nt_kind(nt, recv);
+  int var = nt_is_lvar_or_ivar_read_kind(rk) ||
+            ((rk == NK_GlobalVariableReadNode || rk == NK_ClassVariableReadNode) && fwd_inplace_filter(name));
+  if (!var || (iter_row(BOP_ANY_HASH, name, -1, 0) && !fwd_inplace_filter(name))) return 0;
   int argc = 0;
   const int *av = call_args(nt, id, &argc);
   for (int k = 0; k < argc; k++) if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
@@ -16499,11 +16501,11 @@ int desugar_value_callable_forwards(Compiler *c) {
        call on its Array or Hash */
     { TyKind sk = TY_UNKNOWN;
       if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &sk) && sk != TY_UNKNOWN) rt = sk; }
-    /* A filter a Hash has too (fwd_inplace_filter) on a parameter or an
-       instance variable typed as an Array while the guesses are held: a
-       later site may hand it a Hash, whose block takes a key and a value,
-       and a forward made now for one value is not made again when the
-       receiver widens. It waits for the second stage. */
+    /* A filter a Hash has too (fwd_inplace_filter) on a variable typed as
+       an Array while the guesses are held (fwd_recv_may_widen): a later
+       site may hand it a Hash, whose block takes a key and a value, and a
+       forward made now for one value is not made again when the receiver
+       widens. It waits for the second stage. */
     if (g_infer_optimistic && ty_is_array(rt) && fwd_inplace_filter(name) && fwd_recv_may_widen(c, recv))
       continue;
     if (rt == TY_POLY && ((!anon && recv_may_reach_program_method(c, id, rt, name)) || fwd_inplace_filter(name)) &&
