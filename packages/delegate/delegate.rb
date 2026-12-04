@@ -79,8 +79,8 @@ class Delegator < BasicObject
   #
   # Handles the magic of delegation through +__getobj__+.
   #
-  # spinel: no ruby2_keywords (keywords forward with the splat as they are)
-  def method_missing(m, *args, &block)
+  # spinel: keywords forward as **kw where 0.6.1 marks the method ruby2_keywords
+  def method_missing(m, *args, **kw, &block)
     r = true
     target = self.__getobj__ {r = false}
 
@@ -88,24 +88,24 @@ class Delegator < BasicObject
       # spinel: a call with no block goes through __delegate_send, which
       # writes out up to two arguments
       if block_given?
-        target.__send__(m, *args, &block)
+        target.__send__(m, *args, **kw, &block)
       else
-        __delegate_send(target, m, *args)
+        __delegate_send(target, m, *args, **kw)
       end
     # spinel: no Kernel.instance_method(m).bind_call(self, ...) fallback (an
     # UnboundMethod bound at run time): a name the target lacks raises
     else
-      super(m, *args, &block)
+      super(m, *args, **kw, &block)
     end
   end
 
   # spinel: a send with a splat of unknown length has no arm for an
   # attr_reader or attr_writer of the target, or for a builtin method with a
   # fixed argument count; a send with written arguments has them. A trailing
-  # Hash goes with the splat, as keywords do.
-  private def __delegate_send(target, m, *args)
-    if args.length > 2 || args.last.is_a?(::Hash)
-      target.__send__(m, *args)
+  # Hash goes with the splat, and so do keywords, as **kw.
+  private def __delegate_send(target, m, *args, **kw)
+    if args.length > 2 || args.last.is_a?(::Hash) || !kw.empty?
+      target.__send__(m, *args, **kw)
     elsif args.length == 2
       target.__send__(m, args[0], args[1])
     elsif args.length == 1
