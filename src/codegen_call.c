@@ -1461,6 +1461,10 @@ int sn_guard_pending(Compiler *c, int id) {
       ((ty_is_int_or_float(rt)) && node_has_oint_form(c, recv)) ||
       ty_is_array(rt) || ty_is_hash(rt) || rt == TY_BIGINT)
     return 1;
+  /* (any other pointer whose NULL is nil, a Proc or a Regexp that may be
+     nil: emit_call_safe_nav_arms' sn_ptr. `b&.arity` on a method's own `&b`
+     is then the guard's oint, which a reader of its value takes as it is) */
+  if (ty_null_is_nil(rt) && rt != TY_POLY && rt != TY_STRING && rr.kind != RK_VOBJ && node_may_be_null_nil(c, recv)) return 1;
   /* a link after a pending one (`v&.each_with_index&.to_a`): a chain
      emitter fusing from this terminal would read past the inner guard */
   return nt_kind(nt, recv) == NK_CallNode && sn_guard_pending(c, recv);

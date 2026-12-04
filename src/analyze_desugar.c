@@ -16345,6 +16345,22 @@ static int fwd_poly_split_on_array(Compiler *c, int id, int recv, const char *na
   return 1;
 }
 
+/* Is call id's method one of the program's own reopening of its receiver's
+   builtin class that names its block (`class Hash; def select(&b)`)? It
+   takes a callable as it is: a block written out around the callable would
+   have the builtin's parameters, and `b.arity` there would read those. */
+static int fwd_reopened_names_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *name = nt_str(nt, id, "name");
+  if (recv < 0 || !name) return 0;
+  TyKind rt = infer_type(c, recv);
+  int own = ty_is_hash(rt) ? CORE_HASH : ty_is_array(rt) ? CORE_ARRAY : core_of_type(rt);
+  int oci = own >= 0 ? comp_core_class(c, own) : -1;
+  int omi = oci >= 0 ? call_target(c, id, oci, name, CT_METHODS, NULL) : -1;
+  return omi >= 0 && omi < c->nscopes && c->scopes[omi].def_node >= 0 && !nt_int(nt, c->scopes[omi].def_node, "node_bi", 0) &&
+         c->scopes[omi].blk_param && c->scopes[omi].blk_param[0];
+}
 int desugar_value_callable_forwards(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -16382,6 +16398,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        called, not spliced: a yield there made it a yielding method again,
        which has no function, and the dispatch that calls the clone named a
        function never written. */
+    if (!anon && fwd_reopened_names_block(c, id)) continue;
     if (!anon && nt_kind(nt, ex) == NK_LocalVariableReadNode) {
       Scope *ms = comp_scope_of(c, id);
       const char *xn = nt_str(nt, ex, "name");
@@ -16628,6 +16645,22 @@ int desugar_value_callable_forwards(Compiler *c) {
     else {
       arity = ty_block_yield(rt, name, pty, 4);
       if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, anon, pty);
+      /* The Enumerator of a blockless each_slice(n) or each_cons(n) on a
+         boxed receiver (`each_slice(2).map(&b)` in a reopened Array, whose
+         self is boxed) yields one Array per element: the callable takes it
+         boxed, as a literal block's parameter would, where no arm took the
+         call in its `&` form and it raised NoMethodError. */
+      if (arity < 1 && fwd_poly_recv_one_param_iter(name) && nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0) {
+        const char *rn = nt_str(nt, recv, "name");
+        int rr = nt_ref(nt, recv, "receiver"), rargc = 0;
+        call_args(nt, recv, &rargc);
+        TyKind rrt = rr >= 0 ? infer_type(c, rr) : TY_POLY;
+        if (rn && (sp_streq(rn, "each_slice") || sp_streq(rn, "each_cons")) && rargc == 1 && rrt == TY_POLY &&
+            !recv_may_reach_program_method(c, id, rt, name)) {
+          arity = 1;
+          pty[0] = TY_POLY;
+        }
+      }
       if (arity < 1) continue;  /* not a context-free iterator (or recv unresolved) */
       if (fwd_own_block_to_inplace_iter(c, id, anon, ex, rt, name)) continue;
     }
