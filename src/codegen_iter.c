@@ -5639,7 +5639,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       else buf_printf(b, " lv_%s = _t%d;\n", p0, tr);
       emit_loop_body(c, body, b, indent + 1);
       emit_indent(b, indent); buf_puts(b, tap_next ? "} while (0);\n" : "}\n");
-      lv_set_storage_type(tlv0, tsaved0);
+      lv_set_storage_type(tlv0, tsaved0); arm_body_reinfer(c, tbody_bb, tbody_bn);
     }
     else {
       if (p0) {
@@ -5723,7 +5723,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       emit_loop_body(c, body, b, bodyIndent);
       bodyIndent--;
       emit_indent(b, bodyIndent); buf_puts(b, "}\n");
-      lv_set_storage_type(clv0, csaved0);
+      lv_set_storage_type(clv0, csaved0); arm_body_reinfer(c, esb_bb, esb_bn);
     }
     else {
       if (p0) { emit_indent(b, bodyIndent); buf_printf(b, "lv_%s = sp_%sArray_slice(_t%d, _t%d, _t%d);\n", p0, k, ta, ti, ts); }
@@ -5802,7 +5802,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       emit_loop_body(c, body, b, spIndent);
       spIndent--;
       emit_indent(b, spIndent); buf_puts(b, "}\n");
-      lv_set_storage_type(clv0, csaved0); { clv0->str_shared = ss0; comp_touch_scope(clv0->owner); }
+      lv_set_storage_type(clv0, csaved0); { clv0->str_shared = ss0; comp_touch_scope(clv0->owner); } arm_body_reinfer(c, sb_bb, sb_bn);
     }
     else {
       if (p0) {
@@ -5889,7 +5889,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       emit_loop_body(c, body, b, bodyIndent);
       bodyIndent--;
       emit_indent(b, bodyIndent); buf_puts(b, "}\n");
-      lv_set_storage_type(clv0, csaved0); { clv0->str_shared = ss0; comp_touch_scope(clv0->owner); }
+      lv_set_storage_type(clv0, csaved0); { clv0->str_shared = ss0; comp_touch_scope(clv0->owner); } arm_body_reinfer(c, scb_bb, scb_bn);
     }
     else {
       if (p0) {
@@ -5983,7 +5983,7 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
           emit_indent(b, indent + 1);
           buf_printf(b, "sp_String *lv_%s = sp_StrArray_get_e(_t%d, _t%d);\n", p0, ta, ti);
           emit_loop_body(c, body, b, indent + 1);
-          lv_set_storage_type(slv, saved); { slv->str_shared = ss0; comp_touch_scope(slv->owner); }
+          lv_set_storage_type(slv, saved); { slv->str_shared = ss0; comp_touch_scope(slv->owner); } arm_body_reinfer(c, sbb, sbn);
         }
         else {
           emit_indent(b, indent + 1);
@@ -6349,7 +6349,7 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
           emit_indent(b, indent + 2); emit_gc_root_var(c, rt, vn, b); buf_puts(b, "\n"); }
         emit_loop_body(c, body, b, indent + 2);
         emit_indent(b, indent + 1); buf_puts(b, "}\n");
-        lv_set_storage_type(clv_ec, csaved_ec);
+        lv_set_storage_type(clv_ec, csaved_ec); arm_body_reinfer(c, bodyBb, bodyBn);
       }
       else {
         emit_indent(b, indent + 1);

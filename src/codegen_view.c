@@ -545,6 +545,14 @@ void arm_node_infer(Compiler *c, int site, int block, TyKind kind, int node) {
   (void)block;
 }
 
+/* The body's types again, once the arm that typed it for its own slot
+   (arm_body_infer) has put the slot back: a block one node serves at
+   several sites (a send's arms) is emitted again beside this arm, and
+   kept this arm's types there (each_slice's Array over a boxed slot). */
+void arm_body_reinfer(Compiler *c, const int *body, int n) {
+  for (int j = 0; j < n; j++) infer_type(c, body[j]);
+}
+
 void arm_body_infer(Compiler *c, int site, int block, TyKind kind, const int *body, int n) {
   const ArmFact *rf = !g_arm_check && arm_site_reads(site) ? arm_fact_find(c, block, kind) : NULL;
   if (rf) {
