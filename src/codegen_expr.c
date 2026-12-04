@@ -2030,6 +2030,7 @@ static int emit_promote_rat_exact(Compiler *c, int id, Buf *b) {
   return 0;
 }
 void emit_expr(Compiler *c, int id, Buf *b) {
+  if (id == g_blkfx_watch && id >= 0) g_blkfx_seen = 1;
   if (b == g_pre && g_pre) { emit_into_pre_line(c, emit_expr, id); return; }
   if (emit_const_class_call_wrap(c, id, b, emit_expr)) return;
   /* a block's statement an emitter inlines (gsub!'s `{ |m| m + m }`): its
@@ -2177,6 +2178,7 @@ void emit_expr(Compiler *c, int id, Buf *b) {
    from that node reaches it), so an emitter can leave out what only a read
    needs. */
 void emit_expr_for_effect(Compiler *c, int node, Buf *b) {
+  if (node == g_blkfx_watch && node >= 0) g_blkfx_seen = 1;
   int v = effect_view_open(c, node);
   /* an Integer or Float that may be nil (node_may_be_nil: not one bound to a
      plain temp) is its own sp_oint here: read as the plain scalar it would be

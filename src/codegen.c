@@ -3478,6 +3478,7 @@ void emit_boxed_operand(Compiler *c, const int *argv, int argc, int k, Buf *b) {
 static int emit_boxed_routes(Compiler *c, int node, Buf *b);
 static void emit_boxed_by_repr(Compiler *c, int node, Buf *b);
 void emit_boxed(Compiler *c, int node, Buf *b) {
+  if (node == g_blkfx_watch && node >= 0) g_blkfx_seen = 1;
   if (b == g_pre) { emit_into_pre_line(c, emit_boxed, node); return; }
   int substitute = substituted_local_node(c->nt, node);
   if (substitute >= 0 && !arg_ran_first(node, 0)) { emit_boxed(c, substitute, b); return; }

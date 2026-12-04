@@ -1541,6 +1541,9 @@ void intern_super_respond_names(Compiler *c);
 void emit_boxed_fwd_param(Compiler *c, Scope *s, int pi, Buf *b);
 /* a super's block argument run for its effect: "(void)(x); " */
 void emit_super_blockarg_effect(Compiler *c, int id, Buf *b);
+/* The `&expr` expression a call's emission is watched for (emit_unused_blockarg_effect), -1 for none, and whether an
+   emitter wrote it: emit_expr, emit_boxed and emit_expr_for_effect set the mark. */
+extern int g_blkfx_watch, g_blkfx_seen;
 /* What super id in s passes where its builtin arm gathers it (cplan_super_gathered), the arm reading its first nread
    arguments: an Array of it built and rooted into b, inside an open statement expression, then the block argument's
    effect (emit_super_blockarg_effect), which runs after the arguments, and CRuby's ArgumentError for a count the
