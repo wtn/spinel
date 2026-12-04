@@ -1043,7 +1043,24 @@ static SP_INLINE void sp_zlib_deflate_body(sp_zlib_bw *w, const unsigned char *p
 
 /* `n` bytes at `p` as one fixed-Huffman block, BFINAL set when `final`.
    The bits of the block's end wait in `w`. */
+/* Level 0 stores the input, as zlib's does: stored blocks of up to 65535
+   bytes, each LEN and its complement after the header's byte. */
+static void sp_zlib_stored_into(sp_zlib_bw *w, const unsigned char *p, size_t n, int final) {
+  do {
+    size_t k = n > 65535 ? 65535 : n;
+    sp_zlib_bw_put(w, final && k == n ? 1 : 0, 1);   /* BFINAL on the last */
+    sp_zlib_bw_put(w, 0, 2);                         /* BTYPE 00: stored */
+    sp_zlib_bw_flush(w);
+    unsigned char len[4] = { (unsigned char)k, (unsigned char)(k >> 8),
+                             (unsigned char)~k, (unsigned char)(~k >> 8) };
+    sp_zlib_out_write(w->o, len, 4);
+    if (k) sp_zlib_out_write(w->o, p, k);
+    p += k; n -= k;
+  } while (n > 0);
+}
+
 static void sp_zlib_deflate_block_into(sp_zlib_bw *w, const unsigned char *p, size_t n, int level, int final) {
+  if (level == 0) { sp_zlib_stored_into(w, p, n, final); return; }
   sp_zlib_bw_put(w, final ? 1 : 0, 1);   /* BFINAL */
   sp_zlib_bw_put(w, 1, 2);               /* BTYPE 01: fixed Huffman */
   /* two calls, two inlined bodies: the mask is a constant in each */
@@ -1064,6 +1081,13 @@ static const char *sp_zlib_out_str(sp_zlib_out *o) {
   return r;
 }
 
+/* The FLG byte of a zlib header for `level` */
+static unsigned char sp_zlib_flg(int level) {
+  int fl = level < 0 ? 2 : level < 2 ? 0 : level < 6 ? 1 : level == 6 ? 2 : 3;
+  int f = fl << 6;
+  return (unsigned char)(f + 31 - ((0x78 << 8) | f) % 31);
+}
+
 /* The whole of `src` as one fixed-Huffman block, in the wrapper that
    `window_bits` names: a zlib stream, a gzip member, or raw deflate. NULL,
    with the error message set, when the output cannot be allocated. */
@@ -1078,9 +1102,11 @@ const char *sp_zlib_deflate(const char *src, sp_int level, sp_int window_bits) {
   o.p = NULL; o.len = 0; o.cap = 0; o.err = 0;
 
   if (kind == SP_Z_ZLIB) {
-    /* CMF 0x78: deflate, 32K window. FLG chosen so the pair divides by 31. */
+    /* CMF 0x78: deflate, 32K window. FLG names the level as zlib's does
+       (FLEVEL 0 for 0 and 1, 1 for 2 to 5, 2 for 6 and the default, 3 for
+       7 to 9), its check bits chosen so the pair divides by 31. */
     sp_zlib_out_byte(&o, 0x78);
-    sp_zlib_out_byte(&o, 0x9c);
+    sp_zlib_out_byte(&o, sp_zlib_flg((int)level));
   }
   else if (kind == SP_Z_GZIP) {
     static const unsigned char hdr[10] = { 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff };
