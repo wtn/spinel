@@ -53,8 +53,18 @@ static struct RbsState *rbs_state(Compiler *c) {
 static int seed_class_index(Compiler *c, const char *name);
 /* builtin_value_kind for a seed's `_`-joined name: a qualified builtin
    (`Errno::ENOENT`, `JSON::ParserError`) arrives as `Errno_ENOENT`. */
+/* The thread classes a value of has a kind of its own (a Queue, a Mutex, a
+   ConditionVariable), under their names or Thread's (`Thread::Mutex`) */
+static TyKind seed_thread_kind(const char *name) {
+  if (!strncmp(name, "Thread::", 8) && is_thread_class_name(name + 8)) name += 8;
+  if (is_queue_class_name(name)) return TY_QUEUE;
+  if (sp_streq(name, "Mutex") || (sp_streq(name, "Monitor") && sp_feature_enabled("monitor"))) return TY_MUTEX;
+  if (sp_streq(name, "ConditionVariable")) return TY_CONDVAR;
+  return TY_UNKNOWN;
+}
 static TyKind seed_builtin_kind(const char *name) {
   TyKind t = builtin_value_kind(name);
+  if (t == TY_UNKNOWN) t = seed_thread_kind(name);
   if (t != TY_UNKNOWN || !strchr(name, '_')) return t;
   char q[256];
   size_t j = 0;
@@ -63,7 +73,8 @@ static TyKind seed_builtin_kind(const char *name) {
     else q[j++] = *p;
   }
   q[j] = '\0';
-  return builtin_value_kind(q);
+  t = builtin_value_kind(q);
+  return t != TY_UNKNOWN ? t : seed_thread_kind(q);
 }
 
 /* Set by parse_seed_type when the token carried RBS's trailing `?`. An int or
@@ -153,7 +164,11 @@ static TyKind parse_seed_type(Compiler *c, const char *tok, int *nilable_out, in
     if (ci >= 0 && class_is_exc_subclass(c, ci)) { if (unpinned_out) *unpinned_out = 1; return TY_UNKNOWN; }
     if (t != TY_UNKNOWN) {
       const TyTraits *tr = ty_traits_of(t);
-      return nilable && tr && !tr->null_is_nil ? TY_POLY : t;
+      /* (a nilable Queue, Mutex or ConditionVariable is the boxed value too:
+         their methods read the handle with no test for the NULL their slot
+         holds nil as, and the box answers nil's NoMethodError) */
+      int thread_kind = t == TY_QUEUE || t == TY_MUTEX || t == TY_CONDVAR;
+      return nilable && ((tr && !tr->null_is_nil) || thread_kind) ? TY_POLY : t;
     }
     return ci >= 0 ? ty_object(ci) : TY_UNKNOWN;
   }
@@ -443,6 +458,19 @@ void class_pin_ivar(ClassInfo *ci, const char *name) {
   ci->rbs_pin_ivars[ci->n_rbs_pin_ivars++] = sp_xstrdup(name);
 }
 
+/* A pinned ivar's seed was nilable: a boxed nil stored into it passes the
+   seed's check (emit_rbs_checked_text_nil) */
+int class_ivar_pin_nilable(ClassInfo *ci, const char *name) {
+  for (int i = 0; i < ci->n_rbs_nil_ivars; i++)
+    if (sp_streq(ci->rbs_nil_ivars[i], name)) return 1;
+  return 0;
+}
+void class_pin_ivar_nilable(ClassInfo *ci, const char *name) {
+  if (class_ivar_pin_nilable(ci, name)) return;
+  SP_VEC_ENSURE(ci->rbs_nil_ivars, ci->c_rbs_nil_ivars, ci->n_rbs_nil_ivars + 1, 4);
+  ci->rbs_nil_ivars[ci->n_rbs_nil_ivars++] = sp_xstrdup(name);
+}
+
 /* Record an ivar's original RBS-declared type on `ci` so --strict-rbs can
    still judge assignments and layout drops after a pin gives way. cls says
    whose variable it is: the class object's (a class-method reader's
@@ -704,6 +732,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
             int idx = comp_ivar_intern(ci, ivn, s->is_cmethod ? IVS_CLASS : IVS_INST);
             ivar_set_type(ci, idx, rt);
             class_pin_ivar(ci, ivn);
+            if (ret_nilable) class_pin_ivar_nilable(ci, ivn);
             class_record_rbs_ivar(ci, ivn, rt, s->is_cmethod);
             if (!from_rbs) {
               inline_pin_record(c, NULL, s->class_id, ivn, ret_tok, NULL, where, head);
@@ -739,6 +768,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
       LocalVar *lv = scope_local(s, s->pnames[slot]);
       if (lv) {
         lv_set_type(lv, pt); lv->rbs_seeded = 1; lv->rbs_type = pt; lv->rbs_decl_type = pt;
+        lv->rbs_nilable = (unsigned char)(param_nilable != 0);
         if (nil_param) lv->nil_only = 1;
         /* a nilable int parameter can hold nil like any other: mark it so
            it is an oint and boxing it answers nil rather than a number */
@@ -920,7 +950,8 @@ static void seed_ivar_literals_untyped(Compiler *c, int cur_ci, const char *ivn,
 static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char *a2) {
   int oac = seed_obj_array_class(c, a2);
   int nreq = oac >= 0 ? 0 : seed_nested_array_req(a2);
-  TyKind t = (oac >= 0 || nreq) ? TY_UNKNOWN : parse_seed_type(c, a2, NULL, NULL);
+  int t_nilable = 0;
+  TyKind t = (oac >= 0 || nreq) ? TY_UNKNOWN : parse_seed_type(c, a2, &t_nilable, NULL);
   if (oac >= 0 || nreq) {   /* a request for narrow_object_arrays, not a pin */
     char ivn[300];
     snprintf(ivn, sizeof ivn, "%s%s", a1[0] == '@' ? "" : "@", a1);
@@ -957,6 +988,7 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
     int idx = comp_ivar_intern(ci, ivn, IVS_INST);
     ivar_set_type(ci, idx, t);
     class_pin_ivar(ci, ivn);
+    if (t_nilable) class_pin_ivar_nilable(ci, ivn);
     class_record_rbs_ivar(ci, ivn, t, 0);
     seed_ivar_literals_untyped(c, cur_ci, ivn, t);
   }
@@ -1475,7 +1507,9 @@ static void seed_warn_unknown_class(Compiler *c, int ci, const char *sep,
   size_t n = strlen(nm);
   if (n && nm[n - 1] == '?') nm[--n] = '\0';
   if (n > 10 && sp_streq(nm + n - 10, "_ptr_array")) nm[n - 10] = '\0';
-  if (builtin_class_id(nm) || seed_class_index(c, nm) >= 0) return;
+  /* (a builtin with a kind of its own, under a `_`-joined path too:
+     `Thread_Mutex`, and Monitor where it is a Mutex) */
+  if (builtin_class_id(nm) || seed_builtin_kind(nm) != TY_UNKNOWN || seed_class_index(c, nm) >= 0) return;
   fprintf(stderr, "warning: --rbs: %s%s%s: %s names no class of the program; the seed is ignored\n",
           ci >= 0 ? class_ruby_name(c, ci) : "", ci >= 0 ? sep : "", slot, nm);
 }
