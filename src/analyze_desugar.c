@@ -16580,6 +16580,21 @@ int desugar_value_callable_forwards(Compiler *c) {
     else {
       arity = ty_block_yield(rt, name, pty, 4);
       if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, anon, pty);
+      /* a Range's chunk_while and slice_when run over its items, as its
+         Array's do (materialized on this path either way): the receiver
+         becomes `recv.to_a`, whose forward the Array's arm makes */
+      if (arity < 1 && rt == TY_RANGE && name &&
+          (sp_streq(name, "chunk_while") || sp_streq(name, "slice_when")) && nt_ref(nt, id, "arguments") < 0 &&
+          !recv_may_reach_program_method(c, id, rt, name)) {
+        int ta = ast_call(nt, recv, "to_a", -1);
+        if (ta >= 0) {
+          comp_grow_node_arrays(c);
+          c->nscope[ta] = c->nscope[id];
+          nt_node_set_ref(nt, id, "receiver", ta);
+          changed = 1;
+        }
+        continue;
+      }
       if (arity < 1) continue;  /* not a context-free iterator (or recv unresolved) */
       if (fwd_own_block_to_inplace_iter(c, id, anon, ex, rt, name)) continue;
     }
