@@ -13665,7 +13665,8 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
     }
     if (ty_is_object(rt) &&
         (sp_streq(name, "methods") || sp_streq(name, "public_methods") ||
-         sp_streq(name, "singleton_methods")) &&
+         sp_streq(name, "singleton_methods") || sp_streq(name, "protected_methods") ||
+         sp_streq(name, "private_methods")) &&
         an_object_methods_all_arg(c, ty_object_class(rt), argc, argv) >= 0 &&
         emit_object_methods_reflection(c, id, recv, ty_object_class(rt), name,
                                        an_object_methods_all_arg(c, ty_object_class(rt), argc, argv),
@@ -19783,7 +19784,8 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
      (emit_poly_object_methods_reflection); anything else is the
      NoMethodError CRuby raises */
   if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") < 0 && argc <= 1 &&
-      (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "singleton_methods")) &&
+      (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "singleton_methods") ||
+       sp_streq(name, "protected_methods") || sp_streq(name, "private_methods")) &&
       emit_poly_object_methods_reflection(c, id, name, recv, argc, argv, b))
     return 1;
   /* Module#constants on a boxed value that is a class: the switch a typed

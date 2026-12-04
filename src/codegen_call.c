@@ -21354,15 +21354,25 @@ int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m) {
 /* A candidate of a method list (cplan_list_candidates), noted shown where
    its visibility is one the form asks. A list leaves out the helpers the
    compiler synthesizes (name_is_synth_method), whatever the tables hold. */
-typedef struct { Compiler *c; ReflNames *r; int pub, prot, priv; } ReflCand;
+typedef struct { Compiler *c; ReflNames *r; int pub, prot, priv; int from, def; } ReflCand;
 /* (the visibilities a list shows, as ReflNames.vis_mask holds them) */
 static int refl_vis_mask(int pub, int prot, int priv) { return (!!pub) | ((!!prot) << 1) | ((!!priv) << 2); }
 static void refl_cand_note(void *ud, const char *nm, int vis) {
   ReflCand *n = ud;
   if (name_is_synth_method(n->c, nm)) return;
   if (n->r->at && n->r->at_side == CT_OWN) vis = cplan_own_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
+  /* (walking the chain of an instance of class from: a class between it
+     and the one defining nm that changes nm's visibility without a def of
+     its own, `public :a2` in a subclass, has the last word) */
+  if (n->from >= 0 && n->def >= 0 && n->from != n->def) {
+    int at = -1, v = comp_method_vis_declared(n->c, n->from, nm, &at);
+    for (int k = n->from, g = 0; v >= 0 && at >= 0 && k >= 0 && k != n->def && g <= n->c->nclasses; k = n->c->classes[k].parent, g++)
+      if (k == at) { vis = v; break; }
+  }
   refl_note(n->r, nm, refl_vis_wanted(vis, n->pub, n->prot, n->priv));
 }
+static void refl_own_instance_methods_from(Compiler *c, int ci, int from, int pub, int prot, int priv,
+                                           int with_modules, ReflNames *r);
 /* The instance methods class `ci` itself defines, as
    Module#instance_methods(false) sees them. A method copied in from an
    included module belongs to the module, and a `class T < Struct.new(:a)`
@@ -21370,10 +21380,29 @@ static void refl_cand_note(void *ud, const char *nm, int vis) {
    `with_modules` (the whole-chain walk of Object#methods). */
 void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv,
                                       int with_modules, ReflNames *r) {
-  ReflCand n = { c, r, pub, prot, priv };
+  refl_own_instance_methods_from(c, ci, -1, pub, prot, priv, with_modules, r);
+}
+/* ...as an instance of class from, under ci, sees their visibility (-1: ci's own) */
+static void refl_own_instance_methods_from(Compiler *c, int ci, int from, int pub, int prot, int priv,
+                                           int with_modules, ReflNames *r) {
+  ReflCand n = { c, r, pub, prot, priv, from, ci };
   r->vis_mask = refl_vis_mask(pub, prot, priv);
   mtab_build_enter(c);
   cplan_list_candidates(c, ci, with_modules ? 0 : CT_OWN, refl_cand_note, &n);
+  /* A visibility the class changes for an inherited method without a def
+     of its own (`public :a2` in a subclass) is an entry of its table, as in
+     CRuby: listed with the class's own methods. (In the chain walk the
+     class above that defines the name lists it, with this visibility.) */
+  if (!with_modules && ci >= 0 && ci < c->nclasses) {
+    const ClassInfo *k = &c->classes[ci];
+    for (int i = 0; i < k->nvis; i++) {
+      const char *nm = k->vis_names[i];
+      int par = k->parent;
+      if (!nm || name_is_synth_method(c, nm) || par < 0 || call_target(c, -1, ci, nm, CT_OWN, NULL) >= 0 ||
+          call_target(c, -1, par, nm, 0, NULL) < 0) continue;
+      refl_note(r, nm, refl_vis_wanted(k->vis_kinds[i], pub, prot, priv));
+    }
+  }
   mtab_build_leave(c);
 }
 typedef struct { ReflNames *r; int pub; } ReflCoreCtx;
@@ -21386,14 +21415,31 @@ static void refl_note_core_public(void *ud, const char *m, int vis) {
    #public_methods (pub) with: its class chain's own methods, then the core
    Struct/Data, Enumerable and Comparable surfaces it carries, then Object's.
    `singleton_only` stops at the singleton links (Object#singleton_methods). */
-static void refl_singleton_own(Compiler *c, int cid, int pub, int prot, int with_modules, ReflNames *r);
-static void refl_object_methods(Compiler *c, int cid, int pub, int prot, int singleton_only,
-                                ReflNames *r) {
+static void refl_singleton_own(Compiler *c, int cid, int pub, int prot, int priv, int with_modules, ReflNames *r);
+/* (Kernel's and BasicObject's private methods, which private_methods lists after the chain's) */
+static void refl_note_core_private(void *ud, const char *m, int vis) {
+  ReflNames *r = ud;
+  if (vis == 4) refl_note_row(r, m, 1);
+}
+static void refl_object_methods_v(Compiler *c, int cid, int pub, int prot, int priv, int singleton_only,
+                                  ReflNames *r) {
   mtab_build_enter(c);
   /* (singleton_methods: the layers' own, then their modules, CRuby's order) */
-  if (singleton_only) { refl_singleton_own(c, cid, pub, prot, 1, r); mtab_build_leave(c); return; }
+  if (singleton_only) { refl_singleton_own(c, cid, pub, prot, 0, 1, r); mtab_build_leave(c); return; }
   for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++)
-    refl_own_instance_methods(c, k, pub, prot, 0, 1, r);
+    refl_own_instance_methods_from(c, k, cid, pub, prot, priv, 1, r);
+  /* private_methods: the chain's, then Kernel's (a class under Object, or a
+     blank slate that includes Kernel) and BasicObject's; protected_methods
+     no builtin's, as no core class has a protected instance method */
+  if (!pub) {
+    if (priv) {
+      if (!class_is_blank_slate(c, cid) || elab_class_includes_kernel(c, cid))
+        core_own_methods_each("Kernel", 6, refl_note_core_private, r);
+      core_own_methods_each("BasicObject", 11, refl_note_core_private, r);
+    }
+    mtab_build_leave(c);
+    return;
+  }
   int sk = class_struct_kind(c, cid);
   ReflCoreCtx x = { r, pub };
   if (sk == 1) core_own_methods_each("Struct", 6, refl_note_core_public, &x);
@@ -21404,6 +21450,9 @@ static void refl_object_methods(Compiler *c, int cid, int pub, int prot, int sin
     core_own_methods_each("Comparable", 10, refl_note_core_public, &x);
   for (int i = 0; respond_universal[i]; i++) refl_note_row(r, respond_universal[i], pub);
   mtab_build_leave(c);
+}
+static void refl_object_methods(Compiler *c, int cid, int pub, int prot, int singleton_only, ReflNames *r) {
+  refl_object_methods_v(c, cid, pub, prot, 0, singleton_only, r);
 }
 
 /* Klass.instance_methods / public_instance_methods with inherited methods
@@ -21424,14 +21473,14 @@ static void refl_module_note(void *ud, const char *nm, int vis) {
    and the modules it includes define, each name as the nearest of them that answers for it has it (the call plan's
    question, cplan_module_methods). */
 void refl_module_instance_methods(Compiler *c, int m, int prot, ReflNames *r) {
-  ReflCand n = { c, r, 1, prot, 0 };
+  ReflCand n = { c, r, 1, prot, 0, -1, -1 };
   mtab_build_enter(c);
   cplan_module_methods(c, m, 0, refl_module_note, &n);
   mtab_build_leave(c);
 }
 /* Mod.{,public_,private_,protected_}instance_methods(false): the names the module itself answers for. */
 void refl_module_own_methods(Compiler *c, int m, int pub, int prot, int priv, ReflNames *r) {
-  ReflCand n = { c, r, pub, prot, priv };
+  ReflCand n = { c, r, pub, prot, priv, -1, -1 };
   r->vis_mask = refl_vis_mask(pub, prot, priv);
   mtab_build_enter(c);
   cplan_module_methods(c, m, 1, refl_module_note, &n);
@@ -21449,7 +21498,7 @@ static void refl_cmethod_cand_note(void *ud, const char *nm, int vis) {
    accessors) of the visibilities asked, then with `all` those of its
    superclasses and extended modules. */
 static void refl_class_cmethods(Compiler *c, int ci, int all, int pub, int prot, int priv, ReflNames *r) {
-  ReflCand n = { c, r, pub, prot, priv };
+  ReflCand n = { c, r, pub, prot, priv, -1, -1 };
   r->vis_mask = (!!pub) | ((!!prot) << 1) | ((!!priv) << 2);
   mtab_build_enter(c);
   cplan_list_candidates(c, ci, CT_CMETHOD | (all ? 0 : CT_OWN), refl_cmethod_cand_note, &n);
@@ -21561,28 +21610,32 @@ static int refl_singleton_layers(Compiler *c, int cid, int *lay, int cap, int *b
    layer's own, the first made first, then (with_modules) the modules the
    layers mix in, the last extended first, as CRuby lists a singleton
    class's methods ahead of those of the modules `extend` gave it */
-static void refl_singleton_own(Compiler *c, int cid, int pub, int prot, int with_modules, ReflNames *r) {
+static void refl_singleton_own(Compiler *c, int cid, int pub, int prot, int priv, int with_modules, ReflNames *r) {
   int lay[16], base;
   int n = refl_singleton_layers(c, cid, lay, 16, &base);
-  for (int i = 0; i < n; i++) refl_own_instance_methods(c, lay[i], pub, prot, 0, 0, r);
+  for (int i = 0; i < n; i++) refl_own_instance_methods(c, lay[i], pub, prot, priv, 0, r);
   /* (the module of the last extend first, as it is nearest in the ancestry) */
-  if (with_modules) for (int i = n - 1; i >= 0; i--) refl_own_instance_methods(c, lay[i], pub, prot, 0, 1, r);
+  if (with_modules) for (int i = n - 1; i >= 0; i--) refl_own_instance_methods(c, lay[i], pub, prot, priv, 1, r);
 }
 static void refl_object_own_methods(Compiler *c, int id, int cid, const char *name, ReflNames *r) {
-  int pub_only = sp_streq(name, "public_methods");
+  /* (public_methods(false), protected_methods(false) and private_methods(false):
+     the singleton methods of the one visibility and the class's own of it) */
+  int prot_only = sp_streq(name, "protected_methods"), priv_only = sp_streq(name, "private_methods");
+  int pub_only = sp_streq(name, "public_methods") || prot_only || priv_only;
+  int vp = !prot_only && !priv_only, vq = prot_only || !pub_only, vr = priv_only;
   int k = cid;
   mtab_build_enter(c);
   if (c->classes[cid].is_singleton_of) {
     /* (public_methods(false) lists the modules `obj.extend` gave the
        singleton class too, as CRuby's does; methods(false) and
        singleton_methods(false) the singleton layers' own alone) */
-    refl_singleton_own(c, cid, 1, !pub_only, pub_only, r);
+    refl_singleton_own(c, cid, vp, vq, vr, pub_only, r);
     for (int i = 0; i < r->n; i++) r->show[i] |= REFL_OWN;   /* (the object's own, whatever the class's cells say of the name) */
     int lay[16];
     (void)refl_singleton_layers(c, cid, lay, 16, &k);
   }
   if (pub_only && k >= 0) {
-    refl_own_instance_methods(c, k, 1, 0, 0, 0, r);
+    refl_own_instance_methods(c, k, vp, prot_only, vr, 0, r);
     refl_at(r, id, k, CT_OWN);   /* (the class's own public methods ask the plan at the call, as a chain's list does) */
   }
   mtab_build_leave(c);
@@ -21594,8 +21647,10 @@ static void refl_object_own_methods(Compiler *c, int id, int cid, const char *na
 static void emit_object_methods_list(Compiler *c, int id, int cid, const char *name, int pub, int prot,
                                      int sg, int all, int arg, Buf *b) {
   ReflNames ra = {0}, ro = {0};
+  int priv = sp_streq(name, "private_methods");
+  if (priv || sp_streq(name, "protected_methods")) { pub = 0; prot = !priv; }
   if (!sg) refl_at(&ra, id, cid, 0);
-  if (all != 0) refl_object_methods(c, cid, pub, prot, sg, &ra);
+  if (all != 0) refl_object_methods_v(c, cid, pub, prot, priv, sg, &ra);
   if (all != 1) refl_object_own_methods(c, id, cid, name, &ro);
   if (all == 2) {
     buf_puts(b, "((");
@@ -21615,6 +21670,13 @@ static void emit_object_methods_list(Compiler *c, int id, int cid, const char *n
    singleton_methods): 1, with *prot whether it shows protected methods
    and *sg whether it is the singleton list; 0 for any other name */
 static int object_method_list_form(const char *name, int *prot, int *sg) {
+  /* (protected_methods and private_methods: the one visibility each, which
+     emit_object_methods_list reads off the name) */
+  if (name && (sp_streq(name, "protected_methods") || sp_streq(name, "private_methods"))) {
+    *prot = sp_streq(name, "protected_methods");
+    *sg = 0;
+    return 1;
+  }
   int vm = method_list_vis_mask(name);
   if (!vm || is_instance_method_list(name)) return 0;
   *prot = (vm >> SP_VIS_PROTECTED) & 1;
