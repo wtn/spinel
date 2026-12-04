@@ -74,6 +74,7 @@ module Zlib
     native_func :crc32,      [:string, :any],       :any,    "sp_zlib_crc32_of"
     native_func :adler32,    [:string, :any],       :any,    "sp_zlib_adler32_of"
     native_func :last_error, [],                    :cstring, "sp_zlib_last_error"
+    native_func :os_code,    [],                    :int,    "sp_zlib_os_code"
   end
 
   module_function
@@ -116,8 +117,14 @@ module Zlib
     raw_inflate(str, MAX_WBITS + 16)
   end
 
+  # The header is GzipWriter's: XFL 4 for level 1, 2 for level 9, 0 for the
+  # others, and the OS byte OS_CODE, where zlib's own wrapper (Deflate with
+  # a gzip window_bits) names its level and system its own way
   def gzip(str, level: DEFAULT_COMPRESSION, strategy: nil)
-    raw_deflate(str, level, MAX_WBITS + 16)
+    out = raw_deflate(str, level, MAX_WBITS + 16)
+    out.setbyte(8, level == BEST_SPEED ? 4 : level == BEST_COMPRESSION ? 2 : 0)
+    out.setbyte(9, OS_CODE)
+    out
   end
 
   # A stream is inflated as it comes: each piece answers the output it
@@ -347,6 +354,7 @@ module Zlib
                    mem_level = Zlib::DEF_MEM_LEVEL, strategy = Zlib::DEFAULT_STRATEGY)
       @level = level
       @window_bits = window_bits
+      @strategy = strategy
       @buf = String.new
       @finished = false
       @closed = false
@@ -420,6 +428,7 @@ module Zlib
       unless @started
         data = @buf
         out = Zlib.raw_deflate(data, @level, @window_bits)
+        out.setbyte(8, gzip_xfl) if gzip?
         @finished = true
         @buf = String.new
         @total_in = data.bytesize
@@ -488,11 +497,18 @@ module Zlib
       @window_bits >= 24 && @window_bits < 40
     end
 
+    # zlib's XFL: 2 for level 9, 4 for a level under 2 or a strategy of
+    # HUFFMAN_ONLY and past, 0 otherwise
+    def gzip_xfl
+      return 2 if @level == 9
+      @level >= 0 && @level < 2 || @strategy >= Zlib::HUFFMAN_ONLY ? 4 : 0
+    end
+
     # The bytes the C side writes before a whole stream, so a stream in
     # pieces starts the same way.
     def header
       return String.new if raw?
-      return [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff].pack("C*") if gzip?
+      return [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, gzip_xfl, Native.os_code].pack("C*") if gzip?
       # FLG names the level, as zlib's does
       flg = @level < 0 ? 0x9c : @level < 2 ? 0x01 : @level < 6 ? 0x5e : @level == 6 ? 0x9c : 0xda
       [0x78, flg].pack("C*")
