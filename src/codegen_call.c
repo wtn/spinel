@@ -31579,7 +31579,12 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
   /* only where the class answers the name itself: Object's own == (an
      identity), nil? and to_s take a NULL receiver as nil in their emitters
      already (`cur != nil` is the pointer test) */
-  if (!class_answers_name(c, id, ty_object_class(rt), cplan_call_name(nt, id))) return 0;
+  /* (frozen? is Object's too, and its emitter reads the object's header: nil
+     is frozen. A conversion of nil's that the class has none of: nil's
+     result, and the call's NoMethodError for an object) */
+  int lacks = !class_answers_name(c, id, ty_object_class(rt), cplan_call_name(nt, id));
+  int conv_only = lacks && cplan_nil_conversion_only(c, id, ty_object_class(rt), cplan_call_name(nt, id));
+  if (lacks && !conv_only && !sp_streq(cplan_call_name(nt, id), "frozen?")) return 0;
   Buf hb; memset(&hb, 0, sizeof hb);
   int mark, held;
   char rtext[32] = "";
@@ -31597,10 +31602,12 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
   Buf rb; memset(&rb, 0, sizeof rb);
   nil_target_recv_text(c, r, rtext, &rb);
   Buf vb; memset(&vb, 0, sizeof vb);
-  buf_printf(&vb, "(%s) == NULL ? ", rb.p ? rb.p : "0");
+  if (conv_only) buf_printf(&vb, "({ if ((%s) != NULL) (void)(%s); ", rb.p ? rb.p : "0", cb.p ? cb.p : "0");
+  else buf_printf(&vb, "(%s) == NULL ? ", rb.p ? rb.p : "0");
   if (rp.kind == RK_BOXED && repr_of(c, id).kind != RK_BOXED) emit_boxed_text(c, comp_ntype(c, id), ans ? ans : "0", &vb);
   else buf_puts(&vb, ans ? ans : "0");
-  buf_printf(&vb, " : %s", cb.p ? cb.p : "");
+  if (conv_only) buf_puts(&vb, "; })");
+  else buf_printf(&vb, " : %s", cb.p ? cb.p : "");
   if (g_pre && g_pre->len > pre0) {
     /* the call hoisted work (an argument's prelude): the head goes ahead of
        it, and the value is the choice alone */

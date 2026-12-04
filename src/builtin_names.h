@@ -551,6 +551,7 @@ int is_builtin_reopen_name(const char *name);
 int is_boxed_self_class_name(const char *name);
 
 int is_nil_method(const char *n); /* NilClass's public methods, its own and Object's: what nil answers */
+int nil_conversion_name(const char *n); /* to_a, to_h, to_i, to_f: nil's own, which Object has none of */
 int is_positional_io(const char *n); /* pread / pwrite: IO at an offset */
 
 /* Array subclasses (#7449) */

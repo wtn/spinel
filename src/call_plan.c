@@ -16572,6 +16572,17 @@ int cplan_block_arg_builtin_binds(Compiler *c, int id) {
   return cplan_block_arg_value(c, id, &cn) == CB_BINDS && cplan_block_conv_builtin(c);
 }
 
+int cplan_nil_conversion_only(Compiler *c, int id, int k, const char *name) {
+  if (k < 0 || k >= c->nclasses || !nil_conversion_name(name)) return 0;
+  if (class_builtin_parent(c, k) != -116 || class_is_exc_subclass(c, k)) return 0;
+  for (int j = 0; j < c->nclasses; j++) {
+    if (j != k && !is_descendant(c, j, k)) continue;
+    if (c->classes[j].is_struct || c->classes[j].is_data) return 0;
+    if (call_answers(c, id, j, name, 0, NULL) ||
+        call_target(c, id, j, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) return 0;
+  }
+  return 1;
+}
 int cplan_nil(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || id >= nt->count || nt_kind(nt, id) != NK_CallNode) return CN_NONE;
@@ -16662,7 +16673,8 @@ int cplan_nil(Compiler *c, int id) {
      send as any object does (`nil.send(:Integer, "12")`) */
   if (nt_int(nt, id, "dyn_arm", 0) && ty_is_object(rt)) {
     int k = ty_object_class(rt);
-    if (!call_answers(c, id, k, nm, 0, NULL)) return CN_NONE;
+    /* (but nil's own result for a name nil has: frozen? is true, to_a is []) */
+    if (!call_answers(c, id, k, nm, 0, NULL) && !(sp_streq(nm, "frozen?") || cplan_nil_conversion_only(c, id, k, nm))) return CN_NONE;
   }
   /* ...and a send whose target, or its dispatch's default arm's, is Kernel's function, which nil reaches too */
   if (cplan_send_kernel_nil(c, id)) return CN_NONE;

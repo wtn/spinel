@@ -8913,6 +8913,18 @@ static int infer_literal_hash_default(Compiler *c, int id, const NodeTable *nt, 
 
 /* A nil receiver, and an array conversion at the end of a chain: cycle.first or take, chunk_while or slice_when .to_a, to_a over an enumerator (infer_call_inner's rules, in their order) */
 static int infer_nil_chain_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, TyKind rt, TyKind *out) {
+  /* a conversion of nil's on a slot of a program class that has none of the
+     name: a nil in the slot is converted (nil.to_a is []), and an object
+     raises NoMethodError (cplan_nil's CN_ANSWER, emit_nil_answer_call) */
+  if (recv >= 0 && ty_is_object(rt) && nil_conversion_name(name) && nt_ref(nt, id, "block") < 0 &&
+      !nt_safe_nav(nt, id)) {
+    int an = 0; nt_call_args(nt, id, &an);
+    if (an == 0 && cplan_nil_conversion_only(c, id, ty_object_class(rt), name)) {
+      *out = sp_streq(name, "to_a") ? TY_POLY_ARRAY : sp_streq(name, "to_h") ? TY_SYM_POLY_HASH :
+             sp_streq(name, "to_i") ? TY_INT : TY_FLOAT;
+      return 1;
+    }
+  }
   if (recv >= 0 && rt == TY_NIL) {
     if (sp_streq(name, "&") || sp_streq(name, "|") || sp_streq(name, "^") ||
         sp_streq(name, "===") || sp_streq(name, "equal?") || sp_streq(name, "eql?") ||

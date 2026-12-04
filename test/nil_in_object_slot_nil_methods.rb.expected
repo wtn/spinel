@@ -1,0 +1,41 @@
+[]
+{}
+0
+0.0
+true
+"undefined method 'zero' for nil"
+"undefined method 'to_a' for an instance of P"
+"undefined method 'to_h' for an instance of P"
+"undefined method 'to_i' for an instance of P"
+"undefined method 'to_f' for an instance of P"
+false
+0
+[]
+"undefined method 'to_a' for an instance of P"
+{}
+"undefined method 'to_h' for an instance of P"
+0
+"undefined method 'to_i' for an instance of P"
+0.0
+"undefined method 'to_f' for an instance of P"
+true
+FalseClass
+"undefined method 'zero' for nil"
+Integer
+""
+String
+"nil"
+String
+"undefined method 'one' for nil"
+"undefined method 'zero' for nil"
+"wrong number of arguments (given 1, expected 0)"
+true
+true
+[:mm, :to_a]
+[:mm, :to_h]
+[:mm, :to_i]
+[:mm, :to_f]
+[:mm, :to_a]
+[:mm, :to_h]
+[:mm, :to_i]
+[:mm, :to_f]
