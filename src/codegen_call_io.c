@@ -1465,12 +1465,12 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       }
       else if (boxed_path) {
         char fp[48];
-        snprintf(fp, sizeof fp, "sp_File_path(_t%d)", tio2);
+        snprintf(fp, sizeof fp, "sp_IO_path(_t%d)", tio2);
         emit_boxed_text(c, TY_STRING, fp, b);
         buf_puts(b, "; })");
       }
       else if (is_path_reader(name))
-        buf_printf(b, "sp_File_path(_t%d); })", tio2);
+        buf_printf(b, "sp_IO_path(_t%d); })", tio2);
       /* the limit and separator as the typed arm reads them, where they
          were dropped and the whole stream read by lines */
       else if (sp_streq(name, "readlines") && argc > 0 && !io_line_args_spread(nt, argv, argc)) {
