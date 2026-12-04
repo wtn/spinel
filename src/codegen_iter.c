@@ -2602,6 +2602,14 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
   free(rest_lv.p);
 }
 
+/* Whether a block's last statement has a type of its own and is held
+   unboxed: a value a boxed slot takes only through its box. */
+static int block_tail_typed_unboxed(Compiler *c, int tail) {
+  TyKind t = comp_ntype(c, tail);
+  if (ty_is_nil_void_or_unknown(t) || t == TY_POLY) return 0;
+  return repr_of(c, tail).kind != RK_BOXED;
+}
+
 /* Is a block's tail a raise of no type, which the splice coerces into the
    yield's slot of type want_ty: a call no class answers (the gate's
    NoMethodError, an sp_RbVal, which a boxed slot takes as it is unless
@@ -3020,6 +3028,11 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
   }
   else if (as_expr && !nx_own && want_poly && bn3 > 0 &&
            (ty_is_object(comp_ntype(c, bd3[bn3 - 1])) ||
+            /* another typed value the slot does not take as it is (a Class,
+               a Method, a Proc, a Range, a Rational, a Complex, a Regexp:
+               `{ |x| x.class }` beside a site whose block has an Integer):
+               boxed like an object */
+            block_tail_typed_unboxed(c, bd3[bn3 - 1]) ||
             /* A CALL whose value the statement form does not carry: `p x`
                emits as fputs + putchar, so the statement expression's value is
                putchar's int rather than the call's own. Emitting the tail as an
