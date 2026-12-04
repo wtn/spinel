@@ -1211,6 +1211,7 @@ CgRenames g_ren;
 
 /* Push the entry renaming `from` to the formatted name; returns that name. */
 const char *ren_push(const char *from, const char *to_fmt, ...) {
+  g_ren.sym[g_nren] = NULL;
   buf_setf(&g_ren_from[g_nren], "%s", from);
   va_list ap; va_start(ap, to_fmt);
   buf_vsetf(&g_ren_to[g_nren], to_fmt, ap);
@@ -1226,6 +1227,7 @@ void ren_copy_out(RenCopy *k, int from, int n) {
   if (!k->f && n > 0) {
     k->f = sp_xcalloc((size_t)n, sizeof *k->f);
     k->t = sp_xcalloc((size_t)n, sizeof *k->t);
+    k->s = sp_xcalloc((size_t)n, sizeof *k->s);
   }
   k->n = n;
   for (int i = 0; i < n; i++) {
@@ -1233,6 +1235,7 @@ void ren_copy_out(RenCopy *k, int from, int n) {
     const char *f = g_ren_from[from + i].p, *t = g_ren_to[from + i].p;
     k->f[i] = sp_xstrdup(f ? f : "");
     k->t[i] = sp_xstrdup(t ? t : "");
+    k->s[i] = g_ren.sym[from + i];
   }
 }
 /* Write the copied entries back into slots [from, from + k->n). */
@@ -1240,12 +1243,46 @@ void ren_copy_in(const RenCopy *k, int from) {
   for (int i = 0; i < k->n; i++) {
     buf_setf(&g_ren_from[from + i], "%s", k->f[i]);
     buf_setf(&g_ren_to[from + i], "%s", k->t[i]);
+    g_ren.sym[from + i] = k->s ? k->s[i] : NULL;
   }
+}
+/* Does the subtree at n write local `name` (a nested def has locals of its
+   own; a block's write is the method's)? */
+static int subtree_writes_local(const NodeTable *nt, int n, const char *name) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) return 0;
+  const char *ty = nt_type(nt, n);
+  if (ty && !strncmp(ty, "LocalVariable", 13) && (strstr(ty, "Write") || strstr(ty, "Target")) &&
+      nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), name))
+    return 1;
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (subtree_writes_local(nt, ch, name)) return 1; }
+  return 0;
+}
+/* Inlined method m binds its parameter pname, renamed _y<tag>_<pname>, to the
+   argument `provided`: a Symbol literal there, which m's body never writes,
+   is the name every runtime-name send of the parameter in this inline uses
+   (emit_dynamic_send keeps that arm alone) */
+void inline_param_mark_sym(Compiler *c, Scope *m, const char *pname, int provided, int tag) {
+  const NodeTable *nt = c->nt;
+  if (provided < 0 || !pname || nt_kind(nt, provided) != NK_SymbolNode) return;
+  const char *v = nt_str(nt, provided, "value");
+  if (!v || !*v || subtree_writes_local(nt, m->body, pname)) return;
+  char rn[256];
+  snprintf(rn, sizeof rn, "_y%d_%s", tag, pname);
+  for (int i = g_nren - 1; i >= 0; i--)
+    if (g_ren_to[i].p && sp_streq(g_ren_to[i].p, rn)) { g_ren.sym[i] = v; return; }
+}
+/* The Symbol local nm is bound to in the inline that renames it, or NULL */
+const char *ren_sym_of(const char *nm) {
+  for (int i = g_nren - 1; i >= 0; i--)
+    if (sp_streq(g_ren_from[i].p, nm)) return g_ren.sym[i];
+  return NULL;
 }
 void ren_copy_free(RenCopy *k) {
   for (int i = 0; i < k->n; i++) { free(k->f[i]); free(k->t[i]); }
-  free(k->f); free(k->t);
-  k->f = NULL; k->t = NULL; k->n = 0;
+  free(k->f); free(k->t); free(k->s);
+  k->f = NULL; k->t = NULL; k->s = NULL; k->n = 0;
 }
 
 RenPark ren_park(int from) {
