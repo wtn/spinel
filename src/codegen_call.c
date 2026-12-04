@@ -27547,7 +27547,27 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
         }
         else {
           const char *fwd = forwarded_real_proc(fpb, fpr_blk);
-          fp_ok = 1; buf_puts(&fpp, fwd ? fwd : "NULL");
+          /* the inlined body's caller gave no block: the call is its
+             blockless form (`f(a, :sum)` sums, `:map` returns its
+             Enumerator), where a NULL proc ran each item through nil */
+          /* (select and its aliases, which a re-entry blockless would bind
+             to Kernel's private select: their Enumerator, made here) */
+          if (!fwd && fpn && (sp_streq(fpn, "select") || sp_streq(fpn, "filter") || sp_streq(fpn, "find_all"))) {
+            buf_puts(b, "sp_box_nullable_obj((void *)sp_enum_named(sp_Enumerator_new_from(");
+            emit_boxed(c, recv, b);
+            buf_printf(b, "), SPL(\"%s\")), SP_BUILTIN_ENUMERATOR)", fpn);
+            free(fpp.p);
+            return 1;
+          }
+          if (!fwd) {
+            int sv_blk = nt_ref(nt, id, "block");
+            nt_node_set_ref((NodeTable *)nt, id, "block", -1);
+            emit_call(c, id, b);
+            nt_node_set_ref((NodeTable *)nt, id, "block", sv_blk);
+            free(fpp.p);
+            return 1;
+          }
+          fp_ok = 1; buf_puts(&fpp, fwd);
         }
         if (fp_ok) {
           int fpt = ++g_tmp;
