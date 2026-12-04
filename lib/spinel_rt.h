@@ -8404,6 +8404,14 @@ static int sp_rbval_is_array(sp_RbVal v) {
      v.cls_id == SP_BUILTIN_STR_ARRAY || v.cls_id == SP_BUILTIN_POLY_ARRAY ||
      v.cls_id == SP_BUILTIN_PTR_ARRAY);
 }
+/* True when a boxed value is a builtin Array or Range: the collections
+   with an include? and a member? and no key? or has_key?. */
+static SP_UNUSED int sp_poly_keyless_builtin(sp_RbVal v) {
+  return sp_rbval_is_array(v) ||
+    (v.tag == SP_TAG_OBJ &&
+     (v.cls_id == SP_BUILTIN_SYM_ARRAY || v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
+      v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE));
+}
 /* 3-arg []= on a poly receiver whose runtime object is a builtin array. Matches
    CRuby: a POLY_ARRAY splices directly (sp_PolyArray_splice already inserts a
    nil/scalar src as one element, splats an array src, and nil-fills a gap past
