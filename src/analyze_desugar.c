@@ -15107,6 +15107,10 @@ static int fwd_method_called_blockless(Compiler *c, Scope *ms) {
     if (ty_is_object(ut) && ms->class_id >= 0 &&
         (ty_object_class(ut) == ms->class_id || is_descendant(c, ty_object_class(ut), ms->class_id)))
       return 1;
+    /* (a Hash, an Array or another builtin value, where ms is a method of
+       the program's in that builtin's reopened class) */
+    int own = ty_is_hash(ut) ? CORE_HASH : ty_is_array(ut) ? CORE_ARRAY : core_of_type(ut);
+    if (ms->class_id >= 0 && own >= 0 && comp_core_class(c, own) == ms->class_id) return 1;
   }
   return 0;
 }
