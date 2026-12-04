@@ -11253,6 +11253,7 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
   sp_File *f = sp_io_fdopen_ex(d, *mode ? mode : SPL("r"), !autoclose);
   if (f) {
     if (!autoclose) { f->no_autoclose = 1; f->fno_plus1 = (int)fd + 1; }
+    else f->keeps_std_fd = fd <= 2;
     if (enc >= 0) f->ext_enc = (unsigned char)enc;
     sp_io_take_own_buf(f);
   }
