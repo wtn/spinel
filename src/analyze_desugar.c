@@ -22195,11 +22195,22 @@ int desugar_builtins(Compiler *c) {
      still put their names in the symbol table (the Proc#parameters names interned after the passes). */
   int late = bi_program_calls_late(nt, n0);
   ANameHash spelled; memset(&spelled, 0, sizeof spelled);
+  /* (a method_missing of the program's takes the name of a call the
+     program writes (mm_call), and a send in it of the name it holds
+     reaches that name's copy: `def method_missing(n, *a, &b) =
+     @o.__send__(n, *a, &b)` under `w.each_with_object([]) { }`) */
+  int hook = 0;
+  if (late == 1)
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      const char *dn = nt_str(nt, d, "name");
+      if (d < own_lo && !in_generic[d] && dn && sp_streq(dn, "method_missing")) { hook = 1; break; }
+    }
   if (late == 1)
     for (int id = 0; id < own_lo; id++) {
       if (in_generic[id]) continue;
       NodeKind k = nt_kind(nt, id);
-      const char *v = k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+      const char *v = k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") :
+                      k == NK_CallNode && hook ? nt_str(nt, id, "name") : NULL;
       const LowerRow *al = v && builtin_enum_name_index(v) < 0 ? lower_row_named(LR_ENUM_NAME, v) : NULL;
       if (al) v = al->target;   /* `:collect_concat` is flat_map's (enum_send_copy_take) */
       if (v && builtin_enum_name_index(v) >= 0 && !anh_has(&spelled, v)) anh_add(&spelled, v);
