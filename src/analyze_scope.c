@@ -4270,8 +4270,36 @@ static int scope_copy_to_class(Compiler *c, int ms, int newci, const char *nm, i
                             SCM_COPY_SHADOW | SCM_COPY_REACHABLE | SCM_COPY_PARAM_TYPES);
 }
 
-/* Copy module `mod_ci`'s instance methods onto subclass `newci` (obj.extend). */
+static void sg_transplant_module_d(Compiler *c, int mod_ci, int newci, int depth);
+/* Copy module `mod_ci`'s instance methods onto subclass `newci` (obj.extend),
+   and those of the modules it includes, which an extended object answers
+   too: `module Ext; include Inner; end` hands Inner's methods on. The
+   modules' includes are not copied into them yet (register_includes runs
+   later), so their include statements are read here. */
 static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
+  sg_transplant_module_d(c, mod_ci, newci, 0);
+}
+/* The modules module `mod_ci`'s body includes, the last include first (it
+   is nearer in the ancestry), into out; answers the count */
+static int sg_module_includes(Compiler *c, int mod_ci, int *out, int cap) {
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  if (!c->node_cbody) return 0;
+  for (int id = nt->count - 1; id >= 0 && n < cap; id--) {
+    if (id >= c->node_cap || c->node_cbody[id] != mod_ci || nt_kind(nt, id) != NK_CallNode) continue;
+    if (nt_ref(nt, id, "receiver") >= 0 || !sp_streq(nt_str(nt, id, "name"), "include")) continue;
+    if (c->nscope[id] >= 0 && c->scopes[c->nscope[id]].name) continue;   /* (in a method: not the module body's) */
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    for (int j = ac - 1; j >= 0 && n < cap; j--) {
+      NodeKind k = nt_kind(nt, av[j]);
+      if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) continue;
+      int mi = const_node_class_index(c, av[j]);
+      if (mi >= 0 && mi != mod_ci && comp_class_is_module(c, &c->classes[mi])) out[n++] = mi;
+    }
+  }
+  return n;
+}
+static void sg_transplant_module_d(Compiler *c, int mod_ci, int newci, int depth) {
   /* Record the membership the way `include` does, so the extended object
      answers is_a?(Mod) -- it reported false, because only the methods were
      transplanted and nothing said the synthesized subclass was a member
@@ -4289,6 +4317,9 @@ static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
     src->is_transplanted_source = 1;   /* the module original is copied away */
     { c->scopes[dst_idx].origin_module_ci = mod_ci + 1; comp_touch_scope(c->scopes[dst_idx].idx); }  /* #owner names the module (#3662) */
   }
+  int inc[16];
+  int ni = depth < 8 ? sg_module_includes(c, mod_ci, inc, 16) : 0;
+  for (int i = 0; i < ni; i++) sg_transplant_module_d(c, inc[i], newci, depth + 1);
 }
 
 /* Stamp the node that BRINGS a synthesized singleton subclass into being with
