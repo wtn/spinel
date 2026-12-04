@@ -10387,6 +10387,12 @@ static int dsend_receiver_names_uncached(Compiler *c, int cls, int subclasses, c
   }
   if (cls >= 0) dsend_add_every_object_names(c, cls, in, nin, &names, &n, &cap, &seen);
   for (int k = 0; object_methods[k]; k++) dsend_add_name(&names, &n, &cap, &seen, object_methods[k]);
+  /* (a slot of the class can be nil, and nil has these four of its own: `nil.__send__(:to_a)` is []. Where an
+     object of the class has its own result for the name, a method or a method_missing, the send goes on to it:
+     cplan_nil_conversion_only) */
+  { static const char *const nil_conv[] = { "to_a", "to_h", "to_i", "to_f", NULL };
+    for (int k = 0; nil_conv[k]; k++)
+      if (cls >= 0 && cplan_nil_conversion_only(c, -1, cls, nil_conv[k])) dsend_add_name(&names, &n, &cap, &seen, nil_conv[k]); }
   anh_free(&seen);
   if (owned) dsn_inames_free(in, nin);
   *out = names;

@@ -2108,6 +2108,10 @@ int is_builtin_reopen_name(const char *name) {
 /* CRuby's nil.public_methods: NilClass's own (to_a, to_s, inspect, &, ...)
    and the ones every object has from Object and Kernel. A call of any other
    name on nil raises NoMethodError. */
+/* nil's own conversions, which Object has none of */
+int nil_conversion_name(const char *n) {
+  return n && (sp_streq(n, "to_a") || sp_streq(n, "to_h") || sp_streq(n, "to_i") || sp_streq(n, "to_f"));
+}
 int is_nil_method(const char *n) {
   static const char *const names[] = {
     "!", "!=", "!~", "&", "<=>", "==", "===", "=~", "^", "__id__", "__send__", "class",

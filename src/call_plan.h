@@ -1727,6 +1727,11 @@ typedef enum {
 } CplanNil;
 const char *cplan_call_name(const NodeTable *nt, int id);
 int cplan_nil(Compiler *c, int id);
+/* Is `name` a conversion of nil's (to_a, to_h, to_i, to_f) that an object in
+   a slot of class k has none of: a class of the program's under Object (no
+   Struct, Data, Exception or other builtin above it), with no method of the
+   name, no method_missing, and no subclass with either? */
+int cplan_nil_conversion_only(Compiler *c, int id, int k, const char *name);
 int cplan_nil_answer_served(Compiler *c, int id);   /* codegen_call.c: nil's answer has the call's type */
 /* The program's method call `call` runs for a nil receiver: NilClass's,
    else Object's (-1 for none, or one only Kernel, BasicObject or the top
