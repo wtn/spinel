@@ -323,10 +323,12 @@ int an_read_only_inference(void) { return an_builtin_only || an_pure_reads; }
 static int an_bo_recv = -1;
 int an_builtin_reading(int recv) { return an_builtin_only && recv >= 0 && recv == an_bo_recv; }
 /* The Array / Hash / String reads that leave a block they are given unused,
-   so the call answers as it would without one. */
+   so the call answers as it would without one, and insert, Array's and
+   String's, which leaves it unused too (`__send__(n, *args, &b)` in a
+   method_missing hands one on). */
 int builtin_read_ignores_block(const char *nm) {
   static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
-    "pack", "at", "dig", "include?", "join", NULL };
+    "pack", "at", "dig", "include?", "join", "insert", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return 0;
 }
