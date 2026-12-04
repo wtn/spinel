@@ -1,0 +1,5 @@
+rescued SystemExit 0 exit
+goes on
+rescued SystemExit true
+ensure
+at_exit #<SystemExit: exit>
