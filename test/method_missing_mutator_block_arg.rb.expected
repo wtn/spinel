@@ -1,0 +1,30 @@
+hook push without block
+hook unshift without block
+[1, 2, 3]
+[0, 1]
+[1, 2, 3]
+hook concat without block
+[1, 4]
+[1, 5]
+hook push with block
+hook unshift with block
+[1, 2, 3]
+[0, 1]
+[1, 2, 3]
+hook concat with block
+[1, 4]
+[1, 5]
+hook push with block
+hook unshift with block
+[1, 2, 3]
+[0, 1]
+[1, 2, 3]
+hook concat with block
+[1, 4]
+[1, 5]
+hook push with block
+[1, 2]
+[1, 3]
+hook push with block
+[1, 2]
+[1, 3]

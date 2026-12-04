@@ -34554,6 +34554,12 @@ int desugar_missing_method_calls(Compiler *c) {
     }
     if (!parent) parent = an_parent_map(nt);
     int guard = str_arm && (str_guard >= 0 || hook_guard >= 0);
+    /* (a builtin mutator of the other arm leaves a literal block unused, `o.push(*a) { |x| .. }`: the block
+       goes to the method_missing arm alone, as top_only_nil's does) */
+    static const char *const blk_unused_names[] = { "push", "append", "unshift", "prepend", "insert", "concat", NULL };
+    if (!top_only_nil && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && str_in(nm, blk_unused_names) &&
+        !str_arm && !comp_name_answered(c, nm, 0))
+      top_only_nil = 2;
     if (mm_split_declines(c, id, r, blk, reread, str_arm, guard, typed_builtin, top_only_nil, parent, miss, nmiss)) continue;
     int p = parent[id];
     Scope *sc = !reread || guard ? comp_scope_of(c, id) : NULL;
