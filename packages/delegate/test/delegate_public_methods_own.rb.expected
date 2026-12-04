@@ -1,0 +1,11 @@
+136
+true
+[:__setobj__, :__getobj__]
+true
+false
+false
+[:&, :===, :=~, :^, :__getobj__, :__setobj__, :inspect, :nil?, :rationalize, :to_a, :to_c, :to_f, :to_h, :to_i, :to_r, :to_s, :|]
+false
+true
+false
+true

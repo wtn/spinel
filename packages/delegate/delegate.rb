@@ -56,6 +56,10 @@ class Delegator < BasicObject
                         :protected_methods, :private_methods, :freeze, :frozen?,
                         :marshal_dump, :marshal_load].freeze
   private_constant :OWN_PUBLIC_METHODS
+  # spinel: SimpleDelegator's own public methods, in the order 0.6.1's
+  # `super` in #public_methods(false) lists them
+  SIMPLE_OWN_PUBLIC_METHODS = [:__setobj__, :__getobj__].freeze
+  private_constant :SIMPLE_OWN_PUBLIC_METHODS
 
   # :stopdoc:
   def self.const_missing(n)
@@ -129,8 +133,14 @@ class Delegator < BasicObject
   #
   def public_methods(all=true)
     # spinel: for a false `all`, 0.6.1's `| super` adds the class's own public
-    # methods, which Spinel does not list for a class held in a value
-    __raise__ ::NotImplementedError, "spinel: a delegator's public_methods(false) is not listed" unless all
+    # methods: a SimpleDelegator's are written out, and a subclass's, which
+    # Spinel does not list for a class held in a value, are refused
+    unless all
+      unless ::SimpleDelegator.equal?(self.class)
+        __raise__ ::NotImplementedError, "spinel: public_methods(false) of a delegator other than a SimpleDelegator is not listed"
+      end
+      return __getobj__.public_methods(false) | SIMPLE_OWN_PUBLIC_METHODS
+    end
     __getobj__.public_methods(all) | OWN_PUBLIC_METHODS # spinel: not `| super`
   end
 
