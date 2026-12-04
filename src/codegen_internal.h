@@ -2888,6 +2888,7 @@ int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name);
 TyKind an_builtin_answer(Compiler *c, int id);
 int builtin_read_ignores_block(const char *nm);
 int call_ignored_block_drops(Compiler *c, int id);
+int call_mm_block_read(Compiler *c, int id);
 TyKind infer_call(Compiler *c, int id);
 int an_bi_generic_splat(Compiler *c, int id);
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);

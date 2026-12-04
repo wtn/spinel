@@ -10108,6 +10108,10 @@ sp_RbVal sp_poly_values_at_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys) {
     for (sp_int i = 0; i < n; i++) sp_PolyArray_push(ix, keys[i]);
     return sp_poly_arr_values_at(recv, ix);
   }
+  /* an object of the program that is no Struct has no values_at: the call's NoMethodError, where the
+     read of its first key raised one for `[]` */
+  if (recv.tag == SP_TAG_OBJ && recv.cls_id >= 0 && !sp_poly_dig_recv_ok(recv))
+    sp_raise_nomethod(sp_nomethod_msg_args("values_at", recv, n, (sp_RbVal *)keys));
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   for (sp_int i = 0; i < n; i++) sp_PolyArray_push(out, sp_poly_index_poly(recv, keys[i]));
   return sp_box_poly_array(out);
