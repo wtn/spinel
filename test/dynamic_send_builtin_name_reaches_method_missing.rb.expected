@@ -1,0 +1,95 @@
+[:first, [], nil]
+[:size, [], nil]
+[:key?, [:a], nil]
+[:first, [2], nil]
+[:include?, [3], nil]
+[:first, [], 9]
+[:size, [], nil]
+[:values_at, [0, 1], nil]
+[:zed, [], nil]
+String
+MM
+true
+false
+[:first, [], nil]
+:own_size
+[:key?, [:a], nil]
+[:first, [2], nil]
+[:include?, [3], nil]
+[:first, [], 9]
+:own_size
+[:values_at, [0, 1], nil]
+[:zed, [], nil]
+String
+Sub
+true
+false
+3
+3
+[3, 1]
+[NoMethodError, "undefined method 'zed' for an instance of Array"]
+String
+Array
+false
+false
+[:a, 1]
+1
+[[:a, 1]]
+[NoMethodError, "undefined method 'zed' for an instance of Hash"]
+String
+Hash
+false
+false
+[NoMethodError, "undefined method 'first' for an instance of String"]
+3
+[NoMethodError, "undefined method 'first' for an instance of String"]
+[NoMethodError, "undefined method 'zed' for an instance of String"]
+String
+String
+false
+false
+[NoMethodError, "undefined method 'first' for an instance of Plain"]
+[NoMethodError, "undefined method 'size' for an instance of Plain"]
+[NoMethodError, "undefined method 'first' for an instance of Plain"]
+[NoMethodError, "undefined method 'zed' for an instance of Plain"]
+String
+Plain
+false
+false
+[NoMethodError, "undefined method 'first' for nil"]
+[NoMethodError, "undefined method 'size' for nil"]
+[NoMethodError, "undefined method 'first' for nil"]
+[NoMethodError, "undefined method 'zed' for nil"]
+String
+NilClass
+false
+true
+[NoMethodError, "undefined method 'first' for an instance of Integer"]
+8
+[NoMethodError, "undefined method 'first' for an instance of Integer"]
+[NoMethodError, "undefined method 'zed' for an instance of Integer"]
+String
+Integer
+false
+false
+3
+3
+[3, 1]
+true
+[:first, [], nil]
+[:zed, [1], nil]
+[:size, [], nil]
+[:mm, :x, []]
+1
+[:mm, :y=, [2]]
+[:mm, :y=, [2]]
+[:mm, :z, []]
+[:mm, :w=, [3]]
+[3, 1]
+3
+3
+true
+[1, 2]
+[3, 1]
+3
+[3, 1]
