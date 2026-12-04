@@ -15449,7 +15449,41 @@ static int desugar_string_upto(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     int ac; const int *av = nt_call_args(nt, id, &ac);
     if (recv < 0 || (ac != 1 && ac != 2)) continue;
-    if (infer_type(c, recv) != TY_STRING || infer_type(c, av[0]) != TY_STRING) continue;
+    /* a splat is a count of arguments the dispatch on its length spreads
+       first (splat_dispatch_on_length); taken as the end, `s.upto(*a)`
+       walked to the Array. A boxed end is the String it holds, which the
+       Range tests (emit_range_boxed_ends): an arm of that dispatch reads
+       its argument from the Array, boxed. */
+    if (nt_kind(nt, av[0]) == NK_SplatNode || (ac == 2 && nt_kind(nt, av[1]) == NK_SplatNode)) continue;
+    TyKind lt = infer_type(c, av[0]);
+    if (infer_type(c, recv) != TY_STRING) continue;
+    /* a block form whose limit's type is no String's (an Integer, nil, a
+       Symbol): CRuby's TypeError once the receiver and the arguments have
+       run. The walk below would build a Range of a String and an Integer,
+       and the iterator's own arm has no value to give (`r = "a".upto(3)
+       { }` did not build). A program's to_str may convert the limit. */
+    const char *tn = lt == TY_INT ? "Integer" : lt == TY_FLOAT ? "Float" : lt == TY_NIL ? "nil" :
+                     lt == TY_SYMBOL ? "Symbol" : ty_is_array(lt) ? "Array" : ty_is_hash(lt) ? "Hash" : NULL;
+    if (tn && nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode &&
+        !an_user_defines_or_reads(c, "to_str")) {
+      char msg[96]; snprintf(msg, sizeof msg, "no implicit conversion of %s into String", tn);
+      int ra[2] = { ast_const_read(nt, "TypeError"), nt_new_frozen_str_like(nt, -1, msg) };
+      int rargs = nt_new_node(nt, "ArgumentsNode");
+      nt_node_set_arr(nt, rargs, "arguments", ra, 2);
+      int st[4], ns = 0;
+      st[ns++] = recv;
+      for (int k = 0; k < ac; k++) st[ns++] = av[k];
+      int base = nt->count;
+      st[ns++] = ast_call(nt, -1, "raise", rargs);
+      int body = ast_stmts(nt, st, ns);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", body);
+      comp_grow_node_arrays(c);
+      for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+      changed = 1;
+      continue;
+    }
+    if (lt != TY_STRING && lt != TY_POLY) continue;
     /* the second argument is the exclusive flag, which is the range's own */
     int excl = 0;
     if (ac == 2) {

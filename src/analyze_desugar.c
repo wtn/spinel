@@ -22915,6 +22915,55 @@ static int spl_time_zone_both(Compiler *c, int id, int recv, const int *fields, 
   nt_node_set_ref(nt, pn, "body", body);
   return pn;
 }
+/* The builtin classes a boxed receiver's splat call is spread over, by the
+   counts CRuby gives each (builtin_class_arity_spec) */
+#define SPL_POLY_N 8
+static const char *const spl_poly_classes[SPL_POLY_N + 1] = {
+  "String", "Integer", "Float", "Symbol", "Array", "Hash", "Range", "Time", NULL };
+/* Is every write of local `name` in call id's scope an Array literal
+   (`none = []`, which the analysis leaves untyped empty)? */
+static int spl_local_only_array_literals(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  Scope *s = comp_scope_of(c, id);
+  int any = 0;
+  static const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableTargetNode,
+                                 NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
+  for (int i = 0; i < 5; i++)
+    for (int w = comp_kind_first(c, wk[i]); w >= 0; w = comp_kind_next(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, name) || comp_scope_of(c, w) != s) continue;
+      if (wk[i] != NK_LocalVariableWriteNode || nt_kind(nt, nt_ref(nt, w, "value")) != NK_ArrayNode) return 0;
+      any = 1;
+    }
+  return any;
+}
+/* CRuby's ArgumentError for a count of rest's size outside lo..hi: lo_exp
+   below lo (NULL: no count is too few), hi_exp above */
+static int spl_count_error(NodeTable *nt, const char *rest, int lo, const char *lo_exp, const char *hi_exp) {
+  int tail = -1;
+  for (int e = 0; e < 2; e++) {
+    const char *exp = e ? lo_exp : hi_exp;
+    if (!exp) continue;
+    char msg[96]; snprintf(msg, sizeof msg, ", expected %s)", exp);
+    int sz = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
+    int tos = spl_call(nt, sz, "to_s", NULL, 0, -1);
+    int pre = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
+    int cat1 = spl_call(nt, pre, "+", &tos, 1, -1);
+    int post = nt_new_frozen_str_like(nt, -1, msg);
+    int cat2 = spl_call(nt, cat1, "+", &post, 1, -1);
+    int ae = ast_const_read(nt, "ArgumentError");
+    int rargs[2] = { ae, cat2 };
+    int rz = spl_call(nt, -1, "raise", rargs, 2, -1);
+    if (tail < 0) tail = rz;
+    else {
+      int lon = hwi_new_int(nt, lo);
+      int sz3 = spl_call(nt, hwi_lread(nt, rest), "size", NULL, 0, -1);
+      int lt = spl_call(nt, sz3, "<", &lon, 1, -1);
+      tail = disp_choose(nt, lt, rz, tail);
+    }
+  }
+  return tail;
+}
 int desugar_builtin_splat_forward(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -22933,6 +22982,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
        arm desugar_builtin_kwsplat makes of `Time.new(*fields, **h)`) */
     int tkw = an == 2 && sp_streq(nm, "new") && spl_time_keywords(nt, av[1]) ? av[1] : -1;
     if ((an != 1 && tkw < 0) || nt_kind(nt, av[0]) != NK_SplatNode) continue;
+    /* (the call as written that a boxed receiver's spread keeps for a class
+       without the name: spread again, it grew a copy each round) */
+    if (nt_int(nt, id, "spl_kept", 0)) continue;
     int sv = nt_ref(nt, av[0], "expression");
     if (sv < 0 || nt_kind(nt, sv) != NK_LocalVariableReadNode) continue;
     const char *rest = nt_str(nt, sv, "name");
@@ -22945,7 +22997,12 @@ int desugar_builtin_splat_forward(Compiler *c) {
                /* (a reopen of Time leaves Time.new alone unless it defines its own) */
                (comp_core_class(c, CORE_TIME) < 0 || cplan_user_new(c, id, comp_core_class(c, CORE_TIME)) < 0) &&
                sp_streq(nm, "new") && nt_ref(nt, id, "block") < 0 && rest && ms && ty_is_array(infer_type(c, sv));
-    if (!tnew && (tkw >= 0 || !comp_scope_rest_param_is(ms, rest))) continue;
+    /* (a block call's splat of a local Array too, `a = ["c"]; s.upto(*a)
+       { }`: the dispatch on the length, splat_dispatch_on_length, leaves a
+       block out, as its arms would share the one block) */
+    int local_arr = tkw < 0 && nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode &&
+                    rest && ms && (ty_is_array(infer_type(c, sv)) || spl_local_only_array_literals(c, id, rest));
+    if (!tnew && (tkw >= 0 || (!comp_scope_rest_param_is(ms, rest) && !local_arr))) continue;
     if (tkw >= 0 && (c->nscope[id] < 0 || c->nscope[id] >= c->nscopes)) continue;
     /* the block: none, the method's own (`&block`, or the yielding literal
        a forward of it became), or the caller's own literal */
@@ -22963,13 +23020,43 @@ int desugar_builtin_splat_forward(Compiler *c) {
        included, is Time's) */
     const char *cls = tnew ? NULL : ty_is_array(rt) || ty_is_obj_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
                     : rt == TY_STRING ? "String" : rt == TY_TIME ? "Time"
+                    /* (an Integer's block call with a local Array splat,
+                       `2.upto(*lim) { }`, which reached its emitter whole) */
+                    : rt == TY_INT && local_arr && !comp_scope_rest_param_is(ms, rest) &&
+                      !an_user_defines_or_reads(c, nm) ? "Integer"
                     : ty_is_object(rt) && comp_ary_is_time(c, ty_object_class(rt)) &&
                       cplan_builtin_call(c, id) ? "Time" : NULL;
-    if (!cls && !tnew) continue;
+    /* A boxed receiver (a String or an Integer, `def f(o, *a) = o.upto(*a)
+       { }`) has the counts of every builtin class with the name: the arms
+       cover them all, each call dispatching on the class it finds, and a
+       count past them all is the ArgumentError of the receiver's class
+       (spl_poly_classes), or the call as written for a class without the
+       name. Only a literal block's call: a forwarded `&block` and a call
+       without one keep their own paths. A program's own method of the name,
+       or a method_missing, is left to its dispatch, which takes the splat
+       as written. */
+    int poly = !cls && !tnew && rt == TY_POLY && tkw < 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+               !an_user_defines_or_reads(c, nm) && !an_user_defines_or_reads(c, "method_missing");
+    if (!cls && !tnew && !poly) continue;
     /* CRuby's own counts (builtin_arity.inc, dumped from ruby itself); Time.new's,
        which it does not list, as CRuby's message gives them */
     int lo = 0, hi = 0; const char *lo_exp = NULL, *hi_exp = NULL;
+    int pn = 0;   /* (poly: the classes with the name, in spl_poly_classes) */
+    int plo[SPL_POLY_N], phi[SPL_POLY_N]; const char *plx[SPL_POLY_N], *phx[SPL_POLY_N], *pcl[SPL_POLY_N];
     if (tnew) { lo = 0; hi = 7; hi_exp = "0..7"; }
+    else if (poly) {
+      lo = SPL_MAX_ARITY + 1; hi = -1;
+      int bad = 0;
+      for (int q = 0; spl_poly_classes[q]; q++) {
+        int l, h; const char *lx = NULL, *hx = NULL;
+        if (!builtin_class_arity_spec(spl_poly_classes[q], nm, &l, &h, &lx, &hx)) continue;
+        if (h < 0 || h > SPL_MAX_ARITY || !hx) { bad = 1; break; }
+        pcl[pn] = spl_poly_classes[q]; plo[pn] = l; phi[pn] = h; plx[pn] = lx; phx[pn] = hx; pn++;
+        if (l < lo) lo = l;
+        if (h > hi) hi = h;
+      }
+      if (bad || !pn) continue;
+    }
     else if (!builtin_class_arity_spec(cls, nm, &lo, &hi, &lo_exp, &hi_exp) || hi > SPL_MAX_ARITY || !hi_exp) continue;
     int base = nt->count;
     /* the receiver held once, where reading it again could answer another */
@@ -22985,7 +23072,18 @@ int desugar_builtin_splat_forward(Compiler *c) {
     }
     /* the arms, innermost last: CRuby's ArgumentError for any other size */
     int tail = -1;
-    for (int e = 0; e < 2; e++) {
+    if (poly) {
+      /* a class without the name: the call as written, its NoMethodError */
+      tail = spl_arm(nt, id, recv, av, 1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+      nt_node_set_int(nt, tail, "spl_kept", 1);
+      for (int q = pn - 1; q >= 0; q--) {
+        int rz = spl_count_error(nt, rest, plo[q], plx[q], phx[q]);
+        int cr = ast_const_read(nt, pcl[q]);
+        int isa = spl_call(nt, nt_clone_subtree(nt, recv), "is_a?", &cr, 1, -1);
+        tail = disp_choose(nt, isa, rz, tail);
+      }
+    }
+    for (int e = 0; !poly && e < 2; e++) {
       const char *exp = e ? lo_exp : hi_exp;
       if (!exp) continue;
       char msg[96]; snprintf(msg, sizeof msg, ", expected %s)", exp);
