@@ -21599,7 +21599,7 @@ static int object_method_list_form(const char *name, int *prot, int *sg) {
    (sp_value_methods_poly), and where it is not, a builtin value's own
    (emit_value_own_methods), an instance of a class of the program refused
    at run time. */
-static void emit_value_own_methods(int prot, const char *cls_c, Buf *b);
+static void emit_value_own_methods(Compiler *c, int prot, const char *cls, const char *bv, int tv, Buf *b);
 static void emit_value_methods_poly_pick(Compiler *c, int tv, const char *name, int all, int arg, Buf *b) {
   int prot = sp_streq(name, "methods");
   if (all == 1) { buf_printf(b, "sp_value_methods_poly(_t%d, %d)", tv, prot); return; }
@@ -21612,7 +21612,7 @@ static void emit_value_methods_poly_pick(Compiler *c, int tv, const char *name, 
   }
   buf_printf(b, "(sp_poly_is_user_obj(_t%d) ? (sp_raise_cls(\"NotImplementedError\", sp_sprintf(SPL(\"spinel: %s(false) of an"
                 " instance of %%s is not listed\"), %s)), (sp_PolyArray *)NULL) : ", tv, name, cc);
-  emit_value_own_methods(prot, cc, b);
+  emit_value_own_methods(c, prot, NULL, NULL, tv, b);
   buf_puts(b, all == 2 ? "))" : ")");
 }
 
@@ -21714,7 +21714,10 @@ static void refl_core_note(void *ud, const char *m, int vis) {
   ReflCoreNote *n = ud;
   refl_note_row(n->r, m, vis == 1 || (n->prot && vis == 2));
 }
-static void refl_value_methods(Compiler *c, const char *cls, int prot, ReflNames *r) {
+/* The names of class `cls`'s #methods (prot) or #public_methods, the
+   ancestors' rows with the class's; `own` for the class's own public rows
+   alone (Klass.public_instance_methods(false), a value's public_methods(false)) */
+static void refl_value_methods(Compiler *c, const char *cls, int prot, int own, ReflNames *r) {
   ReflCoreNote n = { r, prot };
   mtab_build_enter(c);
   for (const char *p = core_class_ancestors(cls); p && *p;) {
@@ -21726,23 +21729,26 @@ static void refl_value_methods(Compiler *c, const char *cls, int prot, ReflNames
     if (uk >= 0 && c->classes[uk].is_builtin_const && c->classes[uk].enclosing_class < 0)
       refl_own_instance_methods(c, uk, 1, prot, 0, 1, r);
     core_own_methods_each(p, l, refl_core_note, &n);
-    p = next;
+    p = own ? NULL : next;
   }
   mtab_build_leave(c);
 }
 
 /* The builtin classes a value's #methods lists (an_value_methods_class),
    in the order sp_value_methods numbers them: class i's #methods is 2i+1,
-   its #public_methods 2i. */
+   its #public_methods 2i, and its own public methods 2n+i (n classes). */
 static const char *const value_methods_classes[] = {
   "NilClass", "TrueClass", "FalseClass", "Integer", "Float", "Symbol", "String", "Array", "Hash",
   "Range", "Regexp", "Rational", "Proc", "Time", "Object", NULL };
 /* the ones a boxed receiver finds by its class's name, after the tags */
 static const int value_methods_by_name_from = 6;
 
+enum { VM_NCLS = (int)(sizeof value_methods_classes / sizeof value_methods_classes[0]) - 1 };
+
+/* the list's number: prot 1 #methods, 0 #public_methods, 2 the class's own public methods */
 static int value_methods_index(const char *cls, int prot) {
   for (int i = 0; value_methods_classes[i]; i++)
-    if (sp_streq(value_methods_classes[i], cls)) return 2 * i + (prot ? 1 : 0);
+    if (sp_streq(value_methods_classes[i], cls)) return prot == 2 ? 2 * VM_NCLS + i : 2 * i + (prot ? 1 : 0);
   return -1;
 }
 
@@ -21760,14 +21766,16 @@ static void emit_value_methods_list(Compiler *c, const char *cls, int prot, cons
   buf_printf(b, "sp_value_methods(%d)", value_methods_index(cls, prot));
 }
 
-/* A builtin value's own list, methods(false) or public_methods(false) with
-   the receiver's class `cls_c` (C text): a builtin value has no singleton
-   methods, so methods(false) is empty; public_methods(false), which adds the
-   class's own public methods, is refused at run time. */
-static void emit_value_own_methods(int prot, const char *cls_c, Buf *b) {
+/* A builtin value's own list, methods(false) or public_methods(false): a
+   builtin value has no singleton methods, so methods(false) is empty and
+   public_methods(false) is its class's own public methods (as
+   Klass.public_instance_methods(false)). Of class `cls` (`bv` a Boolean's C
+   text, as emit_value_methods_list reads it), or with cls NULL of the boxed
+   value _t<tv>, picked by its class at run time (sp_value_own_methods_poly). */
+static void emit_value_own_methods(Compiler *c, int prot, const char *cls, const char *bv, int tv, Buf *b) {
   if (prot) { buf_puts(b, "sp_PolyArray_new()"); return; }
-  buf_printf(b, "(sp_raise_cls(\"NotImplementedError\", sp_sprintf(SPL(\"spinel: public_methods(false) of an instance"
-                " of %%s is not listed\"), %s)), (sp_PolyArray *)NULL)", cls_c);
+  if (!cls) { buf_printf(b, "sp_value_own_methods_poly(_t%d)", tv); return; }
+  emit_value_methods_list(c, cls, 2, bv, b);
 }
 
 /* emit_value_methods_list under the `all` argument (an_object_methods_all_arg's
@@ -21776,16 +21784,13 @@ static void emit_value_own_methods(int prot, const char *cls_c, Buf *b) {
 static void emit_value_methods_pick(Compiler *c, const char *cls, int prot, const char *bv, int all, int arg,
                                     Buf *b) {
   if (all == 1) { emit_value_methods_list(c, cls, prot, bv, b); return; }
-  char cc[96];
-  if (bv && sp_streq(cls, "TrueClass")) snprintf(cc, sizeof cc, "(%s ? \"TrueClass\" : \"FalseClass\")", bv);
-  else snprintf(cc, sizeof cc, "\"%s\"", cls);
-  if (all == 0) { emit_value_own_methods(prot, cc, b); return; }
+  if (all == 0) { emit_value_own_methods(c, prot, cls, bv, -1, b); return; }
   buf_puts(b, "((");
   emit_cond(c, arg, b);
   buf_puts(b, ") ? ");
   emit_value_methods_list(c, cls, prot, bv, b);
   buf_puts(b, " : ");
-  emit_value_own_methods(prot, cc, b);
+  emit_value_own_methods(c, prot, cls, bv, -1, b);
   buf_puts(b, ")");
 }
 
@@ -21800,12 +21805,13 @@ static void emit_value_methods_pick(Compiler *c, const char *cls, int prot, cons
 void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntexts, Buf *protos,
                                 Buf *defs) {
   /* the lists the calls name (a typed site names its own by number) */
-  enum { NVM = 2 * (int)(sizeof value_methods_classes / sizeof value_methods_classes[0]) };
+  enum { NVM = 3 * VM_NCLS };
   unsigned char used[NVM] = {0};
-  int poly = 0, any = 0;
+  int poly = 0, ownpoly = 0, any = 0;
   for (int t = 0; t < ntexts; t++) {
     if (!texts[t]) continue;
     if (strstr(texts[t], "sp_value_methods_poly(")) poly = any = 1;
+    if (strstr(texts[t], "sp_value_own_methods_poly(")) ownpoly = any = 1;
     for (const char *p = strstr(texts[t], "sp_value_methods("); p; p = strstr(p + 1, "sp_value_methods(")) {
       int k = atoi(p + strlen("sp_value_methods("));
       if (k >= 0 && k < NVM) used[k] = 1, any = 1;
@@ -21814,15 +21820,17 @@ void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntext
   if (!any) return;
   buf_puts(protos, "static sp_PolyArray *sp_value_methods(int k);\n");
   if (poly) buf_puts(protos, "static sp_PolyArray *sp_value_methods_poly(sp_RbVal v, int prot);\n");
+  if (ownpoly) buf_puts(protos, "static sp_PolyArray *sp_value_own_methods_poly(sp_RbVal v);\n");
   Buf *b = defs;
   buf_puts(b, "static sp_PolyArray *sp_value_methods(int k) {\n  const char *const *n = NULL;\n  switch (k) {\n");
-  for (int prot = 0; prot < 2; prot++) {
+  for (int prot = 0; prot < 3; prot++) {
     for (int i = 0; value_methods_classes[i]; i++) {
-      if (!poly && !used[2 * i + prot]) continue;
+      int k = value_methods_index(value_methods_classes[i], prot);
+      if (!(prot == 2 ? ownpoly : poly) && !used[k]) continue;
       ReflNames r = {0};
-      refl_value_methods(c, value_methods_classes[i], prot, &r);
+      refl_value_methods(c, value_methods_classes[i], prot == 1, prot == 2, &r);
       int leaf = comp_builtin_class_named(c, value_methods_classes[i]);
-      buf_printf(b, "  case %d: { static const char *const t[] = { ", 2 * i + prot);
+      buf_printf(b, "  case %d: { static const char *const t[] = { ", k);
       for (int j = 0; j < r.n; j++) {
         if (!(r.show[j] & REFL_SHOWN) || cplan_undefined(c, leaf, 0, r.v[j])) continue;
         emit_str_literal(b, r.v[j]);
@@ -21835,6 +21843,24 @@ void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntext
   buf_puts(b, "  }\n  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);\n"
               "  for (int i = 0; n && n[i]; i++) sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(n[i])));\n"
               "  return a;\n}\n");
+  if (ownpoly) {
+    /* a boxed builtin value's own public methods, by its tag or its class's name */
+    buf_printf(b, "static sp_PolyArray *sp_value_own_methods_poly(sp_RbVal v) {\n"
+                  "  if (v.tag == SP_TAG_NIL) return sp_value_methods(%d);\n"
+                  "  if (v.tag == SP_TAG_BOOL) return sp_value_methods(v.v.b ? %d : %d);\n"
+                  "  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return sp_value_methods(%d);\n"
+                  "  if (v.tag == SP_TAG_FLT) return sp_value_methods(%d);\n"
+                  "  if (v.tag == SP_TAG_SYM) return sp_value_methods(%d);\n"
+                  "  const char *cn = sp_poly_class_name(v);\n",
+               value_methods_index("NilClass", 2), value_methods_index("TrueClass", 2),
+               value_methods_index("FalseClass", 2), value_methods_index("Integer", 2),
+               value_methods_index("Float", 2), value_methods_index("Symbol", 2));
+    for (int i = value_methods_by_name_from; value_methods_classes[i]; i++)
+      buf_printf(b, "  if (!strcmp(cn, \"%s\")) return sp_value_methods(%d);\n", value_methods_classes[i],
+                 value_methods_index(value_methods_classes[i], 2));
+    buf_puts(b, "  sp_raise_cls(\"NotImplementedError\", sp_sprintf(SPL(\"spinel: public_methods(false) of an instance of %s is not listed\"),"
+                " cn));\n  return NULL;\n}\n");
+  }
   if (!poly) return;
   buf_puts(b, "static sp_PolyArray *sp_value_methods_poly(sp_RbVal v, int prot) {\n  SP_GC_ROOT_RBVAL(v);\n"
               "  if (v.tag == SP_TAG_NIL) return sp_value_methods(prot);\n"
