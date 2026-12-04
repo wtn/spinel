@@ -119,7 +119,10 @@ class Delegator < BasicObject
   # of this object's and +__getobj__+ methods.
   #
   def methods(all=true)
-    __getobj__.methods(all) | OWN_PUBLIC_METHODS # spinel: not `| super`
+    # spinel: not `| super`; methods(false), the singleton methods of the
+    # object and of the delegator, is refused rather than answered wrong
+    __raise__ ::NotImplementedError, "Delegator#methods(false) is not supported" unless all
+    __getobj__.methods(all) | OWN_PUBLIC_METHODS
   end
 
   #
