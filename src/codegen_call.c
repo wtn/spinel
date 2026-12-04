@@ -1964,6 +1964,16 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
     int ai = poly_key_reopen(c, CORE_ARRAY, pick_name), hi = poly_key_reopen(c, CORE_HASH, pick_name);
     if (ti >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME) ? %d : ", tv, tv, ti); }
     if (ri >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) ? %d : ", tv, tv, ri); }
+    /* the reopening's method has a body for an Integer Range alone: a Range
+       of other bounds raises NotImplementedError, as the typed call is
+       refused (reject_range_reopen_nonint), where it raised NoMethodError
+       or ran the builtin's method */
+    if (ri >= 0) {
+      opened++;
+      buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_STR_RANGE || _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE || "
+                    "_t%d.cls_id == SP_BUILTIN_TIME_RANGE || _t%d.cls_id == SP_BUILTIN_OBJ_RANGE)) ? sp_range_reopen_nonint(_t%d) : ",
+                 tv, tv, tv, tv, tv, tv);
+    }
     /* a boxed thread / fiber is a handle box naming the builtin, like a Time's */
     { int thi = poly_key_reopen(c, CORE_THREAD, pick_name), fbi = poly_key_reopen(c, CORE_FIBER, pick_name);
       if (thi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD) ? %d : ", tv, tv, thi); }

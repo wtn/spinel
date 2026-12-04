@@ -10526,6 +10526,18 @@ sp_PolyArray *sp_poly_values(sp_RbVal v) {
   return NULL;  /* unreachable: sp_raise_cls is noreturn */
 }
 
+/* A boxed Range of other bounds than Integers reaching a method a reopening
+   of Range defines (the dispatch's key): that method's body is for an
+   Integer Range alone, so it raises, as the typed call is refused at compile
+   time. Answers no key. */
+int sp_range_reopen_nonint(sp_RbVal v) {
+  const char *of = v.cls_id == SP_BUILTIN_STR_RANGE ? "Strings" : v.cls_id == SP_BUILTIN_FLOAT_RANGE ? "Floats"
+                 : v.cls_id == SP_BUILTIN_TIME_RANGE ? "Times" : "objects";
+  sp_raise_cls("NotImplementedError",
+               sp_sprintf("spinel: a method the program defines in Range, called on a Range of %s: only an Integer Range runs it", of));
+  return 0x7fffffff;
+}
+
 sp_RbVal sp_poly_blk_conv(sp_RbVal v, int user_ok) {
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_SYM ||
       (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY ||

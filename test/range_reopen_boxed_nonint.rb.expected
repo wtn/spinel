@@ -1,0 +1,12 @@
+[:re, 1, 3]
+[:cu, 1]
+false
+"spinel: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it"
+"spinel: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it"
+false
+"spinel: a method the program defines in Range, called on a Range of Floats: only an Integer Range runs it"
+"spinel: a method the program defines in Range, called on a Range of Floats: only an Integer Range runs it"
+false
+"spinel: a method the program defines in Range, called on a Range of Times: only an Integer Range runs it"
+"spinel: a method the program defines in Range, called on a Range of Times: only an Integer Range runs it"
+false
