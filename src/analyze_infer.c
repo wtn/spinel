@@ -2457,10 +2457,11 @@ int range_enum_redispatch(Compiler *c, int id) {
     /* A BOXED bound is fine: the range literal's own emission coerces it to the
        sp_int sp_Range holds, exactly as it does for `(1...m).sum`. Demanding a
        statically int bound refused a destructured block parameter, whose leaf
-       binds poly (#3363). A float / string bound still declines. */
+       binds poly (#3363). So is a Bignum one, converted to sp_int (RangeError
+       past the word). A float / string bound still declines. */
     for (int e = 0; e < 2; e++) {
       TyKind bt = infer_type(c, e ? hi : lo);
-      if (bt != TY_INT && bt != TY_POLY) return 0;
+      if (bt != TY_INT && bt != TY_POLY && bt != TY_BIGINT) return 0;
     }
   }
   /* Non-collecting Enumerable methods: their result does not depend on the
@@ -6650,6 +6651,11 @@ static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const c
   if (recv >= 0 && argc == 0 && rt == TY_BIGINT && sp_streq(name, "bit_length"))
     { *out = TY_INT; return 1; }
   if (recv >= 0 && rt == TY_BIGINT) {
+    /* times, upto and downto with a block walk sp_int counters from the
+       Bignum converted (RangeError past the word), and answer self */
+    if (nt_ref(nt, id, "block") >= 0 && !an_user_defines_or_reads(c, name) &&
+        ((argc == 0 && sp_streq(name, "times")) || (argc == 1 && is_bounded_int_step(name))))
+      { *out = TY_BIGINT; return 1; }
     if ((sp_streq(name, "even?") || sp_streq(name, "odd?")) && argc == 0) { *out = TY_BOOL; return 1; }
     if (sp_streq(name, "abs") && argc == 0) { *out = TY_BIGINT; return 1; }
     /* coerce pairs the operand with self; clamp stays in bigint (#3129) */
@@ -9455,7 +9461,8 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
       ((argc == 0 && sp_streq(name, "times")) ||
        (argc == 1 && (is_bounded_int_step(name)))) &&
       ((infer_type(c, recv) == TY_POLY && !an_user_defines_or_reads(c, name)) ||
-       infer_type(c, recv) == TY_INT))
+       infer_type(c, recv) == TY_INT ||
+       (argc == 0 && infer_type(c, recv) == TY_BIGINT && !an_user_defines_or_reads(c, name))))
     { *out = an_int_step_range_chain(c, id) ? TY_RANGE : TY_ENUMERATOR; return 1; }
   /* `poly.find { }` / `detect { }` answer the winning ELEMENT, boxed. Without
      an arm here they fell through to the last-resort Hash face below, which

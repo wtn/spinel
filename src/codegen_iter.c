@@ -6059,7 +6059,7 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
   /* n.upto(m) / n.downto(m) { [|i|] ... } -- a fresh temp drives the loop and
      the block param (if any) is rebound from it each iteration, like n.times.
      A blockless-param form (`1.upto(5) { body }`) must still run the body. */
-  if ((is_bounded_int_step(name)) && rt == TY_INT) {
+  if ((is_bounded_int_step(name)) && (rt == TY_INT || repr_of(c, recv).big)) {
     int up = sp_streq(name, "upto");
     int args = nt_ref(nt, id, "arguments");
     int argc = 0;
@@ -6067,7 +6067,10 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     if (args >= 0) argv = nt_arr(nt, args, "arguments", &argc);
     if (argc != 1) return 0;
     Buf lo; memset(&lo, 0, sizeof lo);
-    if (!emit_scalar_recv_maybe_nil(c, recv, name, &lo)) emit_expr(c, recv, &lo);
+    /* a Bignum receiver is converted to the counter's sp_int (RangeError past
+       the word) */
+    if (repr_of(c, recv).big) emit_int_recv_named(c, recv, name, &lo);
+    else if (!emit_scalar_recv_maybe_nil(c, recv, name, &lo)) emit_expr(c, recv, &lo);
     /* a limit of a kind that never compares with an Integer (a String, a
        Symbol, nil, true, a container, ...) is CRuby's comparison
        ArgumentError, raised once the receiver and the limit are evaluated
@@ -6089,11 +6092,32 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        not compile against it (#4665). A typed limit stays as it is: a Float
        one compares as a Float (`-5.upto(-1.3)` stops at -2). */
     Buf hi; memset(&hi, 0, sizeof hi);
+    int te = 0;   /* a Bignum limit's flag: past the word on the walk's far side, the walk is empty */
+    int tw = 0;   /* and its flag past the word ahead: the counter cannot reach it */
     if (repr_of(c, argv[0]).kind == RK_BOXED) {
       /* a boxed limit: a Float or a Rational stops at its floor (upto) or
          ceiling (downto), and one that is no number is the comparison's
          ArgumentError (sp_poly_walk_limit) */
       buf_puts(&hi, "sp_poly_walk_limit("); emit_boxed(c, argv[0], &hi); buf_printf(&hi, ", %d)", up);
+    }
+    /* a Bignum limit past the word is the word's end on its side, which the
+       counter meets first (sp_int_step_lim), and reaching that end with the
+       limit still ahead is RangeError, as for a receiver past the word: the
+       Integer counter cannot step on. One past the word on the other side
+       walks nothing, which the clamped limit cannot say at the word's own
+       end (`(-2**63).upto(-2**70)`), so both are read before clamping. A
+       nilable Bignum's NULL is nil, which sp_int_step_lim refuses as CRuby
+       does (ArgumentError) */
+    else if (repr_of(c, argv[0]).big) {
+      te = ++g_tmp;
+      tw = ++g_tmp;
+      int tb = ++g_tmp;
+      emit_indent(b, indent); buf_printf(b, "int _t%d = 0, _t%d = 0;\n", te, tw);
+      buf_printf(&hi, "({ sp_Bigint *_t%d = ", tb); emit_expr(c, argv[0], &hi);
+      buf_printf(&hi, "; _t%d = _t%d && !sp_bigint_fits_int(_t%d) && sp_bigint_sign(_t%d) %s 0; "
+                      "_t%d = _t%d && !sp_bigint_fits_int(_t%d) && sp_bigint_sign(_t%d) %s 0; "
+                      "sp_int_step_lim(_t%d ? sp_box_bigint(_t%d) : sp_box_nil(), %d); })",
+                 te, tb, tb, tb, up ? "<" : ">", tw, tb, tb, tb, up ? ">" : "<", tb, tb, up);
     }
     else emit_expr(c, argv[0], &hi);
     int ti = ++g_tmp;
@@ -6103,7 +6127,7 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        Float limit keeps its type, as the comparison below reads it. Ruby
        evaluates the receiver first, so a receiver that is no literal is
        taken before the limit: `(n = 4).upto(n)` counts from 4 to 4. */
-    if (nt_kind(nt, argv[0]) != NK_IntegerNode) {
+    if (nt_kind(nt, argv[0]) != NK_IntegerNode || te) {
       if (nt_kind(nt, recv) != NK_IntegerNode) {
         int tr = ++g_tmp;
         emit_indent(b, indent);
@@ -6129,9 +6153,23 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     }
     emit_indent(b, indent);
     if (comp_ntype(c, argv[0]) == TY_FLOAT) {
-      buf_printf(b, "for (sp_int _t%d = ", ti); buf_puts(b, lo.p);
-      buf_printf(b, "; _t%d %s ", ti, up ? "<=" : ">="); buf_puts(b, hi.p);
-      buf_printf(b, "; _t%d%s) {\n", ti, up ? "++" : "--");
+      /* a Float limit: the walk runs to its floor (upto) or ceiling
+         (downto), and at the word's end on the walk's side it stops, or,
+         with the limit still ahead (2**63 at most it, or -2**63 - 1 at
+         least it), raises the RangeError the Integer counter has past the
+         word; `_t++` there wrapped round and walked on */
+      /* (the walk's length is counted once, sp_int_flt_walk_n, so the loop
+         is a plain counter: a test of the word's end in each step cost a
+         3.0e8-pass walk about 65%) */
+      int tn = ++g_tmp, tp = ++g_tmp, tk = ++g_tmp;
+      buf_printf(b, "int _t%d; uintptr_t _t%d = sp_int_flt_walk_n(", tp, tn); buf_puts(b, lo.p);
+      buf_puts(b, ", "); buf_puts(b, hi.p); buf_printf(b, ", %d, &_t%d);\n", up, tp);
+      emit_indent(b, indent);
+      buf_printf(b, "for (uintptr_t _t%d = 0; _t%d < _t%d || (_t%d && (sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\"), 0)); _t%d++) {\n",
+                 tk, tk, tn, tp, tk);
+      emit_indent(b, indent + 1);
+      buf_printf(b, "sp_int _t%d = (sp_int)((uintptr_t)", ti); buf_puts(b, lo.p);
+      buf_printf(b, " %s _t%d);\n", up ? "+" : "-", tk);
     }
     else {
       /* an Integer limit is the counter's last value: the loop steps only
@@ -6139,9 +6177,12 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
          loop where `_t <= limit; _t++` went past it and round forever */
       int tg = ++g_tmp;
       buf_printf(b, "for (sp_int _t%d = ", ti); buf_puts(b, lo.p);
-      buf_printf(b, ", _t%d = _t%d %s ", tg, ti, up ? "<=" : ">="); buf_puts(b, hi.p);
+      if (te) buf_printf(b, ", _t%d = !_t%d && _t%d %s ", tg, te, ti, up ? "<=" : ">=");
+      else buf_printf(b, ", _t%d = _t%d %s ", tg, ti, up ? "<=" : ">=");
+      buf_puts(b, hi.p);
       buf_printf(b, "; _t%d; _t%d = sp_int_loop_next(&_t%d, ", tg, tg, ti); buf_puts(b, hi.p);
-      buf_printf(b, ", %s)) {\n", up ? "1" : "-1");
+      if (tw) buf_printf(b, ", %s) || (_t%d && (sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\"), 0))) {\n", up ? "1" : "-1", tw);
+      else buf_printf(b, ", %s)) {\n", up ? "1" : "-1");
     }
     if (p0) { char ts[32]; snprintf(ts, sizeof ts, "_t%d", ti); emit_iter_param_assign(c, block, p0_orig, p0, TY_INT, ts, b, indent + 1); }
     { char rs_es[32]; snprintf(rs_es, sizeof rs_es, "_t%d", ti);
@@ -8547,7 +8588,8 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   if (sp_streq(name, "times") && (rt == TY_INT || rr.big)) {
     int t = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb);
-    if (rr.big || !emit_scalar_recv_maybe_nil(c, recv, "times", &rb)) emit_int_expr(c, recv, &rb);
+    if (rr.big) emit_int_recv_named(c, recv, "times", &rb);
+    else if (!emit_scalar_recv_maybe_nil(c, recv, "times", &rb)) emit_int_expr(c, recv, &rb);
     /* The count is evaluated ONCE, so a receiver that can change (or change
        something) between rounds has to be hoisted: spliced into the loop
        condition, `rng.next_int(n).times` re-rolled the die every round, and

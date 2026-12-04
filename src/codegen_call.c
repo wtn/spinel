@@ -3888,6 +3888,14 @@ void emit_int_recv_named(Compiler *c, int recv, const char *name, Buf *b) {
   }
   /* (and so has an Integer that may be nil) */
   if (comp_ntype(c, recv) == TY_INT && emit_scalar_recv_maybe_nil(c, recv, name, b)) return;
+  /* a Bignum converted to the word (RangeError past it), and a nilable
+     one's NULL the NoMethodError nil raises */
+  if (repr_of(c, recv).big) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_Bigint *_t%d = ", t); emit_expr(c, recv, b);
+    buf_printf(b, "; _t%d ? sp_bigint_arg_int_chk(_t%d) : sp_poly_recv_i(\"%s\", sp_box_nil()); })", t, t, name);
+    return;
+  }
   emit_int_expr(c, recv, b);
 }
 /* the same for upto with a limit node `lim`: a boxed String raises the
