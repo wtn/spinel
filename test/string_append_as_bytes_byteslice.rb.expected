@@ -19,3 +19,5 @@ false
 "FrozenError: can't modify frozen String: \"lit\""
 40000
 true
+"ddd"
+TypeError

@@ -1484,12 +1484,13 @@ void sp_fd_retire(char *base, size_t bytes) {
   r->v[r->n++] = base;
   if (!sp_fd_nretired) sp_fd_nretired = 1;
   SP_GC_CTR_ADD(sp_fd_retired_bytes, bytes);
-  size_t total = sp_fd_retired_bytes;
+  size_t total = SP_GC_CTR_GET(sp_fd_retired_bytes);
   /* (as much again as the old generation held live at the last full cycle,
      where that is more: a full cycle's cost grows with what it marks) */
   size_t budget = 2 * sp_gc_old_live > SP_FD_RETIRED_BUDGET ? 2 * sp_gc_old_live : SP_FD_RETIRED_BUDGET;
-  if (total > budget && !sp_fd_retired_kicked) {
-    sp_fd_retired_kicked = 1;
+  /* (workers retire at once: one of them takes the latch and adds the bytes) */
+  if (total > budget && !SP_ATOMIC_LOAD(&sp_fd_retired_kicked, __ATOMIC_RELAXED) &&
+      !SP_ATOMIC_EXCHANGE(&sp_fd_retired_kicked, 1, __ATOMIC_RELAXED)) {
     sp_gc_full_next = 1;
     sp_gc_bytes_add(total);
   }
@@ -1512,8 +1513,8 @@ static void sp_fd_retired_sweep(void) {
   size_t held = 0;
   for (int w = 0; w < SP_FD_RETIRED_LISTS; w++)
     for (int i = 0; i < sp_fd_retired[w].n; i++) held += sp_fd_retired[w].sz[i];
-  sp_fd_retired_bytes = held;
-  sp_fd_retired_kicked = 0;
+  SP_GC_CTR_SET(sp_fd_retired_bytes, held);
+  SP_ATOMIC_STORE(&sp_fd_retired_kicked, 0, __ATOMIC_RELAXED);
   sp_fd_nretired = 0;
   for (int w = 0; w < SP_FD_RETIRED_LISTS && !sp_fd_nretired; w++) sp_fd_nretired = sp_fd_retired[w].n > 0;
 }

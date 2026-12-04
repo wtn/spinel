@@ -28,3 +28,16 @@ while off < big.bytesize
   off += 16_384
 end
 p o.bytesize, o == big
+# a bound that grows src: the slice is of src as the bounds left it
+def grow(s, n) = (s << ("d" * 4096); n)
+g = +"abc"
+o = +""
+o.append_as_bytes(g.byteslice(grow(g, 3), 3))
+p o
+# src&.byteslice with src nil: the argument is nil
+g = nil
+begin
+  o.append_as_bytes(g&.byteslice(0, 2))
+rescue TypeError => e
+  p e.class
+end
