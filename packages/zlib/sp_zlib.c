@@ -1134,6 +1134,9 @@ static void sp_zlib_write_block(sp_zlib_bw *w, const uint32_t *sym, size_t nsym,
 static const unsigned short SP_Z_CHAIN[10] = { 0, 4, 8, 32, 16, 32, 128, 256, 1024, 4096 };
 static const unsigned short SP_Z_NICE[10]  = { 0, 8, 16, 32, 16, 32, 128, 128, 258, 258 };
 static const unsigned short SP_Z_LAZY[10]  = { 0, 0, 0, 0, 4, 16, 16, 32, 128, 258 };
+/* The length past which a lazy search, with a match held, follows a quarter
+   of the chain: a long match is seldom bettered (zlib's good_length) */
+static const unsigned short SP_Z_GOOD[10]  = { 0, 4, 4, 4, 4, 8, 8, 8, 32, 32 };
 
 typedef struct {
   sp_zlib_bw *w;
@@ -1164,7 +1167,7 @@ static SP_INLINE void sp_zlib_blk_add(sp_zlib_blk *b, uint32_t s, size_t at) {
    inlined into each of its two calls so that this mask folds away there. */
 static SP_INLINE void sp_zlib_deflate_body(sp_zlib_blk *b, size_t n, int level, size_t mask) {
   const unsigned char *p = b->p;
-  int depth = SP_Z_CHAIN[level], nice = SP_Z_NICE[level], lazy = SP_Z_LAZY[level];
+  int depth = SP_Z_CHAIN[level], nice = SP_Z_NICE[level], lazy = SP_Z_LAZY[level], good = SP_Z_GOOD[level];
   int32_t *head = NULL, *prev = NULL;
   /* a table no bigger than twice the input: clearing a whole one for a
      short input cost more than the search */
@@ -1195,7 +1198,7 @@ static SP_INLINE void sp_zlib_deflate_body(sp_zlib_blk *b, size_t n, int level, 
     size_t best_len = 0, best_dist = 0;
     if (head && i + SP_Z_MIN_MATCH <= n) {
       int32_t cand = head[sp_zlib_hash3(p + i, hbits)];
-      int tries = depth;
+      int tries = held_len >= (size_t)good ? depth >> 2 : depth;
       size_t limit = n - i;
       if (limit > SP_Z_MAX_MATCH) limit = SP_Z_MAX_MATCH;
       /* only a longer match than the held one can replace it */
