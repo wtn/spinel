@@ -3630,6 +3630,8 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
   if (is_include) if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_INCLUDE, -1, TY_UNKNOWN, PC_SAME);
   if (is_include && !sp_streq(name, "include?"))
     { buf_puts(b, "if ("); emit_str_kind_test(c, name, STROWN_PUBLIC, b, "_t%d", tv);
+      /* (key? and has_key? are no method of an Array or a Range either) */
+      if (!is_membership_alias(name)) buf_printf(b, " || sp_poly_keyless_builtin(_t%d)", tv);
       buf_printf(b, ") sp_raise_poly_nomethod(\"%s\", _t%d);\nelse ", name, tv); }
   /* (a String narrowed out of a boxed slot is held as that box: the boxed
      arm below reads it) */
@@ -4516,6 +4518,21 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
        accumulator is an sp_RbVal and these have to box. */
     const char *ibo = (ret == TY_POLY) ? "sp_box_bool(" : "";
     const char *ibc = (ret == TY_POLY) ? ")" : "";
+    /* key? and has_key? are a Hash's alone: an object of the program with no
+       arm of its own here (a Set, an Enumerable, a plain class) has none,
+       and neither has an Array or a Range (sp_poly_keyless_builtin, ahead of
+       the switch). A Hash with no arm for this argument has no such key. */
+    if (!is_membership_alias(name)) {
+      buf_printf(b, " default: { sp_poly_enum_name_chk(_t%d, \"%s\");"
+                    " if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0", tv, name, tv, tv);
+      /* (a class with a method_missing is left as it was: its send by a
+         run-time name has no arm here yet) */
+      for (int k = 0; k < c->nclasses; k++)
+        if (call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0)
+          buf_printf(b, " && _t%d.cls_id != %d", tv, k);
+      buf_printf(b, ") sp_raise_poly_nomethod(\"%s\", _t%d); _t%d = %s0%s; break; }", name, tv, tr, ibo, ibc);
+    }
+    else
     /* a user Enumerable read out of a container answers from its elements;
        -1 means "not one", and the arms below still decide (#3761) */
     { Buf ab5; memset(&ab5, 0, sizeof ab5);
