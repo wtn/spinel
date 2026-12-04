@@ -587,6 +587,43 @@ module Enumerable
     end
   end
 
+  # chunk_while (slice false) and slice_when (slice true) on a Range: an
+  # Integer Range with an end and fewer than 10,000 members runs on its
+  # member Array, and any other (no end, many members, Floats, Strings) is
+  # an Enumerator that walks the Range as its consumer pulls, where the
+  # member Array has no end or is large to build (desugar_range_chunk). A
+  # chunk ends where chunk_while's block is false or slice_when's is true.
+  def __chunk_stream(slice, &blk)
+    recv = self
+    lo = recv.begin
+    hi = recv.end
+    if lo.is_a?(Integer) && hi.is_a?(Integer) && hi - lo < 10_000
+      slice ? recv.to_a.slice_when(&blk) : recv.to_a.chunk_while(&blk)
+    else
+      __chunk_walk(slice, &blk)
+    end
+  end
+
+  def __chunk_walk(slice, &blk)
+    recv = self
+    Enumerator.new do |y|
+      acc = nil
+      prev = nil
+      recv.each do |x|
+        if acc.nil?
+          acc = [x]
+        elsif !blk.call(prev, x) == slice
+          acc << x
+        else
+          y << acc
+          acc = [x]
+        end
+        prev = x
+      end
+      y << acc if acc
+    end
+  end
+
   # inject and reduce are the same method under two names in CRuby (an
   # `alias`, not a delegation, so overriding one leaves the other alone) --
   # written here as two independent definitions rather than one canonicalized

@@ -859,6 +859,7 @@ void desugar_class_reopen(Compiler *c);
 int is_class_const(const NodeTable *nt, int id);   /* a `Class` constant read */
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_builtins(Compiler *c);
+int desugar_range_chunk(Compiler *c);   /* range.chunk_while { } -> range.__chunk_stream(false) { } */
 int desugar_enum_walk_calls(Compiler *c);
 int desugar_index_op_write_user(Compiler *c);
 int desugar_main_self_call(Compiler *c);
