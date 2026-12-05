@@ -226,6 +226,10 @@ struct LoadRecord {
      class_eval or a module_eval, which the walk grafts, so that the defs it
      makes are in the record's histories, or refuses where it cannot */
   unsigned char names_auto_any;
+  /* ...and the two things that may make a send of a computed name one of
+     them (lr_names_take): such a send is in the program, and a class_eval of
+     a String the first step did not read is, whose text may spell a name */
+  unsigned char auto_send, auto_text_unread;
   /* ...split by its cause: a definition's (a define_method, alias_method or
      attr_* of a computed name, an eval of a String, a send of one of those),
      and a send of a computed name with arguments or a block, which may be one
@@ -2891,6 +2895,26 @@ static int lr_text_names(Compiler *c, int n) {
   return 0;
 }
 
+/* Is a name that makes methods (define_method, alias_method, attr_*, remove_method,
+   an eval, a send or autoload itself) spelled in the program, as a Symbol, a String
+   or a method's name? A send of a computed name may take it, and then define
+   what it names; where none is spelled, the name can only be one the program
+   defines or an ordinary builtin's. */
+static int lr_definer_name(const char *v) {
+  return v && (is_method_naming_call(v) || is_code_eval_name(v) || is_send_family(v) || sp_streq(v, "autoload") ||
+               sp_streq(v, "instance_exec") || sp_streq(v, "class_exec") || sp_streq(v, "module_exec"));
+}
+static int lr_definer_spelled(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int i = 0; i < nt->count; i++) {
+    NodeKind k = nt_kind(nt, i);
+    if (k == NK_SymbolNode && lr_definer_name(nt_str(nt, i, "value"))) return 1;
+    if (k == NK_StringNode && lr_definer_name(nt_str(nt, i, "content"))) return 1;
+    if (k == NK_DefNode && lr_definer_name(nt_str(nt, i, "name"))) return 1;
+  }
+  return 0;
+}
+
 /* The names the program defines methods by, wherever it does (a statement
    of the load phase, a class the record does not know, a method body or a
    block run later): a def's, an alias's, an attr form's, a define_method's
@@ -2936,6 +2960,7 @@ static void lr_names_take(Compiler *c) {
       int own_text = sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval");
       int tr = own_text ? lr_text_names(c, n) : 0;
       int text_read = tr > 0;
+      if (own_text && !text_read) r->auto_text_unread = 1;
       if (text_read) {
       }
       else if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) {
@@ -2947,7 +2972,13 @@ static void lr_names_take(Compiler *c) {
            form) */
         if (!own_text || tr < 0) r->names_auto_any = 1;
       }
-      else if (!fn && !lr_send_names_nothing(nt, n, av, ac, sent_args)) r->names_any = r->names_send_any = r->names_auto_any = 1;
+      else if (!fn && !lr_send_names_nothing(nt, n, av, ac, sent_args)) {
+        /* (a send of a computed name defines nothing unless the name it takes
+           is a definer's or an eval's: decided below, as the dispatch table
+           decides it, dt_program_ok) */
+        r->names_any = r->names_send_any = 1;
+        r->auto_send = 1;
+      }
       if (c->nautoloads && fn && !own_text) {
         if (is_code_eval_name(fn)) lr_auto_form(c, n, NULL);
         else if (visibility_of_name(fn) || class_method_vis_of_name(fn))
@@ -2994,6 +3025,7 @@ static void lr_names_take(Compiler *c) {
         else if (k != NK_DefNode) lr_auto_form(c, n, vis_arg_name(nt, av[i]));
       }
   }
+  if (r->auto_send && !r->names_auto_any && (r->auto_text_unread || lr_definer_spelled(c))) r->names_auto_any = 1;
   if (r->nnames > 1) qsort(r->names, (size_t)r->nnames, sizeof *r->names, lr_name_cmp);
   if (r->ndefs > 1) qsort(r->defs, (size_t)r->ndefs, sizeof *r->defs, lr_name_cmp);   /* the name leads an LrSite */
   if (r->naccs > 1) qsort(r->accs, (size_t)r->naccs, sizeof *r->accs, lr_name_cmp);
