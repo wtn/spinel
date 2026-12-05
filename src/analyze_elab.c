@@ -228,6 +228,11 @@ struct LoadRecord {
   int *auto_owner; int nauto_owner;               /* placed receiver class + 2, or an LR_AUTO_* state */
   unsigned char auto_pending, auto_unknown, auto_mixin_retry;
   unsigned char names_any;              /* ...and one it defines by a name the record cannot read */
+  /* ...which of those may define `autoload` where the record does not see it
+     (the autoload check's own question): not the eval of a String that is a
+     class_eval or a module_eval, which the walk grafts, so that the defs it
+     makes are in the record's histories, or refuses where it cannot */
+  unsigned char names_auto_any;
   /* ...split by its cause: a definition's (a define_method, alias_method or
      attr_* of a computed name, an eval of a String, a send of one of those),
      and a send of a computed name with arguments or a block, which may be one
@@ -3480,7 +3485,7 @@ static int lr_name_cmp(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 static void lr_name(LoadRecord *r, const char *name, const char *suffix) {
-  if (!name) { r->names_any = 1; r->names_def_any = 1; return; }
+  if (!name) { r->names_any = 1; r->names_def_any = 1; r->names_auto_any = 1; return; }
   r->names = lr_grow(r->names, &r->cnames, r->nnames, sizeof *r->names);
   size_t len = strlen(name) + strlen(suffix) + 1;
   char *d = sp_xmalloc(len);
@@ -3556,13 +3561,15 @@ static void lr_text_name_add(void *ud, const char *name) {
   LoadRecord *r = ud;
   lr_name(r, name, "");
   if (lr_loader_name(name))
-    r->names_any = r->names_def_any = 1;
+    r->names_any = r->names_def_any = r->names_auto_any = 1;
 }
+/* 1 where the first step read every name of the text, -1 where it found the
+   text unreadable, 0 where it declared no text for the call */
 static int lr_text_names(Compiler *c, int n) {
   int np; const int *up = elab_node_parents(c, &np);
   for (int s = n; s >= 0 && s < np; s = up[s]) {
     int found = sce_text_stmt_names(s, lr_text_name_add, c->lrec);
-      if (found) return found > 0;
+      if (found) return found > 0 ? 1 : -1;
   }
   return 0;
 }
@@ -3609,12 +3616,22 @@ static void lr_names_take(Compiler *c) {
       /* a class_eval of a text the first step read: its names are in the
          record now, and the walk grafts the text (or refuses it), so the
          call names nothing the record cannot read */
-      int text_read = (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) && lr_text_names(c, n);
+      int own_text = sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval");
+      int tr = own_text ? lr_text_names(c, n) : 0;
+      int text_read = tr > 0;
       if (text_read) {
       }
-      else if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) r->names_any = r->names_def_any = 1;
-      else if (!fn && !lr_send_names_nothing(nt, n, av, ac, sent_args)) r->names_any = r->names_send_any = 1;
-      if (c->nautoloads && fn && !text_read) {
+      else if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) {
+        r->names_any = r->names_def_any = 1;
+        /* (a class_eval of a String: the text is grafted where the walk runs
+           it, whose defs the histories hold, or the program is refused) */
+        /* (a text the first step found unreadable is grafted too, but the
+           names it may define are not known: nested evals, a send of a naming
+           form) */
+        if (!own_text || tr < 0) r->names_auto_any = 1;
+      }
+      else if (!fn && !lr_send_names_nothing(nt, n, av, ac, sent_args)) r->names_any = r->names_send_any = r->names_auto_any = 1;
+      if (c->nautoloads && fn && !own_text) {
         if (is_code_eval_name(fn)) lr_auto_form(c, n, NULL);
         else if (visibility_of_name(fn) || class_method_vis_of_name(fn))
           for (int i = sent_args; i < ac; i++) lr_auto_form(c, n, vis_arg_name(nt, av[i]));
@@ -12361,7 +12378,7 @@ int elab_autoload_shadow(Compiler *c, int id) {
   }
   int owner = id < r->nauto_owner ? r->auto_owner[id] : 0;
   if (!owner || owner == LR_AUTO_UNKNOWN) return ELAB_UNKNOWN;
-  if (owner == LR_AUTO_SHADOWED || r->auto_unknown || r->names_any) return ELAB_YES;
+  if (owner == LR_AUTO_SHADOWED || r->auto_unknown || r->names_auto_any) return ELAB_YES;
   return ELAB_NO;
 }
 
@@ -12370,7 +12387,7 @@ int elab_autoload_shadow(Compiler *c, int id) {
    Only retained registrations get histories in the subsequent record. */
 static void lr_autoload_settle(Compiler *c) {
   LoadRecord *r = c->lrec;
-  for (int i = 0; !r->names_any && i < r->nhist; i++) {
+  for (int i = 0; !r->names_auto_any && i < r->nhist; i++) {
     const LrHist *h = &r->hist[i];
     if (h->a < LR_MAIN || !is_autoload_name(h->name)) continue;
     const LrClass *k = lr_class(r, h->a);
@@ -12382,11 +12399,11 @@ static void lr_autoload_settle(Compiler *c) {
   }
   for (int i = 0; !r->auto_unknown && i < r->nauto_forms; i++)
     if (r->auto_forms[i] == LR_AUTO_FORM) r->auto_unknown = 1;
-  for (int i = 0; !r->auto_unknown && !r->names_any && i < r->ncls; i++)
+  for (int i = 0; !r->auto_unknown && !r->names_auto_any && i < r->ncls; i++)
     if (r->cls[i].unheld && (r->cls[i].auto_computed & 1)) r->auto_unknown = 1;
   unsigned long long work = nt_work_now();
   LrShadowWalk x = { .c = c, .name = "autoload" };
-  for (int i = 0; !r->auto_unknown && !r->names_any && i < r->nauto_owner; i++) {
+  for (int i = 0; !r->auto_unknown && !r->names_auto_any && i < r->nauto_owner; i++) {
     int owner = r->auto_owner[i];
     if (owner <= 0 && owner != LR_AUTO_OBJECT) continue;
     int object = owner == LR_AUTO_OBJECT;
