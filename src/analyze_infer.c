@@ -2630,7 +2630,10 @@ int an_object_methods_listable(Compiler *c, int id, int cid, const char *name) {
   for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
     if (c->classes[k].is_native_class) return 0;
     if (c->classes[k].parent < 0 && !c->classes[k].is_struct) {
-      if (class_def_super(nt, c->classes[k].def_node) >= 0) return 0;
+      /* (a BasicObject subclass that includes Kernel answers Object's
+         surface, `class E < BasicObject; include ::Kernel`) */
+      if (class_def_super(nt, c->classes[k].def_node) >= 0 &&
+          !(class_is_blank_slate(c, k) && elab_class_includes_kernel(c, cid))) return 0;
     }
   }
   return 1;
