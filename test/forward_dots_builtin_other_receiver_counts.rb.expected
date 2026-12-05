@@ -1,0 +1,16 @@
+true
+false
+"ABC"
+"ab"
+"ab"
+"  ab  "
+"**ab**"
+["x", "y"]
+"a"
+"b"
+Enumerator
+["a", "b"]
+[2, 4, 6]
+Enumerator
+[[1, 2], [3, 4]]
+Array
