@@ -479,7 +479,37 @@ for change in \
   'Holder.send(:define_singleton_method, "auto#{:load}") { |*| nil }' \
   'Holder.class_eval(ARGV.first)' \
   'class Module; undef autoload; def method_missing(*) = nil; end' \
-  'class Module; remove_method :autoload; end'; do
+  'class Module; remove_method :autoload; end' \
+  'class Module; class_eval "def autoload(*) = nil"; end' \
+  'class Object; class_eval "def require(*) = false"; end' \
+  'module Kernel; module_eval "def require_relative(*) = false"; end' \
+  'class Object; class_eval "def load(*) = false"; end' \
+  'class Object; class_eval "attr_reader :require"; end' \
+  'class Module; class_eval "undef_method :autoload"; end' \
+  'class Module; class_eval "private :autoload"; end' \
+  'class Module; class_eval "undef autoload"; end' \
+  'class Module; class_eval "private [:autoload]"; end' \
+  'class Object; class_eval "undef_method :require"; end' \
+  'class Object; class_eval "remove_method :load"; end' \
+  'class Module; class_eval "private(*[:autoload])"; end' \
+  'class Module; class_eval "names = [:autoload]; private(*names)"; end' \
+  'class Module; class_eval "send(:private, :autoload)"; end' \
+  'class Module; class_eval "private 1 ? :autoload : :x"; end' \
+  'class Module; class_eval "public_send(:private, :autoload)"; end' \
+  'class Module; class_eval "__send__(:undef_method, :require)"; end' \
+  'class Module; class_eval "private SOME_NAME"; end' \
+  'class Module; class_eval "private pick_name"; end' \
+  'class Module; class_eval "send(:remove_method, *[:load])"; end' \
+  'class Module; class_eval "public_send(:public_class_method, :autoload)"; end' \
+  'class Module; class_eval "alias_method(*[:autoload, :x])"; end' \
+  'class Module; class_eval "alias_method pick, :x"; end' \
+  'class Module; class_eval "attr_reader(*[:autoload])"; end' \
+  'class Module; class_eval "attr_accessor pick"; end' \
+  'class Module; class_eval "public_send(:attr_reader, pick)"; end' \
+  'class Module; class_eval "define_singleton_method(pick) { 1 }"; end' \
+  'class Module; class_eval "alias_method :autoload, pick"; end' \
+  'class Module; class_eval "attr_writer(*names)"; end' \
+  'module Kernel; module_eval "private :require_relative"; end'; do
   cat > "$tmp/autoload/main.rb" <<RUBY
 class Holder; end
 $change
