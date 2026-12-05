@@ -320,6 +320,18 @@ case "$out" in *"ok   stale_test.rb"*) fail "broken build still reported ok" ;; 
 if [ "$status" = "0" ]; then fail "broken build exited 0"; fi
 rm -f test/stale_test.rb test/stale_test.rb.expected
 
+# a test whose whole output is one "skip: <reason>" line is reported as
+# skipped and leaves the exit status 0; a second line makes the diff a failure
+printf 'puts "skip: needs a server"\n' > test/skip_test.rb
+printf 'served\n' > test/skip_test.rb.expected
+out=$("$SPIN" test skip_test.rb 2>&1) || fail "skip: exited non-zero"
+expect "test (skip)" "0/0 passed, 1 skipped" "$(printf '%s\n' "$out" | tail -1)"
+case "$out" in *"skip skip_test.rb: needs a server"*) ;; *) fail "skip: no skip line" ;; esac
+printf 'puts "skip: needs a server"\nputs "served"\n' > test/skip_test.rb
+out=$("$SPIN" test skip_test.rb 2>&1) && fail "skip with a second line exited 0"
+expect "test (skip plus output)" "0/1 passed" "$(printf '%s\n' "$out" | tail -1)"
+rm -f test/skip_test.rb test/skip_test.rb.expected
+
 # a large test/ directory: enumerating ~60 entries allocates enough to GC
 # mid-glob, which swept the unrooted result array (heap corruption before
 # any child spawned, #2178)

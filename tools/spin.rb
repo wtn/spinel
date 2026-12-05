@@ -2126,8 +2126,10 @@ def cmd_test(prj, files, regen, extra)
     File.delete(cf) if File.exist?(cf)
   end
   # Phase 2: run each binary and compare, serial and in order (execution is
-  # milliseconds; only the compile above was worth parallelizing).
+  # milliseconds; only the compile above was worth parallelizing). Output
+  # of one "skip: <reason>" line that differs from the snapshot is a skip.
   fails = 0
+  skips = 0
   tests.each_index do |i|
     t = tests[i]
     bin = bins[i]
@@ -2148,8 +2150,12 @@ def cmd_test(prj, files, regen, extra)
       system("ruby#{inc} #{File.join(prj.root, "test", t)} > #{cexp} 2>&1")
       expected = File.exist?(cexp) ? File.read(cexp) : ""
     end
+    reason = actual.chomp
     if actual == expected
       puts "ok   #{t}" + (cached[i] ? " (cached)" : "")
+    elsif reason.start_with?("skip: ") && reason.length > 6 && !reason.include?("\n")
+      puts "skip #{t}: #{reason[6..]}"
+      skips += 1
     else
       puts "FAIL #{t}"
       puts "--- expected"
@@ -2159,7 +2165,8 @@ def cmd_test(prj, files, regen, extra)
       fails += 1
     end
   end
-  puts "#{tests.length - fails}/#{tests.length} passed"
+  ran = tests.length - skips
+  puts "#{ran - fails}/#{ran} passed" + (skips > 0 ? ", #{skips} skipped" : "")
   exit 1 if fails > 0
 end
 
