@@ -30,6 +30,7 @@
 # path a require names and the end of the path of the file its
 # target_file is in the load graph.
 SPINEL=${SPINEL:-bin/spinel}
+SPINEL_TIMEOUT_BIN=${SPINEL_TIMEOUT_BIN:-build/spinel-timeout}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/spinel-loadgraph.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 ok=1
@@ -890,5 +891,140 @@ C.install
 p C.new.send(:copied)
 EOF
 refused body_alias_refusals 'target must resolve to a single fixed method'
+
+# An alias reads the order against a file a computed require may run first
+# only where that file begins after the alias: its first possible loader (the
+# def holding the computed require, or a static require) comes after the
+# alias's top-level statement (test/load_graph/alias_order_computed_main.rb).
+# Anywhere else the order stays unknown and the alias is refused.
+alias_msg="the alias reading reads the order of two files, one of them loaded at no fixed point"
+# the alias comes after the def holding the computed require
+mkdir "$tmp/aoc_after"
+printf 'def load_it(path) = require(path)\nrequire_relative "later"\nclass Bar < Foo\n  alias rfc822 rfc2822\nend\np Bar.new.rfc822\n' > "$tmp/aoc_after/main.rb"
+printf 'class Foo\n  def rfc2822 = "later"\nend\n' > "$tmp/aoc_after/later.rb"
+refused aoc_after "$alias_msg"
+# ...in a file the alias's own file requires: it loads before the alias
+mkdir "$tmp/aoc_in_first"
+printf 'require_relative "first"\nrequire_relative "later"\np Foo.new.rfc822\n' > "$tmp/aoc_in_first/main.rb"
+printf 'def load_it(path) = require(path)\nclass Foo\n  def rfc2822 = "first"\n  alias rfc822 rfc2822\nend\n' > "$tmp/aoc_in_first/first.rb"
+printf 'class Foo\n  def rfc2822 = "later"\nend\n' > "$tmp/aoc_in_first/later.rb"
+refused aoc_in_first "$alias_msg"
+# the alias is in a block
+mkdir "$tmp/aoc_block"
+printf 'require_relative "first"\ndef load_it(path) = require(path)\nrequire_relative "later"\np Foo.new.rfc822\n' > "$tmp/aoc_block/main.rb"
+printf 'class Foo\n  def rfc2822 = "first"\n  class_eval do\n    alias rfc822 rfc2822\n  end\nend\n' > "$tmp/aoc_block/first.rb"
+printf 'class Foo\n  def rfc2822 = "later"\nend\n' > "$tmp/aoc_block/later.rb"
+refused aoc_block "$alias_msg"
+# the alias and the def it reads are in two files no require places (as in the first file above, loaded after the def)
+mkdir "$tmp/aoc_pair"
+printf 'def load_it(path) = require(path)\nrequire_relative "first"\nrequire_relative "later"\np Foo.new.rfc822\n' > "$tmp/aoc_pair/main.rb"
+printf 'class Foo\n  def rfc2822 = "first"\n  alias rfc822 rfc2822\nend\n' > "$tmp/aoc_pair/first.rb"
+printf 'class Foo\n  def rfc2822 = "later"\nend\n' > "$tmp/aoc_pair/later.rb"
+refused aoc_pair "$alias_msg"
+# a send of require (or of a name held in a variable) before the alias loads the file first
+# (CRuby prints "later"); each form is a way in, so the alias stays refused
+aoc_send() {
+  mkdir "$tmp/aoc_$1"
+  printf 'class Foo\n  def rfc2822 = "base"\nend\n%s\nclass Foo\n  alias rfc822 rfc2822\nend\ndef load_it(path) = require(path)\nrequire_relative "later"\np Foo.new.rfc822\n' "$2" > "$tmp/aoc_$1/main.rb"
+  printf 'class Foo\n  def rfc2822 = "later"\nend\n' > "$tmp/aoc_$1/later.rb"
+}
+aoc_send send 'send(:require, "./later")'
+refused aoc_send "$alias_msg"
+aoc_send dunder '__send__(:require, "./later")'
+refused aoc_dunder "$alias_msg"
+aoc_send kernel 'Kernel.send(:require, "./later")'
+refused aoc_kernel "$alias_msg"
+aoc_send relative 'send(:require_relative, "later")'
+refused aoc_relative "$alias_msg"
+aoc_send named 'name = :require; send(name, "./later")'
+refused aoc_named "$alias_msg"
+aoc_send inblock '[1].each { send(:require, "./later") }'
+refused aoc_inblock "$alias_msg"
+# a BEGIN block loading the file runs ahead of the alias (CRuby prints "later")
+mkdir "$tmp/aoc_begin"
+printf 'BEGIN {\n  class Foo\n    def rfc2822 = "base"\n  end\n}\nrequire_relative "first"\ndef load_it(path) = require(path)\nBEGIN { name = "later"; require File.join(__dir__, name) }\np Foo.new.rfc822\n' > "$tmp/aoc_begin/main.rb"
+printf 'class Foo\n  alias rfc822 rfc2822\nend\n' > "$tmp/aoc_begin/first.rb"
+printf 'class Foo\n  def rfc2822 = "later"\nend\n' > "$tmp/aoc_begin/later.rb"
+refused aoc_begin "$alias_msg"
+# a send of another name, or no send, leaves the alias ahead of the file (CRuby: "base")
+for form in 'send(:puts, "x")' '' 'Marshal.load(Marshal.dump(1))' 'n = :size; "x".public_send(n)'; do
+  aoc_send plain "$form"
+  "$SPINEL" "$tmp/aoc_plain/main.rb" -o "$tmp/aoc_plain/bin" >/dev/null 2>"$tmp/aoc_plain/err" &&
+    [ "$("$tmp/aoc_plain/bin" | tail -1)" = '"base"' ] || { fail "a send of another name before the alias (${form:-none})"; head -3 "$tmp/aoc_plain/err"; }
+  rm -rf "$tmp/aoc_plain"
+done
+# a computed require with a block is a way into any file too (CRuby prints "later")
+aoc_send blockreq 'path = "./later"; require(path) { }'
+refused aoc_blockreq "$alias_msg"
+# ...as are a require, require_relative or load with a block or a receiver (Kernel, self), with a literal argument or not
+aoc_send kernelblk 'path = "./later"; Kernel.require(path) { }'
+refused aoc_kernelblk "$alias_msg"
+aoc_send kernelcolon 'path = "./later"; ::Kernel.require(path) { }'
+refused aoc_kernelcolon "$alias_msg"
+aoc_send kernelexpand 'Kernel.require(File.expand_path("later", __dir__)) { }'
+refused aoc_kernelexpand "$alias_msg"
+aoc_send kernelrr 'Kernel.require_relative("later") { }'
+refused aoc_kernelrr "$alias_msg"
+aoc_send rrblock 'require_relative("later") { }'
+refused aoc_rrblock "$alias_msg"
+aoc_send selfreq 'path = "./later"; self.require(path)'
+refused aoc_selfreq "$alias_msg"
+aoc_send selfrr 'self.require_relative("later")'
+refused aoc_selfrr "$alias_msg"
+aoc_send selfexpand 'self.require(File.expand_path("later", __dir__))'
+refused aoc_selfexpand "$alias_msg"
+# a load on Kernel or self, on a constant the program assigns, and a computed public_send on Kernel are ways in too
+aoc_send kernelload 'Kernel.load(File.expand_path("later.rb", __dir__))'
+refused aoc_kernelload "$alias_msg"
+aoc_send selfload 'self.load(File.expand_path("later.rb", __dir__))'
+refused aoc_selfload "$alias_msg"
+aoc_send constload 'K = Kernel; K.load(File.expand_path("later.rb", __dir__))'
+refused aoc_constload "$alias_msg"
+aoc_send kernelpub 'n = :require; Kernel.public_send(n, "./later")'
+refused aoc_kernelpub "$alias_msg"
+aoc_send constrecv 'K = Kernel; K.require("./later")'
+refused aoc_constrecv "$alias_msg"
+# a send of send reaches the name it sends (CRuby prints "later"; the compiler refuses a nested send of any name
+# itself, as the form is no program it runs, so only the alias message is pinned for the first)
+# an alias in a statement that loads a file the order places runs after that file's statements, which the order
+# lists later (CRuby prints "later")
+mkdir "$tmp/aoc_inner"
+printf 'class Foo\n  def rfc2822 = "base"\n  require_relative "loader"\n  alias rfc822 rfc2822\nend\np Foo.new.rfc822\n' > "$tmp/aoc_inner/main.rb"
+printf 'def load_it\n  require_relative "later"\nend\nload_it\n' > "$tmp/aoc_inner/loader.rb"
+printf 'class Foo\n  def rfc2822 = "later"\nend\n' > "$tmp/aoc_inner/later.rb"
+refused aoc_inner "$alias_msg"
+# files that each may load the others do not make the search for the first loader walk every order of them:
+# twelve files that each send require are bounded at once (CRuby prints "first")
+mkdir "$tmp/aoc_many"
+{
+  printf 'require_relative "first"\ndef load_it(path) = require(path)\n'
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do printf 'require_relative "u%d"\n' $i; printf 'send(:require_relative, "later")\n' > "$tmp/aoc_many/u$i.rb"; done
+  printf 'require_relative "later"\np Foo.new.rfc822\n'
+} > "$tmp/aoc_many/main.rb"
+printf 'class Foo\n  def rfc2822 = "first"\n  alias rfc822 rfc2822\nend\n' > "$tmp/aoc_many/first.rb"
+printf 'class Foo\n  def rfc2822 = "later"\nend\n' > "$tmp/aoc_many/later.rb"
+"$SPINEL_TIMEOUT_BIN" 60 "$SPINEL" "$tmp/aoc_many/main.rb" -o "$tmp/aoc_many/bin" >/dev/null 2>"$tmp/aoc_many/err" &&
+  [ "$("$tmp/aoc_many/bin" | tail -1)" = '"first"' ] || { fail "twelve files that each send require"; head -3 "$tmp/aoc_many/err"; }
+# A file whose only requirers are files that wait on it in turn bounds nothing,
+# and the bound comes from the other requirers: later.rb
+# and other.rb require each other, and main.rb requires later.rb once, after the
+# def holding the computed require (CRuby prints "first").
+mkdir "$tmp/aoc_cycle"
+printf 'require_relative "first"\ndef load_it(path) = require(path)\nrequire_relative "later"\np Foo.new.rfc822\n' > "$tmp/aoc_cycle/main.rb"
+printf 'class Foo\n  def rfc2822 = "first"\n  alias rfc822 rfc2822\nend\n' > "$tmp/aoc_cycle/first.rb"
+printf 'require_relative "other"\nclass Foo\n  def rfc2822 = "later"\nend\n' > "$tmp/aoc_cycle/later.rb"
+printf 'require_relative "later"\n' > "$tmp/aoc_cycle/other.rb"
+"$SPINEL" "$tmp/aoc_cycle/main.rb" -o "$tmp/aoc_cycle/bin" >/dev/null 2>"$tmp/aoc_cycle/err" &&
+  [ "$("$tmp/aoc_cycle/bin" | tail -1)" = '"first"' ] || { fail "a file required by a cycle and once from main"; head -3 "$tmp/aoc_cycle/err"; }
+# ...a cycle no require places and an autoload reaches stays refused
+mkdir "$tmp/aoc_cycle_auto"
+printf 'require_relative "first"\ndef load_it(path) = require(path)\nautoload :Later, "./later"\np Foo.new.rfc822\n' > "$tmp/aoc_cycle_auto/main.rb"
+cp "$tmp/aoc_cycle/first.rb" "$tmp/aoc_cycle/later.rb" "$tmp/aoc_cycle/other.rb" "$tmp/aoc_cycle_auto/"
+refused aoc_cycle_auto 'unresolved autoload registration'
+# ...and the file a placed statement requires ahead of the alias's file is bounded by that statement
+mkdir "$tmp/aoc_cycle_early"
+printf 'def load_it(path) = require(path)\nrequire_relative "later"\nrequire_relative "first"\np Foo.new.rfc822\n' > "$tmp/aoc_cycle_early/main.rb"
+cp "$tmp/aoc_cycle/first.rb" "$tmp/aoc_cycle/later.rb" "$tmp/aoc_cycle/other.rb" "$tmp/aoc_cycle_early/"
+refused aoc_cycle_early "$alias_msg"
 
 [ $ok -eq 1 ] && echo "load-graph-test: pass" || exit 1
