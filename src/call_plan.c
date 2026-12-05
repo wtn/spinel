@@ -11114,10 +11114,18 @@ static int ct_def_sure(Compiler *c, const LrDef *d) {
   return d && d->kind == LR_DEF && !d->may && !d->unplaced && !elab_point_partial(c, d->node);
 }
 static int ver_builtin_chain(Compiler *c, int cls, int sg, const char *name, int ar, int blk);
+/* May the builtin class above program class cls (String, Array, Hash ...) answer instance method name: one of its
+   own or its ancestors' methods, or a class the table has no list for? A chain with no builtin class above Object
+   has none. */
+static int ct_builtin_ancestor_answers(Compiler *c, int cls, const char *name) {
+  if (!ver_builtin_chain(c, cls, 0, name, 0, 0)) return 0;
+  int bp = class_builtin_parent(c, cls);
+  return bp == -116 || builtin_id_has_instance_method(bp, name);
+}
 /* Do the tables leave a capture of sym on class k to the two hooks: nothing of the name answers on k's chain or a
    class under it, and k's chain holds both hooks? */
 static int ct_capture_hooked(Compiler *c, int k, const char *sym, const char *const *hooks) {
-  if (k < 0 || !sym || capture_builtin_answers(c, k, sym) || ver_builtin_chain(c, k, 0, sym, 0, 0) ||
+  if (k < 0 || !sym || capture_builtin_answers(c, k, sym) || ct_builtin_ancestor_answers(c, k, sym) ||
       ct_accessor_class(c, k, sym) >= 0)
     return 0;
   for (int i = 0; i < 2; i++)
