@@ -509,6 +509,8 @@ for change in \
   'class Module; class_eval "define_singleton_method(pick) { 1 }"; end' \
   'class Module; class_eval "alias_method :autoload, pick"; end' \
   'class Module; class_eval "attr_writer(*names)"; end' \
+  'class Object; class_eval "class_eval '\''def require(*) = false'\''"; end' \
+  'class Object; class_eval "send(:define_method, :require) { |*| false }"; end' \
   'module Kernel; module_eval "private :require_relative"; end'; do
   cat > "$tmp/autoload/main.rb" <<RUBY
 class Holder; end
