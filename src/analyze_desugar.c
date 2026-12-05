@@ -11926,6 +11926,22 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           for (int k = 0; k < nrn; k++) { if (!anh_has(&answers, rn[k])) anh_add(&answers, rn[k]); else free(rn[k]); }
           free(rn);
         }
+      /* (and the builtin classes the receiver may hold: a Range's `cover?`
+         is an arm of `range.public_send(NAMES[:in], v)`, not a literal
+         past the cap) */
+      if (!ty_is_object(rt)) {
+        const char *bheld[16]; int nbh = 0;
+        if (ty_is_untyped(rt)) nbh = dsend_poly_builtin_classes(c, bheld, 16);
+        else if (rt != TY_CLASS && builtin_class_of_type(rt)) bheld[nbh++] = builtin_class_of_type(rt);
+        char **bn = NULL; int nbn = 0, bcap = 0; ANameHash bseen; memset(&bseen, 0, sizeof bseen);
+        for (int k = 0; k < nbh; k++) {
+          int core = builtin_core_class_slot(bheld[k]);
+          if (core >= 0 && !cls_fact_may_hold_builtin(c, recv, core)) continue;
+          dsend_add_builtin_names(c, bheld[k], &bn, &nbn, &bcap, &bseen);
+        }
+        for (int k = 0; k < nbn; k++) { if (!anh_has(&answers, bn[k])) anh_add(&answers, sp_xstrdup(bn[k])); free(bn[k]); }
+        free(bn); anh_free(&bseen);
+      }
       for (int k = 0; k < nlit; k++)
         if (anh_has(&answers, lits[k]) || (all_any && anh_has(all_any, lits[k]))) picked[npick++] = lits[k];
       for (int k = 0; k < nlit && npick < 256; k++)
