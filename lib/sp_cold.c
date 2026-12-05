@@ -1875,6 +1875,17 @@ sp_int sp_process_setsid(void) {
 static char *sp_title_mem;
 static size_t sp_title_argv_len, sp_title_len;
 static const char *sp_title_argv0 = "";
+#ifdef SP_THREADS
+#include <pthread.h>
+/* the title memory, and libc's setproctitle on FreeBSD, are one shared buffer:
+   only the threaded runtime runs Ruby on more than one OS thread */
+static pthread_mutex_t sp_title_lock = PTHREAD_MUTEX_INITIALIZER;
+#define SP_TITLE_LOCK()   pthread_mutex_lock(&sp_title_lock)
+#define SP_TITLE_UNLOCK() pthread_mutex_unlock(&sp_title_lock)
+#else
+#define SP_TITLE_LOCK()   ((void)0)
+#define SP_TITLE_UNLOCK() ((void)0)
+#endif
 void sp_proctitle_init(int argc, char **argv) {
   extern char **environ;
   if (argc <= 0 || !argv || !argv[0]) return;
@@ -1899,6 +1910,7 @@ sp_RbVal sp_process_setproctitle(sp_String *h) {
   /* h: the String, or what its to_str answered (the emitter converts), which is what CRuby answers too */
   SP_GC_ROOT(h);
   const char *t = h->data;
+  SP_TITLE_LOCK();
   if (sp_title_len) {
     size_t len = strlen(t);
     if (len > 1023) len = 1023;
@@ -1919,6 +1931,7 @@ sp_RbVal sp_process_setproctitle(sp_String *h) {
     setproctitle("-%.*s", (int)(lim - 13), t);
   }
 #endif
+  SP_TITLE_UNLOCK();
   return sp_box_obj(h, SP_BUILTIN_STRBUF);
 }
 const char *sp_process_argv0(void) { return sp_env_str(sp_title_argv0); }
