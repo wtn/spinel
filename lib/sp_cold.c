@@ -1872,8 +1872,23 @@ sp_int sp_process_setsid(void) {
 static char *sp_title_mem;
 static size_t sp_title_argv_len, sp_title_len;
 static const char *sp_title_argv0 = "";
+#if defined(__FreeBSD__) || defined(__OpenBSD__)
+#include <dlfcn.h>
+/* The BSDs mount no /proc/self/exe, so the backtrace's line lookup reads the
+   program's path from dladdr, which OpenBSD writes as argv[0] is spelled
+   (./bt). The absolute path is taken here, before application code can call
+   Dir.chdir. */
+static char sp_exe_abs[1024];
+#endif
 void sp_proctitle_init(int argc, char **argv) {
   extern char **environ;
+#if defined(__FreeBSD__) || defined(__OpenBSD__)
+  Dl_info di;
+  if (dladdr((void *)sp_proctitle_init, &di) && di.dli_fname && strchr(di.dli_fname, '/')) {
+    char rp[PATH_MAX];
+    if (realpath(di.dli_fname, rp) && strlen(rp) < sizeof sp_exe_abs) memcpy(sp_exe_abs, rp, strlen(rp) + 1);
+  }
+#endif
   if (argc <= 0 || !argv || !argv[0]) return;
   char *last = NULL;
   for (int i = 0; i < argc; i++)
@@ -2784,7 +2799,10 @@ static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
   if (!dladdr((void *)sp_bt_lines_ask, &di) || !di.dli_fbase) return;
   ssize_t el = readlink("/proc/self/exe", exe, sizeof exe - 1);
   if (el > 0) exe[el] = 0;   /* readlink writes no NUL: end the path before searching it */
-  else if (!di.dli_fname || snprintf(exe, sizeof exe, "%s", di.dli_fname) >= (int)sizeof exe) return;   /* no /proc (the BSDs) */
+#if defined(__FreeBSD__) || defined(__OpenBSD__)
+  else if (sp_exe_abs[0]) snprintf(exe, sizeof exe, "%s", sp_exe_abs);   /* no /proc (the BSDs): the path taken at startup */
+#endif
+  else if (!di.dli_fname || snprintf(exe, sizeof exe, "%s", di.dli_fname) >= (int)sizeof exe) return;
   if (strchr(exe, '\'')) return;
 #ifdef __OpenBSD__
   const char *a2l = "llvm-addr2line";   /* the base system's GNU addr2line is too old to read clang's DWARF 5 */
