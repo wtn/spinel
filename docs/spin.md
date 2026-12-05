@@ -271,6 +271,12 @@ With no snapshot, the same file runs under `ruby` and the outputs are
 diffed directly -- the test doubles as a CRuby-parity check. A non-zero
 exit or a diff fails, so plain assert-and-raise style works.
 
+A test that needs something the machine may lack, such as a recent
+database server, can print one line, `skip: <reason>`, and nothing else.
+When that output differs from the snapshot, spin reports the test as
+skipped and counts it apart in the summary line, as in
+`16/18 passed, 3 skipped`. A skip alone leaves the exit status 0.
+
 The words after `--` are compiler flags, as for `spin build`, so a CI job
 can run the tests once with `--int-overflow=wrap` and once with
 `--int-overflow=promote`. A run with flags builds into `build/test-flags/`
