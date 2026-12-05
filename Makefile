@@ -2188,8 +2188,8 @@ magic-comment-test: $(SPINEL)
 # does not compile yet it refuses by name (#9898). make test runs it.
 .PHONY: load-graph-test
 test-run: load-graph-test decl-test
-load-graph-test: $(SPINEL)
-	@tools/load_graph_check.sh
+load-graph-test: $(SPINEL) $(SPINEL_TIMEOUT)
+	@SPINEL_TIMEOUT_BIN="$(CURDIR)/$(SPINEL_TIMEOUT)" tools/load_graph_check.sh
 
 # The parser's warnings at compile time, -w's under -w (tools/parse_warnings_check.sh).
 .PHONY: parse-warnings-test
