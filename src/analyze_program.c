@@ -396,6 +396,8 @@ void prog_sort(Compiler *c, int *v, int n, const int *node_of) {
   free(key);
 }
 
+static int prog_unplaced_order(Compiler *c, int a, int b);
+
 /* Statement order in the order the load phase runs statements, read from the
    record's points (elab_order) rather than from top-level ranks and node
    ids: a file's BEGIN blocks run ahead of its other statements, and the
@@ -406,6 +408,7 @@ void prog_sort(Compiler *c, int *v, int n, const int *node_of) {
    naming the reader. */
 int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader) {
   int o = elab_order(c, a, b);
+  if (o == PROG_UNKNOWN) o = prog_unplaced_order(c, a, b);
   if (o == PROG_UNKNOWN) {
     char msg[256];
     snprintf(msg, sizeof msg, "load model: %s reads the order of two files, one of them loaded at no fixed point, for now", reader);
@@ -1650,17 +1653,57 @@ static void prog_warn_missing(Compiler *c, const unsigned char *seen) {
    require is the earliest it can run.) A require in a file with no place
    runs no earlier than the first statement of the order that may load that
    file (prog_file_earliest). */
+/* Does call n send a name that may be require or require_relative: a send,
+   __send__ or public_send (of any receiver, Kernel.send included) whose first
+   argument is no Symbol other than those two? Such a call runs a require the
+   program's LoadNodes do not hold, of any file. */
+static int prog_call_sends_require(const NodeTable *nt, int n) {
+  const char *nm = nt_str(nt, n, "name");
+  if (!nm) return 0;
+  /* (a computed `require(path)`, with a block or not, may load any file) */
+  if (require_is_computed(nt, n)) return 1;
+  if (!is_send_family(nm)) return 0;
+  int ac = 0;
+  call_args(nt, n, &ac);
+  if (!ac) return 0;
+  /* (the name a send of send reaches: send(:send, :require, ...)) */
+  const char *sv = call_sent_name(nt, n, NULL);
+  return !sv || is_require_name(sv);
+}
+/* The sending calls the program runs (prog_call_sends_require), listed once
+   while the node table stands. */
+typedef struct { unsigned version; int count, n, *call; } ProgSendLoads;
+static ProgSendLoads g_prog_send_loads;
+static const ProgSendLoads *prog_send_loads_get(const Compiler *c) {
+  const NodeTable *nt = c->nt;
+  ProgSendLoads *l = &g_prog_send_loads;
+  if (l->call && l->version == (unsigned)nt->version && l->count == nt->count) return l;
+  free(l->call);
+  l->n = 0;
+  l->call = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
+  NT_FOREACH_KIND(nt, NK_CallNode, id)
+    if (prog_call_sends_require(nt, id)) l->call[l->n++] = id;
+  l->version = (unsigned)nt->version; l->count = nt->count;
+  return l;
+}
+
 /* The earliest position in the order (pos) at which file f's top level can
    begin: the least of the statements holding the requires that may load it,
    a require in a file with no place counting from that file's own earliest
    in turn. A requirer the walk is already asking about (a cycle of
    requires) adds no way in. -1 when no bound is known: an autoload, a
-   require no statement holds, or a file nothing loads. */
+   require no statement holds, or a file nothing loads. With `sends`, a call
+   that sends require (prog_call_sends_require) counts as a way in from its
+   own statement as well. */
 static int prog_file_earliest(Compiler *c, const int *parent, const int *pos, const unsigned char *seen,
-                              int f, int *asking, int depth) {
+                              int f, int *asking, int depth, int sends) {
   NodeTable *nt = (NodeTable *)c->nt;
-  enum { DEPTH = 32 };
-  if (f <= 0 || depth >= DEPTH) return -1;
+  enum { DEPTH = 32, BUDGET = 2048 };
+  /* (a walk of many files that each may load the others visits every order of them: it gives up past a count of
+     visits, the bound unknown) */
+  static int visits;
+  if (depth == 0) visits = 0;
+  if (f <= 0 || depth >= DEPTH || ++visits > BUDGET) return -1;
   for (int k = 0; k < c->nautoloads; k++)
     if (c->autoloads[k].file == f && seen[c->autoloads[k].node]) return -1;
   asking[depth] = f;
@@ -1675,7 +1718,26 @@ static int prog_file_earliest(Compiler *c, const int *parent, const int *pos, co
     for (int k = 0; k <= depth && !cyc; k++) cyc = asking[k] == from;
     if (cyc) continue;
     int ts = prog_top_stmt_of(c, parent, id), at = ts >= 0 ? pos[ts] : -1;
-    if (at < 0) at = prog_file_earliest(c, parent, pos, seen, from, asking, depth + 1);
+    /* (a BEGIN block runs ahead of the statements before it in the file) */
+    if (sends && ts >= 0 && nt_kind(nt, ts) == NK_PreExecutionNode) return -1;
+    if (at < 0) at = prog_file_earliest(c, parent, pos, seen, from, asking, depth + 1, sends);
+    if (at < 0) return -1;
+    if (!any || at < best) best = at;
+    any = 1;
+  }
+  /* a send of require (or of a name the program computes) may load f from its
+     own statement as well */
+  const ProgSendLoads *sl = sends ? prog_send_loads_get(c) : NULL;
+  for (int k = 0; sl && k < sl->n; k++) {
+    int id = sl->call[k];
+    if (!seen[id]) continue;
+    int from = prog_file_of(nt, id);
+    int cyc = 0;
+    for (int j = 0; j <= depth && !cyc; j++) cyc = asking[j] == from;
+    if (cyc) continue;
+    int ts = prog_top_stmt_of(c, parent, id), at = ts >= 0 ? pos[ts] : -1;
+    if (ts >= 0 && nt_kind(nt, ts) == NK_PreExecutionNode) return -1;
+    if (at < 0) at = prog_file_earliest(c, parent, pos, seen, from, asking, depth + 1, sends);
     if (at < 0) return -1;
     if (!any || at < best) best = at;
     any = 1;
@@ -1917,7 +1979,7 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
       int ts = prog_top_stmt_of(c, parent, id), sp = ts >= 0 ? pos[ts] : -1;
       if (sp < 0) {
         int asking[32];
-        sp = prog_file_earliest(c, parent, pos, seen, prog_file_of(nt, id), asking, 0);
+        sp = prog_file_earliest(c, parent, pos, seen, prog_file_of(nt, id), asking, 0, 0);
       }
       for (int k = 0; k < (open ? n - 1 : nc); k++) {
         int f = open ? k + 1 : prog_load_cand(nt, id, k), l = f > 0 && f < n && (open ? live[f] : 1) ? prog_load_by(c, f) : -1;
@@ -1926,6 +1988,64 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
     }
   }
   free(pos);
+}
+
+/* The place prog_unplaced_order reads, kept while the node table stands: the top-level statements' positions
+   (prog_top_seq), the nodes the program runs (prog_reach), the parent map. */
+typedef struct { unsigned version; int count, *pos; unsigned char *seen; } ProgEarliest;
+static ProgEarliest g_prog_earliest;
+static const ProgEarliest *prog_earliest_get(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  ProgEarliest *e = &g_prog_earliest;
+  if (e->pos && e->version == (unsigned)nt->version && e->count == nt->count) return e;
+  free(e->pos); free(e->seen);
+  int n = nt_nroots(nt), sn = 0, *seq = prog_top_seq(c, &sn, NULL);
+  unsigned char *live = sp_xcalloc((size_t)(n > 0 ? n : 1), 1);
+  e->seen = sp_xcalloc((size_t)nt->count + 1, 1);
+  e->pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
+  for (int i = 0; i < nt->count; i++) e->pos[i] = -1;
+  for (int k = 0; k < sn; k++) e->pos[seq[k]] = k;
+  prog_reach(c, e->seen, live);
+  free(seq); free(live);
+  e->version = (unsigned)nt->version; e->count = nt->count;
+  return e;
+}
+
+/* Does node x, a node of the program's own load order, run before file y's
+   top level begins, y being a file no require places (its statements have a region of their own)? x is a node
+   of a top-level statement that holds no method, block or lambda between itself and the
+   statement, at a position p of the order; the file y begins no earlier than the first statement holding a require that
+   may load it (prog_file_earliest). It is after x when that position is known and past p. */
+static int prog_runs_before_file(Compiler *c, int x, int y) {
+  const NodeTable *nt = c->nt;
+  int fy = prog_file_of(nt, y), fx = prog_file_of(nt, x);
+  if (fy <= 0 || fx < 0 || prog_load_by(c, fy) >= 0 || (fx > 0 && prog_load_by(c, fx) < 0)) return 0;
+  const int *parent = comp_parent_map(c);
+  int top = x;
+  for (int d = 0; top >= 0 && parent[top] >= 0 && !prog_is_root_stmts(c, parent[top]); d++) {
+    top = parent[top];
+    NodeKind k = nt_kind(nt, top);
+    if (d > 256 || k == NK_DefNode || k == NK_LambdaNode || k == NK_BlockNode || k == NK_PreExecutionNode) return 0;
+  }
+  if (top < 0 || parent[top] < 0 || x >= nt->count) return 0;
+  /* (a statement that loads a file the order places runs that file's statements in the middle of itself, and the
+     order lists them after it: x does not run before them) */
+  if (prog_ordered_load(c, top) >= 0) return 0;
+  for (int f = 1; f < nt_nroots(nt); f++)
+    if (nt_root(nt, f) >= 0 && nt_int(nt, nt_root(nt, f), "load_stmt", -1) == top) return 0;
+  const ProgEarliest *e = prog_earliest_get(c);
+  if (top >= e->count || e->pos[top] < 0) return 0;
+  int asking[32];
+  int first = prog_file_earliest(c, parent, e->pos, e->seen, fy, asking, 0, 1);
+  return first >= 0 && first > e->pos[top];
+}
+/* The order of two nodes of files in no common order (elab_order: PROG_UNKNOWN) where one runs before the other file's top level
+   begins (prog_runs_before_file), else PROG_UNKNOWN. */
+static int prog_unplaced_order(Compiler *c, int a, int b) {
+  if (a < 0 || b < 0) return PROG_UNKNOWN;
+  if (prog_runs_before_file(c, a, b)) return PROG_BEFORE;
+  if (prog_runs_before_file(c, b, a)) return PROG_AFTER;
+  return PROG_UNKNOWN;
 }
 
 /* See analyze.h. */
