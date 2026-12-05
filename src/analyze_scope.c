@@ -10718,6 +10718,80 @@ static int extend_cells_set(Compiler *c, int ci, int mod, int list, int stmt, in
   return first;
 }
 static int cmethod_reaches_class_ivar(Compiler *c, int mi, int def_cls, int depth);
+/* The names of the `class Module` reopening's methods that register_extends
+   copies onto the classes (g_modcopy_on: while it makes those copies). */
+static const char **g_modcopy_names;
+static int g_modcopy_n, g_modcopy_on;
+static int modcopy_name_listed(const char *nm) {
+  for (int i = 0; i < g_modcopy_n; i++) if (sp_streq(g_modcopy_names[i], nm)) return 1;
+  return 0;
+}
+
+/* The names a copy of a `class Module` method may answer: the calls with a
+   receiver (`Bar.hi`) or in any position but a statement of a class or
+   module body (`p hi`, a call in a method body), and then those in the body
+   of a Module method already named. A statement of a body that calls a
+   Module method is a macro the program may define itself
+   (prog_stmt_call_executable skips it): a program whose Module methods are
+   called only that way, or only from another that is not copied, gets no
+   copy, and their bodies are not compiled. Where some call reaches a copy,
+   the names of those statements are copied too, and the statements run. */
+static const char **modcopy_reached_names(Compiler *c, int mod_reopen, int *n_out) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  int n0 = nt->count, ncalls = 0;
+  const char **cname = sp_xmalloc(sizeof(char *) * (size_t)(n0 > 0 ? n0 : 1));
+  const char **owner = sp_xmalloc(sizeof(char *) * (size_t)(n0 > 0 ? n0 : 1));
+  unsigned char *isstmt = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), 1);
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int stmt = 0;
+    if (nt_ref(nt, id, "receiver") < 0 && par && par[id] >= 0 && nt_kind(nt, par[id]) == NK_StatementsNode) {
+      int gp = par[par[id]];
+      stmt = gp >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, gp));
+    }
+    const Scope *sc = comp_scope_of(c, id);
+    cname[ncalls] = nm;
+    isstmt[ncalls] = (unsigned char)stmt;
+    owner[ncalls++] = sc && sc->class_id == mod_reopen && !sc->is_cmethod ? sc->name : NULL;
+  }
+  const char **v = sp_xmalloc(sizeof(char *) * (size_t)(ncalls > 0 ? ncalls : 1));
+  int n = 0;
+  for (int pass = 0; pass < 2; pass++) {
+   if (pass == 1) {
+     int copied = 0;   /* (a name reached is a method of the reopening) */
+     for (int ms = 0; ms < c->nscopes && !copied; ms++) {
+       const Scope *sm = &c->scopes[ms];
+       if (sm->class_id != mod_reopen || sm->is_cmethod || !sm->name) continue;
+       for (int j = 0; j < n && !copied; j++) copied = sp_streq(v[j], sm->name);
+     }
+     if (!copied) break;
+   }
+   int grew = 1;
+   while (grew) {
+    grew = 0;
+    for (int i = 0; i < ncalls; i++) {
+      if (isstmt[i] && pass == 0) continue;
+      int have = 0, own_ok = !owner[i];
+      for (int j = 0; j < n && (!have || !own_ok); j++) {
+        if (sp_streq(v[j], cname[i])) have = 1;
+        if (owner[i] && sp_streq(v[j], owner[i])) own_ok = 1;
+      }
+      if (have || !own_ok) continue;
+      v[n++] = cname[i];
+      grew = 1;
+    }
+   }
+  }
+  free(isstmt);
+  free(cname);
+  free(owner);
+  *n_out = n;
+  return v;
+}
+
 static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int prepend, int plain, int *cells, int body_ext) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   int did_clone = 0;
@@ -10733,6 +10807,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
        `include` of the same module had made, with the class object cast
        to an instance pointer (#4648). */
     if (src->class_id != mod_id || (src->is_cmethod && !src->is_module_function) || !src->name) continue;
+    if (g_modcopy_on && !modcopy_name_listed(src->name)) continue;
     /* an accessor the singleton class declares itself (`class << self;
        attr_reader :x`) answers before any module the class extends; only a
        singleton prepend goes in front of it */
@@ -11249,6 +11324,9 @@ static int body_extend_args_ok(Compiler *c, int call_id) {
 static void sn_begin(void);
 static void sn_end(void);
 void register_extends(Compiler *c) {
+  free(g_modcopy_names);
+  g_modcopy_names = NULL;
+  g_modcopy_n = 0;
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
   /* (each copy asks of a class method's body, cmethod_needs_specialization:
@@ -11259,12 +11337,27 @@ void register_extends(Compiler *c) {
   cell_writes_defer(c);
   extend_ancestry_cells(c);
   int cls_mod = comp_core_class(c, CORE_CLASS_REOPEN);
+  int mod_reopen = comp_builtin_class_named(c, "Module");
   int nseen = 0, nuncond = 0, capseen = 8;
   int *seen = sp_xmalloc(sizeof(int) * (size_t)capseen);
   int *uncond_seen = sp_xmalloc(sizeof(int) * (size_t)capseen);
   for (int ci = 0; ci < c->nclasses; ci++) {
    nseen = 0;
    nuncond = 0;
+   /* a `class Module` reopening's methods, behind Class's: a class's
+      singleton ancestors are its extends, Class, then Module, and a
+      module's are its extends, then Module */
+   if (mod_reopen >= 0 && ci != mod_reopen &&
+       (class_is_root(c, ci) || (comp_class_is_module(c, &c->classes[ci]) && !is_builtin_reopen(c->classes[ci].name)))) {
+     int snap = c->nscopes;
+     if (!g_modcopy_names) g_modcopy_names = modcopy_reached_names(c, mod_reopen, &g_modcopy_n);
+     g_modcopy_on = 1;
+     did_clone |= extend_class_with(c, ci, mod_reopen, 0, 0, 0, NULL, 0);
+     g_modcopy_on = 0;
+     for (int s = snap; s < c->nscopes; s++)
+       if (c->scopes[s].class_id == ci && c->scopes[s].is_extend_copy && !c->scopes[s].origin_module_ci)
+         { c->scopes[s].origin_module_ci = mod_reopen + 1; comp_touch_scope(c->scopes[s].idx); }
+   }
    /* Class's own methods first: a module the class extends sits in front
       of Class among the singleton's ancestors, so its copies, made after,
       take the place of these */
