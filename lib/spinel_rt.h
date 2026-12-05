@@ -16052,6 +16052,14 @@ static sp_PolyArray *sp_poly_entries(sp_RbVal v) {
     return sp_enum_items_from(v);
   sp_RbVal sv = sp_poly_struct_values(v);
   if (sv.tag == SP_TAG_OBJ && sv.cls_id == SP_BUILTIN_POLY_ARRAY) return (sp_PolyArray *)sv.v.p;
+  /* an object of a class of the program that includes Enumerable (a Set):
+     Enumerable#entries is its elements, as its #each yields them (the hook
+     covers the classes that reach Enumerable; a class with a #to_a of its
+     own and no Enumerable has no #entries) */
+  if (sp_poly_is_user_obj(v) && sp_obj_each_a_fn) {
+    sp_RbVal a = sp_obj_each_a_fn(v);
+    if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) return sp_poly_to_poly_array(a);
+  }
   sp_raise_nomethod(sp_nomethod_msg("entries", v));
   return NULL;
 }
