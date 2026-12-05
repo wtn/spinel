@@ -23268,6 +23268,17 @@ int desugar_builtin_splat_forward(Compiler *c) {
                     : rt == TY_STRING ? "String" : rt == TY_TIME ? "Time"
                     : ty_is_object(rt) && comp_ary_is_time(c, ty_object_class(rt)) &&
                       cplan_builtin_call(c, id) ? "Time" : NULL;
+    /* a boxed receiver (a send's arm, `o.__send__(m, *a, &b)` over an Array
+       and a Hash): by the counts Array's and Hash's methods of the name
+       share, where they agree and take an argument (a name that takes
+       none keeps its call, whose splat can only be empty) */
+    if (!cls && !tnew && rt == TY_POLY) {
+      int alo = 0, ahi = 0, hlo = 0, hhi = 0; const char *ale = NULL, *ahe = NULL, *hle = NULL, *hhe = NULL;
+      if (builtin_class_arity_spec("Array", nm, &alo, &ahi, &ale, &ahe) &&
+          builtin_class_arity_spec("Hash", nm, &hlo, &hhi, &hle, &hhe) && alo == hlo && ahi == hhi && ahi >= 1) {
+        cls = "Array";
+      }
+    }
     if (!cls && !tnew) continue;
     /* CRuby's own counts (builtin_arity.inc, dumped from ruby itself); Time.new's,
        which it does not list, as CRuby's message gives them */

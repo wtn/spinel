@@ -6016,7 +6016,18 @@ void emit_poly_sum_seed(Compiler *c, int recv, int seed, Buf *b) {
   int tr = ++g_tmp, ts = ++g_tmp;
   buf_puts(b, "({ ");
   tr = hold_operand(c, recv, TY_POLY, 1, tr, 1, " ", b);
-  if (seed >= 0) ts = hold_operand(c, seed, TY_POLY, 1, ts, 1, " ", b);
+  /* a splat (`o.sum(*a)`, a send's arm) is the seed when it holds one
+     value and none when it is empty */
+  if (seed >= 0 && nt_kind(c->nt, seed) == NK_SplatNode) {
+    int ta = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = sp_splat_to_array(", ta);
+    emit_boxed(c, nt_ref(c->nt, seed, "expression"), b);
+    buf_printf(b, "); SP_GC_ROOT_RBVAL(_t%d); if (sp_poly_arr_len(_t%d) > 1) sp_raise_cls(\"ArgumentError\", "
+                  "sp_sprintf(\"wrong number of arguments (given %%lld, expected 0..1)\", (long long)sp_poly_arr_len(_t%d))); "
+                  "sp_RbVal _t%d = sp_poly_arr_len(_t%d) ? sp_poly_arr_get(_t%d, 0) : sp_box_int(0); ",
+               ta, ta, ta, ts, ta, ta);
+  }
+  else if (seed >= 0) ts = hold_operand(c, seed, TY_POLY, 1, ts, 1, " ", b);
   else buf_printf(b, "sp_RbVal _t%d = sp_box_int(0); ", ts);
   buf_printf(b, "sp_poly_sum_seed(_t%d, _t%d); })", tr, ts);
 }

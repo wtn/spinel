@@ -4839,7 +4839,9 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       /* Array-reduction methods on a boxed array element (a run from
          chunk_while etc.): the concrete element type is erased to poly, so the
          result is a boxed poly value resolved at runtime by cls_id. */
-      if (argc == 0 &&
+      /* (and with a splat, a send's arm handing on `*args`: the count is
+         the run's, and a boxed answer holds an element or an Array) */
+      if ((argc == 0 || (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode)) &&
           (sp_streq(name, "sum") || sp_streq(name, "min") || sp_streq(name, "max") ||
            sp_streq(name, "first") || sp_streq(name, "last") || sp_streq(name, "sample")))
         { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
