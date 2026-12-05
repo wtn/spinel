@@ -2005,7 +2005,12 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	  "$$tmp/rr" > "$$tmp/rr.out" 2>&1; \
 	  for f in "repeated_raise.rb:10:in .find'" "repeated_raise.rb:11:in .block in find'" "repeated_raise.rb:13:in .lookup'" "^same$$" "^fast$$"; do \
 	    grep -q "$$f" "$$tmp/rr.out" || { echo "backtrace-test: FAIL (repeated raises: no $$f; each one's lines asked of addr2line again?)"; cat "$$tmp/rr.out"; ok=0; }; \
-	  done;; \
+	  done; \
+	  $(SPINEL) --debug --no-inline-hot test/backtrace/chdir_frames.rb -o "$$tmp/cd" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile chdir_frames)"; ok=0; }; \
+	  ( cd "$$tmp" && ./cd > cd.out 2>&1 ); \
+	  grep -q "chdir_frames.rb:4:in .inner'" "$$tmp/cd.out" || \
+	    { echo "backtrace-test: FAIL (no line for a frame after Dir.chdir, run as ./cd)"; cat "$$tmp/cd.out"; ok=0; };; \
 	esac; \
 	$(SPINEL) -g test/backtrace/cold_split.rb -o "$$tmp/cs" >/dev/null 2>&1 || \
 	  { echo "backtrace-test: FAIL (compile cold_split)"; ok=0; }; \
