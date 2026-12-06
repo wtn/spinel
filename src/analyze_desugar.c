@@ -8374,6 +8374,87 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
   return changed;
 }
 
+/* `recv.public_send(*args, &block)` (Object#try, a delegator's forwarder) in a
+   method whose own block parameter is `block`, the name computed: the send
+   carries a block, so its arms leave the builtin classes' names out
+   (desugar_dynamic_send), and a call that passes no block (`5.try(:to_s)`)
+   raised NoMethodError. It becomes `block ? recv.public_send(*args, &block) :
+   recv.public_send(*args)` (the test is block_given?); the second arm has no block and takes the
+   builtin names. Only for the method's own block parameter, never written in
+   the method, and a receiver read twice at no cost: none, self, a local or
+   an ivar. */
+int desugar_send_block_param_split(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  int n0 = nt->count;
+  static const char *const calls_of[] = { "public_send", "send", "__send__", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "bp_split", 0)) continue;
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+    int be = nt_ref(nt, blk, "expression");
+    if (be < 0 || nt_kind(nt, be) != NK_LocalVariableReadNode || nt_int(nt, be, "depth", 0) != 0) continue;
+    Scope *sc = comp_scope_of(c, id);
+    const char *bn = nt_str(nt, be, "name");
+    if (!sc || sc->def_node < 0 || sc->is_cmethod || !sc->blk_param || !*sc->blk_param || !bn ||
+        !sp_streq(bn, sc->blk_param) || subtree_writes_var(c, sc->def_node, bn, VW_LOCAL)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0) {
+      NodeKind rk = nt_kind(nt, recv);
+      if (rk != NK_SelfNode && rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) continue;
+    }
+    int args = nt_ref(nt, id, "arguments"), argc = 0;
+    const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    if (argc < 1 || !argv) continue;
+    NodeKind a0 = nt_kind(nt, argv[0]);
+    if (a0 == NK_SymbolNode || a0 == NK_StringNode) continue;   /* a literal name is lowered to its method */
+    if (sc->name && sp_streq(sc->name, "method_missing")) continue;   /* a forwarder of the missing name has its own arms */
+    /* the name alone (a splat of the array that holds it, or plain arguments), not a name before a splat or keywords */
+    if (a0 != NK_SplatNode) {
+      int plain = 1;
+      for (int k = 1; k < argc; k++) plain &= !nt_is_nonpos_arg_kind(nt_kind(nt, argv[k]));
+      if (!plain) continue;
+    }
+    { int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn); if (dn > 0) continue; }
+    int base = nt->count;
+    char bname[128];
+    snprintf(bname, sizeof bname, "%s", bn);
+    nt_node_set_ref(nt, id, "block", -1);
+    int direct = nt_clone_subtree(nt, id);
+    nt_node_set_ref(nt, id, "block", blk);
+    int keep = nt_clone_subtree(nt, id);
+    nt_node_set_int(nt, keep, "bp_split", 1);
+    /* block_given?, not a read of the parameter: a read as a value keeps the method from being inlined at a
+       call with a block, where the forward is a name the call spells (each_slice) */
+    int pr = nt_new_node(nt, "CallNode");
+    nt_node_set_str(nt, pr, "name", "block_given?");
+    int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
+    int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_arr(nt, ys, "body", &keep, 1);
+    nt_node_set_arr(nt, ns, "body", &direct, 1);
+    nt_node_set_ref(nt, el, "statements", ns);
+    nt_node_set_ref(nt, ifn, "predicate", pr);
+    nt_node_set_ref(nt, ifn, "statements", ys);
+    nt_node_set_ref(nt, ifn, "subsequent", el);
+    int body = nt_new_node(nt, "StatementsNode");
+    nt_node_set_arr(nt, body, "body", &ifn, 1);
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) {
+      c->nscope[j] = c->nscope[id];
+      if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+      if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+    }
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 int desugar_public_send_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -12022,6 +12103,16 @@ static int desugar_dynamic_send_inner(Compiler *c) {
             if (core >= 0 && !cls_fact_may_hold_builtin(c, recv, core)) continue;
             dsend_add_builtin_names(c, held[k], &own, &nown, &cap, &seen);
           }
+          /* public_send reaches no private method: Kernel's functions (`5.public_send(:puts, 1)`) raise
+             NoMethodError, so their names are no arm of a builtin receiver */
+          if (sp_streq(nm, "public_send")) {
+            int w = nprog;
+            for (int j = nprog; j < nown; j++) {
+              if (kernel_private_method(own[j]) || is_kernel_module_function(own[j])) free(own[j]);
+              else own[w++] = own[j];
+            }
+            nown = w;
+          }
         }
         anh_free(&seen);
       }
@@ -12291,7 +12382,9 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          call: the arm is made after the pass that leaves `self.format` bare,
          and on self it was typed by no rule, so codegen dropped it and the
          send raised NoMethodError for a function CRuby's send runs */
-      int kbare = recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name &&
+      /* (not for public_send: it reaches no private method, so `5.try(:puts, 1)` keeps the receiver and its
+         visibility check raises NoMethodError) */
+      int kbare = recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name && !sp_streq(nm, "public_send") &&
                   (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) &&
                   !dsend_self_may_define(c, id, use[k]);
       nt_node_set_ref(nt, call, "receiver", kbare ? -1 : recv);
