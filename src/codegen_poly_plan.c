@@ -3,6 +3,7 @@
    that holds the arms it writes against the resolver's (cplan_poly,
    call_plan.c; #7100 Phase C). */
 
+int an_builtin_only_p(void);
 #include "codegen_internal.h"
 #include "codegen_poly.h"
 #include "repr.h"
@@ -49,7 +50,7 @@ static void poly_arm_format_self(Compiler *c, int id, int defcls, int mi, int tv
   else if (is_boolean_class_name(dcn))
     snprintf(call_self, call_sz, "(int)_t%d.v.b", tv);
   /* Object's (and Array/Hash's) methods take self boxed */
-  else if (is_array_hash_or_object_class(dcn))
+  else if (is_array_hash_or_object_class(dcn) || (g_range_self_boxed && sp_streq(dcn, "Range")))
     snprintf(call_self, call_sz, "_t%d", tv);
   /* a boxed Time / Range points at the value; the reopen takes it by value (Time by pointer) */
   else if (sp_streq(dcn, "Range") && repr_self_boxed(c, mi))
@@ -3435,7 +3436,8 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
   int str_builtin = ps->str_arm == CP_STR_BUILTIN;
   int is_strsplit = ps->strsplit, is_index = ps->index;
   /* a boxed Range of Times answers its methods through sp_trange_send */
-  if (trange_poly_name(name, pos_argc) && kwn == 0 && pos_argc == argc && !nt_argv_has_splat(nt, argv, argc) &&
+  int rng_own = !g_poly_builtin_arm && !an_builtin_only_p() && core_reopen_answers(c, -1, CORE_RANGE, name);   /* the program's Range defines the name: its arm answers (below) */
+  if (!rng_own && trange_poly_name(name, pos_argc) && kwn == 0 && pos_argc == argc && !nt_argv_has_splat(nt, argv, argc) &&
       (ret == TY_POLY || is_scalar_ret(ret))) {
     Buf call; memset(&call, 0, sizeof call);
     buf_printf(&call, "sp_trange_send((sp_TimeRange *)_t%d.v.p, \"%s\", %d, ", tv, name, pos_argc);
@@ -3459,7 +3461,7 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
     free(call.p);
   }
   /* Range#cover? on a runtime Range receiver (#3234) */
-  if (is_cover) {
+  if (is_cover && !rng_own) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_COVER, -1, TY_UNKNOWN, PC_SAME);
     const char *fn = atmp_ty[0] == TY_POLY ? "cover_poly" : atmp_ty[0] == TY_FLOAT ? "cover_f" : "include";
     /* a Range argument: whether both its ends lie inside, as the typed

@@ -2077,7 +2077,8 @@ int is_boxed_self_class_name(const char *name) {
   extern int g_range_self_boxed;
   if (g_range_self_boxed && name && sp_streq(name, "Range")) return 1;
   return name && (sp_streq(name, "Object") || sp_streq(name, "Numeric") ||
-                  sp_streq(name, "Array") || sp_streq(name, "Hash"));
+                  sp_streq(name, "Array") || sp_streq(name, "Hash") ||
+                  (g_range_self_boxed && sp_streq(name, "Range")));   /* (a program with a non-Integer Range and a Range method) */
 }
 
 /* Classes whose reopenings keep the runtime value instead of a user struct.

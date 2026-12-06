@@ -3367,7 +3367,8 @@ int comp_arysub_kernel_array(Compiler *c, int id) {
    ancestor, since an Object reopen does not displace Array#first. */
 int comp_builtin_kind_reopen_mi(Compiler *c, int id, TyKind t, const char *name) {
   int cn = t == TY_INT || t == TY_FLOAT || t == TY_STRING || t == TY_SYMBOL ||
-           ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) || t == TY_ENUMERATOR
+           ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) || t == TY_ENUMERATOR ||
+           t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE
            ? core_of_type(t) : -1;
   if (cn < 0 || !name) return -1;
   int ci = comp_core_class(c, cn);
