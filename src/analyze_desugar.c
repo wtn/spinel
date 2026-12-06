@@ -32009,10 +32009,36 @@ static void cn_rt_body(NodeTable *nt, int blk, int body, const char *cname, cons
   nt_node_set_arr(nt, body, "body", keep, nk);
   free(keep); free(run);
 }
+/* Is vn a parameter of the def (or block) whose parameter list is node pl? */
+static int cn_params_name(const NodeTable *nt, int pl, const char *vn) {
+  if (pl < 0) return 0;
+  if (nt_is_param_kind(nt_kind(nt, pl))) { const char *pn = nt_str(nt, pl, "name"); if (pn && sp_streq(pn, vn)) return 1; }
+  { int ch; for (NtChildIter ci = nt_children(nt, pl); nt_child_next(nt, &ci, &ch); ) if (cn_params_name(nt, ch, vn)) return 1; }
+  return 0;
+}
+/* The def, class, module or program body a node's locals belong to (-1 if none): a block shares its
+   enclosing body's locals */
+/* Does the subtree read or write a class variable? (A block's class variables are its lexical
+   class's, which a class made by Class.new is not: CRuby raises at the top level.) */
+static int cn_has_cvar(const NodeTable *nt, int root) {
+  static const NodeKind ks[] = { NK_ClassVariableReadNode, NK_ClassVariableWriteNode, NK_ClassVariableOrWriteNode,
+                                 NK_ClassVariableAndWriteNode, NK_ClassVariableOperatorWriteNode, NK_ClassVariableTargetNode };
+  for (size_t k = 0; root >= 0 && k < sizeof ks / sizeof ks[0]; k++)
+    if (nt_subtree_has_kind(nt, root, ks[k])) return 1;
+  return 0;
+}
+static int cn_local_root(const NodeTable *nt, const int *parent, int id) {
+  for (int p = id, g = 0; p >= 0 && g < 4096; p = parent[p], g++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_ProgramNode || nt_is_class_or_mod_kind(k)) return p;
+  }
+  return -1;
+}
 int desugar_class_new_blocks(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, serial = 0, named = 0;
   ANameHash defnames = {0};   /* (the program's def names, for a run-time site's block: cn_rt_body) */
+  char cvnames[64][64]; int ncv = 0;   /* (the site classes whose block has a class variable) */
   int *parent = an_build_parent_index(nt, n0);
   if (!parent) return 0;
   int *super_core = cn_super_cores(c, parent, n0);
@@ -32084,6 +32110,58 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
     if (!is_module && !is_class_new(rn, nm)) continue;
     int an = nt_ref(nt, id, "arguments");
     int ac = 0; const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+    /* `Class.new(base)` with `base` a local the one write of which is a statement of the same body, ahead of
+       the call: a constant (as an alias of it is), or a Class.new of its own, which is by now the class it
+       names (a site class where it makes a class at each evaluation, whose record the local holds). The
+       superclass is that constant or site class; for a record the call keeps the local's read (rt_super) to
+       hand to the record it makes. */
+    int rt_super = -1, cv_base = 0;
+    if (!is_module && ac >= 1 && nt_kind(nt, av[0]) == NK_LocalVariableReadNode && av[0] < n0 &&
+        (blk < 0 || nt_kind(nt, blk) == NK_BlockNode)) {
+      const char *vn = nt_str(nt, av[0], "name");
+      int root = cn_local_root(nt, parent, av[0]);
+      int nw = 0, wv = -1, wn = -1;
+      if (vn && root >= 0 && !(nt_kind(nt, root) == NK_DefNode && cn_params_name(nt, nt_ref(nt, root, "parameters"), vn))) {
+        for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w))
+          if (w < n0 && cn_local_root(nt, parent, w) == root) { nw += w < av[0] ? 1 : 2; wv = nt_ref(nt, w, "value"); wn = w; }
+        static const NodeKind other[] = { NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
+                                          NK_LocalVariableOperatorWriteNode, NK_LocalVariableTargetNode };
+        for (size_t oi = 0; oi < sizeof other / sizeof other[0]; oi++)
+          for (int w = comp_kind_first(c, other[oi]); w >= 0; w = comp_kind_next(c, w))
+            if (w < n0 && nt_str(nt, w, "name") && sp_streq(nt_str(nt, w, "name"), vn) && cn_local_root(nt, parent, w) == root) nw += 2;
+      } else nw = 2;
+      /* (a statement of one body, and the call below it: the local holds the value the read sees) */
+      int ahead = 0;
+      if (nw == 1 && wn >= 0 && parent[wn] >= 0 && nt_kind(nt, parent[wn]) == NK_StatementsNode) {
+        int sn = 0; const int *ss = nt_arr(nt, parent[wn], "body", &sn);
+        for (int k = 0; k < sn && !ahead; k++)
+          if (ss[k] == wn) for (int m = k + 1; m < sn; m++) if (nt_subtree_contains(nt, ss[m], id)) { ahead = 1; break; }
+      }
+      const char *cn = NULL;
+      if (ahead && wv >= 0 && nt_kind(nt, wv) == NK_ConstantReadNode && nt_str(nt, wv, "name")) cn = nt_str(nt, wv, "name");
+      else if (ahead && wv >= 0 && nt_kind(nt, wv) == NK_CallNode &&
+               (elab_builder_kind(c, wv) == EB_RT_SITE || elab_builder_kind(c, wv) == EB_RT_BARE)) {
+        int sd = elab_builder_site(c, wv), scp = sd >= 0 ? nt_ref(nt, sd, "constant_path") : -1;
+        cn = scp >= 0 ? nt_str(nt, scp, "name") : NULL;
+        if (cn) rt_super = av[0];
+      }
+      /* (a class variable in either body: the base's or this one's, refused as it was) */
+      if (cn) {
+        for (int q = 0; q < ncv; q++) if (sp_streq(cvnames[q], cn)) cv_base = 1;
+        if (cv_base || (blk >= 0 && cn_has_cvar(nt, blk))) { cn = NULL; rt_super = -1; }
+      }
+      if (cn) {
+        char cname[96]; snprintf(cname, sizeof cname, "%s", cn);
+        int nr = fwd_new_node_like(nt, av[0], "ConstantReadNode");
+        if (nr >= 0) {
+          nt_node_set_str(nt, nr, "name", cname);
+          int one = nr;
+          nt_node_set_arr(nt, an, "arguments", &one, 1);
+          av = nt_arr(nt, an, "arguments", &ac);
+          changed = 1;
+        } else rt_super = -1;
+      }
+    }
     int super_node = (!is_module && ac >= 1) ? av[0] : -1;
     int refused = builder_refused_kind(nt, id);
     if (refused && blk < 0 && ct_in_walk_loop_block(nt, parent, id)) continue;
@@ -32182,6 +32260,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
       if (at < 0) continue;
       char name[64]; snprintf(name, sizeof name, "SpinelAnonClass%d", ++serial);
       int cls = cn_make_class(nt, id, is_module, name, super_node, body);
+      if (blk >= 0 && cn_has_cvar(nt, blk) && ncv < 64) snprintf(cvnames[ncv++], sizeof cvnames[0], "%s", name);
       if (cls < 0) continue;
       nt_node_set_int(nt, cls, "class_new_anonymous", rt ? 3 : 2);
       if (rt && omitted) nt_node_set_int(nt, cls, "rt_bare", 1);
@@ -32203,6 +32282,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
         elab_builder_note(c, id, omitted ? EB_RT_BARE : EB_RT_SITE, cls);
         nt_node_set_ref(nt, id, "block", -1);
         nt_node_set_ref(nt, id, "arguments", -1);
+        if (rt_super >= 0) nt_node_set_ref(nt, id, "rt_super", rt_super);
         if (!omitted) {
           if (!named) { program_def_names(nt, &defnames); named = 1; }
           cn_rt_body(nt, blk, body, name, &defnames);

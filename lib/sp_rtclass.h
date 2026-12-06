@@ -25,12 +25,17 @@ typedef struct {
   const char *name;     /* NULL until a constant names it */
   const char *key;      /* "#<Class:0x...>": its identity key, and its display until named */
   unsigned char frozen;
+  sp_int super1;        /* 1 + the id of the record given as the superclass
+                           (`Class.new(base)` with base made at run time), 0 for none:
+                           the superclass is then the site's own */
 } sp_RtClass;
 
 /* chunks of SP_RTCLASS_CHUNK records, never moved, so a reader takes no lock */
 extern sp_RtClass *sp_rtclass_chunks[SP_RTCLASS_CHUNKS];
 
 sp_Class sp_rtclass_new(sp_int site, int is_module);
+/* the same, for `Class.new(base)` where base is a class made at run time */
+sp_Class sp_rtclass_new_sub(sp_int site, int is_module, sp_Class base);
 /* how many records there are: their ids run from SP_RTCLASS_BASE, oldest
    first (Class#subclasses walks them) */
 sp_int sp_rtclass_made(void);
@@ -40,6 +45,8 @@ static inline sp_RtClass *sp_rtclass_at(sp_int id) {
 }
 /* the id a switch over the program's classes takes: a record's site, any
    other id itself */
+/* the record a record was given as its superclass, -1 for any other id */
+static inline sp_int sp_rtclass_super(sp_int id) { return sp_rtclass_id_p(id) ? sp_rtclass_at(id)->super1 - 1 : -1; }
 static inline sp_int sp_rtclass_site(sp_int id) { return sp_rtclass_id_p(id) ? sp_rtclass_at(id)->site : id; }
 const char *sp_rtclass_display(sp_int id);
 /* a record's frozen flag, for Class#freeze and #frozen? (sp_class_freeze_id):

@@ -61,6 +61,12 @@ sp_Class sp_rtclass_new(sp_int site, int is_module) {
   return (sp_Class){ SP_RTCLASS_BASE + n, NULL };
 }
 
+sp_Class sp_rtclass_new_sub(sp_int site, int is_module, sp_Class base) {
+  sp_Class k = sp_rtclass_new(site, is_module);
+  if (sp_rtclass_id_p(base.cls_id)) sp_rtclass_at(k.cls_id)->super1 = base.cls_id + 1;
+  return k;
+}
+
 sp_int sp_rtclass_made(void) { return SP_ATOMIC_LOAD(&sp_rtclass_count, __ATOMIC_ACQUIRE); }
 
 /* to_s and inspect: the first constant that names it, else its key */
