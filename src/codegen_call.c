@@ -8223,6 +8223,9 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
                   " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD"
                   " ? sp_box_obj(sp_method_to_proc((sp_BoundMethod *)_t%d.v.p), SP_BUILTIN_PROC)",
                tv, tv, tv, tv, tv, tv, tv);
+    /* a Hash read out of a poly slot: a lambda of one key reading it, as the typed Hash's #to_proc */
+    buf_printf(b, " : _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id) ? sp_poly_hash_to_proc(_t%d)", tv, tv, tv);
+    g_needs_proc_poly_argslot = 1;
     /* (a yielder of a Class value's Enumerator.new: a Proc of its yield) */
     if (c->has_value_enum_new)
       buf_printf(b, " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER ? sp_yielder_to_proc(_t%d)", tv, tv, tv);

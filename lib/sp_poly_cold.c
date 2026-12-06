@@ -12551,6 +12551,25 @@ void sp_curry_proc_scan(void *p) { sp_gc_mark(p); sp_curry_scan(p); }
 
 void sp_hashproc_cap_scan(void *p) { sp_gc_mark(p); }
 
+/* Hash#to_proc of a Hash only the run time knows (a value read out of a poly slot): the Proc is a lambda of one
+   key, as the typed Hash's is, and reads the Hash by `h[key]`. The capture is a PolyArray holding the boxed Hash,
+   which the key arrives beside in the proc argument side channel (g_needs_proc_poly_argslot). */
+static sp_int sp_poly_hashproc_fn(void *cap, sp_int argc, sp_int *args) {
+  (void)args;
+  if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 1)", (long long)argc));
+  sp_RbVal h = sp_PolyArray_get((sp_PolyArray *)cap, 0);
+  SP_GC_ROOT_RBVAL(h);
+  _sp_proc_poly_ret = sp_poly_index_poly(h, _sp_proc_poly_args[0]);
+  return 0;
+}
+sp_RbVal sp_poly_hash_to_proc(sp_RbVal h) {
+  SP_GC_ROOT_RBVAL(h);
+  sp_PolyArray *cap = sp_PolyArray_new(); SP_GC_ROOT(cap);
+  sp_PolyArray_push(cap, h);
+  return sp_box_obj(sp_proc_new_meta((void *)sp_poly_hashproc_fn, (void *)cap, sp_hashproc_cap_scan, 1, TRUE, 1, NULL, NULL),
+                    SP_BUILTIN_PROC);
+}
+
 int sp_bigint_cmp_f(sp_Bigint *a, double d) {
   if (isnan(d)) return 2;
   if (isinf(d)) return d < 0 ? 1 : -1;
