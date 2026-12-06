@@ -20302,12 +20302,76 @@ static int fwd_same_name_builtin(const FwdCtx *fx, int def, int call, const char
   }
   return 1;
 }
+static int cdef_alias(const NodeTable *nt, int id, int *nw);
+static const char *cdef_lit(const NodeTable *nt, int id);
+/* The channels a name takes that no def declares but an `attr_*` call or an
+   `alias` of the program does: an attr reader takes nothing, but the shape
+   carries every channel on (7) so the rewritten call keeps the values and the
+   reader's arity check raises for them; an attr writer
+   (`name=`) one value, and an alias what its original's defs take (a name
+   no def of the program describes either stays a builtin's). -1 when the
+   program declares the name in no such way. */
+static int fwd_declared_shape(FwdCtx *fx, const char *name, int depth) {
+  const NodeTable *nt = fx->nt;
+  size_t nl = strlen(name);
+  int shape = -1, wr = nl > 1 && name[nl - 1] == '=';
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, aid) {
+    int nw;
+    int od = cdef_alias(nt, aid, &nw);
+    if (od < 0 || !sp_streq(cdef_lit(nt, nw), name) || depth > 4) continue;
+    const char *on = cdef_lit(nt, od);
+    int sh = on ? def_shape_union_by_name(fx, on) : -1;
+    /* (the original's own declarations count too: `alias relay stage` beside `alias stage original`, with a def of `stage`
+       elsewhere, takes what `original` takes and what that def takes) */
+    int dsh = on ? fwd_declared_shape(fx, on, depth + 1) : -1;
+    if (sh < 0) sh = dsh;
+    else if (dsh >= 0) sh |= dsh;
+    if (sh < 0) return -1;
+    shape = shape < 0 ? sh : (shape | sh);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || nt_ref(nt, id, "receiver") >= 0) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    int nw;
+    int od = cdef_alias(nt, id, &nw);
+    if (od >= 0) {
+      if (!sp_streq(cdef_lit(nt, nw), name) || depth > 4) continue;
+      const char *on = cdef_lit(nt, od);
+      int sh = on ? def_shape_union_by_name(fx, on) : -1;
+      int dsh = on ? fwd_declared_shape(fx, on, depth + 1) : -1;   /* (as for the alias statement above) */
+      if (sh < 0) sh = dsh;
+      else if (dsh >= 0) sh |= dsh;
+      if (sh < 0) return -1;
+      shape = shape < 0 ? sh : (shape | sh);
+      continue;
+    }
+    if (!is_attr_reader_family(cn) && !is_attr_writer_family(cn)) continue;
+    for (int i = 0; i < an; i++) {
+      if (!nt_is_str_or_sym_kind(nt_kind(nt, av[i]))) continue;
+      const char *an_ = cdef_lit(nt, av[i]);
+      if (!an_) continue;
+      if (!wr && is_attr_reader_family(cn) && sp_streq(an_, name)) shape = shape < 0 ? 7 : (shape | 7);
+      if (wr && is_attr_writer_family(cn) && strlen(an_) + 1 == nl && !strncmp(an_, name, nl - 1)) shape = shape < 0 ? 1 : (shape | 1);
+    }
+  }
+  return shape;
+}
 static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
   const NodeTable *nt = fx->nt;
   const char *name = is_super ? nt_str(nt, def, "name") : nt_str(nt, call, "name");
   if (!name) return -1;
   if (!is_super && !sp_streq(name, "new")) {
-    if (!fwd_any_def_named(fx, name) || fwd_same_name_builtin(fx, def, call, name)) return FWD_BUILTIN;
+    if (!fwd_any_def_named(fx, name) || fwd_same_name_builtin(fx, def, call, name)) {
+      int ds = fwd_declared_shape(fx, name, 0);
+      /* (a name a builtin also answers (`call` of a lambda beside an unrelated `alias call original`): the receiver may be the
+         builtin, so the call is forwarded as the builtin's, which takes every channel) */
+      if (ds >= 0 && ds != 7 && (builtin_method_known_any(name) || sp_streq(name, "call") || sp_streq(name, "send") || sp_streq(name, "__send__") ||
+                                 sp_streq(name, "public_send") || sp_streq(name, "instance_exec") || sp_streq(name, "yield")))
+        return FWD_BUILTIN;
+      return ds >= 0 ? ds : FWD_BUILTIN;
+    }
     int sh = def_shape_union_by_name(fx, name);
     /* every def of the name a `...` forwarder (io-event's Timers::Handle
        `def call(...) = @block.call(...)`, its own name): a name that takes

@@ -1,0 +1,19 @@
+r a wrong number of arguments (given 1, expected 0)
+r a 7
+r k wrong number of arguments (given 1, expected 0)
+r k 7
+r a k 7
+r a k wrong number of arguments (given 1, expected 0)
+r a k wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 1, expected 0)
+7
+wrong number of arguments (given 1, expected 0)
+7
+wrong number of arguments (given 1, expected 0)
+7
+r a wrong number of arguments (given 1, expected 0)
+r a 7
+r k wrong number of arguments (given 1, expected 0)
+r k 7
+r s b wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 1, expected 0)
