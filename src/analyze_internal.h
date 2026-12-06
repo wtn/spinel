@@ -1555,6 +1555,8 @@ void topup_forwarding_arity(Compiler *c);
 void expand_struct_forwarding_super(Compiler *c);
 void refuse_super_init_value(Compiler *c);
 void refuse_initialize_call_value(Compiler *c);
+void collect_mixin_feature_overrides(Compiler *c);
+void refuse_mixin_feature_overrides(Compiler *c);
 void refuse_readonly_global_write(Compiler *c);
 /* Defined in codegen.c; the analyzer uses it to specialize/type a
    `rescue <UserExc> => e` binding (#1415). */

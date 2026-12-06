@@ -543,6 +543,121 @@ void refuse_super_init_value(Compiler *c) {
   comp_scope_batch_end();
 }
 
+/* include, prepend and extend call append_features, prepend_features and
+   extend_object on the module they take, which runs the program's own
+   override of that name before the mixin and ends in `super`. Spinel
+   makes the mixin without calling it, so a program def of one that an
+   include, prepend or extend of the program reaches is refused: the
+   override's own work (`included` blocks, a ClassMethods extend, a
+   `false` that stops the mixin) would be lost without a word.
+   A def counts when it is a module's singleton method (`def self.x`,
+   `def M.x`, `class << self`), or an instance method of a module that M
+   extends (`extend Hooks`), and the program's statement `include M`,
+   `prepend M` or `extend M` of that M names it by a constant. A def in
+   the shipped packages and builtins is the library's own and is not
+   asked. */
+typedef struct { const char *key; int hook, def; } RmfOwner;
+static int rmf_hook_of(const char *nm) {
+  return nm && sp_streq(nm, "append_features") ? 1 : nm && sp_streq(nm, "prepend_features") ? 2 :
+         nm && sp_streq(nm, "extend_object") ? 3 : 0;
+}
+static int rmf_shipped(const NodeTable *nt, int id) {
+  const char *f = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
+  return f && (strstr(f, "/packages/") || strstr(f, "/builtins/"));
+}
+/* the module or class whose body directly holds node n (through a
+   `class << self` body, which is the same module's singleton), -1 for none */
+static int rmf_frame(const NodeTable *nt, const int *par, int n, int *singleton) {
+  *singleton = 0;
+  for (int q = par[n], d = 0; q >= 0 && d < 64; q = par[q], d++) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_SingletonClassNode) {
+      if (nt_kind(nt, nt_ref(nt, q, "expression")) != NK_SelfNode) return -1;
+      *singleton = 1;
+      continue;
+    }
+    if (nt_is_class_or_mod_kind(k)) return q;
+    if (nt_is_callable_kind(k) || k == NK_BlockNode || k == NK_LambdaNode) return -1;
+  }
+  return -1;
+}
+/* the program's hook defs, read before the passes that drop a def nothing
+   calls, which a body without `super` is */
+static RmfOwner *g_rmf_own;
+static int g_rmf_n;
+void collect_mixin_feature_overrides(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  RmfOwner *own = NULL;
+  int nown = 0, cown = 0;
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    int hook = rmf_hook_of(nt_str(nt, d, "name"));
+    if (!hook || rmf_shipped(nt, d) || prog_node_in_dropped_file(c, d)) continue;
+    if (!par) par = comp_parent_map(c);
+    int rv = nt_ref(nt, d, "receiver"), sg = 0, fr = rmf_frame(nt, par, d, &sg);
+    const char *key = NULL;
+    int instance = 0;
+    if (rv >= 0 && nt_kind(nt, rv) == NK_SelfNode && fr >= 0 && !sg) key = class_def_key(c, fr);
+    else if (rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) key = key_name(c, rv);
+    else if (rv < 0 && fr >= 0 && sg) key = class_def_key(c, fr);
+    else if (rv < 0 && fr >= 0 && class_def_is_module(nt, fr)) { key = class_def_key(c, fr); instance = 1; }
+    if (!key) continue;
+    key = sp_xstrdup(key);
+    /* an instance method of a module X reaches M when M extends X: M's own
+       (an `include X` calls X's singleton hook, never this def) */
+    if (!instance) {
+      if (nown == cown) { cown = cown ? cown * 2 : 8; own = sp_xrealloc(own, sizeof *own * (size_t)cown); }
+      own[nown++] = (RmfOwner){ key, hook, d };
+    }
+    else {
+      NT_FOREACH_KIND(nt, NK_CallNode, e) {
+        const char *en = nt_str(nt, e, "name");
+        if (!en || !sp_streq(en, "extend")) continue;
+        int ea = 0;
+        const int *ev = nt_call_args(nt, e, &ea);
+        for (int i = 0; i < ea; i++) {
+          if (!nt_is_const_ref_kind(nt_kind(nt, ev[i]))) continue;
+          const char *xk = key_name(c, ev[i]);
+          if (!xk || !sp_streq(xk, key)) continue;
+          int er = nt_ref(nt, e, "receiver"), esg = 0, ef = er < 0 || nt_kind(nt, er) == NK_SelfNode ? rmf_frame(nt, par, e, &esg) : -1;
+          const char *mk = er >= 0 && nt_is_const_ref_kind(nt_kind(nt, er)) ? key_name(c, er) : ef >= 0 && !esg ? class_def_key(c, ef) : NULL;
+          if (!mk) continue;
+          if (nown == cown) { cown = cown ? cown * 2 : 8; own = sp_xrealloc(own, sizeof *own * (size_t)cown); }
+          own[nown++] = (RmfOwner){ sp_xstrdup(mk), hook, d };
+        }
+      }
+    }
+  }
+  g_rmf_own = own;
+  g_rmf_n = nown;
+}
+void refuse_mixin_feature_overrides(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  RmfOwner *own = g_rmf_own;
+  int nown = g_rmf_n;
+  if (!nown) return;
+  NT_FOREACH_KIND(nt, NK_CallNode, m) {
+    const char *nm = nt_str(nt, m, "name");
+    int want = nm && sp_streq(nm, "include") ? 1 : nm && sp_streq(nm, "prepend") ? 2 : nm && sp_streq(nm, "extend") ? 3 : 0;
+    if (!want || nt_ref(nt, m, "block") >= 0 || prog_node_in_dropped_file(c, m)) continue;
+    /* (a call in a method nothing calls does not run) */
+    const Scope *ms = comp_scope_of(c, m);
+    if (ms && !comp_scope_may_run(c, (int)(ms - c->scopes))) continue;
+    int ma = 0;
+    const int *mv = nt_call_args(nt, m, &ma);
+    for (int i = 0; i < ma; i++) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, mv[i]))) continue;
+      const char *k = key_name(c, mv[i]);
+      for (int o = 0; k && o < nown; o++) {
+        if (own[o].hook != want || !sp_streq(own[o].key, k)) continue;
+        unsupported_feature(c, own[o].def, want == 1 ? "unsupported append_features override: Spinel makes the include at compile time and the override is a method it calls nowhere (see docs/limitations.md)" :
+                                           want == 2 ? "unsupported prepend_features override: Spinel makes the prepend at compile time and the override is a method it calls nowhere (see docs/limitations.md)" :
+                                                       "unsupported extend_object override: Spinel makes the extend at compile time and the override is a method it calls nowhere (see docs/limitations.md)");
+      }
+    }
+  }
+}
+
 /* An explicit call of initialize that binds one of the program's
    (cplan_init_call_void) is the void call of a constructor body, as a
    `super` in initialize is above: where its value is used and is not nil
