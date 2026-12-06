@@ -52,7 +52,7 @@ class Delegator < BasicObject
   # spinel: the delegator's own public methods, written out where 0.6.1 reads
   # them from Kernel's (`super` in #methods and #public_methods)
   OWN_PUBLIC_METHODS = [:__getobj__, :__setobj__, :method_missing, :respond_to?,
-                        :==, :!=, :eql?, :hash, :!, :methods, :public_methods,
+                        :==, :!=, :eql?, :hash, :to_s, :inspect, :!~, :===, :<=>, :!, :methods, :public_methods,
                         :protected_methods, :private_methods, :freeze, :frozen?].freeze
   private_constant :OWN_PUBLIC_METHODS
 
@@ -79,17 +79,18 @@ class Delegator < BasicObject
   #
   # Handles the magic of delegation through +__getobj__+.
   #
-  # spinel: no ruby2_keywords (keywords forward with the splat as they are)
-  def method_missing(m, *args, &block)
+  # spinel: keywords are taken as **kw and passed on as keywords, where 0.6.1
+  # marks the method ruby2_keywords
+  def method_missing(m, *args, **kw, &block)
     r = true
     target = self.__getobj__ {r = false}
 
     if r && target_respond_to?(target, m, false)
-      target.__send__(m, *args, &block)
+      target.__send__(m, *args, **kw, &block)
     # spinel: no Kernel.instance_method(m).bind_call(self, ...) fallback (an
     # UnboundMethod bound at run time): a name the target lacks raises
     else
-      super(m, *args, &block)
+      super(m, *args, **kw, &block)
     end
   end
 
@@ -106,6 +107,14 @@ class Delegator < BasicObject
       warn "delegator does not forward private method \##{m}"
       return false
     end
+    r
+  end
+
+  # spinel: is a target assigned? (0.6.1's method_missing asks the same through
+  # a block to __getobj__, and answers with Kernel's method when none is)
+  private def target_assigned?
+    r = true
+    __getobj__ { r = false }
     r
   end
 
@@ -141,7 +150,7 @@ class Delegator < BasicObject
   # Note: no need to specialize private_methods, since they are not forwarded
   # spinel: defined (0.6.1 has Kernel's): the delegator's own private methods
   def private_methods(all=true)
-    [:__raise__, :target_respond_to?, :initialize, :respond_to_missing?]
+    [:__raise__, :target_respond_to?, :target_assigned?, :initialize, :respond_to_missing?]
   end
 
   #
@@ -168,9 +177,17 @@ class Delegator < BasicObject
     obj.eql?(__getobj__)
   end
 
-  # spinel: the target's hash, as 0.6.1 forwards it through method_missing
-  # (its Kernel copy has no hash; ::Kernel's is the identity's)
+  # spinel: the target's hash, to_s, inspect, !~, === and <=>, as 0.6.1
+  # forwards them through method_missing (its Kernel copy has no such method;
+  # ::Kernel's answer for the delegator itself). =~ stays undefined: a def
+  # would make respond_to?(:=~) true for a target without one (Object has none
+  # since 3.2), where 0.6.1 answers through the target.
   def hash = __getobj__.hash
+  def to_s = target_assigned? ? __getobj__.to_s : super
+  def inspect = target_assigned? ? __getobj__.inspect : super
+  def !~(other) = __getobj__ !~ other
+  def ===(other) = __getobj__ === other
+  def <=>(other) = __getobj__ <=> other
 
   #
   # Delegates ! to the +__getobj__+
@@ -339,10 +356,10 @@ class SimpleDelegator < Delegator
 end
 
 def Delegator.delegating_block(mid) # :nodoc:
-  lambda do |*args, &block|
+  lambda do |*args, **kw, &block|
     target = self.__getobj__
-    target.__send__(mid, *args, &block)
-  end # spinel: no .ruby2_keywords on the proc
+    target.__send__(mid, *args, **kw, &block)
+  end # spinel: keywords as **kw, where 0.6.1 calls .ruby2_keywords on the proc
 end
 
 #
