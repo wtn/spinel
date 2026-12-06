@@ -661,14 +661,32 @@ sp_MatchData *sp_poly_match_data_at(sp_RbVal a, sp_RbVal b, sp_int pos) {SP_GC_R
   if (!sp_poly_match_pair(a, b, &p, &s)) { sp_re_clear_last_match(); return NULL; }
   return sp_re_matchdata_at(p, s, pos);
 }
-sp_oint sp_poly_match_index(sp_RbVal a, sp_RbVal b) {SP_GC_ROOT_RBVAL(a);SP_GC_ROOT_RBVAL(b);
+sp_oint sp_poly_match_index_chk(sp_RbVal a, sp_RbVal b, int *lacks) {SP_GC_ROOT_RBVAL(a);SP_GC_ROOT_RBVAL(b);
+  *lacks = 0;   /* 1: the receiver has no =~; 2: the operand has none (asked `operand =~ receiver`) */
   mrb_regexp_pattern *p; const char *s;
   /* the subject of `re =~ x` converts as reg_operand takes it */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_REGEX) {
     p = a.v.p;
     s = sp_re_operand(b, 1);
     if (!s || !p) return sp_oint_nil();
-  } else if (!sp_poly_match_pair(a, b, &p, &s)) return sp_oint_nil();
+  } else if (a.tag == SP_TAG_NIL) {
+    return sp_oint_nil();   /* NilClass#=~ */
+  } else if (sp_rbval_is_string(a) || a.tag == SP_TAG_SYM) {
+    /* A String or Symbol takes a Regexp, or nil; with a String or Symbol
+       operand CRuby raises TypeError, and any other operand is asked
+       `operand =~ receiver`, which no program class answers here (the arms
+       of a class that defines =~ come before this default) */
+    if (!(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_REGEX)) {
+      if (b.tag == SP_TAG_NIL) return sp_oint_nil();
+      if (sp_rbval_is_string(b) || b.tag == SP_TAG_SYM) sp_raise_cls("TypeError", "type mismatch: String given");
+      *lacks = 2;
+      return sp_oint_nil();
+    }
+    if (!sp_poly_match_pair(a, b, &p, &s)) return sp_oint_nil();
+  } else {
+    *lacks = 1;
+    return sp_oint_nil();
+  }
   sp_int r = sp_re_match(p, s);
   /* a character position, as the typed form answers: sp_re_match's is a
      byte offset, which is not one past a multibyte character */

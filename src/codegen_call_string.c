@@ -385,7 +385,7 @@ no_gsub_enum:
        (its name) when it holds a Symbol, nil when it holds nil (NilClass#=~ is
        always nil); any other tag has no =~ (Object#=~ was removed) ->
        NoMethodError naming its class, matching CRuby. */
-    if (are >= 0 && sp_streq(name, "=~") && rpoly) {
+    if (are >= 0 && sp_streq(name, "=~") && rpoly && !user_defines_or_reads(c, "=~")) {
       /* Self-contained statement-expression: this can appear in a pure
          expression position (an `if`/ternary condition) where a g_pre prelude
          would not be flushed and would splice a stray statement into the
@@ -395,14 +395,15 @@ no_gsub_enum:
       buf_printf(b, "; (sp_rbval_is_string(_t%d) ? sp_re_match_poly(sp_re_pat_%d, sp_rbval_string_bytes(_t%d))"
                     " : _t%d.tag == SP_TAG_SYM ? sp_re_match_poly(sp_re_pat_%d, sp_sym_to_s((sp_sym)_t%d.v.i))"
                     " : _t%d.tag == SP_TAG_NIL ? sp_box_nil()"
+                    " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (sp_raise_cls(\"TypeError\", \"no implicit conversion of Regexp into String\"), sp_box_nil())"
                     " : (sp_raise_nomethod(sp_nomethod_msg(\"=~\", _t%d)), sp_box_nil())); })",
-                 tv, are, tv, tv, are, tv, tv, tv);
+                 tv, are, tv, tv, are, tv, tv, tv, tv, tv);
       return 1;
     }
     /* poly receiver `poly !~ /re/`: nil !~ is always true, a string tests the
        negated match; any other tag has no =~ so !~ raises NoMethodError. A
        non-poly (string) receiver keeps the direct negated-match emit. */
-    if (are >= 0 && sp_streq(name, "!~") && rpoly) {
+    if (are >= 0 && sp_streq(name, "!~") && rpoly && !user_defines_or_reads(c, "=~") && !user_defines_or_reads(c, "!~")) {
       int tv = ++g_tmp;
       /* (the answer is a C truth value; where the call's slot is boxed, as a
          condition read through sp_poly_truthy is, it is boxed, as match? is) */
@@ -412,11 +413,15 @@ no_gsub_enum:
       buf_printf(b, "; (sp_bool)(sp_rbval_is_string(_t%d) ? sp_re_match(sp_re_pat_%d, sp_rbval_string_bytes(_t%d)) < 0"
                     " : _t%d.tag == SP_TAG_SYM ? sp_re_match(sp_re_pat_%d, sp_sym_to_s((sp_sym)_t%d.v.i)) < 0"
                     " : _t%d.tag == SP_TAG_NIL ? 1"
+                    " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (sp_raise_cls(\"TypeError\", \"no implicit conversion of Regexp into String\"), 0)"
                     " : (sp_raise_nomethod(sp_nomethod_msg(\"=~\", _t%d)), 0)); })",
-                 tv, are, tv, tv, are, tv, tv, tv);
+                 tv, are, tv, tv, are, tv, tv, tv, tv, tv);
       if (boxed) buf_puts(b, ")");
       return 1;
     }
+    /* (a boxed receiver where a class of the program defines `=~` or `!~`:
+       the boxed dispatch's, with the classes' arms) */
+    if (are >= 0 && sp_streq(name, "!~") && rpoly) return 0;
     if (are >= 0 && sp_streq(name, "!~")) {
       buf_printf(b, "(sp_re_match(sp_re_pat_%d, ", are); emit_expr(c, recv, b); buf_puts(b, ") < 0)");
       return 1;
@@ -718,7 +723,7 @@ no_gsub_enum:
              runtime (e.g. an element read out of an array that widened to poly);
              any other tag has no =~ (Object#=~ was removed) -> NoMethodError,
              matching CRuby. */
-          if (sp_streq(name, "=~") && rt == TY_POLY) {
+          if (sp_streq(name, "=~") && rt == TY_POLY && !user_defines_or_reads(c, "=~")) {
             int tv = ++g_tmp;
             emit_indent(g_pre, g_indent);
             buf_printf(g_pre, "sp_RbVal _t%d = ", tv); emit_expr(c, recv, g_pre); buf_puts(g_pre, ";\n");
@@ -727,8 +732,9 @@ no_gsub_enum:
             buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_re_match_poly(%s, sp_rbval_string_bytes(_t%d))"
                           " : _t%d.tag == SP_TAG_SYM ? sp_re_match_poly(%s, sp_sym_to_s((sp_sym)_t%d.v.i))"
                           " : _t%d.tag == SP_TAG_NIL ? sp_box_nil()"
+                          " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (sp_raise_cls(\"TypeError\", \"no implicit conversion of Regexp into String\"), sp_box_nil())"
                           " : (sp_raise_nomethod(sp_nomethod_msg(\"=~\", _t%d)), sp_box_nil()))",
-                       tv, rp.p, tv, tv, rp.p, tv, tv, tv);
+                       tv, rp.p, tv, tv, rp.p, tv, tv, tv, tv, tv);
             free(rp.p); return 1;
           }
           if (sp_streq(name, "!~") && argc == 1) {
@@ -745,8 +751,9 @@ no_gsub_enum:
               buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (sp_bool)(sp_rbval_is_string(_t%d) ? sp_re_match(%s, sp_rbval_string_bytes(_t%d)) < 0"
                             " : _t%d.tag == SP_TAG_SYM ? sp_re_match(%s, sp_sym_to_s((sp_sym)_t%d.v.i)) < 0"
                             " : _t%d.tag == SP_TAG_NIL ? 1"
+                            " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (sp_raise_cls(\"TypeError\", \"no implicit conversion of Regexp into String\"), 0)"
                             " : (sp_raise_nomethod(sp_nomethod_msg(\"=~\", _t%d)), 0)); })",
-                         tv, tv, rp.p, tv, tv, rp.p, tv, tv, tv);
+                         tv, tv, rp.p, tv, tv, rp.p, tv, tv, tv, tv, tv);
               if (boxed) buf_puts(b, ")");
               free(rp.p); return 1;
             }
