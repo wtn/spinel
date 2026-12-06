@@ -25,6 +25,7 @@ extern int g_strict_require;
 /* the program may load a file the compiler did not read (spinel_parse.c):
    what that file would define is not in the node table */
 extern int g_require_unread;
+extern int g_require_unread_other;   /* ...set by more than a call named load (see spinel_parse.c) */
 /* a feature the program requires that is not a boot library loaded at start */
 int sp_requires_non_boot_feature(void);
 int sp_feature_enabled(const char *name);
