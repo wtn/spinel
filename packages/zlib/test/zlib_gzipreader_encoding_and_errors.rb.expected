@@ -1,0 +1,43 @@
+true
+#<Encoding:UTF-8>
+false
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+"héllo ☃\n"
+#<Encoding:UTF-8>
+"s"
+#<Encoding:UTF-8>
+"cond"
+#<Encoding:BINARY (ASCII-8BIT)>
+false
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+23
+[#<Encoding:UTF-8>]
+true
+[#<Encoding:UTF-8>]
+gunzip empty: Zlib::GzipFile::Error unexpected end of string
+new empty: Zlib::GzipFile::Error not in gzip format
+wrap empty: Zlib::GzipFile::Error not in gzip format
+gunzip text: Zlib::GzipFile::Error not in gzip format
+new text: Zlib::GzipFile::Error not in gzip format
+wrap text: Zlib::GzipFile::Error not in gzip format
+gunzip one byte: Zlib::GzipFile::Error unexpected end of string
+new one byte: Zlib::GzipFile::Error not in gzip format
+wrap one byte: Zlib::GzipFile::Error not in gzip format
+gunzip crc: Zlib::GzipFile::CRCError invalid compressed data -- crc error
+new crc: ok
+wrap crc: Zlib::GzipFile::CRCError invalid compressed data -- crc error
+gunzip length: Zlib::GzipFile::LengthError invalid compressed data -- length error
+new length: ok
+wrap length: Zlib::GzipFile::LengthError invalid compressed data -- length error
+gunzip no footer: Zlib::GzipFile::NoFooter footer is not found
+new no footer: ok
+wrap no footer: Zlib::GzipFile::NoFooter footer is not found
+gunzip header only: Zlib::GzipFile::Error unexpected end of file
+new header only: ok
+wrap header only: Zlib::GzipFile::Error unexpected end of file
+#<Encoding:BINARY (ASCII-8BIT)>
+nil
+Zlib::GzipFile::Error
+"multi-part gzip file is not supported"
