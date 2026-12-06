@@ -8063,13 +8063,17 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     case TY_THREAD: case TY_FIBER: case TY_ENUMERATOR:
     case TY_RANDOM: case TY_IO: case TY_CLASS:
       oc_cn = core_of_type(rt); break;
+    /* a Range of Floats, Strings, Times or objects, once a Range method takes self boxed (g_range_poly_self) */
+    case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE:
+      if (an_range_reopened(c)) oc_cn = core_of_type(rt);
+      break;
     default: break;
     }
     if (oc_cn >= 0) {
       int oc_ci = rt == TY_IO ? io_reopen_class(c, id, name) : comp_core_class(c, oc_cn);
       if (oc_ci >= 0) {
         int oc_mi = call_target(c, id, oc_ci, name, 0, NULL);
-        if (oc_mi >= 0 && rt == TY_IO && io_reopen_ret_mixed(c, id, name)) { *out = an_planned_call_ret(c, id, TY_POLY); return 1; }
+            if (oc_mi >= 0 && rt == TY_IO && io_reopen_ret_mixed(c, id, name)) { *out = an_planned_call_ret(c, id, TY_POLY); return 1; }
         if (oc_mi >= 0 && !cplan_reopen_runs_builtin(c, id, oc_mi)) { *out = an_user_call(c, id, oc_mi, UC_REOPEN, oc_ci); return 1; }
       }
     }
@@ -10593,10 +10597,23 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* a boxed value's enum_for no generator serves (desugar_to_enum) */
   if (sp_streq(name, "__poly_enum_for")) return TY_ENUMERATOR;
   /* a Range of Times answers from its rows, ahead of the Range rules below */
-  if (recv >= 0 && (infer_type(c, recv) == TY_TIME_RANGE || infer_type(c, recv) == TY_OBJ_RANGE)) {
+  if (recv >= 0 && (infer_type(c, recv) == TY_TIME_RANGE || infer_type(c, recv) == TY_OBJ_RANGE) &&
+      !(an_range_reopened(c) && an_range_reopen_target(c, id) >= 0)) {
     const BuiltinOp *op = an_bop_find_arg(c, id, infer_type(c, recv), name, argc, argv, nt_ref(nt, id, "block") >= 0);
     if (op && op->result != TY_UNKNOWN)
       return !c->an.infer_ignore_brk && call_breaks(c, id) ? an_planned_call_ret(c, id, TY_POLY) : bop_result(op, op->recv);
+  }
+  /* a method the program gives Range answers a Range of any kind before the builtin rows */
+  if (recv >= 0 && g_range_poly_self && !cplan_builtin_call(c, id)) {
+    TyKind xrt = infer_type(c, recv);
+    int xrci = comp_core_class(c, CORE_RANGE), xbi = 0;
+    const char *xrn = xrci >= 0 && c->classes[xrci].naliases > 0 ? comp_resolve_alias_ex(c, xrci, name, NULL, &xbi) : NULL;
+    /* (a name the class aliases to a builtin is resolved to that builtin below) */
+    if ((xrt == TY_FLOAT_RANGE || xrt == TY_STR_RANGE || xrt == TY_TIME_RANGE || xrt == TY_OBJ_RANGE) &&
+        !(xrn && xbi && !sp_streq(xrn, name)) && an_range_reopen_target(c, id) >= 0) {
+      TyKind xr;
+      if (infer_user_method_call(c, id, nt, name, recv, argc, argv, xrt, 0, &xr)) return xr;
+    }
   }
   { TyKind kr; if (infer_kernel_row(c, id, name, argc, argv, &kr)) return kr; }
   { TyKind ar; if (infer_arysub_call(c, id, &ar)) return ar; }   /* Array's, on an Array subclass (#7449) */
@@ -10626,7 +10643,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   {
     int aci = -1;
     if (recv >= 0) {
-      const char *bcn = builtin_class_of_type(infer_type(c, recv));
+      TyKind art = infer_type(c, recv);
+      const char *bcn = builtin_class_of_type(art);
+      if (!bcn && (art == TY_FLOAT_RANGE || art == TY_STR_RANGE) && an_range_reopened(c)) bcn = "Range";
       if (bcn) aci = comp_builtin_class_named(c, bcn);
     }
     else {
@@ -12395,8 +12414,51 @@ static TyKind infer_conditional_attr_write(Compiler *c, int id) {
   return v2 >= 0 ? infer_type(c, v2) : TY_UNKNOWN;
 }
 
+/* A program that reopens Range and has a Range of Floats, Strings, Times or objects takes `self` of a Range method
+   boxed, as an Array's does, so one body serves every kind of Range; an Integer-only program keeps the unboxed
+   sp_Range. Set by the fixpoint (an_range_poly_latch) once such a Range is typed, and kept. */
+int g_range_poly_self = 0;
+/* Does the program define a method in Range itself (a reopen, or a module it includes or prepends is not counted)? */
+int an_range_reopened(Compiler *c) {
+  static Compiler *cc; static int cn = -1, cres;
+  if (cc == c && cn == c->nscopes) return cres;
+  cc = c; cn = c->nscopes; cres = 0;
+  int rci = comp_core_class(c, CORE_RANGE);
+  cres = rci >= 0 && c->classes[rci].naliases > 0;   /* (an alias of a builtin: Rails' `alias overlaps? overlap?`) */
+  for (int k = 0; rci >= 0 && k < c->nscopes && !cres; k++)
+    cres = c->scopes[k].class_id == rci && c->scopes[k].def_node >= 0;
+  return cres;
+}
+/* the method the program gives Range (a def in it, or a module it prepends or includes) that a call of the
+   name reaches, for a Range of any kind: -1 for none or a builtin-only call */
+int an_range_reopen_target(Compiler *c, int id) {
+  const char *name = nt_str(c->nt, id, "name");
+  int rci = comp_core_class(c, CORE_RANGE);
+  if (!name || rci < 0 || cplan_builtin_call(c, id)) return -1;
+  int mi = call_target(c, id, rci, name, 0, NULL);
+  return mi >= 0 && !cplan_reopen_runs_builtin(c, id, mi) ? mi : -1;
+}
+void an_range_poly_latch(Compiler *c) {
+  if (g_range_poly_self) return;
+  if (!an_range_reopened(c)) return;
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count && id < c->node_cap; id++) {
+    TyKind t = comp_ntype(c, id);
+    if (t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE) { g_range_poly_self = 1; cplan_targets_drop(); comp_touch_global(); return; }
+    /* a Range built from ends that are not Integers (a Date's, a boxed value: typed TY_RANGE over a box) */
+    if (nt_kind(nt, id) == NK_RangeNode) {
+      for (int e = 0; e < 2; e++) {
+        int ep = nt_ref(nt, id, e ? "right" : "left");
+        TyKind et = ep >= 0 ? comp_ntype(c, ep) : TY_NIL;
+        if (et != TY_INT && et != TY_NIL && et != TY_UNKNOWN && et != TY_BIGINT) { g_range_poly_self = 1; cplan_targets_drop(); comp_touch_global(); return; }
+      }
+    }
+  }
+}
+
 TyKind infer_builtin_self(Compiler *c, int self_cls) {
   const char *cn = c->classes[self_cls].name;
+  if (g_range_poly_self && sp_streq(cn, "Range")) return TY_POLY;
   if (sp_streq(cn, "String"))  return TY_STRING;
   if (sp_streq(cn, "Integer")) return TY_INT;
   if (sp_streq(cn, "Float"))   return TY_FLOAT;

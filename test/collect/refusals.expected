@@ -2028,14 +2028,6 @@ spinel: 1 refusal, nothing written
 == test/reject/platform_guard_match_state_read.rb [promote] rc=1
 spinel: test/reject/platform_guard_match_state_read.rb:5: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically): node N (CallNode `eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
-== test/reject/range_prepended_alias_chain_endpoint_write.rb [default] rc=1
-spinel: test/reject/range_prepended_alias_chain_endpoint_write.rb:17: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
-== test/reject/range_prepended_alias_chain_endpoint_write.rb [promote] rc=1
-spinel: test/reject/range_prepended_alias_chain_endpoint_write.rb:17: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
-== test/reject/range_prepended_alias_endpoint_write.rb [default] rc=1
-spinel: test/reject/range_prepended_alias_endpoint_write.rb:16: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
-== test/reject/range_prepended_alias_endpoint_write.rb [promote] rc=1
-spinel: test/reject/range_prepended_alias_endpoint_write.rb:16: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
 == test/reject/range_rational_bound.rb [default] rc=1
 spinel: test/reject/range_rational_bound.rb:7: a Range with a Rational or Complex bound: a Range holds Integer, Float or String bounds, so it has nowhere to hold one. Comparing against the bounds directly (`x >= lo && x <= hi`) needs no Range and does work
 == test/reject/range_rational_bound.rb [promote] rc=1
@@ -2044,40 +2036,36 @@ spinel: test/reject/range_rational_bound.rb:7: a Range with a Rational or Comple
 spinel: test/reject/range_rational_walk_own_map.rb:8: a Range with a Rational or Complex bound: a Range holds Integer, Float or String bounds, so it has nowhere to hold one. Comparing against the bounds directly (`x >= lo && x <= hi`) needs no Range and does work
 == test/reject/range_rational_walk_own_map.rb [promote] rc=1
 spinel: test/reject/range_rational_walk_own_map.rb:8: a Range with a Rational or Complex bound: a Range holds Integer, Float or String bounds, so it has nowhere to hold one. Comparing against the bounds directly (`x >= lo && x <= hi`) needs no Range and does work
-== test/reject/range_reopen_float_range.rb [default] rc=1
-spinel: test/reject/range_reopen_float_range.rb:8: a method the program defines in Range, called on a Range of Floats: only an Integer Range runs it
-== test/reject/range_reopen_float_range.rb [promote] rc=1
-spinel: test/reject/range_reopen_float_range.rb:8: a method the program defines in Range, called on a Range of Floats: only an Integer Range runs it
-== test/reject/range_reopen_obj_range.rb [default] rc=1
-spinel: test/reject/range_reopen_obj_range.rb:16: a method the program defines in Range, called on a Range of objects: only an Integer Range runs it
-== test/reject/range_reopen_obj_range.rb [promote] rc=1
-spinel: test/reject/range_reopen_obj_range.rb:16: a method the program defines in Range, called on a Range of objects: only an Integer Range runs it
-== test/reject/range_reopen_string_range.rb [default] rc=1
-spinel: test/reject/range_reopen_string_range.rb:12: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
-== test/reject/range_reopen_string_range.rb [promote] rc=1
-spinel: test/reject/range_reopen_string_range.rb:12: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
-== test/reject/range_reopen_string_range_array_name.rb [default] rc=1
-spinel: test/reject/range_reopen_string_range_array_name.rb:14: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
-== test/reject/range_reopen_string_range_array_name.rb [promote] rc=1
-spinel: test/reject/range_reopen_string_range_array_name.rb:14: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
+== test/reject/range_reopen_any_in_instance_eval.rb [default] rc=1
+spinel: test/reject/range_reopen_any_in_instance_eval.rb:4: Range#any? called on a Range that may be boxed (self in a method the program defines in Range, or a receiver of no settled type): it is not compiled for a Range of Floats, Strings, Times or objects (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/range_reopen_any_in_instance_eval.rb [promote] rc=1
+spinel: test/reject/range_reopen_any_in_instance_eval.rb:4: Range#any? called on a Range that may be boxed (self in a method the program defines in Range, or a receiver of no settled type): it is not compiled for a Range of Floats, Strings, Times or objects (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/range_reopen_any_through_local.rb [default] rc=1
+spinel: test/reject/range_reopen_any_through_local.rb:3: Range#any? called on a Range that may be boxed (self in a method the program defines in Range, or a receiver of no settled type): it is not compiled for a Range of Floats, Strings, Times or objects (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/range_reopen_any_through_local.rb [promote] rc=1
+spinel: test/reject/range_reopen_any_through_local.rb:3: Range#any? called on a Range that may be boxed (self in a method the program defines in Range, or a receiver of no settled type): it is not compiled for a Range of Floats, Strings, Times or objects (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/range_reopen_any_through_method_object.rb [default] rc=1
+spinel: Range#any? called on a Range that may be boxed (self in a method the program defines in Range, or a receiver of no settled type): it is not compiled for a Range of Floats, Strings, Times or objects (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/range_reopen_any_through_method_object.rb [promote] rc=1
+spinel: Range#any? called on a Range that may be boxed (self in a method the program defines in Range, or a receiver of no settled type): it is not compiled for a Range of Floats, Strings, Times or objects (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/range_reopen_boxed_self_any.rb [default] rc=1
+spinel: test/reject/range_reopen_boxed_self_any.rb:7: Range#any? called on a Range that may be boxed (self in a method the program defines in Range, or a receiver of no settled type): it is not compiled for a Range of Floats, Strings, Times or objects (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/range_reopen_boxed_self_any.rb [promote] rc=1
+spinel: test/reject/range_reopen_boxed_self_any.rb:7: Range#any? called on a Range that may be boxed (self in a method the program defines in Range, or a receiver of no settled type): it is not compiled for a Range of Floats, Strings, Times or objects (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/range_reopen_yield_container.rb [default] rc=1
 spinel: test/reject/range_reopen_yield_container.rb:11: a yielding method of a reopened Integer, Float, Symbol, Random, Range, Time or NilClass that hands its block an Array or Hash is not supported by AOT compilation
 spinel: 1 refusal, nothing written
 == test/reject/range_reopen_yield_container.rb [promote] rc=1
 spinel: test/reject/range_reopen_yield_container.rb:11: a yielding method of a reopened Integer, Float, Symbol, Random, Range, Time or NilClass that hands its block an Array or Hash is not supported by AOT compilation
 spinel: 1 refusal, nothing written
-== test/reject/range_reopened_endpoint_write.rb [default] rc=1
-spinel: test/reject/range_reopened_endpoint_write.rb:11: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
-== test/reject/range_reopened_endpoint_write.rb [promote] rc=1
-spinel: test/reject/range_reopened_endpoint_write.rb:11: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
-== test/reject/range_reopened_member_answer.rb [default] rc=1
-spinel: test/reject/range_reopened_member_answer.rb:9: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
-== test/reject/range_reopened_member_answer.rb [promote] rc=1
-spinel: test/reject/range_reopened_member_answer.rb:9: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
-== test/reject/range_reopened_time_range.rb [default] rc=1
-spinel: test/reject/range_reopened_time_range.rb:9: a method the program defines in Range, called on a Range of Times: only an Integer Range runs it
-== test/reject/range_reopened_time_range.rb [promote] rc=1
-spinel: test/reject/range_reopened_time_range.rb:9: a method the program defines in Range, called on a Range of Times: only an Integer Range runs it
 == test/reject/rational_include_method.rb [default] rc=1
 spinel: test/reject/rational_include_method.rb:9: unsupported a method of a module included or prepended into Rational or Complex (define it in the class body instead): node N (CallNode `desc`) recv=RationalNode/ty14 argc=0
 spinel: 1 refusal, nothing written

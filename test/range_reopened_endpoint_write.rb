@@ -1,5 +1,4 @@
-# A reopened Range#first is compiled for an Integer Range alone, so the
-# call on a Range of Strings is refused, not answered with the builtin's
+# A reopened Range#first runs for a Range of Strings, not the builtin's
 # endpoint.
 $g = String.new("other")
 class Range
