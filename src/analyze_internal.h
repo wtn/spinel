@@ -665,6 +665,10 @@ TyKind an_builtin_answer(Compiler *c, int id);
 /* the kind of a value of class self_cls: a reopened builtin's own (Time -> TY_TIME),
    else the object */
 TyKind infer_builtin_self(Compiler *c, int self_cls);
+void an_range_poly_latch(Compiler *c);
+int an_range_reopened(Compiler *c);
+int an_range_reopen_target(Compiler *c, int id);
+extern int g_range_poly_self;
 TyKind builtin_value_kind(const char *n);   /* the builtin class n's own value kind, or TY_UNKNOWN */
 TyKind an_self_node_type(Compiler *c, int id);
 int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out);

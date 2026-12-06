@@ -2072,9 +2072,11 @@ int is_symbol_exception_accessor(const char *n) {
   return sp_streq(n, "reason") || sp_streq(n, "tag") || sp_streq(n, "key") || sp_streq(n, "name");
 }
 
+extern int g_range_poly_self;
 int is_boxed_self_class_name(const char *name) {
   return name && (sp_streq(name, "Object") || sp_streq(name, "Numeric") ||
-                  sp_streq(name, "Array") || sp_streq(name, "Hash"));
+                  sp_streq(name, "Array") || sp_streq(name, "Hash") ||
+                  (g_range_poly_self && sp_streq(name, "Range")));   /* (a program with a non-Integer Range and a Range method) */
 }
 
 /* Classes whose reopenings keep the runtime value instead of a user struct.

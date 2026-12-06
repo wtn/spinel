@@ -2601,8 +2601,9 @@ static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *cl
     if (ty_is_object(rt)) mi = call_target(c, id, *cls = ty_object_class(rt), name, 0, NULL);
     /* an Array, a Hash or a Range whose class the program reopens with
        the method: the reopen's def is the target */
-    else if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE)
-      mi = an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : rt == TY_RANGE ? CORE_RANGE : CORE_ARRAY);
+    else if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE ||
+             ((rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) && an_range_reopened(c)))
+      mi = an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : rt != TY_RANGE && !ty_is_array(rt) ? CORE_RANGE : rt == TY_RANGE ? CORE_RANGE : CORE_ARRAY);
   }
   if (class_recv) *class_recv = ci >= 0;
   if (mi < 0 && roots) {
@@ -13098,12 +13099,20 @@ static int desugar_str_range_methods(Compiler *c) {
     /* step / % walk the members by stride: their own arm answers, the block
        form's too when the stride is an Integer (see below, #3671). */
     "step", "%", NULL };
+  int rci0 = comp_core_class(c, CORE_RANGE);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= n0) break;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
     if (range_object_face(nm)) continue;
+    /* a name the program aliases in Range (`alias overlaps? overlap?`) is resolved to its target by the call's
+       inference, not routed to the member Array under the alias's name */
+    if (has_range_reopen && c->classes[rci0].naliases > 0) {
+      int bi0 = 0;
+      const char *rn0 = comp_resolve_alias_ex(c, rci0, nm, NULL, &bi0);
+      if (rn0 && !sp_streq(rn0, nm)) continue;
+    }
     NodeKind rk = nt_kind(nt, recv);
     if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
         rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
@@ -46007,6 +46016,7 @@ static void renarrow_snap_free(RenarrowSnap *sn) {
 }
 
 static void an_phase_infer_fixpoint(Compiler *c) {
+  g_range_poly_self = 0;
   g_fixpoint_rounds = 0;
   g_fixpoint_capped = 0;
   AN_STEP_V("mark_ie_rebindable_literals", mark_ie_rebindable_literals(c));
@@ -46023,6 +46033,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
   for (int iter = 0; iter < rc.cap; iter++) {
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
     g_infer_round = iter + 1;
+    an_range_poly_latch(c);
     int ch = 0;
     AN_PASS_V("seed_unsupplied_nil_defaults", seed_unsupplied_nil_defaults(c));   /* ahead of the round's binding, every round: the round's reset clears it (#4583) */
     sp_narrow_memo_bump();  /* invalidate per-iteration narrow-helper memo */

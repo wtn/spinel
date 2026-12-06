@@ -3,6 +3,7 @@
    a run of its arms, in their order, and answers 1 when one emitted the call
    (codegen_call_arms.h). */
 
+extern int g_range_poly_self;
 #include "codegen_internal.h"
 #include "repr.h"
 #include "codegen_poly.h"
@@ -11,6 +12,7 @@
 #include "method_table_check.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
+int an_range_reopened(Compiler *c);
 
 /* The class value of builtin class `name`, as the compiler writes it: the
    reopening's class index when the program reopens the class, the index the
@@ -7665,6 +7667,10 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     case TY_TIME: case TY_THREAD: case TY_FIBER:
     case TY_ENUMERATOR: case TY_IO: case TY_CLASS:
       oc_cn = core_of_type(rt); break;
+    /* a Range of Floats, Strings, Times or objects, whose methods take self boxed (g_range_poly_self) */
+    case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE:
+      if (an_range_reopened(c)) oc_cn = core_of_type(rt);
+      break;
     default: break;
     }
     if (oc_cn >= 0) {
@@ -7679,7 +7685,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
           /* the method's own name: an alias's call names the method it
              resolved to */
           buf_printf(b, "%s(", mc_method(c, &c->scopes[oc_mi]));
-          int open = emit_reopen_recv_args(c, id, oc_mi, recv, 0, NULL, at, b);
+          int open = emit_reopen_recv_args(c, id, oc_mi, recv, g_range_poly_self && oc_cn == CORE_RANGE ? 1 : 0, NULL, at, b);
           /* a method taking `&block` takes the call's block, or NULL (#7200) */
           emit_callee_block_arg(c, id, &c->scopes[oc_mi], b);
           buf_puts(b, open ? "); })" : ")");

@@ -1,3 +1,4 @@
+extern int g_range_poly_self;
 #include "codegen_internal.h"
 #include "sp_strtab.h"
 #include "order_plan.h"
@@ -1953,7 +1954,9 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
     int ti = poly_key_reopen(c, CORE_TIME, pick_name), ri = poly_key_reopen(c, CORE_RANGE, pick_name);
     int ai = poly_key_reopen(c, CORE_ARRAY, pick_name), hi = poly_key_reopen(c, CORE_HASH, pick_name);
     if (ti >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME) ? %d : ", tv, tv, ti); }
-    if (ri >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) ? %d : ", tv, tv, ri); }
+    if (g_range_poly_self && g_poly_builtin_arm) ri = -1;   /* a super's arm is the builtin's: each kind keys by its own cls_id */
+    if (ri >= 0 && g_range_poly_self) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && sp_poly_is_range_kind(_t%d.cls_id)) ? %d : ", tv, tv, ri); }
+    else if (ri >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) ? %d : ", tv, tv, ri); }
     /* a boxed thread / fiber is a handle box naming the builtin, like a Time's */
     { int thi = poly_key_reopen(c, CORE_THREAD, pick_name), fbi = poly_key_reopen(c, CORE_FIBER, pick_name);
       if (thi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD) ? %d : ", tv, tv, thi); }
@@ -13500,6 +13503,7 @@ static int reopen_recv_held_after(Compiler *c, Scope *m, int recv, int boxed, in
   return 0;
 }
 int emit_reopen_recv_in_order(Compiler *c, int id, int mi, int recv, int boxed, const char *box_fn, size_t at, Buf *b) {
+  if (g_range_poly_self && !boxed && !box_fn && c->scopes[mi].class_id == comp_core_class(c, CORE_RANGE) && repr_self_boxed(c, mi)) boxed = 1;
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
   int args = nt_ref(nt, id, "arguments"), argc = 0;
@@ -13567,6 +13571,7 @@ static int reopen_call_leaves_self_default(Compiler *c, int id, int mi) {
 int emit_reopen_recv_args(Compiler *c, int id, int mi, int recv, int boxed, const char *box_fn, size_t at, Buf *b) {
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
+  if (g_range_poly_self && !boxed && !box_fn && m->class_id == comp_core_class(c, CORE_RANGE) && repr_self_boxed(c, mi)) boxed = 1;
   int args = nt_ref(nt, id, "arguments");
   int hold = reopen_call_leaves_self_default(c, id, mi);
   if (repr_self_handle(c, mi)) hold = 1;
@@ -19180,6 +19185,9 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   const int *argv = call_args(nt, id, &argc);
   Repr rr = repr_of(c, recv >= 0 ? recv : -1);
   TyKind rt = recv >= 0 ? rr.as_ty : TY_UNKNOWN;
+  /* a Range method of the program's `===` answers for a Range of any kind */
+  if (g_range_poly_self && recv >= 0 && (rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) &&
+      emit_call_reopen_arms(c, id, b, nt, name, recv, rt)) return 1;
   Repr a0r = repr_of(c, argc >= 1 ? argv[0] : -1);
   TyKind a0 = argc >= 1 ? a0r.as_ty : TY_UNKNOWN;
   MethodLookup ml = { .def_class = -1 };
@@ -33149,6 +33157,12 @@ void emit_call(Compiler *c, int id, Buf *b) {
   }
   if (emit_pinned_vis_raise(c, id, b)) return;
   if (emit_autoload_register(c, id, b)) return;
+  /* a method the program gives Range answers for a Range of any kind, ahead of the builtin arms (as the Array and Hash ones do) */
+  if (g_range_poly_self && nrv >= 0) {
+    TyKind rrt = repr_of(c, nrv).as_ty;
+    if ((rrt == TY_STR_RANGE || rrt == TY_FLOAT_RANGE || rrt == TY_TIME_RANGE || rrt == TY_OBJ_RANGE) &&
+        emit_call_reopen_arms(c, id, b, c->nt, nt_str(c->nt, id, "name"), nrv, rrt)) return;
+  }
   if (emit_or_take_back(c, id, b, emit_range_literal_cover)) return;
   if (emit_call_on_missing_builtin_path(c, id, b)) return;
   if (emit_const_class_call_wrap(c, id, b, emit_call)) return;
@@ -38947,6 +38961,9 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (emit_poly_builtin_method(c, id, b)) { nd_stamp(id, ND_SWITCH); return; }
   if (emit_poly_method_dispatch(c, id, b)) { nd_stamp(id, ND_SWITCH); return; }
   /* the distinct value-type ranges (float / string) answer first */
+  /* a method the program gives Range answers a Range of any kind, ahead of the builtin arms */
+  if (g_range_poly_self && recv >= 0 && (rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) &&
+      emit_call_reopen_arms(c, id, b, nt, name, recv, rt)) return;
   if (recv >= 0 && (rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE) &&
       emit_range_call(c, id, b)) return;
 

@@ -25473,11 +25473,18 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     /* an Array, Hash, Range or Enumerator reopen's own method of the name is
        the call's target, as the call plan takes it (for an Integer Range: a
        Float or String one has no route to the reopen yet) */
-    int reopen_cn = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : (rt == TY_RANGE || rt == TY_OBJ_RANGE) ? CORE_RANGE :
+    int reopen_cn = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : (rt == TY_RANGE || rt == TY_OBJ_RANGE || ((rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE) && an_range_reopened(c))) ? CORE_RANGE :
                     rt == TY_ENUMERATOR ? CORE_ENUMERATOR : -1;
     if (reopen_cn >= 0 && an_reopen_owner(c, id, reopen_cn) >= 0) {
       if (enum_unrename(nt, id)) changed = 1;
       continue;
+    }
+    /* a name the program aliases in Range (`alias overlaps? overlap?`) is resolved to its target by the call's own
+       inference, not routed to the member Array under the alias's name */
+    if ((rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE) && an_range_reopened(c)) {
+      int rci2 = comp_core_class(c, CORE_RANGE), bi2 = 0;
+      const char *rn2 = rci2 >= 0 && c->classes[rci2].naliases > 0 ? comp_resolve_alias_ex(c, rci2, name, NULL, &bi2) : NULL;
+      if (rn2 && !sp_streq(rn2, name)) continue;
     }
     if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
         rt == TY_STR_RANGE || (rt == TY_ENUMERATOR && !lazy_driven)) ok = 1;
