@@ -13971,6 +13971,9 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
    and a Method alone and raised NoMethodError for the Symbol (#12823). */
 static void proc_param_syms_intern(Compiler *c, int id);
 static int psb_may_be_symbol(Compiler *c, int node);
+/* set while an explicit `.to_proc` call's receiver is asked about (sym_to_proc_poly_split): a `&expr`
+   block argument is not widened the same way, which grew the C of every `&@hooks[:k]` */
+static int g_psb_to_proc;
 static void sv_block_local(NodeTable *nt, const int *parent, int id, const char *vn);
 static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -13982,7 +13985,10 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
     if (nt_ref(nt, ba, "expression") == id) return 0;   /* (`&expr.to_proc`: the block argument's) */
   /* (only a value a Symbol can reach: a Yielder's or a Method's to_proc is
      its own, and a send of no name the program knows is refused) */
-  if (!psb_may_be_symbol(c, ex)) return 0;
+  g_psb_to_proc = 1;
+  int may_sym = psb_may_be_symbol(c, ex);
+  g_psb_to_proc = 0;
+  if (!may_sym) return 0;
   Scope *sc = comp_scope_of(c, id);
   if (!sc) return 0;
   char vn[48];
@@ -14010,7 +14016,8 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   int els = nt_new_node(nt, "ElseNode");
   nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tp));
   int ifn = nt_new_node(nt, "IfNode");
-  nt_node_set_ref(nt, ifn, "predicate", te_call(nt, rds[3], "is_a?", te_args1(nt, te_const(nt, "Symbol")), -1));
+  /* (`Symbol === x`, not `x.is_a?(Symbol)`: a value that overrides is_a? is not asked) */
+  nt_node_set_ref(nt, ifn, "predicate", te_call(nt, te_const(nt, "Symbol"), "===", te_args1(nt, rds[3]), -1));
   nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, lam));
   nt_node_set_ref(nt, ifn, "subsequent", els);
   int body = nt_new_node(nt, "StatementsNode");
@@ -14025,7 +14032,9 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   char pa[64], pr[64];
   snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
   snprintf(pr, sizeof pr, "__svp_r_%s", comp_node_tag(c, lam));
-  LocalVar *la = scope_local_intern(sc, pa); if (la) la->is_block_param = 1;
+  /* (the receiver is boxed: whichever site the proc reaches calls it, and
+     typed from them it took an Integer where the callers pass objects) */
+  LocalVar *la = scope_local_intern(sc, pa); if (la) { la->is_block_param = 1; lv_set_type(la, TY_POLY); }
   LocalVar *lr = scope_local_intern(sc, pr); if (lr) lr->is_block_param = 1;
   proc_param_syms_intern(c, lam);
   scope_local_intern(sc, vn);
@@ -39923,6 +39932,14 @@ typedef struct {
   int depth;
 } PsbArms;
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth);
+/* does the program define a method of this name (a def, or an attribute reader)? */
+static int psb_program_method(Compiler *c, const char *nm) {
+  for (int i = 0; i < c->nscopes; i++)
+    if (c->scopes[i].name && c->scopes[i].class_id >= 0 && !c->scopes[i].is_cmethod && sp_streq(c->scopes[i].name, nm)) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    if (call_attr_target(c, -1, k, nm, CT_ATTR, NULL)) return 1;
+  return 0;
+}
 static int psb_arm(const VpLeaf *leaf, void *ud) {
   PsbArms *a = ud;
   if (leaf->kind == VPK_EXPR) psb_collect(a->c, leaf->node, a->elems, a->s, a->depth + 1);
@@ -40055,8 +40072,16 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     if (!elems && nm && (sp_streq(nm, "[]") || sp_streq(nm, "first") || sp_streq(nm, "last") ||
                          sp_streq(nm, "sample") || sp_streq(nm, "fetch") || sp_streq(nm, "at")))
       psb_collect(c, nt_ref(nt, node, "receiver"), 1, s, depth + 1);
+    /* a reader or method of the program (`options` of `attr_reader :options`), asked for the container whose
+       element is read: what it returns is not followed here, so the value may be a Symbol made at run time */
+    else if (g_psb_to_proc && elems && nm && (nt_ref(nt, node, "receiver") < 0 || nt_kind(nt, nt_ref(nt, node, "receiver")) == NK_SelfNode) && nt_ref(nt, node, "arguments") < 0 &&
+             psb_program_method(c, nm))
+      s->dyn = 1;
     return;
   }
+  case NK_InstanceVariableReadNode:   /* `@options[:k]`: whatever the writes of @options hold */
+    if (g_psb_to_proc && elems) s->dyn = 1;
+    return;
   case NK_LocalVariableReadNode: {
     const char *vn = nt_str(nt, node, "name");
     for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
