@@ -44232,6 +44232,7 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_def_unless_method_defined(c); /* def m .. end unless method_defined?(:m), answered in program order --
                                            ahead of the runtime-condition defs, which it answers statically */
   AN_STEP_V("desugar_conditional_defs", desugar_conditional_defs(c));
+  AN_STEP_V("desugar_undef_over_class_list", desugar_undef_over_class_list(c));   /* [A, B].each { |k| k.undef_method(:m) } -> class A; undef_method :m; end ... */
   AN_STEP_V("desugar_concat_builtin_version", desugar_concat_builtin_version(c));
   AN_STEP_V("desugar_method_override_super", desugar_method_override_super(c));   /* super in a program's own def method -> self.method, builtin_only */
   lower_run(c, &lc, LW_MARK_MATCH_RANGES);   /* when 0..0.05 matches as 0.0..0.05 */

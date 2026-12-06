@@ -1518,6 +1518,8 @@ int obj_root_display_scope(Compiler *c, int site, int k, int inspect);
 const char *obj_str_cname(Compiler *c, int site, int cid, int want_inspect);
 int obj_str_undef(Compiler *c, int site, int cid, int want_inspect);
 void emit_nomethod_raise(Compiler *c, int obj, int argc, const int *argv, const char *name, const char *dflt, const char *same, Buf *b);
+int builtin_undef_stops(Compiler *c, int id, int recv, TyKind rt, const char *name);
+int emit_builtin_undef_raise(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, TyKind rt, const char *name);
 void emit_nomethod_raise_boxed(Buf *b, const char *name, int tv, const char *dflt);
 void emit_nomethod_raise_unless_nil(Compiler *c, int obj, const char *name, const char *dflt, const char *nil_ans, Buf *b);
 int emit_delegate_undef_arm(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b);

@@ -6175,6 +6175,13 @@ void register_alias_methods(Compiler *c, int modules) {
   mtab_leave(c);
 }
 
+/* Does an entry before the undef a[i] define the name on the same class side (a def, a define_method, an alias)? */
+static int undef_after_own_def(const ElabEntry *a, int i) {
+  for (int j = 0; j < i; j++)
+    if ((a[j].kind == LR_DEF || a[j].kind == LR_DEFINE_METHOD || a[j].kind == LR_ALIAS) && a[j].cls == a[i].cls && a[j].sg == a[i].sg &&
+        sp_streq(a[j].name, a[i].name)) return 1;
+  return 0;
+}
 /* Each class's undefs, from the load record (elab_entries), in the order
    the load phase runs them: a definition of the name on the same class side
    after the undef defines it again (`undef a; def a = 10`), so only an undef
@@ -6188,7 +6195,17 @@ void register_undefs(Compiler *c) {
     int later = 0;
     for (int j = i + 1; j < n && !later; j++)
       later = a[j].kind != LR_UNDEF && a[j].cls == a[i].cls && a[j].sg == a[i].sg && sp_streq(a[j].name, a[i].name);
-    if (!later) comp_add_undef(&c->classes[a[i].cls], a[i].name);
+    if (!later) {
+      ClassInfo *uk = &c->classes[a[i].cls];
+      /* a builtin class's own def of the name, undefined in the same program: its calls are rewritten to the def's
+         function before the undef is read, so they would run it */
+      if (uk->core_slot >= 0 && comp_core_class(c, uk->core_slot) == a[i].cls && (sp_streq(uk->name, "Integer") || sp_streq(uk->name, "Float")) && a[i].node >= 0 && undef_after_own_def(a, i)) {
+        char um[300];
+        snprintf(um, sizeof um, "%s#%s: undef_method of a method that the program's own reopening of %s defines is not supported (see docs/limitations.md)", uk->name, a[i].name, uk->name);
+        unsupported_feature(c, a[i].node, um);
+      }
+      comp_add_undef(uk, a[i].name);
+    }
   }
   free(a);
 }

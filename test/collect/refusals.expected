@@ -2732,6 +2732,26 @@ spinel: 1 refusal, nothing written
 == test/reject/typed_array_include_user_eq.rb [promote] rc=1
 spinel: test/reject/typed_array_include_user_eq.rb:7: Array#include? of a user object defining == in a typed Array
 spinel: 1 refusal, nothing written
+== test/reject/undef_builtin_args_block_call.rb [default] rc=1
+spinel: test/reject/undef_builtin_args_block_call.rb:4: unsupported a call of 'with' with arguments and a block on a boxed receiver or a String, Array, Hash or Proc, where a builtin class undefs it with undef_method, is not supported (see docs/limitations.md): node N (CallNode `with`) recv=LocalVariableReadNode/ty49 argc=1 arg0ty27
+spinel: 1 refusal, nothing written
+== test/reject/undef_builtin_args_block_call.rb [promote] rc=1
+spinel: test/reject/undef_builtin_args_block_call.rb:4: unsupported a call of 'with' with arguments and a block on a boxed receiver or a String, Array, Hash or Proc, where a builtin class undefs it with undef_method, is not supported (see docs/limitations.md): node N (CallNode `with`) recv=LocalVariableReadNode/ty49 argc=1 arg0ty27
+spinel: 1 refusal, nothing written
+== test/reject/undef_builtin_list_method_reflection.rb [default] rc=1
+spinel: test/reject/undef_builtin_list_method_reflection.rb:4: a method, an alias or an instance_method of a name that undef_method over a list of classes removes is not supported (see docs/limitations.md)
+== test/reject/undef_builtin_list_method_reflection.rb [promote] rc=1
+spinel: test/reject/undef_builtin_list_method_reflection.rb:4: a method, an alias or an instance_method of a name that undef_method over a list of classes removes is not supported (see docs/limitations.md)
+== test/reject/undef_builtin_own_def_same_program.rb [default] rc=1
+spinel: test/reject/undef_builtin_own_def_same_program.rb:3: Integer#with: undef_method of a method that the program's own reopening of Integer defines is not supported (see docs/limitations.md)
+== test/reject/undef_builtin_own_def_same_program.rb [promote] rc=1
+spinel: test/reject/undef_builtin_own_def_same_program.rb:3: Integer#with: undef_method of a method that the program's own reopening of Integer defines is not supported (see docs/limitations.md)
+== test/reject/undef_builtin_self_call.rb [default] rc=1
+spinel: test/reject/undef_builtin_self_call.rb:4: unsupported a call of 'with' on self, where the class of self undefs it with undef_method, is not supported (see docs/limitations.md): node N (CallNode `with`) recv=LocalVariableReadNode/ty3 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/undef_builtin_self_call.rb [promote] rc=1
+spinel: test/reject/undef_builtin_self_call.rb:4: unsupported a call of 'with' on self, where a class of self undefs it with undef_method, is not supported (see docs/limitations.md): node N (CallNode `with`) recv=LocalVariableReadNode/ty49 argc=0
+spinel: 1 refusal, nothing written
 == test/reject/unsupported_node_kind.rb [default] rc=1
 spinel: test/reject/unsupported_node_kind.rb:10: warning: regex literal in condition
 spinel: test/reject/unsupported_node_kind.rb:5: unsupported condition (non-bool): FlipFlopNode at test/reject/unsupported_node_kind.rb:5:8

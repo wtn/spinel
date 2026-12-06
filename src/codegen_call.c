@@ -37094,6 +37094,14 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
   g_rto_by_cls = -1;
   g_rto_exc = 0;
   if (recv >= 0 && respond_to_guard_reaches(c, rt, qm)) return -1;
+  /* a builtin class that undefs a method of the program's Object hides it from its values (what a call of it raises for) */
+  if (recv >= 0 && qm && builtin_undef_stops(c, id, recv, rt, qm) == 1) {
+    /* (unless the program's respond_to_missing? may answer for the name) */
+    int hit = 0;
+    for (int k = 0; k < c->nclasses && !hit; k++)
+      hit = call_target(c, -1, k, "respond_to_missing?", CT_METHODS, NULL) >= 0 && (k == comp_core_class(c, CORE_OBJECT) || k == comp_core_class(c, CORE_KERNEL) || is_descendant(c, comp_core_class(c, CORE_OBJECT), k) || c->classes[k].core_slot >= 0);
+    if (!hit) return 0;
+  }
   /* respond_to?(sym, include_all=false): by default only public methods
      answer true; a literal `true` 2nd arg includes private+protected. A
      non-literal 2nd arg can't be folded, so a private/protected match is
@@ -37215,7 +37223,8 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
     for (int i = 0; i < 2 && rv >= 0 && cores[i] >= 0; i++) {
       int bci = comp_core_class(c, cores[i]);
       if (builtin_method_known(core_class_name(cores[i]), qm) ||
-          (bci >= 0 && !is_object_root(c->classes[bci].name) && call_target(c, -1, bci, qm, CT_METHODS, NULL) >= 0)) rv = -1;
+          (bci >= 0 && !is_object_root(c->classes[bci].name) && call_target(c, -1, bci, qm, CT_METHODS, NULL) >= 0) ||
+          (bci >= 0 && !is_object_root(c->classes[bci].name) && cplan_undefined(c, bci, 0, qm))) rv = -1;   /* (an undef in the value's own class hides Object's) */
     }
     if (rv >= 0) {
       if (rv == SP_VIS_PUBLIC) resolved = yes = 1;
@@ -38276,12 +38285,146 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
+/* A call of an Object method of the program's on a receiver of one pointer-backed class (an object, a String), where NilClass
+   undefs the name: a nil there (the class's slot also holds nil) raises NoMethodError, any other value runs the call. */
+static int g_nil_undef_open;
+static int emit_nil_undef_guard(Compiler *c, int id, Buf *b) {
+  if (g_nil_undef_open) return 0;
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), oc = comp_core_class(c, CORE_OBJECT), nk = comp_core_class(c, CORE_NILCLASS);
+  if (!name || recv < 0 || oc < 0 || nk < 0 || nt_safe_nav(nt, id)) return 0;
+  TyKind t = comp_ntype(c, recv);
+  if (t == TY_POLY || t == TY_NIL || t == TY_UNKNOWN || t == TY_INT || t == TY_BOOL || ty_is_untyped(t)) return 0;
+  if (call_target(c, id, oc, name, 0, NULL) < 0 || !cplan_undefined(c, nk, 0, name)) return 0;
+  /* (a class that has the name itself, or undefs it, is no Object's: its own receivers are asked above) */
+  int pointer = (ty_is_object(t) && !comp_ty_value_obj(c, t)) || t == TY_STRING || ty_nullable_builtin_id(t);
+  /* (a plain Integer, Float or Symbol slot holds no nil unless it is the nullable form; a value object has none) */
+  if (!pointer && !(oint_kind(t) ? node_may_be_nil(c, recv) : 0)) return 0;
+  if (!pointer) {
+    char um[300];
+    snprintf(um, sizeof um, "a call of '%s' on a receiver that may be nil, where NilClass undefs it with undef_method, is not supported (see docs/limitations.md)", name);
+    unsupported(c, id, um);
+  }
+  int mark = g_n_argov;
+  argov_reserve();
+  hold_and_bind_pre(c, recv, 1);
+  Buf rb = {0}, in = {0};
+  emit_expr(c, recv, &rb);
+  g_nil_undef_open = 1;
+  emit_call_body(c, id, &in);
+  g_nil_undef_open = 0;
+  view_unbind(mark);
+  Repr rr = repr_of(c, id);
+  Buf dfl = {0}, ct = {0};
+  if (rr.kind == RK_BOXED) buf_puts(&dfl, "sp_box_nil()");
+  else { emit_ctype(c, rr.as_ty, &ct); buf_printf(&dfl, "(%s)0", ct.p ? ct.p : "int"); }
+  buf_printf(b, "((!(%s)) ? (sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_nil())), %s) : %s)", rb.p, name, dfl.p, in.p);
+  free(rb.p); free(in.p); free(dfl.p); free(ct.p);
+  return 1;
+}
+/* A call of an Object method of the program's on a receiver of no known class, where NilClass, TrueClass, FalseClass, Integer,
+   Float or Symbol undefs the name: a value of one of them raises NoMethodError, any other runs the call (the dispatch's
+   default arm is Object's method). Another builtin class that undefs it is not handled (the dispatch refuses it). */
+int g_poly_undef_open;
+static int emit_poly_undef_guard(Compiler *c, int id, Buf *b) {
+  if (g_poly_undef_open) return 0;
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *name = nt_str(nt, id, "name");
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (recv < 0 || !name || oc < 0 || comp_ntype(c, recv) != TY_POLY || call_target(c, id, oc, name, 0, NULL) < 0) return 0;
+  static const struct { int core; const char *test; } K[] = {
+    { CORE_NILCLASS, "_R.tag == SP_TAG_NIL" }, { CORE_TRUECLASS, "(_R.tag == SP_TAG_BOOL && _R.v.b)" },
+    { CORE_FALSECLASS, "(_R.tag == SP_TAG_BOOL && !_R.v.b)" }, { CORE_INTEGER, "(_R.tag == SP_TAG_INT || _R.tag == SP_TAG_BIGINT)" },
+    { CORE_FLOAT, "_R.tag == SP_TAG_FLT" }, { CORE_SYMBOL, "_R.tag == SP_TAG_SYM" } };
+  int any = 0, handled = 0, other = 0;
+  mtab_enter(c);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!comp_is_undeffed_in_chain(c, k, name)) continue;
+    any = 1;
+    int own = 0;
+    for (size_t j = 0; j < sizeof K / sizeof K[0]; j++) if (comp_core_class(c, K[j].core) == k) own = 1;
+    handled |= own;
+    if (!own) other = 1;
+  }
+  mtab_leave(c);
+  if (!any || !handled || other) return 0;
+  if (nt_kind(nt, recv) == NK_SelfNode || (nt_kind(nt, recv) == NK_LocalVariableReadNode &&
+      (sp_streq(nt_str(nt, recv, "name"), "__self") || !strncmp(nt_str(nt, recv, "name"), "__ie_", 5)))) {
+    char um[300];
+    snprintf(um, sizeof um, "a call of '%s' on self, where a class of self undefs it with undef_method, is not supported (see docs/limitations.md)", name);
+    unsupported(c, id, um);
+  }
+  Buf cond = {0};
+  mtab_enter(c);
+  for (size_t j = 0; j < sizeof K / sizeof K[0]; j++) {
+    int k = comp_core_class(c, K[j].core);
+    if (k < 0 || !comp_is_undeffed_in_chain(c, k, name)) continue;
+    if (K[j].core == CORE_NILCLASS && nt_safe_nav(nt, id)) continue;   /* (`&.` answers nil for nil) */
+    if (cond.len) buf_puts(&cond, " || ");
+    buf_puts(&cond, K[j].test);
+  }
+  mtab_leave(c);
+  if (!cond.len) { free(cond.p); return 0; }
+  int mark = g_n_argov;
+  argov_reserve();
+  hold_and_bind_pre(c, recv, 1);
+  Buf rb = {0}, in = {0};
+  emit_boxed(c, recv, &rb);
+  g_poly_undef_open = 1;
+  emit_call_body(c, id, &in);
+  g_poly_undef_open = 0;
+  view_unbind(mark);
+  Repr rr = repr_of(c, id);
+  Buf dfl = {0}, ct = {0};
+  if (rr.kind == RK_BOXED) buf_puts(&dfl, "sp_box_nil()");
+  else { emit_ctype(c, rr.as_ty, &ct); buf_printf(&dfl, "(%s)0", ct.p ? ct.p : "int"); }
+  /* the receiver text stands in for _R in each test */
+  Buf tst = {0};
+  for (const char *p = cond.p; *p; p++) {
+    if (p[0] == '_' && p[1] == 'R') { buf_puts(&tst, rb.p); p++; }
+    else buf_putn(&tst, p, 1);
+  }
+  buf_printf(b, "((%s) ? (sp_raise_nomethod(sp_nomethod_msg(\"%s\", %s)), %s) : %s)", tst.p, name, rb.p, dfl.p, in.p);
+  free(cond.p); free(rb.p); free(in.p); free(dfl.p); free(ct.p); free(tst.p);
+  return 1;
+}
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b);
 void emit_call_body(Compiler *c, int id, Buf *b) {
 #ifdef SP_EMIT_TRACE
   emit_trace_node(c, id, 'c');
 #endif
+  { /* method(:m) of a name the receiver's class undefs raises NameError (not NoMethodError) at the call */
+    const char *mn = nt_str(c->nt, id, "name");
+    int mr = nt_ref(c->nt, id, "receiver"), ma = 0;
+    const int *mv = mn && mr >= 0 ? nt_call_args(c->nt, id, &ma) : NULL;
+    if (mv && ma >= 1 && (!strcmp(mn, "method") || !strcmp(mn, "public_method")) && nt_kind(c->nt, mv[0]) == NK_SymbolNode &&
+        builtin_undef_stops(c, id, mr, comp_ntype(c, mr), nt_str(c->nt, mv[0], "value")))
+      unsupported(c, id, "method of a name that a builtin class undefs with undef_method is not supported (see docs/limitations.md)"); }
+  { /* Object's method of the program's called with arguments and a block on a value of a builtin class, in a program where a builtin
+       class undefs the name: the dispatch of that shape does not reach Object's method for a String, Array, Hash or Proc */
+    const char *bn = nt_str(c->nt, id, "name");
+    int br = nt_ref(c->nt, id, "receiver"), bo = comp_core_class(c, CORE_OBJECT);
+    if (bn && br >= 0 && bo >= 0 && !g_poly_undef_open && !g_nil_undef_open) {
+      TyKind bt = comp_ntype(c, br);
+      int bac = 0;
+      nt_call_args(c->nt, id, &bac);
+      int blk = nt_ref(c->nt, id, "block") >= 0;
+      if (bac > 0 && blk && (bt == TY_POLY || bt == TY_STRING || ty_nullable_builtin_id(bt)) && !(ty_is_object(bt) && bt != TY_POLY) &&
+          cplan_builtin_undefs_name(c, bn) && call_target(c, id, bo, bn, 0, NULL) >= 0) {
+        char um[300];
+        snprintf(um, sizeof um, "a call of '%s' with arguments and a block on a boxed receiver or a String, Array, Hash or Proc, where a builtin class undefs it with undef_method, is not supported (see docs/limitations.md)", bn);
+        unsupported(c, id, um);
+      }
+    }
+  }
+  if (emit_nil_undef_guard(c, id, b)) return;
+  if (emit_poly_undef_guard(c, id, b)) return;
   if (emit_cext_call(c, id, b) || emit_missing_call(c, id, b)) return;
+  { int ur = nt_ref(c->nt, id, "receiver");
+    const char *un = nt_str(c->nt, id, "name");
+    if (ur >= 0 && un && emit_builtin_undef_raise(c, id, b, c->nt, ur, comp_ntype(c, ur), un)) return; }
   /* (a boxed receiver's reader that leaves its `&b` unused is the blockless call, as the analysis types it:
      the emitters of a boxed receiver's builtins take no block, and the call fell through to a Hash's face) */
   { int r = nt_ref(c->nt, id, "receiver");

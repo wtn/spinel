@@ -182,6 +182,10 @@ int cplan_root_reopen_owner(Compiler *c, const CallPlan *p);
    protected method of a name a builtin has, nor one closed to the call)?
    The analysis asks cplan_user_fresh's plan, its types still moving. */
 int cplan_root_reopen_call(Compiler *c, int id, const CallPlan *p);
+/* Does the class a receiver of type rt is an instance of, or one below it, undef `name`, which Object's method would answer? */
+int cplan_recv_undefs_root(Compiler *c, TyKind rt, const char *name);
+int cplan_recv_undef_class(Compiler *c, TyKind rt, const char *name);
+int cplan_builtin_undefs_name(Compiler *c, const char *name);
 /* The program's Object method call `call` reaches in a poly dispatch's
    builtin arm, or -1: on an instance of builtin class cls (ArmCtx.arm_cls),
    the one cplan_root_reopen binds, none where cls answers the name ahead

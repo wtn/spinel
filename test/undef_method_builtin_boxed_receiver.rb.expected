@@ -1,0 +1,10 @@
+"undefined method 'with' for an instance of Integer"
+:with
+"undefined method 'with' for nil"
+:with
+:with
+:with
+[:raised, :with, :raised]
+nil
+nil
+nil

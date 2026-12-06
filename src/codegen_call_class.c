@@ -7638,7 +7638,58 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
 }
 
 /* a method a program's reopen of a builtin type defines, on a receiver of that type (not for an alias that captured the builtin) */
+/* A call on a receiver of a builtin type whose class (or one below it) undefs the name, at a point the undef has
+   run (cplan_undef_at; where the record cannot tell, the table's undef stands): NoMethodError, whatever method of
+   the name the program's reopenings or Object give. */
+int builtin_undef_stops(Compiler *c, int id, int recv, TyKind rt, const char *name) {
+  if (recv < 0 || rt == TY_POLY || rt == TY_UNKNOWN || ty_is_object(rt)) return 0;
+  /* (only Object's method of the program's, which the builtin class's undef takes away) */
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc < 0 || call_target(c, id, oc, name, 0, NULL) < 0) return 0;
+  int k = cplan_recv_undef_class(c, rt, name);
+  if (k == -1) return 0;
+  /* (`nil&.m` calls nothing) */
+  if (rt == TY_NIL && nt_safe_nav(c->nt, id)) return 0;
+  if (k == -2) return 2;
+  /* (a module the class prepends, or a def of its own after the undef, answers the name: the class chain is not bare) */
+  { MethodLookup ml = { .def_class = -1 };
+    int e = call_target(c, id, k, name, 0, &ml);
+    if (e >= 0 && ml.def_class != oc) return 3; }
+  int und = cplan_undef_at(c, id, k, name);
+  return und > 0 || (und < 0 && cplan_undef_stops(c, id, k, name));
+}
+int emit_builtin_undef_raise(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, TyKind rt, const char *name) {
+  int st = builtin_undef_stops(c, id, recv, rt, name);
+  if (!st) return 0;
+  /* (a call with no receiver written raises NameError for a bare name and NoMethodError for one with arguments or parentheses) */
+  if (nt_kind(nt, recv) == NK_SelfNode || (nt_kind(nt, recv) == NK_LocalVariableReadNode && (sp_streq(nt_str(nt, recv, "name"), "__self") || !strncmp(nt_str(nt, recv, "name"), "__ie_", 5)))) {
+    char um[300];
+    snprintf(um, sizeof um, "a call of '%s' on self, where the class of self undefs it with undef_method, is not supported (see docs/limitations.md)", name);
+    unsupported(c, id, um);
+  }
+  /* (a value that may be nil, called through `&.`, answers nil, which this raise would not; true or false where one of the
+     two classes undefs the name is told by the value, at run time) */
+  if (st == 3) {
+    char um[300];
+    snprintf(um, sizeof um, "a call of '%s' on a value whose class undefs it with undef_method and also has a method of that name in its chain (a prepended module, or a def after the undef), is not supported (see docs/limitations.md)", name);
+    unsupported(c, id, um);
+  }
+  if (st == 2 || (nt_safe_nav(nt, id) && node_may_be_nil(c, recv))) {
+    char um[300];
+    snprintf(um, sizeof um, "a call of '%s' on a value where the class of the receiver undefs it with undef_method and another may not (true and false, or nil through &.), is not supported (see docs/limitations.md)", name);
+    unsupported(c, id, um);
+  }
+  Repr rr = repr_of(c, id);
+  Buf dfl = {0}, ct = {0};
+  if (rr.kind == RK_BOXED) buf_puts(&dfl, "sp_box_nil()");
+  else { emit_ctype(c, rr.as_ty, &ct); buf_printf(&dfl, "(%s)0", ct.p ? ct.p : "int"); }
+  int ac; const int *av = nt_call_args(nt, id, &ac);
+  emit_nomethod_raise(c, recv, ac, av, name, dfl.p, NULL, b);
+  free(dfl.p); free(ct.p);
+  return 1;
+}
 int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, TyKind rt) {
+  if (emit_builtin_undef_raise(c, id, b, nt, recv, rt, name)) return 1;
   /* dispatch user-defined methods on reopened built-in types -- not for an
      alias that captured the builtin (builtin_only) */
   if (recv >= 0 && !cplan_builtin_call(c, id)) {
@@ -7748,6 +7799,13 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
           if (own != oc_mi3)
             fprintf(stderr, "plan-check: cplan-conflict: object-fallback node %d: plan %d, lookup %d\n",
                     id, oc_mi3, own);
+        }
+        /* a receiver of no known class may be one that undefs the name: not supported yet */
+        if (oc_mi3 >= 0 && rt == TY_POLY && cplan_builtin_undefs_name(c, name)) {
+          char um[300];
+          snprintf(um, sizeof um, "a call of '%s' on a receiver of several classes, where a builtin class undefs it with undef_method, is not supported (see docs/limitations.md)", name);
+          unsupported(c, id, um);
+          return 1;
         }
         if (oc_mi3 >= 0) return emit_root_reopen_call(c, id, b, nt, recv, oc_ci3, oc_mi3);
       }

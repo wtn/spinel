@@ -1,0 +1,19 @@
+"undefined method 'with' for nil"
+"undefined method 'with' for true"
+"undefined method 'with' for true"
+nil
+"undefined method 'with' for false"
+"undefined method 'with' for an instance of Integer"
+"undefined method 'with' for an instance of Float"
+"undefined method 'with' for an instance of Symbol"
+:with
+:with
+false
+false
+false
+false
+false
+false
+true
+"undefined method 'with' for an instance of Integer"
+:with
