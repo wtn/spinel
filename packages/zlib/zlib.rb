@@ -117,7 +117,22 @@ module Zlib
 
   def gunzip(str)
     raise GzipFile::Error, "unexpected end of string" if str.bytesize < 10
+    gz_check_flags(str)
     gz_inflate(str, false)
+  end
+
+  # The flags byte of a gzip header: the header-CRC flag (FHCRC), the
+  # encryption flag and the reserved bits are refused before the member is
+  # read, with CRuby's messages (the reserved bits print as a signed char).
+  def gz_check_flags(str)
+    return unless str.bytesize > 3 && str.getbyte(0) == 0x1f && str.getbyte(1) == 0x8b
+    f = str.getbyte(3)
+    raise GzipFile::Error, "multi-part gzip file is not supported" if (f & 2) != 0
+    raise GzipFile::Error, "encrypted gzip file is not supported" if (f & 0x20) != 0
+    if (f & 0xc0) != 0
+      v = f >= 128 ? f - 256 : f
+      raise GzipFile::Error, "unknown flags 0x%x" % (v & 0xffffffff)
+    end
   end
 
   # A gzip stream inflated, its failures named as CRuby names them: a bad
@@ -630,7 +645,7 @@ module Zlib
       @enc = __external_encoding(options[:external_encoding] || options[:encoding])
       raw = __raw
       raise Zlib::GzipFile::Error, "not in gzip format" if raw.nil? || raw.bytesize < 2 || raw.getbyte(0) != 0x1f || raw.getbyte(1) != 0x8b
-      raise Zlib::GzipFile::Error, "multi-part gzip file is not supported" if raw.bytesize > 3 && (raw.getbyte(3) & 2) != 0
+      Zlib.gz_check_flags(raw)
     end
 
     # the encoding the text readers answer: the option (an Encoding, or a
