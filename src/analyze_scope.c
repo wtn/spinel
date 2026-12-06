@@ -10727,6 +10727,60 @@ static int modcopy_name_listed(const char *nm) {
   return 0;
 }
 
+/* a `class Module` method of this name whose body is a dynamic definer, or
+   calls a Module method that is (a copy of it would compile that body) */
+static int dynamic_calls_in(Compiler *c, int mod_reopen, int n, int depth);
+/* The Module methods one query has entered (a recursive method is not a
+   definer for calling itself; the other methods it reaches are still looked
+   at). */
+static const char **g_dyn_seen;
+static int g_dyn_nseen, g_dyn_cap;
+static int dynamic_module_method_at(Compiler *c, int mod_reopen, const char *nm, int depth) {
+  for (int i = 0; i < g_dyn_nseen; i++) if (sp_streq(g_dyn_seen[i], nm)) return 0;
+  if (g_dyn_nseen == g_dyn_cap) {
+    g_dyn_cap = g_dyn_cap ? g_dyn_cap * 2 : 64;
+    g_dyn_seen = sp_xrealloc(g_dyn_seen, sizeof(char *) * (size_t)g_dyn_cap);
+  }
+  g_dyn_seen[g_dyn_nseen++] = nm;
+  for (int ms = 0; ms < c->nscopes; ms++) {
+    const Scope *sm = &c->scopes[ms];
+    if (sm->class_id != mod_reopen || sm->is_cmethod || !sm->name || !sp_streq(sm->name, nm)) continue;
+    if (prog_def_is_dynamic_definer(c->nt, sm->def_node)) return 1;
+    if (sm->def_node >= 0 && dynamic_calls_in(c, mod_reopen, nt_ref(c->nt, sm->def_node, "body"), depth + 1)) return 1;
+  }
+  return 0;
+}
+/* Whether a call with receiver r can reach a Module method: no receiver, self,
+   or any value but a constant that names no class or module (`REGISTRY.install`
+   with REGISTRY holding a Registry calls Registry#install, not Module#install). */
+static int receiver_may_be_module(Compiler *c, int r) {
+  if (r < 0 || nt_kind(c->nt, r) != NK_ConstantReadNode) return 1;
+  const char *cn = nt_str(c->nt, r, "name");
+  if (!cn) return 1;
+  for (int ci = 0; ci < c->nclasses; ci++)
+    if (c->classes[ci].name && sp_streq(c->classes[ci].name, cn)) return 1;
+  return 0;
+}
+static int dynamic_calls_in(Compiler *c, int mod_reopen, int n, int depth) {
+  if (n < 0) return 0;
+  if (nt_kind(c->nt, n) == NK_CallNode) {
+    const char *nm = nt_str(c->nt, n, "name");
+    if (nm && receiver_may_be_module(c, nt_ref(c->nt, n, "receiver")) && dynamic_module_method_at(c, mod_reopen, nm, depth)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(c->nt, n); nt_child_next(c->nt, &ci, &ch); )
+    if (dynamic_calls_in(c, mod_reopen, ch, depth)) return 1;
+  return 0;
+}
+static int dynamic_module_method(Compiler *c, int mod_reopen, const char *nm) {
+  g_dyn_nseen = 0;
+  return dynamic_module_method_at(c, mod_reopen, nm, 0);
+}
+int module_method_is_dynamic(Compiler *c, const char *nm) {
+  int m = comp_builtin_class_named(c, "Module");
+  return m >= 0 && dynamic_module_method(c, m, nm);
+}
+
 /* The names a copy of a `class Module` method may answer: the calls with a
    receiver (`Bar.hi`) or in any position but a statement of a class or
    module body (`p hi`, a call in a method body), and then those in the body
@@ -10740,9 +10794,9 @@ static const char **modcopy_reached_names(Compiler *c, int mod_reopen, int *n_ou
   NodeTable *nt = (NodeTable *)c->nt;
   const int *par = nt_parents(nt);
   int n0 = nt->count, ncalls = 0;
-  const char **cname = sp_xmalloc(sizeof(char *) * (size_t)(n0 > 0 ? n0 : 1));
-  const char **owner = sp_xmalloc(sizeof(char *) * (size_t)(n0 > 0 ? n0 : 1));
-  unsigned char *isstmt = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), 1);
+  const char **cname = sp_xmalloc(sizeof(char *) * (size_t)(2 * n0 + 1));
+  const char **owner = sp_xmalloc(sizeof(char *) * (size_t)(2 * n0 + 1));
+  unsigned char *isstmt = sp_xcalloc((size_t)(2 * n0 + 1), 1);
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -10756,6 +10810,19 @@ static const char **modcopy_reached_names(Compiler *c, int mod_reopen, int *n_ou
     cname[ncalls] = nm;
     isstmt[ncalls] = (unsigned char)stmt;
     owner[ncalls++] = sc && sc->class_id == mod_reopen && !sc->is_cmethod ? sc->name : NULL;
+    /* `Bar.public_send(:hi)` and `Bar.method(:hi)` name hi (the written name stays: a program may
+       define its own public_send) */
+    if (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") ||
+        sp_streq(nm, "method") || sp_streq(nm, "public_method")) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NilNode;
+      const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (lit && *lit) {
+        cname[ncalls] = lit;
+        isstmt[ncalls] = 0;
+        owner[ncalls++] = sc && sc->class_id == mod_reopen && !sc->is_cmethod ? sc->name : NULL;
+      }
+    }
   }
   const char **v = sp_xmalloc(sizeof(char *) * (size_t)(ncalls > 0 ? ncalls : 1));
   int n = 0;
@@ -10767,13 +10834,14 @@ static const char **modcopy_reached_names(Compiler *c, int mod_reopen, int *n_ou
        if (sm->class_id != mod_reopen || sm->is_cmethod || !sm->name) continue;
        for (int j = 0; j < n && !copied; j++) copied = sp_streq(v[j], sm->name);
      }
-     if (!copied) break;
+     (void)copied;
    }
    int grew = 1;
    while (grew) {
     grew = 0;
     for (int i = 0; i < ncalls; i++) {
       if (isstmt[i] && pass == 0) continue;
+      if (isstmt[i] && dynamic_module_method(c, mod_reopen, cname[i])) continue;
       int have = 0, own_ok = !owner[i];
       for (int j = 0; j < n && (!have || !own_ok); j++) {
         if (sp_streq(v[j], cname[i])) have = 1;
@@ -10808,6 +10876,11 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
        to an instance pointer (#4648). */
     if (src->class_id != mod_id || (src->is_cmethod && !src->is_module_function) || !src->name) continue;
     if (g_modcopy_on && !modcopy_name_listed(src->name)) continue;
+    /* Class's own methods answer before Module's, for a class (a module has
+       no Class in its singleton's ancestors) */
+    if (g_modcopy_on && !comp_class_is_module(c, &c->classes[ci]) &&
+        (sp_streq(src->name, "new") || sp_streq(src->name, "allocate") || sp_streq(src->name, "superclass") ||
+         sp_streq(src->name, "subclasses") || sp_streq(src->name, "attached_object"))) continue;
     /* an accessor the singleton class declares itself (`class << self;
        attr_reader :x`) answers before any module the class extends; only a
        singleton prepend goes in front of it */
