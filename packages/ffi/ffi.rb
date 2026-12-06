@@ -1521,14 +1521,21 @@ module FFI
   def self.__open_ld_script(err, flags, tried)
     m = /(([^ \t()])+\.so([^ \t:()])*):([ \t])*(invalid ELF header|file too short|invalid file format)/.match(err.to_s)
     return nil unless m && m[1].start_with?("/") && File.file?(m[1])
-    return nil unless File.basename(m[1]) == File.basename(tried)
+    # (a bare `tried` is searched by the loader in directories this code
+    # does not know: only its file name can be compared)
+    if tried.include?("/")
+      return nil unless File.expand_path(m[1]) == File.expand_path(tried)
+    else
+      return nil unless File.basename(m[1]) == tried
+    end
     script = begin
-      # (a linker script is a few lines; the file may vanish after File.file?)
-      return nil if File.size(m[1]) > 65536
-      File.binread(m[1])
+      # (a linker script is a few lines; the file may vanish after File.file?,
+      # or grow: one descriptor is opened, and 65537 bytes are read at most)
+      File.open(m[1], "rb") { |f| f.read(65537) }
     rescue SystemCallError
       return nil
     end
+    return nil if script.nil? || script.bytesize > 65536
     t = /(?:GROUP|INPUT)\s*\(\s*([^\s)]+)/.match(script)
     # (an absolute target only: a bare name would start a loader search
     # the caller's path did not ask for)
