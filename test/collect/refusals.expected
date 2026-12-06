@@ -1692,6 +1692,18 @@ spinel: 1 refusal, nothing written
 == test/reject/io_reopen_yielding_call.rb [promote] rc=1
 spinel: test/reject/io_reopen_yielding_call.rb:10: unsupported call: node N (CallNode `twice`) recv=GlobalVariableReadNode/ty45 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/json_range_to_json_float_range.rb [default] rc=1
+spinel: test/reject/json_range_to_json_float_range.rb:5: a Range#to_json the program defines, in a program with a Range of Floats: the JSON generator calls it for an Integer Range alone (see docs/limitations.md)
+== test/reject/json_range_to_json_float_range.rb [promote] rc=1
+spinel: test/reject/json_range_to_json_float_range.rb:5: a Range#to_json the program defines, in a program with a Range of Floats: the JSON generator calls it for an Integer Range alone (see docs/limitations.md)
+== test/reject/json_range_to_json_module_string_range.rb [default] rc=1
+spinel: test/reject/json_range_to_json_module_string_range.rb:5: a Range#to_json the program defines, in a program with a Range of Strings: the JSON generator calls it for an Integer Range alone (see docs/limitations.md)
+== test/reject/json_range_to_json_module_string_range.rb [promote] rc=1
+spinel: test/reject/json_range_to_json_module_string_range.rb:5: a Range#to_json the program defines, in a program with a Range of Strings: the JSON generator calls it for an Integer Range alone (see docs/limitations.md)
+== test/reject/json_range_to_json_string_range.rb [default] rc=1
+spinel: test/reject/json_range_to_json_string_range.rb:7: a Range#to_json the program defines, in a program with a Range of Strings: the JSON generator calls it for an Integer Range alone (see docs/limitations.md)
+== test/reject/json_range_to_json_string_range.rb [promote] rc=1
+spinel: test/reject/json_range_to_json_string_range.rb:7: a Range#to_json the program defines, in a program with a Range of Strings: the JSON generator calls it for an Integer Range alone (see docs/limitations.md)
 == test/reject/kernel_class_eval_def_class_value_receiver.rb [default] rc=1
 spinel: test/reject/kernel_class_eval_def_class_value_receiver.rb:16: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
