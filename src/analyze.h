@@ -218,6 +218,8 @@ LoadPoint elab_point_from(Compiler *c, int node);
 void elab_hold(Compiler *c, int on);   /* keep the map as the first question made it, until released */
 const int *elab_node_parents(Compiler *c, int *n);
 int prog_stmt_call_executable(Compiler *c, int node, int ci);
+int module_method_is_dynamic(Compiler *c, const char *nm);   /* a `class Module` method of the name defines through a path not read, itself or by a call */
+int prog_def_is_dynamic_definer(const NodeTable *nt, int def);   /* its body evals text or writes a definer not read here */
 int prog_sclass_call_executable(Compiler *c, int node);
 LoadPoint elab_point_done(Compiler *c, int node);
 int elab_in_method_body(Compiler *c, int node);
