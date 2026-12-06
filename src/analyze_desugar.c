@@ -36017,6 +36017,34 @@ static void mm_sends_gather(NodeTable *nt) {
     s->n[s->len++] = n;
   }
 }
+/* The (send, name) pairs mm_relower_sends has cleared, with the scope count and
+   the class shape and scope edit generations it did at (a scope that becomes
+   eligible for the name in place changes the generations, not the count; the
+   record is for the one compile this process makes): lowering the same send again for the same name, over the same
+   methods, adds the arms it added before and none for a name no method of the
+   program has, so the send is cleared once. Clearing it each round kept its
+   arms, and the method_missing calls they hold, rebuilt and rewritten
+   without end (a Delegator's `target.__send__(m, *args)` held the fixpoint to
+   its 128-round cap, 6000 nodes more each). */
+typedef struct { int n, nscopes; unsigned shape; char *nm; } MmCleared;
+static MmCleared *g_mm_cleared;
+static int g_mm_ncleared, g_mm_clearedcap;
+static int mm_cleared_before(int n, int nscopes, unsigned shape, const char *nm) {
+  for (int i = 0; i < g_mm_ncleared; i++)
+    if (g_mm_cleared[i].n == n && g_mm_cleared[i].nscopes == nscopes && g_mm_cleared[i].shape == shape && strcmp(g_mm_cleared[i].nm, nm) == 0) return 1;
+  return 0;
+}
+static void mm_cleared_note(int n, int nscopes, unsigned shape, const char *nm) {
+  if (g_mm_ncleared == g_mm_clearedcap) {
+    int nc = g_mm_clearedcap ? 2 * g_mm_clearedcap : 64;
+    MmCleared *np = realloc(g_mm_cleared, sizeof *np * (size_t)nc);
+    if (!np) return;
+    g_mm_cleared = np; g_mm_clearedcap = nc;
+  }
+  g_mm_cleared[g_mm_ncleared].n = n; g_mm_cleared[g_mm_ncleared].nscopes = nscopes; g_mm_cleared[g_mm_ncleared].shape = shape;
+  g_mm_cleared[g_mm_ncleared].nm = sp_xstrdup(nm);
+  g_mm_ncleared++;
+}
 static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm) {
   if (mi < 0) return;
   mm_sends_gather(nt);
@@ -36034,6 +36062,9 @@ static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm)
       has = an && sp_streq(an, nm);
     }
     if (dn == 0 || has) continue;
+    unsigned shape = (unsigned)comp_class_shape_gen() + 31u * (unsigned)c->scope_edit_gen;
+    if (mm_cleared_before(n, c->nscopes, shape, nm)) continue;
+    mm_cleared_note(n, c->nscopes, shape, nm);
     nt_node_set_arr(nt, n, "dyn_send_arms", NULL, 0);
     nt_node_set_int(nt, n, "dyn_send_complete", 0);
   }
