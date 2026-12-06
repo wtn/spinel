@@ -3527,7 +3527,44 @@ int const_get_value_guard(Compiler *c, int recv, int rk, const char *cgn, const 
    ELAB_GAIN_INHERITED left unsettled). Else, where the two walks part, the
    superclass walk's answer is kept: an include written after the call has
    not run when it does. */
+/* Is the method NAME called from points on both sides of some include, prepend or extend call of the program (or from a
+   body whose order against it is unknown)? Only then does a const_get in it read different constants over its runs. */
+static int cg_method_straddles_mixin(Compiler *c, const char *name, int owner) {
+  const NodeTable *nt = c->nt;
+  if (!name) return 1;
+  int n = nt->count, result = 0;
+  int *calls = NULL, ncalls = 0;
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, i) != NK_CallNode) continue;
+    const char *cn = nt_str(nt, i, "name");
+    if (!cn || !sp_streq(cn, name)) continue;
+    /* (a call on a named class that is not the owner's class or below reaches another method of the name) */
+    int rv = nt_ref(nt, i, "receiver");
+    if (owner >= 0 && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) {
+      int rc = const_node_class_index(c, rv);
+      if (rc >= 0 && rc != owner && !is_descendant(c, rc, owner)) continue;
+    }
+    { calls = sp_xrealloc(calls, sizeof(int) * (size_t)(ncalls + 1)); calls[ncalls++] = i; }
+  }
+  for (int m = 0; m < n && !result && ncalls > 0; m++) {
+    if (nt_kind(nt, m) != NK_CallNode) continue;
+    const char *mn = nt_str(nt, m, "name");
+    if (!mn || !(sp_streq(mn, "include") || sp_streq(mn, "prepend") || sp_streq(mn, "extend"))) continue;
+    int before = 0, after = 0, unknown = 0;
+    for (int k = 0; k < ncalls; k++) {
+      int o = elab_in_method_body(c, calls[k]) ? PROG_UNKNOWN : elab_order(c, calls[k], m);
+      if (o == PROG_UNKNOWN) { unknown = 1; before++; after++; }
+      else if (o == PROG_BEFORE) before++;
+      else after++;
+    }
+    result = unknown || (before > 0 && after > 0);
+  }
+  free(calls);
+  return result;
+}
+int g_cgr_window_open;
 const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, int *cls) {
+  g_cgr_window_open = 0;
   const char *k = const_get_resolve(c, rk, cgn, cls);
   if (id < 0 || rk < 0 || rk >= c->nclasses || !cgn || strstr(cgn, "::")) return k;
   int ocls = -1;
@@ -3535,7 +3572,22 @@ const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, i
   const char *ok = const_get_resolve(c, rk, cgn, &ocls);
   g_cgr_superclass_only = 0;
   if (ocls == *cls && (ok == k || (ok && k && sp_streq(ok, k)))) return k;
-  if (!(elab_class_unsettled(c, rk, ELAB_GAIN_INHERITED, id, 0) & ELAB_GAIN_INHERITED)) return k;
+  /* (the two walks part: a body that may run before and after the include reads one answer or the other) */
+  /* (a copy of a mixin's method stands in a body as the original does) */
+  Scope *own = comp_scope_of(c, id);
+  int in_body = elab_in_method_body(c, id) || (own && (own->origin_module_ci || own->is_transplanted_source));
+  g_cgr_window_open = in_body && cg_method_straddles_mixin(c, own ? own->name : NULL, own ? own->class_id : -1) && (elab_class_unsettled(c, rk, ELAB_GAIN_ANCESTRY, id, 0) & ELAB_GAIN_ANCESTRY);
+  if (!(elab_class_unsettled(c, rk, ELAB_GAIN_ANCESTRY, id, 0) & ELAB_GAIN_ANCESTRY)) {
+    /* (a class of an included module whose `class` statement has not run where this call, written outside a method body,
+       runs is not there to read: the superclass walk's answer stands) */
+    int kc = *cls;
+    if (kc >= 0 && kc != ocls && kc < c->nclasses && c->classes[kc].def_node >= 0 && !elab_in_method_body(c, id) &&
+        elab_order(c, c->classes[kc].def_node, id) != PROG_BEFORE) {
+      *cls = ocls;
+      return ok;
+    }
+    return k;
+  }
   *cls = ocls;
   return ok;
 }
