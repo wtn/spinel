@@ -2011,7 +2011,20 @@ int text_diverges(const char *txt) {
   const char *p = past_open_parens(txt);
   /* a statement expression whose first or last statement raises: `({ sp_raise_..` */
   for (int k = 0; k < 8; k++) {
-    if (strncmp(p, "void)", 5) == 0) { p = past_open_parens(p + 5); continue; }
+    if (strncmp(p, "void)", 5) == 0) {
+      /* `((void)(<operand>), sp_raise_..., 0)`: the operand runs and the raise follows it */
+      const char *q = p + 5;
+      if (*q == '(') {
+        int depth = 0;
+        for (; *q; q++) {
+          if (*q == '"') { for (q++; *q && *q != '"'; q++) if (*q == '\\' && q[1]) q++; if (!*q) break; continue; }
+          if (*q == '(') depth++;
+          else if (*q == ')' && --depth == 0) { q++; break; }
+        }
+        if (depth == 0 && q[0] == ',' && q[1] == ' ' && strncmp(q + 2, "sp_raise_", 9) == 0) return 1;
+      }
+      p = past_open_parens(p + 5); continue;
+    }
     if (*p == '{') return stmt_expr_diverges(p + 1);
     break;
   }
