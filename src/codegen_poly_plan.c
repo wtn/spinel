@@ -3854,9 +3854,34 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
       slot[i] = atmp_ty[i] == TY_POLY ? view_bind_temp_read(argv[i], "sp_unbox_class", atmp[i])
                                       : view_bind_temp(argv[i], atmp[i]);
     Buf cb; memset(&cb, 0, sizeof cb);
-    if (emit_builtin_op_arm_text(c, id, nt_ref(nt, id, "receiver"), TY_CLASS, name, crt, tv, &cb))
-      buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s%s%s;\nelse ", tv, tr,
-                 ret == TY_POLY ? "sp_box_bool(" : "", cb.p ? cb.p : "0", ret == TY_POLY ? ")" : "");
+    if (emit_builtin_op_arm_text(c, id, nt_ref(nt, id, "receiver"), TY_CLASS, name, crt, tv, &cb)) {
+      const BuiltinOp *row = bop_find(TY_CLASS, name, pos_argc, nt_ref(nt, id, "block") >= 0);
+      if (row && row->result == TY_NIL && !ty_is_nil_void_or_unknown(ret) && ret != TY_POLY && !ty_is_object(ret)) {
+        /* (a row that returns nil (Class#inherited) into a result whose type cannot be nil: a class value that arrives has
+           no value of the type, so it raises, naming the call, as the arm for a class value in a boxed receiver does) */
+        if ((ret == TY_INT || ret == TY_FLOAT) && (nullable_int_value(c, id) || nullable_int_value_for(c, id, id)))
+          /* (a nullable Integer or Float slot, sp_oint or sp_ofloat, is nil with its flag) */
+          buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = ((void)(%s), %s());\nelse ", tv, tr, cb.p ? cb.p : "0",
+                     ret == TY_INT ? "sp_oint_nil" : "sp_ofloat_nil");
+        else {
+          /* (a node a pass made has no line: the call's own statement says where) */
+          const int *par = comp_parent_map(c);
+          int at = id;
+          while (at >= 0 && par && nt_int(nt, at, "node_line", 0) == 0) at = par[at];
+          int ln; const char *file = unsup_pos(c, at >= 0 ? at : id, &ln);
+          buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_raise_cls(\"NotImplementedError\", \"%s:%d: `%s` on a class value returns nil, which the result type of the call cannot be: not supported by AOT compilation\");\nelse ",
+                     tv, file, ln, name);
+        }
+      }
+      else if (row && row->result == TY_NIL && ret != TY_POLY && !ty_is_nil_void_or_unknown(ret))
+        /* (the row's `0` behind the arguments' side effects is no null pointer constant) */
+        buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = ((void)(%s), (void *)0);\nelse ", tv, tr, cb.p ? cb.p : "0");
+      else if (row && row->result == TY_NIL && ret == TY_POLY)
+        buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = ((void)(%s), sp_box_nil());\nelse ", tv, tr, cb.p ? cb.p : "0");
+      else
+        buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s%s%s;\nelse ", tv, tr,
+                   ret == TY_POLY ? "sp_box_bool(" : "", cb.p ? cb.p : "0", ret == TY_POLY ? ")" : "");
+    }
     if (pos_argc > 0) view_unbind(slot[0]);
     free(cb.p);
   }
