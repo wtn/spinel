@@ -45077,6 +45077,47 @@ static int pum_body_speaks(const PumBody *pb, int n) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (pum_body_speaks(pb, _ch)) return 1; }
   return 0;
 }
+/* A def dropped from its statements: its nodes turn NilNodes */
+static void pum_drop_def(NodeTable *nt, const int *par, int d) {
+  int st = par[d], bn = 0;
+  const int *bb = nt_arr(nt, st, "body", &bn);
+  int kn = 0;
+  int *keep = sp_xmalloc(sizeof(int) * (size_t)(bn > 0 ? bn : 1));
+  for (int j = 0; j < bn; j++) if (bb[j] != d) keep[kn++] = bb[j];
+  nt_node_set_arr(nt, st, "body", keep, kn);
+  free(keep);
+  nt_subtree_blank(nt, d);
+}
+/* The defs a lowering marked "dc_dead": no call of theirs is left (the
+   lowering rewrote each one) and no String or Symbol names them. Dropped
+   at once, where prune_unnamed_methods keeps every def once the program
+   has a call with a name made at run time (`respond_to?(args.first)` in
+   Active Support's Object#try), which would compile the dead body. A call
+   by a computed name then raises NoMethodError, as for any pruned def. A
+   method_added hook sees each def defined, so the def stays then. */
+int prune_lowered_dead_defs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const HOOKS[] = { "method_added", "singleton_method_added", NULL };
+  int any = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (nt_int(nt, d, "dc_dead", 0)) any = 1;
+    if (pum_in(nt_str(nt, d, "name"), HOOKS)) return 0;
+  }
+  if (!any) return 0;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (pum_in(nt_str(nt, y, "value"), HOOKS)) return 0;
+  const int *par = comp_parent_map(c);
+  int dropped = 0, ndrop = 0, cdrop = 0, *drop = NULL;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!nt_int(nt, d, "dc_dead", 0)) continue;
+    int st = par[d];
+    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) continue;
+    SP_VEC_ENSURE(drop, cdrop, ndrop + 1, 8);
+    drop[ndrop++] = d;
+  }
+  for (int i = 0; i < ndrop; i++) { pum_drop_def(nt, par, drop[i]); dropped++; }
+  free(drop);
+  return dropped;
+}
 int prune_unnamed_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* (an --ext-entry or --ext-class method is a root nothing names) */
@@ -45203,14 +45244,7 @@ int prune_unnamed_methods(Compiler *c) {
      its body's statements, and its nodes turn NilNodes, which the passes
      that walk the table by kind skip. */
   for (int i = 0; i < ndrop; i++) {
-    int d = drop[i], st = par[d], bn = 0;
-    const int *bb = nt_arr(nt, st, "body", &bn);
-    int kn = 0;
-    int *keep = sp_xmalloc(sizeof(int) * (size_t)(bn > 0 ? bn : 1));
-    for (int j = 0; j < bn; j++) if (bb[j] != d) keep[kn++] = bb[j];
-    nt_node_set_arr(nt, st, "body", keep, kn);
-    free(keep);
-    nt_subtree_blank(nt, d);
+    pum_drop_def(nt, par, drop[i]);
     blanked++;
   }
   free(drop);

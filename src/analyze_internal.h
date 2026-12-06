@@ -1016,7 +1016,7 @@ int ct_in_walk_loop_block(const NodeTable *nt, const int *parent, int call);   /
 enum {
   LW_SYM_PROC_BLOCK, LW_FWD_SUPER_TO_REST, LW_FORWARDABLE_DELEGATORS, LW_NIL_BLOCK_ARG, LW_GUARDED_INCLUDE, LW_CONST_SET_WRITE, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN, LW_SYSTEM_OPTIONS, LW_IO_POPEN_BLOCK,
   LW_USER_BACKTICK, LW_LITERAL_UNDEF_METHOD, LW_EXPLICIT_INITIALIZE_CALLS, LW_NOARG_DISPLAY_WRAPPERS, LW_BIND_ATTR_HELPERS,
-  LW_PAREN_BLOCK_ARG, LW_PAREN_OPERANDS, LW_SEND_CLASS_MAKERS, LW_CLASS_VALUE_RECORD_BUILDERS, LW_BODY_SEND_DECL, LW_BODY_CLASS_EXEC_ARGS, LW_BUILTIN_REOPEN_SELF_CALLS, LW_BUILTIN_IVARS, LW_SELF_SUPERCLASS, LW_STRUCT_SUBCLASS_NEW_WRITE,
+  LW_PAREN_BLOCK_ARG, LW_PAREN_OPERANDS, LW_SEND_CLASS_MAKERS, LW_CLASS_VALUE_RECORD_BUILDERS, LW_BODY_SEND_DECL, LW_BODY_CLASS_EXEC_ARGS, LW_BUILTIN_REOPEN_SELF_CALLS, LW_BUILTIN_IVARS, LW_SELF_SUPERCLASS, LW_DELEGATE_CLASS, LW_STRUCT_SUBCLASS_NEW_WRITE,
   LW_REFUSE_SUPERCLASS_EXPRS, LW_RESCUE_BLOCK_BODIES, LW_BIND_MEMBER_HELPERS,
   LW_MARK_SYM_PROC_BLOCKS, LW_BUILDER_BLOCK_PARAM, LW_BODY_LOCAL_SCOPES, LW_ERRNO_ALIASES, LW_PAREN_DEF_BODY, LW_MARK_MATCH_RANGES,
   LW_MARK_RANGE_LOCALS, LW_DUPLICATE_UNDERSCORE_PARAMS, LW_ENCODING_QUERIES, LW_ALIAS_METHOD_STRING_NAMES,
@@ -1184,7 +1184,9 @@ LowerFn desugar_paren_block_arg_at, desugar_paren_block_arg_left;           /* a
 LowerFn desugar_paren_operands_at, desugar_paren_operands_left;
 LowerFn desugar_send_class_makers_at, desugar_send_class_makers_left;
 LowerFn desugar_class_value_record_builders_at, desugar_class_value_record_builders_left;
+LowerFn desugar_delegate_class_at, desugar_delegate_class_left;
 LowerGate desugar_class_value_record_builders_gate;
+LowerGate desugar_delegate_class_gate;
 LowerFn desugar_rescue_block_bodies_at, desugar_rescue_block_bodies_left;
 LowerFn mark_sym_proc_blocks_at;                                             /* analyze_desugar.c */
 LowerFn desugar_errno_aliases_at, desugar_errno_aliases_left;
@@ -1376,6 +1378,7 @@ int desugar_iter_splat_args(Compiler *c);
 int desugar_builtin_iter_block_shapes(Compiler *c);
 int desugar_enum_pair_lone_param(Compiler *c);
 int prune_unnamed_methods(Compiler *c);   /* blank the methods nothing names and reading tells nothing (#11708) */
+int prune_lowered_dead_defs(Compiler *c);   /* the defs a lowering marked dc_dead: no call left, no literal names them */
 int sym_block_values(Compiler *c, int id);
 void enum_hop_yield_view(Compiler *c, int id, int hop);
 int enum_hop_view_undo(Compiler *c, int id, int hop);   /* the block back as it was before the shaping, once the hop is unwrapped */

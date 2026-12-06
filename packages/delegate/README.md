@@ -17,11 +17,19 @@ Changes:
   `Kernel#respond_to?` to a `BasicObject` target (`UnboundMethod#bind_call`).
 - `method_missing` has no `Kernel.instance_method(m).bind_call(self, ...)`
   fallback, so a name the target lacks raises `NoMethodError`.
-- No `ruby2_keywords` on `method_missing` or on `Delegator.delegating_block`.
+- `method_missing` takes `**kw` and passes it on, where 0.6.1 marks it
+  `ruby2_keywords`.
+- No `Delegator.delegating_block`, which 0.6.1 calls from `DelegateClass`.
+  Its lambda is written to run with a delegator as self, and a `__send__` of
+  a name chosen at run time on a class target compiled it and was refused.
 - No `uplevel:` on the private-method `warn`, since Spinel keeps no caller
   locations.
 - No `Delegator.public_api`, which 0.6.1 only records for `DelegateClass`.
-- `hash` is the target's, as 0.6.1 forwards it (its Kernel copy has none).
+- `hash`, `to_s`, `inspect`, `!~`, `===` and `<=>` are the target's. 0.6.1
+  forwards them through `method_missing`, since its Kernel copy has none of them.
+  `=~` is not forwarded: `d =~ /x/` raises NoMethodError, also for a String
+  target, while `respond_to?(:=~)` and `method(:=~)` answer as for any
+  undefined name.
 - `methods` and `public_methods` add the delegator's own public methods
   (written out as a list) where 0.6.1 adds `super`, Kernel's. `protected_methods`
   is the target's. `private_methods` is defined on `Delegator`, as a list of

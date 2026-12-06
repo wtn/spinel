@@ -44060,6 +44060,445 @@ int desugar_struct_subclass_new_write_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_int(ntc, id, "struct_parent_node", rv);
   return 1;
 }
+/* `DelegateClass(K)` where the program defines the method itself and its
+   definition is Active Support's (ActiveSupport::Delegation's
+   DelegateClass, matched by dc_def_shape). The call is `Class.new(Base)`,
+   so a superclass position, a constant write or a top-level local reads as
+   the blockless `Class.new(Base)`, whose calls to K's methods call Base's
+   method_missing (a Delegator's). The forwarding `def`s the method writes
+   with a module_eval of a String are not made, and the method is never
+   run. Every definition named DelegateClass is that one; the call has one
+   constant argument. */
+static int dc_base_node;   /* the Base node of the program's DelegateClass, or -1 */
+/* the hash (nt_subtree_hash_canon) of the parameters and the body of Active
+   Support's DelegateClass (activesupport/lib/active_support/delegation.rb,
+   ClassDelegator's maker), which a definition must equal: the method lists,
+   the loop that writes a `def` forwarding to __getobj__ for each method,
+   `klass.module_eval(method_def.join(";"), file, line)` and
+   `klass.class_eval(&block) if block`. */
+#define DC_BODY_HASH 14752556193589278017ull
+#define DC_BASE_HASH 17542694446488072202ull
+/* the Base node of a DelegateClass definition that is Active Support's, or -1 */
+static int dc_def_shape(const NodeTable *nt, int def) {
+  int body = nt_ref(nt, def, "body");
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return -1;
+  int nb = 0; const int *bv = nt_arr(nt, body, "body", &nb);
+  if (nb < 2 || nt_kind(nt, bv[0]) != NK_LocalVariableWriteNode) return -1;
+  int v = nt_ref(nt, bv[0], "value");
+  int ac = 0; const int *av = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_call_args(nt, v, &ac) : NULL;
+  if (ac != 1 || !nt_is_const_ref_kind(nt_kind(nt, av[0]))) return -1;
+  unsigned long long h = nt_subtree_hash_canon(nt, nt_ref(nt, def, "parameters")) * 31ull + nt_subtree_hash_canon(nt, body);
+  return h == DC_BODY_HASH ? av[0] : -1;
+}
+/* The Base of the definition must be Active Support's ClassDelegator too:
+   its superclass and body hash alike (initialize, __setobj__ and the
+   __getobj__ alias, as in delegation.rb), it is defined once, and the
+   program writes the name nowhere else: another definition, a reopening, an
+   include or prepend, a class_eval, or a read that reaches a variable would
+   give the class methods that CRuby's forwarding methods override. */
+/* delegation.rb records Delegator.public_api once, so a method the program
+   adds to Delegator or BasicObject later is not forwarded in CRuby, where
+   the lowering would answer with it. Refuse when the program defines either
+   or can reach one to change it: a reopening, a mention other than the
+   ones Active Support's text and a type test make (the superclass of
+   ClassDelegator, `is_a?`/`kind_of?`/`instance_of?` arguments,
+   `Delegator.public_api`), or a string or symbol that names one. */
+/* the delegate package's own file: a pre-installed package's file (the
+   resolver's SP_LIB_PACKAGE tier) whose path ends in
+   packages/delegate/delegate.rb. A program's file that has that path (or
+   x/delegate/delegate.rb) is not it. */
+static int dc_package_file(const NodeTable *nt, int fid) {
+  static const char tail[] = "packages/delegate/delegate.rb";
+  const char *path = nt_file_path(nt, fid);
+  size_t pl = path ? strlen(path) : 0, tl = sizeof tail - 1;
+  return nt_file_tier(nt, fid) == SP_LIB_PACKAGE && pl >= tl && sp_streq(path + pl - tl, tail) &&
+         (pl == tl || path[pl - tl - 1] == '/');
+}
+#define DC_TRYABLE_HASH 10608688962467223768ull
+static int dc_try_fwd, dc_allow_try;   /* Active Support's try.rb reopens Delegator: ClassDelegator gets try and try! */
+/* `class Delegator; include ActiveSupport::Tryable; end`, as try.rb has it */
+static int dc_tryable_reopen(const NodeTable *nt, int cls) {
+  if (nt_kind(nt, cls) != NK_ClassNode || nt_ref(nt, cls, "superclass") >= 0) return 0;
+  int b = class_def_body(nt, cls), bn = 0;
+  const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
+  if (bn != 1 || nt_kind(nt, bs[0]) != NK_CallNode) return 0;
+  const char *mn = nt_str(nt, bs[0], "name");
+  int ac = 0; const int *av = nt_call_args(nt, bs[0], &ac);
+  if (!mn || !sp_streq(mn, "include") || nt_ref(nt, bs[0], "receiver") >= 0 || ac != 1) return 0;
+  const char *an = nt_str(nt, av[0], "name");
+  int pr = nt_kind(nt, av[0]) == NK_ConstantPathNode ? nt_ref(nt, av[0], "parent") : -1;
+  const char *pn = pr >= 0 && nt_kind(nt, pr) == NK_ConstantReadNode ? nt_str(nt, pr, "name") : NULL;
+  return an && pn && sp_streq(an, "Tryable") && sp_streq(pn, "ActiveSupport");
+}
+/* The one Tryable of the program is Active Support's (try and try!, hashed),
+   and no other class or module but NilClass defines try or try!, or names
+   either by a string or symbol: a delegating class's forwarders for them
+   are what ClassDelegator is given. */
+static int dc_tryable_ok(const NodeTable *nt, int n0) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int mods = 0, good = 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ModuleNode) {
+      const char *cn = class_def_name(nt, id);
+      if (cn && sp_streq(cn, "Tryable")) {
+        mods++;
+        good = nt_subtree_hash_canon(nt, nt_ref(nt, id, "body")) == DC_TRYABLE_HASH;
+      }
+    }
+    if (k == NK_SymbolNode || k == NK_StringNode) {
+      const char *v = nt_str(nt, id, "value");
+      if (!v) v = nt_str(nt, id, "unescaped");
+      if (v && (sp_streq(v, "try") || sp_streq(v, "try!") || strstr(v, "Tryable"))) return 0;
+    }
+    /* the constant is read only as the module's own definition and as the
+       argument of the include in the Object and Delegator reopens */
+    if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
+      const char *ln = nt_str(nt, id, "name");
+      if (ln && sp_streq(ln, "Tryable")) {
+        int p = par ? par[id] : -1, ok = 0;
+        if (p >= 0 && nt_kind(nt, p) == NK_ModuleNode && class_def_path(nt, p) == id) ok = 1;
+        else if (p >= 0 && nt_kind(nt, p) == NK_ArgumentsNode) {
+          int call = par[p], st = call >= 0 ? par[call] : -1, cls = st >= 0 ? par[st] : -1;
+          const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+          const char *on = cls >= 0 && nt_kind(nt, cls) == NK_ClassNode ? class_def_name(nt, cls) : NULL;
+          ok = cn && sp_streq(cn, "include") && nt_ref(nt, call, "receiver") < 0 && on &&
+               (sp_streq(on, "Object") || sp_streq(on, "Delegator"));
+        }
+        if (!ok) return 0;
+      }
+    }
+    if (k != NK_DefNode) continue;
+    const char *dn = nt_str(nt, id, "name");
+    if (!dn || !(sp_streq(dn, "try") || sp_streq(dn, "try!"))) continue;
+    int h = par ? par[id] : -1;
+    while (h >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, h))) h = par[h];
+    const char *hn = h >= 0 ? class_def_name(nt, h) : NULL;
+    if (!hn || !(sp_streq(hn, "Tryable") || sp_streq(hn, "NilClass"))) return 0;
+  }
+  return mods == 1 && good;
+}
+static int dc_delegator_untouched(const NodeTable *nt, int n0) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int tried = 0;
+  dc_try_fwd = 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    /* the delegate package's own Delegator is the one delegation.rb extends */
+    if (dc_package_file(nt, (int)nt_int(nt, id, "node_file", -1))) continue;
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
+      const char *cn = class_def_name(nt, id);
+      if (cn && sp_streq(cn, "Delegator") && dc_allow_try && dc_tryable_reopen(nt, id)) { tried = 1; continue; }
+      if (cn && (sp_streq(cn, "Delegator") || sp_streq(cn, "BasicObject"))) return 0;
+    }
+    if (k == NK_SymbolNode || k == NK_StringNode) {
+      const char *v = nt_str(nt, id, "value");
+      if (!v) v = nt_str(nt, id, "unescaped");
+      if (v && (strstr(v, "Delegator") || strstr(v, "BasicObject"))) return 0;
+    }
+    if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    if (sp_streq(nm, "BasicObject")) return 0;
+    if (!sp_streq(nm, "Delegator")) continue;
+    int pa = par ? par[id] : -1;
+    if (pa < 0) return 0;
+    NodeKind pk = nt_kind(nt, pa);
+    if (pk == NK_ClassNode && nt_ref(nt, pa, "superclass") == id) continue;
+    if (pk == NK_ClassNode && class_def_path(nt, pa) == id && dc_allow_try && dc_tryable_reopen(nt, pa)) continue;
+    if (pk == NK_ArgumentsNode && par[pa] >= 0) { pa = par[pa]; pk = nt_kind(nt, pa); }
+    if (pk == NK_CallNode) {
+      const char *mn = nt_str(nt, pa, "name");
+      if (!mn) return 0;
+      if (nt_ref(nt, pa, "receiver") == id) { if (sp_streq(mn, "public_api")) continue; return 0; }
+      if (sp_streq(mn, "is_a?") || sp_streq(mn, "kind_of?") || sp_streq(mn, "instance_of?")) continue;
+    }
+    return 0;
+  }
+  if (tried) {
+    if (!dc_tryable_ok(nt, n0)) return 0;
+    dc_try_fwd = 1;
+  }
+  return 1;
+}
+static int dc_base_class_id = -1;
+static int dc_base_ok(const NodeTable *nt, int n0, int base_node) {
+  const char *bn = nt_str(nt, base_node, "name");
+  if (!bn) return 0;
+  int defs = 0, good = 0, own_path = -1;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_ClassNode) continue;
+    const char *cn = class_def_name(nt, id);
+    if (!cn || !sp_streq(cn, bn)) continue;
+    defs++;
+    dc_base_class_id = id;
+    unsigned long long h = nt_subtree_hash_canon(nt, nt_ref(nt, id, "superclass")) * 31ull + nt_subtree_hash_canon(nt, nt_ref(nt, id, "body"));
+    good = h == DC_BASE_HASH;
+    own_path = class_def_path(nt, id);
+  }
+  if (defs != 1 || !good) return 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_ConstantReadNode && k != NK_ConstantPathNode && k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode &&
+        k != NK_ConstantOrWriteNode && k != NK_ConstantAndWriteNode && k != NK_ConstantOperatorWriteNode)
+      continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, bn) || id == base_node || id == own_path) continue;
+    return 0;
+  }
+  return dc_delegator_untouched(nt, n0);
+}
+static int dc_def_id = -1;
+static int dc_fresh_base;   /* the definition is dropped: Base is written anew at each call */
+int desugar_delegate_class_left(Compiler *c, LowerCtx *lc, int id);
+/* The one DelegateClass definition is dead once the lowering has rewritten
+   each call of it: every `DelegateClass` call of the program is one the
+   lowering takes, and no String or Symbol is spelled DelegateClass (a
+   method(:DelegateClass), a send, an alias). prune_lowered_dead_defs drops
+   it after the pass, so the dead body is not compiled. */
+/* Can the program reach the module that defines DelegateClass other than by
+   a call of DelegateClass the lowering takes? Reflection (respond_to?,
+   singleton_methods, method, send, an interpolated name) sees the dropped
+   definition only through the module, so the definition is kept when the
+   module's constant is read anywhere else, a String or Symbol is spelled as
+   it, the program lists constants, or the module's body holds a statement
+   besides ClassDelegator and the singleton class with the definition. */
+static int dc_module_escapes(const NodeTable *nt, int n0, int def) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int mod = par ? par[def] : -1;
+  while (mod >= 0 && nt_kind(nt, mod) != NK_ModuleNode) mod = par[mod];
+  const char *leaf = mod >= 0 ? class_def_name(nt, mod) : NULL;
+  if (!leaf) return 1;
+  int body = class_def_body(nt, mod), bn = 0;
+  const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    NodeKind bk = nt_kind(nt, bs[i]);
+    if (bk == NK_ClassNode) continue;
+    if (bk == NK_SingletonClassNode) {
+      int sb = nt_ref(nt, bs[i], "body"), sn = 0;
+      const int *ss = sb >= 0 ? nt_arr(nt, sb, "body", &sn) : NULL;
+      if (sn == 1 && ss[0] == def) continue;
+    }
+    return 1;
+  }
+  /* a constant assigned from the module (`DC = ActiveSupport::Delegation`)
+     is the module under another name, read by the same rule */
+  const char *names[8]; int nn = 0;
+  names[nn++] = leaf;
+  for (int pass = 0; pass < 2; pass++)
+    for (int id = 0; id < n0; id++) {
+      if (nt_kind(nt, id) != NK_ConstantWriteNode) continue;
+      int v = nt_ref(nt, id, "value");
+      if (v < 0 || (nt_kind(nt, v) != NK_ConstantReadNode && nt_kind(nt, v) != NK_ConstantPathNode)) continue;
+      const char *vn = nt_str(nt, v, "name"), *wn = nt_str(nt, id, "name");
+      int known = 0, have = 0;
+      for (int q = 0; q < nn; q++) { if (vn && sp_streq(names[q], vn)) known = 1; if (wn && sp_streq(names[q], wn)) have = 1; }
+      if (known && !have && wn) { if (nn == 8) return 1; names[nn++] = wn; }
+    }
+  /* one definition: a reopen of the module (`module ActiveSupport; module
+     Delegation; p singleton_methods`) reflects through self */
+  int defs = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_int(nt, id, "node_bi", 0) > 0) continue;
+    int tier = nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1));
+    if (tier == SP_LIB_BUILTIN || tier == SP_LIB_PACKAGE) continue;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, id))) continue;
+    const char *dn = class_def_name(nt, id);
+    for (int q = 0; dn && q < nn; q++) if (sp_streq(dn, names[q])) defs++;
+  }
+  if (defs != 1) return 1;
+  for (int id = 0; id < n0; id++) {
+    if (nt_int(nt, id, "node_bi", 0) > 0) continue;   /* (the builtin prelude and the packages cannot name the program's module) */
+    { int tier = nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)); if (tier == SP_LIB_BUILTIN || tier == SP_LIB_PACKAGE) continue; }
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_SymbolNode || k == NK_StringNode) {
+      const char *v = nt_str(nt, id, "value");
+      if (!v) v = nt_str(nt, id, "unescaped");
+      if (!v) v = nt_str(nt, id, "content");
+      if (v) for (int q = 0; q < nn; q++) if (strstr(v, names[q])) return 1;
+    }
+    if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (cn && (sp_streq(cn, "const_get") || sp_streq(cn, "constants") || sp_streq(cn, "const_source_location") ||
+                 sp_streq(cn, "nesting") || sp_streq(cn, "each_object")))
+        return 1;
+    }
+    if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) continue;
+    const char *ln = nt_str(nt, id, "name");
+    int hit = 0;
+    for (int q = 0; ln && q < nn; q++) if (sp_streq(ln, names[q])) hit = 1;
+    if (!hit) continue;
+    int p = par ? par[id] : -1;
+    if (p < 0) return 1;
+    if (nt_kind(nt, p) == NK_ModuleNode && class_def_path(nt, p) == id) continue;   /* its own definition */
+    if (nt_kind(nt, p) == NK_ConstantPathNode && nt_ref(nt, p, "parent") == id) continue;   /* Mod::X */
+    if (nt_kind(nt, p) == NK_ConstantWriteNode && nt_ref(nt, p, "value") == id) continue;   /* the alias */
+    if (nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id) {
+      const char *cn = nt_str(nt, p, "name");
+      if (cn && sp_streq(cn, "DelegateClass")) continue;
+    }
+    return 1;
+  }
+  return 0;
+}
+static void dc_mark_dead_def(Compiler *c, LowerCtx *lc, int def) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (def < 0) return;
+  for (int id = 0; id < lc->n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_SymbolNode || k == NK_StringNode) {
+      const char *v = nt_str(nt, id, "value");
+      if (!v) v = nt_str(nt, id, "unescaped");
+      if (v && strstr(v, "DelegateClass")) return;
+    }
+    if (k != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "DelegateClass") && !desugar_delegate_class_left(c, lc, id)) return;
+  }
+  if (nt_kind(nt, dc_base_node) != NK_ConstantReadNode || dc_base_class_id < 0) return;
+  if (dc_module_escapes(nt, lc->n0, def)) return;
+  {
+    const int *par = nt_parents(nt);
+    int hp = class_def_path(nt, dc_base_class_id);
+    if (hp < 0 || nt_kind(nt, hp) != NK_ConstantReadNode) return;
+    for (int p = par[dc_base_class_id]; p >= 0; p = par[p]) {
+      if (!nt_is_class_or_mod_kind(nt_kind(nt, p))) continue;
+      int pp = class_def_path(nt, p);
+      if (pp < 0 || nt_kind(nt, pp) != NK_ConstantReadNode || !class_def_name(nt, p)) return;
+    }
+  }
+  nt_node_set_int(nt, def, "dc_dead", 1);
+  dc_fresh_base = 1;
+}
+/* With try.rb's Delegator reopening, CRuby's DelegateClass writes a
+   forwarder for try and try! (Tryable is not in Delegator.public_api, which
+   was recorded before it), so `w.try { |o| o }` yields the target. The Base
+   gets the two forwarders: every class made from it has them. */
+static void dc_add_try_forwarders(Compiler *c, LowerCtx *lc) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *bn = nt_str(nt, dc_base_node, "name");
+  int cls = -1;
+  for (int id = 0; id < lc->n0 && bn; id++) {
+    if (nt_kind(nt, id) != NK_ClassNode) continue;
+    const char *cn = class_def_name(nt, id);
+    if (cn && sp_streq(cn, bn)) cls = id;
+  }
+  int body = cls >= 0 ? class_def_body(nt, cls) : -1;
+  if (body < 0) { dc_try_fwd = 0; return; }
+  NodeTable *tmp = sp_parse_snippet(
+    "def try(*args, **kwargs, &block) = __getobj__.try(*args, **kwargs, &block)\n"
+    "def try!(*args, **kwargs, &block) = __getobj__.try!(*args, **kwargs, &block)\n");
+  if (!tmp) { dc_try_fwd = 0; return; }
+  int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+  const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+  int add[2], na = 0;
+  for (int j = 0; j < tn && na < 2; j++) {
+    int imp = comp_import_subtree(c, tmp, ts[j]);
+    if (imp >= 0) add[na++] = imp;
+  }
+  nt_free(tmp);
+  if (na != 2) { dc_try_fwd = 0; return; }
+  int bnn = 0; const int *bb = nt_arr(nt, body, "body", &bnn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bnn + 2));
+  if (bnn) memcpy(nb, bb, sizeof(int) * (size_t)bnn);
+  nb[bnn] = add[0]; nb[bnn + 1] = add[1];
+  nt_node_set_arr(nt, body, "body", nb, bnn + 2);
+  free(nb);
+  comp_grow_node_arrays(c);
+}
+int desugar_delegate_class_gate(Compiler *c, LowerCtx *lc) {
+  const NodeTable *nt = c->nt;
+  dc_base_node = -1;
+  const char *base_name = NULL;
+  int ndefs = 0;
+  for (int id = 0; id < lc->n0; id++) {
+    if (nt_kind(nt, id) != NK_DefNode) continue;
+    const char *dn = nt_str(nt, id, "name");
+    if (!dn || !sp_streq(dn, "DelegateClass")) continue;
+    ndefs++;
+    dc_def_id = id;
+    int bn_node = dc_def_shape(nt, id);
+    if (bn_node < 0) return 0;
+    const char *bn = nt_str(nt, bn_node, "name");
+    if (!bn || (base_name && !sp_streq(base_name, bn))) return 0;
+    if (!base_name) { base_name = bn; dc_base_node = bn_node; }
+  }
+  dc_allow_try = 1;
+  int ok = ndefs > 0 && dc_base_node >= 0 && dc_base_ok(nt, lc->n0, dc_base_node);
+  dc_allow_try = 0;
+  if (!ok) return 0;
+  dc_fresh_base = 0;
+  if (dc_try_fwd) dc_add_try_forwarders(c, lc);
+  if (ndefs == 1) dc_mark_dead_def(c, lc, dc_def_id);
+  return 1;
+}
+int desugar_delegate_class_left(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (dc_base_node < 0) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !sp_streq(nm, "DelegateClass")) return 0;
+  int rv = nt_ref(nt, id, "receiver");
+  if (rv >= 0 && !nt_is_const_ref_kind(nt_kind(nt, rv))) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (!(ac == 1 && nt_is_const_ref_kind(nt_kind(nt, av[0])))) return 0;
+  if (dc_try_fwd) {
+    const char *kn = nt_str(nt, av[0], "name");
+    if (!kn || sp_streq(kn, "NilClass") || sp_streq(kn, "BasicObject")) return 0;
+  }
+  /* a superclass (`class X < DelegateClass(K)`), the value of a constant
+     (`X = DelegateClass(K)`) or of a local at the top level */
+  const int *par = nt_parents(nt);
+  int pa = par ? par[id] : -1;
+  if (pa < 0) return 0;
+  NodeKind pk = nt_kind(nt, pa);
+  if (pk == NK_ClassNode) return nt_ref(nt, pa, "superclass") == id;
+  if (pk == NK_ConstantWriteNode || pk == NK_ConstantPathWriteNode) return nt_ref(nt, pa, "value") == id;
+  if (pk == NK_LocalVariableWriteNode && nt_ref(nt, pa, "value") == id) {
+    int st = par[pa];
+    int pr = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? par[st] : -1;
+    return pr >= 0 && nt_kind(nt, pr) == NK_ProgramNode;
+  }
+  return 0;
+}
+int desugar_delegate_class_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *ntd = (NodeTable *)c->nt;
+  if (!desugar_delegate_class_left(c, lc, id)) return 0;
+  int cl = nt_new_node(ntd, "ConstantReadNode");
+  int na = cl >= 0 ? nt_new_node(ntd, "ArgumentsNode") : -1;
+  if (na < 0) return 0;
+  comp_grow_node_arrays(c);
+  c->nscope[cl] = c->nscope[id];
+  c->nscope[na] = c->nscope[id];
+  nt_node_set_str(ntd, cl, "name", "Class");
+  int base[1] = { dc_base_node };
+  if (dc_fresh_base) {
+    /* (the definition's own node goes when the definition is dropped: the
+       class is named by its whole path, as it is at the definition) */
+    const int *par = nt_parents(ntd);
+    const char *names[16]; int nn = 0;
+    names[nn++] = nt_str(ntd, dc_base_node, "name");
+    for (int p = par[dc_base_class_id]; p >= 0 && nn < 16; p = par[p])
+      if (nt_is_class_or_mod_kind(nt_kind(ntd, p))) names[nn++] = class_def_name(ntd, p);
+    int prev = -1;
+    for (int k = nn - 1; k >= 0; k--) {
+      int pn = nt_new_node(ntd, "ConstantPathNode");
+      if (pn < 0 || !names[k]) return 0;
+      comp_grow_node_arrays(c);
+      c->nscope[pn] = c->nscope[dc_base_node];
+      nt_copy_loc(ntd, pn, dc_base_node);
+      nt_node_set_str(ntd, pn, "name", names[k]);
+      nt_node_set_ref(ntd, pn, "parent", prev);
+      prev = pn;
+    }
+    base[0] = prev;
+  }
+  nt_node_set_arr(ntd, na, "arguments", base, 1);
+  nt_node_set_ref(ntd, id, "receiver", cl);
+  nt_node_set_ref(ntd, id, "arguments", na);
+  nt_node_set_str(ntd, id, "name", "new");
+  nt_node_set_int(ntd, id, "dc_lowered", 1);
+  return 1;
+}
 /* A superclass is a constant or a call (`Struct.new(:a)`); the parser peels
    parentheses around one expression. Anything else -- `(A rescue B)`,
    `(x; Base)`, a local variable -- was read as no superclass and the class
@@ -44095,6 +44534,7 @@ int refuse_superclass_exprs_at(Compiler *c, LowerCtx *lc, int id) {
       }
     }
     int ac; const int *av = nt_call_args(ntc, sc, &ac);
+    if (nt_int(ntc, sc, "dc_lowered", 0)) nt_node_set_int(ntc, id, "dc_super", 1);
     if (rv >= 0 && nt_kind(ntc, rv) == NK_ConstantReadNode &&
         sp_streq(nt_str(ntc, rv, "name"), "Class") && mn && sp_streq(mn, "new") &&
         nt_ref(ntc, sc, "block") < 0) {
@@ -44200,6 +44640,8 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_BODY_SEND_DECL);            /* send(:attr_accessor, :v) in a class body -> attr_accessor :v */
   lower_run(c, &lc, LW_BODY_CLASS_EXEC_ARGS);      /* class_exec(7) { |n| .. } in a class body -> class_eval do n = 7; .. end */
   lower_run(c, &lc, LW_SELF_SUPERCLASS);
+  lower_run(c, &lc, LW_DELEGATE_CLASS);            /* DelegateClass(K) -> Class.new(Base) where the program's DelegateClass starts klass = Class.new(Base) */
+  prune_lowered_dead_defs(c);                      /* ...and the DelegateClass definition no call of which is left */
   lower_run(c, &lc, LW_STRUCT_SUBCLASS_NEW_WRITE);
   lower_run(c, &lc, LW_REFUSE_SUPERCLASS_EXPRS);
   lower_run(c, &lc, LW_RESCUE_BLOCK_BODIES);

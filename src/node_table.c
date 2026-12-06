@@ -903,6 +903,96 @@ static unsigned long long nt_hash_bytes(unsigned long long h, const void *p, siz
 static unsigned long long nt_hash_str(unsigned long long h, const char *s) {
   return s ? nt_hash_bytes(h, s, strlen(s) + 1) : nt_hash_bytes(h, "", 1);
 }
+/* A hash of the tree under id: each node's type, name, strings, content and
+   value, and its children in order; no node id, position or other integer
+   field, so two copies of the same source in different programs hash alike. */
+static unsigned long long nt_subtree_hash_at(const NodeTable *nt, int id, unsigned long long h, int depth) {
+  if (id < 0 || id >= nt->count || depth > 200) return nt_hash_str(h, "(none)");
+  const SpNode *nd = &nt->nodes[id];
+  h = nt_hash_str(h, sp_kind_str(nd->kind));
+  h = nt_hash_str(h, nd->content);
+  if (nd->name_sym) h = nt_hash_bytes(h, nt->sym_cstr[nd->name_sym], nt->sym_len[nd->name_sym]);
+  for (int j = 0; j < nd->ns; j++) {
+    h = nt_hash_str(h, nd->s[j].key);
+    h = nt_hash_bytes(h, nd->s[j].val, nd->s[j].val_len);
+  }
+  if (nd->himask & NT_HI_VALUE) { long long v = nd->hval; h = nt_hash_bytes(h, &v, sizeof v); }
+  int nrefs = node_ref_count(nd);
+  for (int j = 0; j < nrefs; j++) {
+    int loc = node_ref_locate(nd, j);
+    const char *rk = loc >= 0 ? NT_HREF_KEYS[loc] : nd->r[-loc - 1].key;
+    int rv = loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref;
+    h = nt_hash_str(h, rk);
+    h = nt_subtree_hash_at(nt, rv, h, depth + 1);
+  }
+  for (int j = 0; j < nd->na; j++) {
+    h = nt_hash_str(h, nd->a[j].key);
+    h = nt_hash_bytes(h, &nd->a[j].n, sizeof nd->a[j].n);
+    for (int e = 0; e < nd->a[j].n; e++) h = nt_subtree_hash_at(nt, nd->a[j].ids[e], h, depth + 1);
+  }
+  return h;
+}
+/* The loader renames a block's locals by where the block sits (`B3_725_x`,
+   `B28_p13ActiveSupport_e8078611_41_x`). nt_subtree_hash_canon hashes such a
+   name as the order it is first seen in the call, so the same text hashes
+   alike wherever it is loaded. */
+#define NT_CANON_MAX 512
+static char nt_canon_seen[NT_CANON_MAX][96];
+static int nt_canon_n;
+static unsigned long long nt_canon_tok(unsigned long long h, const char *p, size_t n) {
+  size_t i = 1;
+  if (n > 2 && p[0] == 'B' && p[1] >= '0' && p[1] <= '9') {
+    while (i < n && p[i] >= '0' && p[i] <= '9') i++;
+    if (i < n && p[i] == '_' && n < 96) {
+      int k;
+      for (k = 0; k < nt_canon_n; k++) if (strlen(nt_canon_seen[k]) == n && memcmp(nt_canon_seen[k], p, n) == 0) break;
+      if (k == nt_canon_n && nt_canon_n < NT_CANON_MAX) { memcpy(nt_canon_seen[k], p, n); nt_canon_seen[k][n] = 0; nt_canon_n++; }
+      char buf[24]; int bl = snprintf(buf, sizeof buf, "B_%d", k);
+      return nt_hash_bytes(h, buf, (size_t)bl);
+    }
+  }
+  return nt_hash_bytes(h, p, n);
+}
+static unsigned long long nt_canon_name(unsigned long long h, const char *p, size_t n, int list) {
+  if (!list) return nt_canon_tok(h, p, n);
+  size_t st = 0;
+  for (size_t i = 0; i <= n; i++)
+    if (i == n || p[i] == ',') { h = nt_canon_tok(h, p + st, i - st); h = nt_hash_bytes(h, ",", 1); st = i + 1; }
+  return h;
+}
+static unsigned long long nt_subtree_hash_canon_at(const NodeTable *nt, int id, unsigned long long h, int depth) {
+  if (id < 0 || id >= nt->count || depth > 200) return nt_hash_str(h, "(none)");
+  const SpNode *nd = &nt->nodes[id];
+  h = nt_hash_str(h, sp_kind_str(nd->kind));
+  h = nt_hash_str(h, nd->content);
+  if (nd->name_sym) h = nt_canon_name(h, nt->sym_cstr[nd->name_sym], nt->sym_len[nd->name_sym], 0);
+  for (int j = 0; j < nd->ns; j++) {
+    h = nt_hash_str(h, nd->s[j].key);
+    h = nt_canon_name(h, nd->s[j].val, nd->s[j].val_len, strcmp(nd->s[j].key, "locals") == 0);
+  }
+  if (nd->himask & NT_HI_VALUE) { long long v = nd->hval; h = nt_hash_bytes(h, &v, sizeof v); }
+  int nrefs = node_ref_count(nd);
+  for (int j = 0; j < nrefs; j++) {
+    int loc = node_ref_locate(nd, j);
+    const char *rk = loc >= 0 ? NT_HREF_KEYS[loc] : nd->r[-loc - 1].key;
+    int rv = loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref;
+    h = nt_hash_str(h, rk);
+    h = nt_subtree_hash_canon_at(nt, rv, h, depth + 1);
+  }
+  for (int j = 0; j < nd->na; j++) {
+    h = nt_hash_str(h, nd->a[j].key);
+    h = nt_hash_bytes(h, &nd->a[j].n, sizeof nd->a[j].n);
+    for (int e = 0; e < nd->a[j].n; e++) h = nt_subtree_hash_canon_at(nt, nd->a[j].ids[e], h, depth + 1);
+  }
+  return h;
+}
+unsigned long long nt_subtree_hash_canon(const NodeTable *nt, int id) {
+  nt_canon_n = 0;
+  return nt_subtree_hash_canon_at(nt, id, 14695981039346656037ull, 0);
+}
+unsigned long long nt_subtree_hash(const NodeTable *nt, int id) {
+  return nt_subtree_hash_at(nt, id, 14695981039346656037ull, 0);
+}
 unsigned long long nt_content_hash(const NodeTable *nt) {
   unsigned long long h = 14695981039346656037ull;
   h = nt_hash_bytes(h, &nt->count, sizeof nt->count);
