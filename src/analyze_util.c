@@ -7719,10 +7719,41 @@ static int container_same(Compiler *c, int r, int x) {
    container: a local of the read's scope, an ivar of its class. Then the
    element is a computed name, whose arms are every method rather than the
    literals. */
-static int container_read_holds_computed(Compiler *c, int arg) {
+/* Does the program have a def named `name`? (the defs' names, kept for the table's node count) */
+static int program_has_def_named(const NodeTable *nt, const char *name) {
+  static const NodeTable *cnt; static int ccount; static ANameHash cset;
+  if (cnt != nt || ccount != nt->count) {
+    for (int i = 0; i < cset.n; i++) free((char *)cset.key[i]);
+    anh_free(&cset); memset(&cset, 0, sizeof cset);
+    cnt = nt; ccount = nt->count;
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      const char *dn = nt_str(nt, d, "name");
+      if (dn && !anh_has(&cset, dn)) anh_add(&cset, sp_xstrdup(dn));
+    }
+  }
+  return anh_has(&cset, name);
+}
+/* Does subtree n call a method the program defines (`tbl(key)`, `self.class.tbl(key)`, `M.tbl(key)`, inside a
+   literal Array or Hash that is then read)? Such a call answers tables built where this walk does not look. */
+static int subtree_calls_program_def(const NodeTable *nt, int n, int depth) {
+  if (n < 0 || depth > 32) return 0;
+  if (nt_kind(nt, n) == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    if (cn && program_has_def_named(nt, cn)) return 1;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_calls_program_def(nt, _ch, depth + 1)) return 1; }
+  return 0;
+}
+/* The containers whose writes the search is scanning (a read of one of them, `a = a[0]`, adds no write the scan
+   of the outer one does not reach: without this each of n such writes searched all n again, depth levels deep) */
+static struct { NodeKind kind; const char *name; } g_crh_path[8];
+static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, arg, "receiver");
-  if (r < 0 || !nt_str(nt, r, "name")) return 0;
+  if (r < 0 || !nt_str(nt, r, "name") || depth > 4) return 0;
+  for (int k = 0; k < depth && k < 8; k++)
+    if (g_crh_path[k].kind == nt_kind(nt, r) && sp_streq(g_crh_path[k].name, nt_str(nt, r, "name"))) return 0;
+  if (depth < 8) { g_crh_path[depth].kind = nt_kind(nt, r); g_crh_path[depth].name = nt_str(nt, r, "name"); }
   /* the container's own writes (`M = {...}`, `plan = [:"on_#{x}"]`,
      `@tab = [...]`) */
   static const NodeKind wk[] = { NK_ConstantWriteNode, NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode };
@@ -7731,12 +7762,13 @@ static int container_read_holds_computed(Compiler *c, int arg) {
       if (container_same(c, r, w)) {
         int wv = nt_ref(nt, w, "value");
         if (subtree_builds_name(nt, wv, 0)) return 1;
-        /* a local read out of a method's result (`pr = self.class.table[key]`, `pr = proxy(key)[0]`): the
-           names are whatever that method's tables hold, built where this walk does not look */
-        if (wk[k] == NK_LocalVariableWriteNode && wv >= 0 && nt_kind(nt, wv) == NK_CallNode) {
-          int wr = nt_ref(nt, wv, "receiver");
-          if (wr >= 0 && nt_kind(nt, wr) == NK_CallNode && nt_ref(nt, wr, "receiver") >= 0) return 1;
-        }
+        /* a local read out of a method's result (`pr = self.class.table[key]`, `pr = tbl(key)`,
+           `pr = [M.tbl(key)].first`): the names are whatever that method's tables hold, built where this walk does
+           not look */
+        if (wk[k] == NK_LocalVariableWriteNode && subtree_calls_program_def(nt, wv, 0)) return 1;
+        /* ... or out of another container (`pr = @tb[key]`, `pr = TB[key]`): the names that one holds */
+        if (wk[k] == NK_LocalVariableWriteNode && wv >= 0 && node_is_container_read(nt, wv) &&
+            container_read_holds_computed_at(c, wv, depth + 1)) return 1;
       }
   /* ... and the elements stored into it (`X[k] = v`, `X << v`, `X.push(v)`) */
   NT_FOREACH_KIND(nt, NK_CallNode, w) {
@@ -7750,6 +7782,7 @@ static int container_read_holds_computed(Compiler *c, int arg) {
   }
   return 0;
 }
+static int container_read_holds_computed(Compiler *c, int arg) { return container_read_holds_computed_at(c, arg, 0); }
 /* Is value n a name no literal spells: computed itself, an element of a
    container holding such names, or a variable holding one. A conditional,
    a sequence, a begin or a write (`c ? "x" : "on_#{ev}"`, `(f; n)`,

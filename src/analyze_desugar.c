@@ -11761,6 +11761,7 @@ static int dsend_self_kernel_guard(Compiler *c, int id, int recv, const char *na
   }
   return guard;
 }
+int object_private_method_name(const char *qm);
 static int desugar_dynamic_send_inner(Compiler *c);
 int desugar_dynamic_send(Compiler *c) {
   dsn_memo_begin(c);
@@ -12335,7 +12336,20 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          send lowered on the early type had no arm of the later one's. */
       if (g_infer_optimistic && rt != TY_POLY && !ty_is_object(rt) && recv_from_block_call(nt, recv)) continue;
       no_lit_relower = (!ty_is_untyped(rt) || ndef >= 256);
-      if (ty_is_object(rt)) { obj_recv = ty_object_class(rt); nown = dsend_receiver_names(c, obj_recv, 1, &own); }
+      if (ty_is_object(rt)) {
+        obj_recv = ty_object_class(rt); nown = dsend_receiver_names(c, obj_recv, 1, &own);
+        /* a send on self reaches Kernel's private functions (`send(names[0], "hello")` with :puts held in a table the
+           program builds): those the program spells as literals are arms too, as a literal name's are */
+        if (nt_kind(nt, recv) == NK_SelfNode) {
+          int cap = nown;
+          for (int k = 0; k < ncand; k++) {
+            if (!anh_has(&c->dsn.lits, cand[k]) || !object_private_method_name(cand[k])) continue;
+            int dup = 0;
+            for (int j = 0; j < nown && !dup; j++) dup = sp_streq(own[j], cand[k]);
+            if (!dup) { SP_VEC_ENSURE(own, cap, nown + 1, 32); own[nown++] = sp_xstrdup(cand[k]); }
+          }
+        }
+      }
       else if (ty_is_untyped(rt)) {
         int cap = 0; ANameHash seen; memset(&seen, 0, sizeof seen);
         /* the methods of the classes the receiver can be an instance of
