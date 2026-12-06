@@ -705,6 +705,9 @@ void nt_put_file(NodeTable *nt, int fid, const char *path);
 void nt_dump(const NodeTable *nt, FILE *out);
 /* A hash of every node's type, content and fields (SPINEL_LOWER_CHECK). */
 unsigned long long nt_content_hash(const NodeTable *nt);
+/* A hash of the tree under a node, without ids and positions. */
+unsigned long long nt_subtree_hash(const NodeTable *nt, int id);
+unsigned long long nt_subtree_hash_canon(const NodeTable *nt, int id);   /* the same, with a block's mangled local names read as their order of appearance */
 
 void nt_add_autoload(NodeTable *nt, int node, int file, const char *name, const char *path);
 /* Does a registration of the program name constant `name`? A defined? of it
