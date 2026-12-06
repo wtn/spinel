@@ -8094,7 +8094,7 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
     char scref[32]; snprintf(scref, sizeof scref, "_t%d", t);
     /* (a class made at run time is no name: its own === answers, through
        the class-method hook, and membership otherwise) */
-    if (cplan_class_value_may_be_rt(c, cond)) {
+    if (cplan_class_value_may_be_rt(c, cond) || cplan_class_value_may_be_anon(c, cond)) {
       buf_puts(b, "sp_poly_case_eq(sp_box_class(");
       emit_expr(c, cond, b);
       buf_puts(b, "), ");

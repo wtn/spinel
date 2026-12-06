@@ -32,7 +32,8 @@ static const char *sp_rtclass_text(const char *fmt, int is_module, const void *p
   return m + 1;
 }
 
-sp_Class sp_rtclass_new(sp_int site, int is_module) {
+/* (super1: the class id + 1 of the base, written before the record is published) */
+static sp_Class sp_rtclass_make(sp_int site, int is_module, sp_int super1) {
 #ifdef SP_THREADS
   pthread_mutex_lock(&sp_rtclass_lock);
 #endif
@@ -52,6 +53,7 @@ sp_Class sp_rtclass_new(sp_int site, int is_module) {
   }
   r->site = site;
   r->key = key;
+  r->super1 = super1;
   SP_ATOMIC_STORE(&sp_rtclass_count, n + 1, __ATOMIC_RELEASE);
   /* (read without the lock, sp_class_freeze_id) */
   SP_ATOMIC_STORE(&sp_rtclass_frozen_fn, sp_rtclass_frozen_flag, __ATOMIC_RELEASE);
@@ -59,6 +61,12 @@ sp_Class sp_rtclass_new(sp_int site, int is_module) {
   pthread_mutex_unlock(&sp_rtclass_lock);
 #endif
   return (sp_Class){ SP_RTCLASS_BASE + n, NULL };
+}
+
+sp_Class sp_rtclass_new(sp_int site, int is_module) { return sp_rtclass_make(site, is_module, 0); }
+
+sp_Class sp_rtclass_new_sub(sp_int site, int is_module, sp_Class base) {
+  return sp_rtclass_make(site, is_module, sp_rtclass_id_p(base.cls_id) ? base.cls_id + 1 : 0);
 }
 
 sp_int sp_rtclass_made(void) { return SP_ATOMIC_LOAD(&sp_rtclass_count, __ATOMIC_ACQUIRE); }

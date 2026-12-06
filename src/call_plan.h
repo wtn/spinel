@@ -645,6 +645,8 @@ enum { CNEW_NONE, CNEW_RUNTIME, CNEW_STATIC, CNEW_REFUSED, CNEW_MIXED };
    that class, never a record's; one that holds a class value is asked as
    any value is. */
 int cplan_class_value_may_be_rt(Compiler *c, int node);
+int cplan_class_value_may_be_anon(Compiler *c, int node);
+int cplan_boxed_cmp_classes(Compiler *c, const char *name, int recv, int arg);
 /* `k.instance_method(:m).bind_call(o, ...)` whose target k's class picks
    at run time (class_value_instance_method_sym) or whose one target a site
    class owns (cplan_rt_site), and that bind_call lowers (an obj that is no
