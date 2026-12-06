@@ -1,0 +1,7 @@
+say 1
+say 5
+say 5
+tag 6
+[:a, :b]
+say 2
+:done

@@ -648,6 +648,31 @@ static int prog_body_unread_definer(const NodeTable *nt, int def) {
   return def >= 0 && nt_kind(nt, def) == NK_DefNode && prog_unread_definer_in(nt, nt_ref(nt, def, "body"), 0);
 }
 
+/* A method whose body evaluates text or writes a definer the compiler does
+   not read: a macro whose effect is the run time's. */
+static int prog_calls_meta_in(const NodeTable *nt, int n, int depth) {
+  if (n < 0 || depth > 64) return 0;
+  if (nt_kind(nt, n) == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (nm && (sp_streq(nm, "define_method") || sp_streq(nm, "singleton_class") ||
+               sp_streq(nm, "define_singleton_method") || sp_streq(nm, "instance_variable_set") ||
+               sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "instance_eval") ||
+               sp_streq(nm, "const_set") || sp_streq(nm, "alias_method") || sp_streq(nm, "remove_method") ||
+               sp_streq(nm, "undef_method") ||
+               sp_streq(nm, "send") || sp_streq(nm, "public_send") || sp_streq(nm, "__send__") ||
+               sp_streq(nm, "instance_variable_get") || sp_streq(nm, "const_get") ||
+               sp_streq(nm, "instance_method") || sp_streq(nm, "method"))) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (prog_calls_meta_in(nt, ch, depth + 1)) return 1;
+  return 0;
+}
+int prog_def_is_dynamic_definer(const NodeTable *nt, int def) {
+  return prog_body_evals_text(nt, def) || prog_body_unread_definer(nt, def) ||
+         (def >= 0 && nt_kind(nt, def) == NK_DefNode && prog_calls_meta_in(nt, nt_ref(nt, def, "body"), 0));
+}
+
 /* A registration runs where its ordinary call stands, including in a body
    whose bare calls otherwise default to declarations. */
 int prog_stmt_call_executable(Compiler *c, int id, int ci) {
@@ -680,7 +705,8 @@ int prog_stmt_call_executable(Compiler *c, int id, int ci) {
     int k = comp_builtin_class_named(c, u == 0 ? "Class" : "Module");
     int mi = k >= 0 && k != ci ? call_target(c, id, k, cn, 0, NULL) : -1;
     is_user = mi >= 0 && (prog_body_evals_text(nt, c->scopes[mi].def_node) ||
-                          prog_body_unread_definer(nt, c->scopes[mi].def_node));
+                          prog_body_unread_definer(nt, c->scopes[mi].def_node) ||
+                          (u == 1 && !module_method_is_dynamic(c, cn)));
   }
   /* ...and so is one that finds none of the program's methods of its name
      where it runs (`zz` before `def self.zz`): CRuby's NameError there

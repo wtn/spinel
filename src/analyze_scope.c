@@ -10727,6 +10727,38 @@ static int modcopy_name_listed(const char *nm) {
   return 0;
 }
 
+/* a `class Module` method of this name whose body is a dynamic definer, or
+   calls a Module method that is (a copy of it would compile that body) */
+static int dynamic_calls_in(Compiler *c, int mod_reopen, int n, int depth);
+static int dynamic_module_method_at(Compiler *c, int mod_reopen, const char *nm, int depth) {
+  if (depth > 8) return 1;
+  for (int ms = 0; ms < c->nscopes; ms++) {
+    const Scope *sm = &c->scopes[ms];
+    if (sm->class_id != mod_reopen || sm->is_cmethod || !sm->name || !sp_streq(sm->name, nm)) continue;
+    if (prog_def_is_dynamic_definer(c->nt, sm->def_node)) return 1;
+    if (sm->def_node >= 0 && dynamic_calls_in(c, mod_reopen, nt_ref(c->nt, sm->def_node, "body"), depth + 1)) return 1;
+  }
+  return 0;
+}
+static int dynamic_calls_in(Compiler *c, int mod_reopen, int n, int depth) {
+  if (n < 0) return 0;
+  if (nt_kind(c->nt, n) == NK_CallNode) {
+    const char *nm = nt_str(c->nt, n, "name");
+    if (nm && dynamic_module_method_at(c, mod_reopen, nm, depth)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(c->nt, n); nt_child_next(c->nt, &ci, &ch); )
+    if (dynamic_calls_in(c, mod_reopen, ch, depth)) return 1;
+  return 0;
+}
+static int dynamic_module_method(Compiler *c, int mod_reopen, const char *nm) {
+  return dynamic_module_method_at(c, mod_reopen, nm, 0);
+}
+int module_method_is_dynamic(Compiler *c, const char *nm) {
+  int m = comp_builtin_class_named(c, "Module");
+  return m >= 0 && dynamic_module_method(c, m, nm);
+}
+
 /* The names a copy of a `class Module` method may answer: the calls with a
    receiver (`Bar.hi`) or in any position but a statement of a class or
    module body (`p hi`, a call in a method body), and then those in the body
@@ -10767,13 +10799,14 @@ static const char **modcopy_reached_names(Compiler *c, int mod_reopen, int *n_ou
        if (sm->class_id != mod_reopen || sm->is_cmethod || !sm->name) continue;
        for (int j = 0; j < n && !copied; j++) copied = sp_streq(v[j], sm->name);
      }
-     if (!copied) break;
+     (void)copied;
    }
    int grew = 1;
    while (grew) {
     grew = 0;
     for (int i = 0; i < ncalls; i++) {
       if (isstmt[i] && pass == 0) continue;
+      if (isstmt[i] && dynamic_module_method(c, mod_reopen, cname[i])) continue;
       int have = 0, own_ok = !owner[i];
       for (int j = 0; j < n && (!have || !own_ok); j++) {
         if (sp_streq(v[j], cname[i])) have = 1;
