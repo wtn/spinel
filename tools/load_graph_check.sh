@@ -766,8 +766,8 @@ fi
 
 # The load record reports whether the program may load an unread file.
 # The load, autoload and load-path nodes of the trees set this flag, as
-# does an unresolved require. A word in a comment or a String leaves it
-# clear.
+# does an unresolved require, except one guarded by a rescue of LoadError or
+# a defined? test. A word in a comment or a String leaves it clear.
 unread_flag() {   # FILE UNREAD WHAT
   if "$SPINEL" --dump-load-record "$1" >"$tmp/record" 2>"$tmp/record.err"; then
     got=no
@@ -796,13 +796,20 @@ unread_form dash_i yes 'p $-I.size\n'
 unread_form features yes 'p $LOADED_FEATURES.size\n'
 unread_form quote yes 'p $".size\n'
 unread_form interpolated yes 'p "#$:"\n'
-unread_form missing_require yes 'begin; require "no_such_file_for_load_bit"; rescue LoadError; end\n'
+unread_form missing_require no 'begin; require "no_such_file_for_load_bit"; rescue LoadError; end\n'
+unread_form missing_require_bare yes 'require "no_such_file_for_load_bit"\n'
+unread_form missing_require_rescue_other yes 'begin; require "no_such_file_for_load_bit"; rescue ArgumentError; end\n'
+unread_form missing_require_loaded_features yes 'begin; require "no_such_file_for_load_bit"; rescue LoadError; end\np $LOADED_FEATURES.size\n'
+unread_form missing_require_load_path yes 'begin; require "no_such_file_for_load_bit"; rescue LoadError; end\n$LOAD_PATH << "d"\n'
 
 # The same flag counts the require and require_relative calls of the trees
 # against the ones resolved: a require word in a comment, a String, a Symbol,
 # a hash key or a def name is no call and counts for nothing, a call of
 # another receiver or of a file that is not there leaves the program read as
-# one that may load an unread file, and one resolved does not.
+# one that may load an unread file, and one resolved does not. A require that
+# is not found under a rescue of LoadError (or a defined? guard) counts as
+# resolved, as long as the program does not read the load path or
+# $LOADED_FEATURES, which keep the flag.
 unread_flag test/require_word_in_text.rb no "require in a comment, a String and a Symbol"
 unread_flag test/require_word_missing.rb yes "a require of a missing file"
 unread_form require_comment no '# require "foo"; require_relative "bar"; Kernel.require "baz"\n'
