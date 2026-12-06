@@ -1,0 +1,9 @@
+nil
+:fmt
+1
+2
+3
+4
+[[2, "warn", "prog"], [3, "from block", nil], [1, "hi", nil], [1, "lazy", nil]]
+[[2, "warn", "prog"], [3, "from block", nil], [1, "lazy", nil]]
+"wrong number of arguments (given 1, expected 0)"

@@ -3198,6 +3198,8 @@ int view_bind(int node, const char *fmt, ...) __attribute__((format(printf, 2, 3
    view_bind_temp_read binds `reader(_t<t>)` for a reader that only reads the
    temp (SP_STR_B, sp_unbox_class). */
 int view_bind_temp(int node, int t);
+extern int g_rdr_guard_open;
+int emit_reader_dyn_guard(Compiler *c, int id, int recv, int cid, const char *name, const int *argv, int argc, Buf *b);
 int view_bind_temp_o(int node, int t);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);

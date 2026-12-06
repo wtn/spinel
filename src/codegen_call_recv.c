@@ -13365,6 +13365,96 @@ static void emit_obj_builtin_text(Compiler *c, int id, int recv, int cid, int wa
   free(obj.p);
 }
 
+int g_rdr_guard_open;
+
+/* A call of an attr reader (class cid, name) whose arguments hold a splat, a `**` or a block: the zero-arity check runs on
+   the count they give at run time. CRuby evaluates the receiver, then each argument, once and in order, and raises ahead of
+   the read: the receiver and the splat and `**` operands go into temporaries, the counts come from those, and the read (an
+   explicit receiver's, or a receiverless self call's when recv < 0) is emitted with the receiver bound to its temporary.
+   Answers 0, writing nothing, where an operand's type is not an Array or a Hash (the call keeps its read) or a subclass's
+   def of the name may answer it (its arity is its own). */
+int emit_reader_dyn_guard(Compiler *c, int id, int recv, int cid, const char *name, const int *argv, int argc, Buf *b) {
+  const NodeTable *nt = c->nt;
+  for (int k = 0; k < c->nclasses; k++)
+    if (k != cid && is_descendant(c, k, cid) && call_target(c, -1, k, name, 0, NULL) >= 0) return 0;
+  for (int i = 0; i < argc; i++) {
+    int k = nt_kind(nt, argv[i]);
+    if (k == NK_SplatNode) {
+      int e = nt_ref(nt, argv[i], "expression");
+      if (e < 0 || !ty_is_array(comp_ntype(c, e))) return 0;
+    }
+    else if (k == NK_KeywordHashNode) {
+      int en = 0; const int *el = nt_arr(nt, argv[i], "elements", &en);
+      for (int j = 0; j < en; j++)
+        if (nt_kind(nt, el[j]) == NK_AssocSplatNode) {
+          int v = nt_ref(nt, el[j], "value");
+          if (v < 0 || !ty_is_hash(comp_ntype(c, v))) return 0;
+        }
+    }
+  }
+  int slots[40], ns = 0;
+  Buf cnt = {0}, kwc = {0};
+  int fixed = 0, nsp = 0, kwlit = 0;
+  buf_puts(b, "({ ");
+  if (recv >= 0) {
+    NodeKind rk = nt_kind(nt, recv);
+    if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_SelfNode) {
+      TyKind rt = comp_ntype(c, recv);
+      int tv = ++g_tmp;
+      Buf rb = expr_buf(c, recv);
+      buf_printf(b, "__typeof__(%s) _rv%d = %s; ", rb.p, tv, rb.p);
+      if (!comp_ty_value_obj(c, rt)) buf_printf(b, "SP_GC_ROOT(_rv%d); ", tv);
+      free(rb.p);
+      if (ns < 40) slots[ns++] = view_bind(recv, "_rv%d", tv);
+    }
+  }
+  for (int i = 0; i < argc; i++) {
+    int k = nt_kind(nt, argv[i]);
+    if (k == NK_SplatNode) {
+      int e = nt_ref(nt, argv[i], "expression"), tv = ++g_tmp;
+      Buf eb = expr_buf(c, e);
+      buf_printf(b, "__typeof__(%s) _sp%d = %s; SP_GC_ROOT(_sp%d); ", eb.p, tv, eb.p, tv);
+      free(eb.p);
+      buf_printf(&cnt, "(_sp%d ? (sp_int)_sp%d->len : 0) + ", tv, tv);
+      if (ns < 40) slots[ns++] = view_bind(e, "_sp%d", tv);
+      nsp++;
+    }
+    else if (k == NK_KeywordHashNode) {
+      int en = 0; const int *el = nt_arr(nt, argv[i], "elements", &en);
+      for (int j = 0; j < en; j++) {
+        if (nt_kind(nt, el[j]) == NK_AssocSplatNode) {
+          int v = nt_ref(nt, el[j], "value"), tv = ++g_tmp;
+          Buf vb = expr_buf(c, v);
+          buf_printf(b, "__typeof__(%s) _sh%d = %s; SP_GC_ROOT(_sh%d); ", vb.p, tv, vb.p, tv);
+          free(vb.p);
+          buf_printf(&kwc, "(_sh%d && _sh%d->len ? 1 : 0) | ", tv, tv);
+          if (ns < 40) slots[ns++] = view_bind(v, "_sh%d", tv);
+        }
+        else {
+          int vv = nt_ref(nt, el[j], "value");
+          if (vv >= 0) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vv, b); buf_puts(b, "); "); }
+          kwlit = 1;
+        }
+      }
+    }
+    else if (k == NK_BlockArgumentNode) {
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); ");
+    }
+    else {
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); ");
+      fixed++;
+    }
+  }
+  buf_printf(b, "sp_int _n = %s%d, _k = %s%d; if (_n + _k) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld, expected 0)\", (long long)(%s))); ",
+             cnt.p ? cnt.p : "", fixed, kwc.p ? kwc.p : "", kwlit, nsp ? "_n ? _n : _k" : "_n + _k");
+  g_rdr_guard_open = 1;
+  int done = recv >= 0 ? emit_object_call(c, id, b) : emit_implicit_self_member(c, id, b);
+  g_rdr_guard_open = 0;
+  buf_puts(b, "; })");
+  if (ns > 0) view_unbind(slots[0]);
+  free(cnt.p); free(kwc.p);
+  return done;
+}
 int emit_object_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = view_call_name(c, id);
@@ -13887,6 +13977,10 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
          splat / keyword-hash / forwarding argument can be empty at run
          time -- zero arguments to CRuby -- so those stay unguarded. */
       int rdr_dynamic = nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING | NT_ARG_BLOCK);
+      /* ...but a count the splats and `**` hashes give at run time is checked: the receiver, then each argument once, then
+         the guard, then the read */
+      if (argc > 0 && rdr_dynamic && !g_rdr_guard_open && !nt_argv_has(nt, argv, argc, NT_ARG_FORWARDING) &&
+          emit_reader_dyn_guard(c, id, recv, cid, name, argv, argc, b)) return 1;
       if (argc > 0 && !rdr_dynamic) {
         TyKind rrty2 = repr_of(c, id).as_ty;
         buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
