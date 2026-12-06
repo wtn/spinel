@@ -20443,6 +20443,74 @@ static int dmo_copy_module_def(NodeTable *nt, int call, const char *cn, int src,
   return copy;
 }
 
+/* `define_method(:m, Kernel.instance_method(:x))` (or Object's: every object may take them) -> a def
+   of m that binds the builtin's method to self. The call was left for the run time, which has no UnboundMethod to
+   give it, and m was never defined. Returns the def that replaces the call, or -1. */
+static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char *cn, int src, int blk) {
+  if (!sp_streq(cn, "define_method") || blk >= 0 || nt_kind(nt, src) != NK_CallNode) return -1;
+  const char *sm = nt_str(nt, src, "name");
+  int recv = nt_ref(nt, src, "receiver");
+  if (!sm || !sp_streq(sm, "instance_method") || nt_ref(nt, src, "block") >= 0 || recv < 0 ||
+      nt_kind(nt, recv) != NK_ConstantReadNode) return -1;
+  const char *mod = nt_str(nt, recv, "name");
+  if (!mod || !(sp_streq(mod, "Kernel") || sp_streq(mod, "Object"))) return -1;
+  int sn; const int *sv = nt_call_args(nt, src, &sn);
+  int an; const int *av = nt_call_args(nt, call, &an);
+  if (sn != 1 || nt_kind(nt, sv[0]) != NK_SymbolNode || an != 2) return -1;
+  const char *m = sym_or_str_literal(nt, av[0]), *x = nt_str(nt, sv[0], "value");
+  if (!m || !x) return -1;
+  for (const char *q = m; *q; q++)
+    if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || *q == '_' || (q > m && *q >= '0' && *q <= '9') ||
+          (q[1] == 0 && (*q == '?' || *q == '!')))) return -1;
+  for (const char *q = x; *q; q++)
+    if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || *q == '_' || (q > x && *q >= '0' && *q <= '9') ||
+          (q[1] == 0 && (*q == '?' || *q == '!')))) return -1;
+  /* the Kernel methods bind_call is known to run on any object; every other name stays as it was */
+  static const char *const bindable[] = { "puts", "p", "format", "rand", "raise", "freeze", "frozen?", "dup", "clone",
+    "itself", "then", "tap", "instance_variable_get", "instance_variable_set", "respond_to?", "send", "public_send",
+    "methods", "is_a?", "hash", "inspect", "to_s", "class", "object_id", "equal?", NULL };
+  int okx = 0;
+  for (int k = 0; bindable[k] && !okx; k++) okx = sp_streq(bindable[k], x);
+  if (!okx) return -1;
+  /* a def of x in the program (an override in some class) would answer where Kernel's own must: left as it was */
+  for (int id = 0; id < nt->count; id++)
+    if (nt_kind(nt, id) == NK_DefNode) {
+      const char *dn = nt_str(nt, id, "name");
+      if (dn && sp_streq(dn, x)) return -1;
+    }
+  /* ... or a define_method, alias, attr_*, Struct member of it: any Symbol or String literal spelling x (or x=),
+     less the arguments of the Kernel/Object.instance_method(:x) calls this rewrites */
+  { int spelled = 0, asked = 0;
+    size_t xl = strlen(x);
+    for (int id = 0; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (k == NK_SymbolNode || k == NK_StringNode) {
+        const char *v = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
+        if (v && strncmp(v, x, xl) == 0 && (v[xl] == 0 || (v[xl] == '=' && v[xl + 1] == 0))) spelled++;
+      } else if (k == NK_CallNode) {
+        const char *im = nt_str(nt, id, "name");
+        int ir = nt_ref(nt, id, "receiver");
+        if (!im || !sp_streq(im, "instance_method") || ir < 0 || !nt_is_const_ref_kind(nt_kind(nt, ir))) continue;
+        const char *rn = nt_str(nt, ir, "name");
+        int in_; const int *iv = nt_call_args(nt, id, &in_);
+        if (rn && (sp_streq(rn, "Kernel") || sp_streq(rn, "Object")) && in_ == 1 && nt_kind(nt, iv[0]) == NK_SymbolNode) {
+          const char *v = nt_str(nt, iv[0], "value");
+          if (v && sp_streq(v, x)) asked++;
+        }
+      }
+    }
+    if (spelled > asked) return -1; }
+  char text[1024];
+  snprintf(text, sizeof text, "def %s(...)\n  ::%s.instance_method(:%s).bind_call(self, ...)\nend\n", m, mod, x);
+  NodeTable *tmp = sp_parse_snippet(text);
+  if (!tmp) return -1;
+  int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+  const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+  int d = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+  nt_free(tmp);
+  return d;
+}
+
 /* The `next`s the block whose body is `id` owns: not the ones a loop or an
    inner block, lambda or def takes. With `retype` each becomes a `return`. */
 static int owned_next_walk(NodeTable *nt, int id, int depth, int retype) {
@@ -20549,6 +20617,7 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   if (src < 0) return 0;
   if (bv[i] == id) {
     int copy = dmo_copy_module_def(nt, id, cn, src, blk);
+    if (copy < 0) copy = dmo_bind_builtin_def(c, nt, id, cn, src, blk);
     if (copy >= 0) {
       int *nb = malloc(sizeof(int) * (size_t)bn);
       if (!nb) return 0;
