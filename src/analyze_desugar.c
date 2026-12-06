@@ -23352,10 +23352,42 @@ int desugar_builtins(Compiler *c) {
     for (int k = 0; k < bn; k++)
       if (nt_kind(nt, bb[k]) != NK_DefNode || builtin_enum_name_index(nt_str(nt, bb[k], "name")) < 0) all_builtin = 0;
     if (!all_builtin) {   /* a program's own reopen: left as it was, for its includers */
+      /* an `alias :new :old` (or alias_method) of a def of this body is a
+         second def of the name for a builtin receiver, the def `old` named
+         where the alias stands (a later redefinition of `old` is not what
+         it copied). The copy stays out of the module body: the alias is what
+         the module's includers have. */
+      int *aliased = NULL, naliased = 0;
+      for (int k = 0; k < bn; k++) {
+        int nn = -1, on = -1;
+        if (nt_kind(nt, bb[k]) == NK_AliasMethodNode) { nn = nt_ref(nt, bb[k], "new_name"); on = nt_ref(nt, bb[k], "old_name"); }
+        else if (nt_kind(nt, bb[k]) == NK_CallNode && nt_ref(nt, bb[k], "receiver") < 0 &&
+                 nt_str(nt, bb[k], "name") && sp_streq(nt_str(nt, bb[k], "name"), "alias_method")) {
+          int ac = 0; const int *av = nt_call_args(nt, bb[k], &ac);
+          if (ac == 2) { nn = av[0]; on = av[1]; }
+        }
+        if (nn < 0 || on < 0 || nt_kind(nt, nn) != NK_SymbolNode || nt_kind(nt, on) != NK_SymbolNode) continue;
+        const char *nv = nt_str(nt, nn, "value"), *ov = nt_str(nt, on, "value");
+        if (!nv || !ov) continue;
+        int od = -1;
+        for (int j = 0; j < k; j++)
+          if (nt_kind(nt, bb[j]) == NK_DefNode && nt_ref(nt, bb[j], "receiver") < 0 && sp_streq(nt_str(nt, bb[j], "name"), ov)) od = bb[j];
+        /* (an alias of an earlier alias copies that alias's copy) */
+        for (int j = naliased - 1; od < 0 && j >= 0; j--)
+          if (sp_streq(nt_str(nt, aliased[j], "name"), ov)) od = aliased[j];
+        if (od < 0) continue;
+        int cl = nt_clone_subtree(nt, od);
+        if (cl < 0) continue;
+        nt_node_set_str(nt, cl, "name", nv);
+        int *g = (int *)realloc(aliased, sizeof(int) * (size_t)(naliased + 1));
+        if (!g) break;
+        aliased = g; aliased[naliased++] = cl;
+      }
       if (!tfile[i]) nb[nbn++] = st;
       own_mn = mn;
-      for (int k = 0; k < bn; k++) {
-        int d = fwd_body_def(nt, bb[k]);
+      for (int k = 0; k < bn + naliased; k++) {
+        int bk = k < bn ? bb[k] : aliased[k - bn];
+        int d = fwd_body_def(nt, bk);
         /* a builtin's name beside the reopening's own methods: its def
            answers an Array, a Hash, a Range or an Enumerator as the
            all-builtin reopening's does (a generic copy), the module's def
@@ -23363,7 +23395,7 @@ int desugar_builtins(Compiler *c) {
            that calls super keeps the builtin's. */
         int dbi = d >= 0 ? builtin_enum_name_index(nt_str(nt, d, "name")) : -1;
         if (dbi >= 0 && dbi < nbdef && nt_ref(nt, d, "receiver") < 0 && !nt_int(nt, d, "node_bi", 0) &&
-            !bi_def_calls_super(nt, d) && bi_def_visibility(nt, bb[k]) == BVIS_PUBLIC) {
+            !bi_def_calls_super(nt, d) && bi_def_visibility(nt, bk) == BVIS_PUBLIC) {
           int g = own_enum_generic(nt, &br, d, mn);
           if (g < 0) break;
           nt_pass_flag_set(nt, g, NT_PF_ENUM_PROG_DEF);
@@ -23385,8 +23417,9 @@ int desugar_builtins(Compiler *c) {
         enum_reopen_name_add(dn);
         int *g = (int *)realloc(own, sizeof(int) * (size_t)(nown + 1));
         if (!g) break;
-        own = g; own[nown++] = bb[k];
+        own = g; own[nown++] = bk;
       }
+      free(aliased);
       continue;
     }
     for (int k = 0; k < bn; k++) {
