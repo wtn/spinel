@@ -16293,7 +16293,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
        splat's elements, a `**`'s pairs), and answers the field when it passes none */
     if (mi < 0) {
       if (name[0] && name[strlen(name) - 1] != '=' && (has_splat_arg || kwh >= 0 || argc > 0) &&
-          c->classes[k].instantiated)
+          c->classes[k].instantiated && !cplan_undef_stops(c, id, k, name))
         cpoly_reader_arm(c, id, k, name, ret, &slot_oint_n, p, &cap);
       continue;
     }
