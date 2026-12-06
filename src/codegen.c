@@ -22839,6 +22839,40 @@ static void reject_range_reopen_nonint(Compiler *c) {
   }
 }
 
+/* The JSON generator calls a program's Range#to_json for a Range it meets in a
+   value (obj_to_json: the SP_BUILTIN_RANGE arm), and that method has a body
+   for an Integer Range alone (sp_Range self). A Range of Floats, Strings,
+   Times or objects in the same program reached the generator's own
+   `"a..c"` text where CRuby calls the method, so a program that defines
+   the method and has such a Range is refused at the method. */
+static void reject_range_to_json_nonint(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int rci = comp_core_class(c, CORE_RANGE);
+  if (rci < 0 || !c->native_obj_reflect || !obj_to_json_in_chain(c, rci)) return;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, rci, "to_json", CT_METHODS | CT_SHARED, &ml);
+  if (mi < 0 || c->scopes[mi].def_node < 0 || !c->scopes[mi].reachable) return;
+  const char *kind = NULL;
+  NodeKind kinds[2] = { NK_RangeNode, NK_CallNode };
+  for (int k = 0; k < 2 && !kind; k++) {
+    NT_FOREACH_KIND(nt, kinds[k], id) {
+      Scope *sc = comp_scope_of(c, id);
+      if (sc && !sc->reachable) continue;
+      TyKind rk = repr_of(c, id).as_ty;
+      if (rk == TY_STR_RANGE) kind = "Strings";
+      else if (rk == TY_FLOAT_RANGE) kind = "Floats";
+      else if (rk == TY_TIME_RANGE) kind = "Times";
+      else if (rk == TY_OBJ_RANGE) kind = "objects";
+      if (kind) break;
+    }
+  }
+  if (!kind || defer_refusals_at(c, c->scopes[mi].def_node)) return;
+  char msg[300];
+  snprintf(msg, sizeof msg, "a Range#to_json the program defines, in a program with a Range of %s: the JSON generator "
+           "calls it for an Integer Range alone (see docs/limitations.md)", kind);
+  unsupported_feature(c, c->scopes[mi].def_node, msg);
+}
+
 /* A Range holds sp_int bounds, or Float or String ones, so a Rational or
    Complex bound has nowhere to live: the Integer Range truncated it.
    `(1r..3).begin` answered 1, `(1r/2..2) === 1r/4` answered true, and
@@ -27118,6 +27152,7 @@ char *codegen_program(const NodeTable *nt) {
   reject_record_sclass_early(c);
   reject_define_method_runtime_block(c);
   reject_range_reopen_nonint(c);
+  reject_range_to_json_nonint(c);
   reject_range_rational_bound(c);
   reject_io_gets_last_line(c);
 
