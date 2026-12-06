@@ -50307,6 +50307,7 @@ static void an_phase_reconcile_check(Compiler *c) {
   refuse_mixin_after_calls(c);
   refuse_reinit_mismatch(c);
   refuse_initialize_call_value(c);
+  refuse_mixin_feature_overrides(c);
 
   /* Last: the capture pass again, on the settled types. a_block_is_lifted asks
      whether the receiver is poly, and a receiver that widened after the
@@ -50831,6 +50832,7 @@ void analyze_program(Compiler *c) {
   note_program_attribute_methods(c);   /* (before any pass reads a class body's declarations) */
   refuse_end_beside_own_at_exit(c);
   double tm_an = sp_timing_now();
+  collect_mixin_feature_overrides(c);   /* (the prune drops a def nothing calls) */
   AN_STEP_V("prune_unnamed_methods", prune_unnamed_methods(c));   /* (before any pass reads or copies them) */
   g_an_src_nodes = c->nt->count;
   an_note_written_names(c);
