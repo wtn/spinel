@@ -14346,7 +14346,7 @@ static int lr_unset_slot(const int *key, int cap, int id, int cls, LoadPoint w) 
    version and edits) */
 static unsigned lr_unset_kept(Compiler *c, int cls, const int *owners, int n, int id, LoadPoint w) {
   LoadRecord *r = c->lrec;
-  const unsigned all = ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED | ELAB_GAIN_CONSTS | ELAB_GAIN_CVARS;
+  const unsigned all = ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED | ELAB_GAIN_CONSTS | ELAB_GAIN_CVARS | ELAB_GAIN_ANCESTRY;
   if (!comp_scope_index_is_frozen()) return lr_unsettled_of(c, cls, owners, n, all, id, w);
   struct LrUnset *m = &r->unset;
   int same = m->key && m->of.hgen == r->hgen && m->of.sgen == comp_scope_index_gen() && m->of.shape == comp_class_shape_gen() &&
@@ -14375,8 +14375,17 @@ unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int 
   LoadRecord *r = elab_fresh(c);
   ElabWindow w;
   int owners[64], n;
-  /* (a file the compiler did not read, an autoload's too, can give the class anything) */
-  if (g_require_unread || !r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES ||
+  /* (a file the compiler did not read, an autoload's too, can give the class
+     anything. A call named load alone adds to what the program wrote, and
+     what a compiled program's load can run is none of Kernel's: a call that
+     reaches Kernel#load is refused ("unsupported call ... load"), so each
+     call of that name that is left is a method of the program's or a
+     builtin's (Marshal.load) or runs never. The mixins asked for
+     (ELAB_GAIN_INHERITED) then stay as the record settled them, as the
+     include written ahead of the call is not undone) */
+  int unread = g_require_unread;
+  if (unread && !g_require_unread_other && (kinds == ELAB_GAIN_INHERITED || kinds == ELAB_GAIN_ANCESTRY)) unread = 0;
+  if (unread || !r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES ||
       (n = lr_ancestry_owners(c, cls, owners, 64, comp_class_is_module(c, &c->classes[cls]))) < 0) return kinds;
   return keep && r->plan_depth ? lr_unset_kept(c, cls, owners, n, id, w.from) & kinds
                                : lr_unsettled_of(c, cls, owners, n, kinds, id, w.from);
