@@ -1,0 +1,14 @@
+uninitialized constant Mq::Zz
+wrong constant name zz
+wrong constant name A\B
+wrong constant name Zz"
+uninitialized constant Zz
+uninitialized constant Mq::Zz
+uninitialized constant Zz
+uninitialized constant Outer::Nope
+uninitialized constant Outer::In::Nope
+wrong constant name zz
+wrong constant name Zq"
+wrong constant name %s%d
+wrong constant name Zq%d
+wrong constant name Zz"
