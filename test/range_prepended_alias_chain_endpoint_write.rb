@@ -1,7 +1,6 @@
 # A module prepended to Range through a chain of constants that alias it
-# answers first in the builtin's place; its method is compiled for an
-# Integer Range alone, so the call on a Range of Strings is refused, not
-# answered with the builtin's endpoint.
+# runs first in the builtin's place, for a Range of Strings as for one of
+# Integers.
 $g = String.new("other")
 module Overrides
   def last = $g

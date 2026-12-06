@@ -6304,6 +6304,8 @@ sp_Enumerator *sp_orange_each_enum(sp_RbVal box, const char *m) {
    said here, from the receiver */
 sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   SP_GC_ROOT_RBVAL(v);
+  /* an enumerator over a Range of Times would yield none: CRuby's TypeError at its first element */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) sp_trange_iterate_raise();
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p && strcmp(m, "reverse_each") != 0)
     return sp_orange_each_enum(v, strcmp(m, "each_entry") == 0 ? SPL("each_entry") : SPL("each"));
   sp_RbVal s = sp_poly_enum_chk(v, m);
@@ -10392,6 +10394,7 @@ sp_RbVal sp_poly_first(sp_RbVal v) {
     return f;
   }
   if (v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return sp_orange_first((sp_ObjRange *)v.v.p);
+  if (v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_first_v((sp_TimeRange *)v.v.p);   /* the Time itself (a beginless Range raises) */
   /* an Enumerator answers the first item it yields, running a generator
      only that far */
   if (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_first_boxed(v);
@@ -10431,6 +10434,9 @@ sp_RbVal sp_poly_last(sp_RbVal v) {
     if (l.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot get the last element of endless range");
     return l;
   }
+  /* a Range of Times or of the program's objects answers its end the same way */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_last_v((sp_TimeRange *)v.v.p);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return sp_orange_last((sp_ObjRange *)v.v.p);
   { sp_PolyArray *ue = v.tag == SP_TAG_OBJ ? sp_poly_user_elems(v) : NULL;
     if (ue) return ue->len > 0 ? ue->data[ue->len - 1] : sp_box_nil(); }
   sp_int n = sp_poly_length(v);
@@ -13266,6 +13272,8 @@ sp_int sp_poly_count(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR) return sp_poly_dir_count(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_poly_count((*(sp_FloatRange *)v.v.p));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return SP_ORANGE_WALK((sp_ObjRange *)v.v.p)->len;
+  /* a Range of Times has no succ: counting it is CRuby's TypeError */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) { sp_trange_iterate_raise(); return 0; }
   sp_poly_enum_name_chk(v, "count");
   /* String#count needs the character set to count */
   if (sp_rbval_is_string(v))

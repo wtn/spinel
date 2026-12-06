@@ -1,3 +1,4 @@
+extern int g_range_poly_self;
 #include <limits.h>
 #include <ctype.h>
 #include "codegen_internal.h"
@@ -14559,7 +14560,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       char self[64];
       if (bi && sp_streq(bn, "Symbol")) snprintf(self, sizeof self, "(sp_sym)v.v.i");
       else if (bi && sp_streq(bn, "Time")) snprintf(self, sizeof self, "(sp_Time *)v.v.p");
-      else if (bi) snprintf(self, sizeof self, "*(sp_Range *)v.v.p");
+      else if (bi) snprintf(self, sizeof self, repr_self_boxed(c, mi) ? "v" : "*(sp_Range *)v.v.p");   /* (a Range method takes self boxed once the program has a Range of something but Integers) */
       /* (a method of Object's, Array's or Hash's -- a subclass of the
          builtin, or any program class, took it from a module included
          there -- takes self boxed, repr_self_boxed: the value as it is;
@@ -19218,7 +19219,7 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     char callee[200], selfarg[200];
     snprintf(callee, sizeof callee, "%s", mc_method(c, m));
     if (bcase) {
-      snprintf(selfarg, sizeof selfarg, "%s", bself);
+      snprintf(selfarg, sizeof selfarg, "%s", repr_self_boxed(c, mi) && sp_streq(bcase, "SP_BUILTIN_RANGE") ? "a" : bself);
       buf_printf(b, "    case %s: {\n", bcase);
     }
     else {
@@ -22747,6 +22748,8 @@ static void reject_define_method_runtime_block(Compiler *c) {
    Floats or Strings answered with the builtin method in its place, or
    raised NoMethodError for a name the builtin lacks. */
 static void reject_range_reopen_nonint(Compiler *c) {
+  /* the methods take self boxed: any Range runs them (a block that breaks
+     is the one form without a proc form here, refused below) */
   const NodeTable *nt = c->nt;
   int rci = comp_core_class(c, CORE_RANGE);
   if (rci < 0) return;
@@ -22765,6 +22768,11 @@ static void reject_range_reopen_nonint(Compiler *c) {
     /* (the builtin's own method stays in front of an included module's) */
     if (!c->scopes[mi].is_prepend_copy && ml.def_class != rci && builtin_method_known("Range", name)) continue;
     if (c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy && builtin_method_known("Range", name)) continue;
+    if (g_range_poly_self) {
+      if (!call_breaks(c, id)) continue;
+      unsupported_feature(c, id, "a method the program defines in Range, called with a block that breaks on a Range of Floats, Strings, Times or objects: only an Integer Range runs it");
+      continue;
+    }
     unsupported_feature(c, id, rk == TY_STR_RANGE
       ? "a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it"
       : rk == TY_TIME_RANGE

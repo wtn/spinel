@@ -1,6 +1,7 @@
 /* call_plan.c -- the user method a call binds, resolved from the tables
    (see call_plan.h). */
 
+extern int g_range_poly_self;
 #include <assert.h>
 #include <limits.h>
 #include "codegen_internal.h"
@@ -426,13 +427,16 @@ static void cplan_set(CallPlan *p, int mi, int owner, int via, int dispatch) {
 }
 
 /* The core id of the class a builtin receiver kind is reopened as, or -1. */
-static int cplan_reopen_class(TyKind rt) {
+static int cplan_reopen_class(Compiler *c, TyKind rt) {
   switch (rt) {
   case TY_STRING: case TY_INT:
   case TY_FLOAT: case TY_SYMBOL: case TY_RANGE:
   case TY_TIME: case TY_THREAD: case TY_FIBER:
   case TY_ENUMERATOR: case TY_RANDOM: case TY_CLASS:
     return core_of_type(rt);
+  /* a Range of Floats, Strings, Times or objects, once a Range method takes self boxed (g_range_poly_self) */
+  case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE:
+    return an_range_reopened(c) ? core_of_type(rt) : -1;
   default:        return -1;
   }
 }
@@ -2610,7 +2614,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
       return;
     }
   }
-  int rc = cplan_reopen_class(rt);
+  int rc = cplan_reopen_class(c, rt);
   if (rc >= 0) {
     int ci = comp_core_class(c, rc);
     int mi = ci >= 0 ? call_target(c, id, ci, rname, 0, NULL) : -1;
@@ -2618,7 +2622,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p) {
        which a call with a literal block reaches, is the builtin's still for
        a call the program runs ahead of the method's definition, at its top
        level, as in CRuby) */
-    if (mi >= 0 && cplan_reopen_runs_builtin(c, id, mi)) return;
+      if (mi >= 0 && cplan_reopen_runs_builtin(c, id, mi)) return;
     if (mi >= 0) { cplan_set(p, mi, ci, UC_REOPEN, CP_DIRECT); return; }
   }
   /* a nil receiver's NilClass reopen, an Integer or Float receiver's
@@ -13986,6 +13990,117 @@ static int body_extend_consts_ready(Compiler *c, int id) {
     if (!body_extend_const_ref_ready(c, av[i], 0)) return 0;
   return ac > 0;
 }
+/* A Range or Enumerable method, by name: what a Range answers that is not a program's */
+static int range_builtin_name(const char *n) {
+  static const char *const names[] = {
+    "%", "all?", "any?", "begin", "bsearch", "chain", "chunk", "chunk_while", "collect", "collect_concat", "compact",
+    "count", "cover?", "cycle", "detect", "drop", "drop_while", "each", "each_cons", "each_entry", "each_slice",
+    "each_with_index", "each_with_object", "end", "entries", "exclude_end?", "filter", "filter_map", "find",
+    "find_all", "find_index", "first", "flat_map", "grep", "grep_v", "group_by", "include?", "inject", "last", "lazy",
+    "map", "max", "max_by", "member?", "min", "min_by", "minmax", "minmax_by", "none?", "one?", "overlap?",
+    "partition", "reduce", "reject", "reverse_each", "select", "size", "slice_after", "slice_before", "slice_when",
+    "sort", "sort_by", "step", "sum", "take", "take_while", "tally", "to_a", "to_h", "to_set", "uniq", "zip",
+    "==", "===", "eql?", "hash", "inspect", "to_s", "frozen?", "dup", NULL };
+  for (const char *const *l = names; *l; l++) if (sp_streq(n, *l)) return 1;
+  return 0;
+}
+/* The forms of them that a Range's boxed self may run: each was run against Integer, Float, String, Time, Date,
+   object, endless and beginless Ranges, and none gave a value other than CRuby's without a raise of its own
+   (blk: -1 either, 0 none, 1 a literal block). Any other form is refused where it is written: a blockless
+   any? or all?, count(x), a blockless step, and each name not listed. */
+static int range_self_allowed(const char *n, int argc, int blk) {
+  static const struct { const char *n; int lo, hi, blk; } A[] = {
+    {"begin",0,0,0}, {"end",0,0,0}, {"exclude_end?",0,0,0}, {"frozen?",0,0,0}, {"dup",0,0,0}, {"hash",0,0,0},
+    {"inspect",0,0,0}, {"to_s",0,0,0}, {"minmax",0,0,0}, {"size",0,0,0}, {"to_a",0,0,0}, {"entries",0,0,0},
+    {"sort",0,0,0}, {"tally",0,0,0}, {"lazy",0,0,0}, {"to_set",0,0,0}, {"uniq",0,0,0}, {"compact",0,0,0},
+    {"cycle",0,0,0}, {"to_h",0,0,0}, {"each_with_index",0,0,0}, {"each_entry",0,0,0}, {"first",0,1,0}, {"last",0,2,0},
+    {"min",0,2,0}, {"max",0,2,0}, {"count",0,0,-1}, {"sum",0,0,-1}, {"each",0,0,-1}, {"reverse_each",0,0,-1},
+    {"each_slice",1,1,-1}, {"find_index",0,1,-1}, {"each_cons",1,1,0}, {"take",1,1,0}, {"drop",1,1,0},
+    {"zip",1,1,0}, {"chain",1,1,0}, {"grep",1,1,0}, {"grep_v",1,1,0}, {"%",1,1,0}, {"==",1,1,0}, {"===",1,1,0},
+    {"eql?",1,1,0}, {"cover?",1,1,0}, {"include?",1,1,0}, {"member?",1,1,0}, {"overlap?",1,1,0},
+    {"inject",1,1,0}, {"reduce",1,1,0}, {"step",1,1,1}, {"each_with_object",1,1,1},
+    {"sort_by",0,0,1}, {"map",0,0,1}, {"collect",0,0,1}, {"flat_map",0,0,1}, {"collect_concat",0,0,1},
+    {"select",0,0,1}, {"filter",0,0,1}, {"find_all",0,0,1}, {"reject",0,0,1}, {"find",0,0,1}, {"detect",0,0,1},
+    {"min_by",0,0,1}, {"max_by",0,0,1}, {"minmax_by",0,0,1}, {"group_by",0,0,1}, {"partition",0,0,1},
+    {"take_while",0,0,1}, {"drop_while",0,0,1}, {"inject",0,0,1}, {"reduce",0,0,1}, {"all?",0,0,1},
+    {"any?",0,0,1}, {"none?",0,0,1}, {"one?",0,0,1}, {"to_h",0,0,1}, {"chunk",0,0,1}, {"chunk_while",0,0,1},
+    {"slice_when",0,0,1}, {"slice_before",0,0,1}, {"slice_after",0,0,1}, {"bsearch",0,0,1},
+    {NULL,0,0,0} };
+  for (int i = 0; A[i].n; i++)
+    if (sp_streq(n, A[i].n) && argc >= A[i].lo && argc <= A[i].hi && (A[i].blk < 0 || A[i].blk == blk)) return 1;
+  return 0;
+}
+/* Is the receiver of call id (recv, -1 for none) possibly a boxed Range, in a program where a Range method takes
+   self boxed: self, or no receiver, in a method the program defines in Range or in the block of an
+   instance_eval or instance_exec on one; or a receiver of no settled type (a local, an instance variable, a
+   parameter, a block parameter)? A receiver of a Range kind's own type is called directly. */
+static int range_recv_boxed(Compiler *c, int id, int recv) {
+  const NodeTable *nt = c->nt;
+  const Scope *s = comp_scope_of(c, id);
+  int rci = comp_core_class(c, CORE_RANGE);
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) {
+    TyKind t = comp_ntype(c, recv);
+    return t == TY_POLY || t == TY_UNKNOWN;
+  }
+  if (s && rci >= 0 && s->class_id == rci) return !s->is_cmethod;   /* (a `def self.` method's self is the class) */
+  /* (the block of instance_eval or instance_exec runs with the receiver as self) */
+  const int *parent = comp_parent_map(c);
+  for (int p = parent && id >= 0 ? parent[id] : -1, g = 0; p >= 0 && g < 64; p = parent[p], g++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || nt_is_class_or_mod_kind(k)) break;
+    if (k != NK_BlockNode || parent[p] < 0 || nt_kind(nt, parent[p]) != NK_CallNode) continue;
+    const char *bn = nt_str(nt, parent[p], "name");
+    if (!bn || (!sp_streq(bn, "instance_eval") && !sp_streq(bn, "instance_exec"))) continue;
+    int br = nt_ref(nt, parent[p], "receiver");
+    if (br < 0 || nt_kind(nt, br) == NK_SelfNode) return s && rci >= 0 && s->class_id == rci && !s->is_cmethod;
+    TyKind bt = comp_ntype(c, br);
+    return bt == TY_POLY || bt == TY_UNKNOWN || bt == TY_RANGE || bt == TY_FLOAT_RANGE || bt == TY_STR_RANGE ||
+           bt == TY_TIME_RANGE || bt == TY_OBJ_RANGE;
+  }
+  return 0;
+}
+/* Of the names above, the ones whose every form was run: a method object of any other takes the forms of its
+   caller, so it is refused */
+static int range_name_all_forms(const char *n) {
+  static const char *const z[] = { "begin", "end", "exclude_end?", "frozen?", "dup", "hash", "inspect", "to_s",
+                                   "==", "===", "eql?", "cover?", "include?", "member?", "overlap?", NULL };
+  for (const char *const *l = z; *l; l++) if (sp_streq(n, *l)) return 1;
+  return 0;
+}
+/* The reason a call on a Range that may be boxed (a Range method's self, a local, an instance variable or any
+   receiver of no settled type, instance_eval's self), once a Range method takes self boxed, is refused, else NULL */
+static const char *range_self_refusal(Compiler *c, int id, const char *name, char *buf, size_t cap) {
+  if (!g_range_poly_self) return NULL;
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  int rci = comp_core_class(c, CORE_RANGE);
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  int bn = nt_ref(nt, id, "block");
+  if (bn >= 0 && nt_kind(nt, bn) != NK_BlockNode) bn = -2;
+  const char *shown = name;
+  /* a method object of a Range method, or a send naming one */
+  int viaobj = sp_streq(name, "method") || sp_streq(name, "public_method") || sp_streq(name, "instance_method");
+  int viasend = sp_streq(name, "send") || sp_streq(name, "public_send") || sp_streq(name, "__send__");
+  if ((viaobj || viasend) && ac >= 1 && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode)) {
+    const char *n = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content");
+    if (!n || !range_builtin_name(n) || (rci >= 0 && call_answers(c, -1, rci, n, 0, NULL))) return NULL;
+    int rangeconst = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && nt_str(nt, recv, "name") &&
+                     sp_streq(nt_str(nt, recv, "name"), "Range");
+    if (!rangeconst && !range_recv_boxed(c, id, recv)) return NULL;
+    if (viaobj ? range_name_all_forms(n) : (bn != -2 && range_self_allowed(n, ac - 1, bn >= 0))) return NULL;
+    shown = n;
+  } else {
+    if (!range_builtin_name(name)) return NULL;
+    if (rci >= 0 && call_answers(c, -1, rci, name, 0, NULL)) return NULL;
+    if (!range_recv_boxed(c, id, recv)) return NULL;
+    if (bn != -2 && range_self_allowed(name, ac, bn >= 0)) return NULL;
+  }
+  snprintf(buf, cap, "Range#%s called on a Range that may be boxed (self in a method the program defines in Range, "
+           "or a receiver of no settled type): it is not compiled for a Range of Floats, Strings, Times or objects "
+           "(see docs/limitations.md)", shown);
+  return buf;
+}
 static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *buf, size_t cap) {
   *stop = 1;
   *lx = LX_NONE;
@@ -13994,6 +14109,7 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   if (nk != NK_CallNode) return NULL;
   const char *name = nt_str(nt, id, "name");
   if (!name) return NULL;
+  { const char *rs = range_self_refusal(c, id, name, buf, cap); if (rs && cplan_reachable(c, id)) return rs; }
   if (is_raise_alias(name) && nt_int(nt, id, "class_new_capture", 0) && cplan_reachable(c, id))
     return "Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md";
   if (is_raise_alias(name) && nt_int(nt, id, "cond_def_override", 0) && cplan_reachable(c, id))
