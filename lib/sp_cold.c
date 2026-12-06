@@ -8151,6 +8151,11 @@ void sp_marv_raise(const char *cls, const char *msg) {SP_GC_ROOT_STR(msg); sp_ra
  * hash; the value (if present) is the replacement, otherwise the
  * matched substring is dropped (CRuby returns "", not the match).
  * Used by html_escape / json_escape idioms (gsub(/[&<>]/, ESCAPES)). */
+static const char *sp_str_binary_copy(const char *b, size_t n) {
+  char *r = (char *)sp_str_from_bytes(b, n);
+  sp_str_mark_binary(r);
+  return r;
+}
 static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT_STR(str);SP_GC_ROOT(h);SP_GC_ROOT(ph);
   sp_re_check_subject(str);
   int64_t slen = (int64_t)sp_str_byte_len(str);
@@ -8186,8 +8191,11 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
        default is nil for a plain hash, which renders empty as before. A Hash
        of any keys is read with its #[] on the match as a String, so a default
        proc runs and may store it. */
-    const char *rep = ph ? sp_PolyPolyHash_repl(ph, sp_str_from_bytes(key, (size_t)mlen))
-                         : sp_StrStrHash_get(h, memchr(key, 0, (size_t)mlen) ? sp_str_from_bytes(key, (size_t)mlen) : key);
+    /* The match is a String of the receiver's encoding: a binary receiver
+       looks up a binary key, which a UTF-8 key of the same bytes is not. */
+    const char *bkey = sp_str_is_binary(str) ? sp_str_binary_copy(key, (size_t)mlen) : NULL;
+    const char *rep = ph ? sp_PolyPolyHash_repl(ph, bkey ? bkey : sp_str_from_bytes(key, (size_t)mlen))
+                         : sp_StrStrHash_get(h, bkey ? bkey : memchr(key, 0, (size_t)mlen) ? sp_str_from_bytes(key, (size_t)mlen) : key);
     if (!rep) rep = &("\xff" "")[1];
     size_t rlen = sp_str_byte_len(rep);
     if (olen + before + rlen >= cap) GSH_GROW(((olen + before + rlen) * 2) + 64);
@@ -8246,8 +8254,9 @@ static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrS
   key[mlen] = 0;
   /* a missing key answers the hash's DEFAULT, which is what Hash.new("?")
      exists for; hard-coding "" dropped it (#3824) */
-  const char *rep = ph ? sp_PolyPolyHash_repl(ph, sp_str_from_bytes(key, (size_t)mlen))
-                  : h ? sp_StrStrHash_get(h, memchr(key, 0, (size_t)mlen) ? sp_str_from_bytes(key, (size_t)mlen) : key) : &("\xff" "")[1];
+  const char *bkey = sp_str_is_binary(str) ? sp_str_binary_copy(key, (size_t)mlen) : NULL;
+  const char *rep = ph ? sp_PolyPolyHash_repl(ph, bkey ? bkey : sp_str_from_bytes(key, (size_t)mlen))
+                  : h ? sp_StrStrHash_get(h, bkey ? bkey : memchr(key, 0, (size_t)mlen) ? sp_str_from_bytes(key, (size_t)mlen) : key) : &("\xff" "")[1];
   if (!rep) rep = &("\xff" "")[1];
   /* a value's to_s is a new String, held across the allocations below */
   SP_GC_ROOT_STR(rep);
