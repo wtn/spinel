@@ -1,0 +1,9 @@
+"a"
+"no implicit conversion of Integer into String"
+[["a", "a"], "a"]
+[[nil, nil], "a"]
+"no implicit conversion of Integer into String"
+"q-"
+"ab"
+"-ab-"
+TypeError
