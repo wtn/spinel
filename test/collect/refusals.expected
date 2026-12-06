@@ -314,6 +314,10 @@ spinel: 1 refusal, nothing written
 == test/reject/bool_reopen_block_return_in_lambda.rb [promote] rc=1
 spinel: test/reject/bool_reopen_block_return_in_lambda.rb:8: a `return` in a block given to a TrueClass's or FalseClass's yielding method, inside a lambda, is not supported by AOT compilation
 spinel: 1 refusal, nothing written
+== test/reject/boxed_not_match_user_not_ivar_receiver.rb [default] rc=1
+spinel: test/reject/boxed_not_match_user_not_ivar_receiver.rb:6: `!~` on a value that may be an instance of a class that defines `!~`, beside another class that defines only `=~`, is supported for a local variable receiver (assign the receiver to a local first): the boxed `!~` has no arm that asks the second class's `=~`
+== test/reject/boxed_not_match_user_not_ivar_receiver.rb [promote] rc=1
+spinel: test/reject/boxed_not_match_user_not_ivar_receiver.rb:6: `!~` on a value that may be an instance of a class that defines `!~`, beside another class that defines only `=~`, is supported for a local variable receiver (assign the receiver to a local first): the boxed `!~` has no arm that asks the second class's `=~`
 == test/reject/builder_after_header.rb [default] rc=1
 spinel: test/reject/builder_after_header.rb:7: a `class Foo` or `module Foo` ahead of a Foo = Class.new or Module.new in the same body is not supported: the write replaces the header's class with the built one, and spinel would merge the two; rename one of them
 == test/reject/builder_after_header.rb [promote] rc=1
