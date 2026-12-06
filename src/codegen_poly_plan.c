@@ -786,8 +786,27 @@ void arm_texts_flush(ArmText *a, int n, Buf *b) {
 
 /* Emit the zero-argument poly plan's user-class arms: a method or proc
    form, reader, native binding or arity refusal for each runtime class. */
+/* A dispatch over receivers of several classes whose default arm is Object's method of the name, where a builtin
+   class the program reopens undefs the name: a value of that class would run Object's method. Not supported yet. */
+extern int g_poly_undef_open;
+static void poly_undef_root_refuse(Compiler *c, int id, const char *name) {
+  if (g_poly_undef_open) return;
+  int oc = comp_core_class(c, CORE_OBJECT);
+  int rv = nt_ref(c->nt, id, "receiver");
+  if (oc < 0 || !name || rv < 0 || comp_ntype(c, rv) != TY_POLY || !cplan_builtin_undefs_name(c, name) || call_target(c, id, oc, name, 0, NULL) < 0) return;
+  /* (`&.` keeps nil off the call: a name only NilClass undefs reaches no undef'd value) */
+  if (nt_safe_nav(c->nt, id)) {
+    int nk = comp_core_class(c, CORE_NILCLASS), other = 0;
+    for (int k = 0; k < c->nclasses && !other; k++) other = k != nk && cplan_undefined(c, k, 0, name);
+    if (!other) return;
+  }
+  char um[300];
+  snprintf(um, sizeof um, "a call of '%s' on a receiver of several classes, where a builtin class undefs it with undef_method, is not supported (see docs/limitations.md)", name);
+  unsupported(c, id, um);
+}
 void emit_poly_user_arms0(Compiler *c, int id, const char *name, int argc, TyKind ret, int tv, int tr,
                           int blk_tmp0, const PolyPlan *p, Buf *b) {
+  poly_undef_root_refuse(c, id, name);
   /* the class arms, copied: an arm's emission may resolve another plan */
   PolyArm *arms = sp_xmalloc(sizeof *arms * (size_t)(p->n > 0 ? p->n : 1));
   int n = 0;
@@ -1271,6 +1290,7 @@ static int poly_user_arm_n_decide(Compiler *c, int id, const char *name, const P
    an arm; a plan for another result type falls back on that decision for
    every class. --plan-check holds the plan against the decision. */
 void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUserArgs *U, Buf *b) {
+  poly_undef_root_refuse(c, id, name);
   const PolyPlan *p = U->plan;
   int served = p->ret == U->ret;
   PolyArm *arms = malloc(sizeof *arms * (size_t)(p->n > 0 ? p->n : 1));

@@ -22118,6 +22118,114 @@ int desugar_method_override_super(Compiler *c) {
   return changed;
 }
 
+/* `[A, B].each { |k| k.undef_method(:a, "b") }` as a top-level statement, the
+   list literal constants (no path) and every name a literal: the classes and
+   the names are known when the program is compiled, so the statement is the
+   reopenings `class A; undef_method :a, "b"; end` for each, which the
+   analysis reads (register_undefs). A computed list, class or name, a block
+   with other statements, or one anywhere else stays the call. */
+static int undef_list_stmt(const NodeTable *nt, int st, int *consts, int *nconsts, int *call) {
+  if (nt_kind(nt, st) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  int rv = nt_ref(nt, st, "receiver"), blk = nt_ref(nt, st, "block"), an = 0;
+  if (!nm || !sp_streq(nm, "each") || rv < 0 || nt_kind(nt, rv) != NK_ArrayNode || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  nt_call_args(nt, st, &an);
+  if (an) return 0;
+  int en = 0; const int *el = nt_arr(nt, rv, "elements", &en);
+  if (en < 1 || en > 64) return 0;
+  for (int i = 0; i < en; i++) {
+    if (nt_kind(nt, el[i]) != NK_ConstantReadNode) return 0;
+    consts[i] = el[i];
+  }
+  *nconsts = en;
+  int bp = nt_ref(nt, blk, "parameters"), pn = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
+  int rn = 0, on = 0; const int *rq = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+  if (pn >= 0) nt_arr(nt, pn, "optionals", &on);
+  if (rn != 1 || on != 0 || nt_ref(nt, pn, "rest") >= 0 || nt_kind(nt, rq[0]) != NK_RequiredParameterNode) return 0;
+  const char *pnm = nt_str(nt, rq[0], "name");
+  int body = nt_ref(nt, blk, "body"), n = 0;
+  const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (n != 1) return 0;
+  int c1 = bs[0], r1 = nt_ref(nt, c1, "receiver");
+  if (nt_kind(nt, c1) != NK_CallNode || nt_ref(nt, c1, "block") >= 0 || r1 < 0 || nt_kind(nt, r1) != NK_LocalVariableReadNode ||
+      !sp_streq(nt_str(nt, r1, "name"), pnm) || !nt_str(nt, c1, "name") || !sp_streq(nt_str(nt, c1, "name"), "undef_method"))
+    return 0;
+  int an1; const int *av = nt_call_args(nt, c1, &an1);
+  if (an1 < 1 || an1 > 64) return 0;
+  for (int a = 0; a < an1; a++) if (!sym_or_str_literal(nt, av[a])) return 0;
+  *call = c1;
+  return 1;
+}
+int desugar_undef_over_class_list(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, nund = 0;
+  const char *und_names[64];
+  for (int r = 0; r < nt_nroots(nt); r++) {
+    int top = prog_root_stmts(c, r), count = 0;
+    if (top < 0) continue;
+    const int *old = nt_arr(nt, top, "body", &count);
+    int hit = 0;
+    for (int i = 0; i < count && !hit; i++) {
+      int consts[64], nc = 0, call = -1;
+      hit = undef_list_stmt(nt, old[i], consts, &nc, &call);
+    }
+    if (!hit) continue;
+    int *body = NULL, nb = 0, cap = count + 1;
+    body = sp_xmalloc(sizeof(int) * (size_t)cap);
+    int *oldc = sp_xmalloc(sizeof(int) * (size_t)(count ? count : 1));
+    if (count) memcpy(oldc, old, sizeof(int) * (size_t)count);
+    for (int i = 0; i < count; i++) {
+      int consts[64], nc = 0, call = -1;
+      if (!undef_list_stmt(nt, oldc[i], consts, &nc, &call)) {
+        if (nb == cap) { cap *= 2; body = sp_xrealloc(body, sizeof(int) * (size_t)cap); }
+        body[nb++] = oldc[i];
+        continue;
+      }
+      int an1; const int *av = nt_call_args(nt, call, &an1);
+      for (int a = 0; a < an1 && nund < 64; a++) und_names[nund++] = sym_or_str_literal(nt, av[a]);
+      for (int k = 0; k < nc; k++) {
+        int names[64];
+        for (int a = 0; a < an1; a++) {
+          int sy = fwd_new_node_like(nt, av[a], "SymbolNode");
+          nt_node_set_str(nt, sy, "value", sym_or_str_literal(nt, av[a]));
+          comp_sym_intern(c, sym_or_str_literal(nt, av[a]));
+          names[a] = sy;
+        }
+        int und = fwd_new_node_like(nt, oldc[i], "UndefNode");
+        nt_node_set_arr(nt, und, "names", names, an1);
+        int cls = fwd_new_node_like(nt, oldc[i], "ClassNode"), cp = nt_new_node(nt, "ConstantReadNode");
+        nt_node_set_str(nt, cp, "name", nt_str(nt, consts[k], "name"));
+        nt_node_set_ref(nt, cls, "constant_path", cp);
+        nt_node_set_ref(nt, cls, "body", cdef_stmts(nt, und));
+        if (nb == cap) { cap *= 2; body = sp_xrealloc(body, sizeof(int) * (size_t)cap); }
+        body[nb++] = cls;
+      }
+      changed = 1;
+    }
+    nt_node_set_arr(nt, top, "body", body, nb);
+    free(body); free(oldc);
+  }
+  /* a reflection or an alias of a name the list undefs raises NameError in CRuby, where the lowering would raise NoMethodError
+     or run Object's method: refused */
+  for (int id = 0; id < nt->count && nund; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *lit = NULL;
+    if (k == NK_AliasMethodNode) lit = sym_or_str_literal(nt, nt_ref(nt, id, "old_name"));
+    else if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      int an; const int *av = cn ? nt_call_args(nt, id, &an) : NULL;
+      if (av && an >= 1 && (!strcmp(cn, "method") || !strcmp(cn, "public_method") || !strcmp(cn, "instance_method") ||
+                            !strcmp(cn, "public_instance_method") || !strcmp(cn, "alias_method") || !strcmp(cn, "singleton_method")))
+        lit = sym_or_str_literal(nt, av[0]);
+    }
+    for (int u = 0; lit && u < nund; u++)
+      if (sp_streq(lit, und_names[u]))
+        unsupported_feature(c, id, "a method, an alias or an instance_method of a name that undef_method over a list of classes removes is not supported (see docs/limitations.md)");
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* A program's Array#concat replaces an existing method. Keep that builtin
    as the first version, so a call in a method or a kept block can choose
    it until the program's definition runs, through the usual version cells. */

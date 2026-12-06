@@ -839,6 +839,57 @@ static int cplan_root_keeps_builtin(Compiler *c, int call, const char *cls, cons
    (a program object's: its chain's builtin root; NULL: one the root does not
    reach): for a name no ancestor of cls ahead of root owns, as CRuby's
    lookup reaches the reopening first. */
+/* Does a builtin class the program reopens (Integer, nil's class, ...) undef
+   `name` on its chain? A call on a receiver of no known class may reach it. */
+int cplan_builtin_undefs_name(Compiler *c, const char *name) {
+  mtab_enter(c);
+  int u = 0;
+  for (int k = 0; k < c->nclasses && !u; k++)
+    if (c->classes[k].core_slot >= 0 && comp_core_class(c, c->classes[k].core_slot) == k && comp_is_undeffed_in_chain(c, k, name)) u = 1;
+  mtab_leave(c);
+  return u;
+}
+/* Does the class a call's receiver of type rt is an instance of, or one
+   below it, undef `name` (undef_method in its body or a reopening of a
+   builtin)? The root method behind it is then not what the call reaches. */
+int cplan_recv_undef_class(Compiler *c, TyKind rt, const char *name) {
+  /* true and false are two classes: one that both undef, else the value's class decides at run time (-2) */
+  if (rt == TY_BOOL) {
+    int tk = comp_core_class(c, CORE_TRUECLASS), fk = comp_core_class(c, CORE_FALSECLASS);
+    mtab_enter(c);
+    int tu = tk >= 0 && comp_is_undeffed_in_chain(c, tk, name), fu = fk >= 0 && comp_is_undeffed_in_chain(c, fk, name);
+    mtab_leave(c);
+    return tu && fu ? tk : tu || fu ? -2 : -1;
+  }
+  int own = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  if (own < 0 && rt != TY_POLY) {
+    int bcls = object_fallback_class_of_type(rt);
+    const char *cn = rt == TY_BOOL ? NULL : bcls >= 0 ? core_class_name(bcls) : NULL;
+    own = cn ? comp_builtin_class_named(c, cn) : -1;
+  }
+  if (own < 0) return -1;
+  mtab_enter(c);
+  int u = comp_is_undeffed_in_chain(c, own, name) ? own : -1;
+  int nd = 0;
+  const int *ds = u >= 0 ? NULL : comp_descendants(c, own, &nd);
+  for (int i = 0; i < nd && u < 0; i++) if (comp_is_undeffed_in_chain(c, ds[i], name)) u = ds[i];
+  /* (a builtin's chain, which the tables may not link up to Object: an undef there takes the name from every receiver) */
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (u < 0 && oc >= 0 && !ty_is_object(rt) && comp_is_undeffed_in_chain(c, oc, name)) u = oc;
+  mtab_leave(c);
+  return u;
+}
+int cplan_recv_undefs_root(Compiler *c, TyKind rt, const char *name) {
+  return cplan_recv_undef_class(c, rt, name) >= 0;
+}
+static int cplan_class_name_undefs(Compiler *c, const char *cls, const char *name) {
+  int k = cls ? comp_builtin_class_named(c, cls) : -1;
+  if (k < 0) return 0;
+  mtab_enter(c);
+  int u = comp_is_undeffed_in_chain(c, k, name);
+  mtab_leave(c);
+  return u;
+}
 static void cplan_root_reopen(Compiler *c, int call, const char *name, const char *cls, int root, CallPlan *p) {
   if (!cls || builtin_answers_ahead_of(cls, name, core_class_name(root))) return;
   /* A call in a closure the record does not place has no place in the
@@ -851,6 +902,11 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
   int rci = comp_core_class(c, root);
   int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1;
   if (mi >= 0 && in_clo) return;
+  /* (an Object method that the receiver's class undefs: no root method's call) */
+  if (mi >= 0 && root == CORE_OBJECT) {
+    int rv = nt_ref(c->nt, call, "receiver");
+    if ((rv >= 0 && cplan_recv_undefs_root(c, comp_ntype(c, rv), name)) || cplan_class_name_undefs(c, cls, name)) return;
+  }
   /* Where the builtin has the name, the program's def answers only if the
      load record has it live at the call: a def under any condition, one that
      runs or not, keeps the builtin's. */
@@ -1078,6 +1134,9 @@ int cplan_root_reopen_call(Compiler *c, int id, const CallPlan *p) {
   TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
   /* (`nil&.m` answers nil and calls nothing: the readers' own fold of it) */
   if (rt == TY_NIL && nt_safe_nav(c->nt, id)) return 0;
+  /* (an Object method a class below it undefs: the receiver's class, or one
+     below it, takes the name away, so the call is no root method's) */
+  if (at_object && cplan_recv_undefs_root(c, rt, name)) return 0;
   /* (an Object method beside a NilClass one of the name: a String, Integer or
      Float is answered boxed, as the analysis reads it before the nullability settles) */
   if (at_object && cplan_nil_scalar_boxed(c, id, name, recv, rt)) return 0;
