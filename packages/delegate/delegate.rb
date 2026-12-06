@@ -52,7 +52,7 @@ class Delegator < BasicObject
   # spinel: the delegator's own public methods, written out where 0.6.1 reads
   # them from Kernel's (`super` in #methods and #public_methods)
   OWN_PUBLIC_METHODS = [:__getobj__, :__setobj__, :method_missing, :respond_to?,
-                        :==, :!=, :eql?, :hash, :!, :methods, :public_methods,
+                        :==, :!=, :eql?, :hash, :to_s, :inspect, :!~, :===, :<=>, :!, :methods, :public_methods,
                         :protected_methods, :private_methods, :freeze, :frozen?].freeze
   private_constant :OWN_PUBLIC_METHODS
 
@@ -109,6 +109,14 @@ class Delegator < BasicObject
     r
   end
 
+  # spinel: is a target assigned? (0.6.1's method_missing asks the same through
+  # a block to __getobj__, and answers with Kernel's method when none is)
+  private def target_assigned?
+    r = true
+    __getobj__ { r = false }
+    r
+  end
+
   # spinel: the target's own respond_to? where 0.6.1 binds Kernel#respond_to? to a BasicObject target (UnboundMethod#bind_call)
   private def target_respond_to?(target, m, include_private)
     target.respond_to?(m, include_private)
@@ -141,7 +149,7 @@ class Delegator < BasicObject
   # Note: no need to specialize private_methods, since they are not forwarded
   # spinel: defined (0.6.1 has Kernel's): the delegator's own private methods
   def private_methods(all=true)
-    [:__raise__, :target_respond_to?, :initialize, :respond_to_missing?]
+    [:__raise__, :target_respond_to?, :target_assigned?, :initialize, :respond_to_missing?]
   end
 
   #
@@ -168,9 +176,17 @@ class Delegator < BasicObject
     obj.eql?(__getobj__)
   end
 
-  # spinel: the target's hash, as 0.6.1 forwards it through method_missing
-  # (its Kernel copy has no hash; ::Kernel's is the identity's)
+  # spinel: the target's hash, to_s, inspect, !~, === and <=>, as 0.6.1
+  # forwards them through method_missing (its Kernel copy has no such method;
+  # ::Kernel's answer for the delegator itself). =~ stays undefined: a def
+  # would make respond_to?(:=~) true for a target without one (Object has none
+  # since 3.2), where 0.6.1 answers through the target.
   def hash = __getobj__.hash
+  def to_s = target_assigned? ? __getobj__.to_s : super
+  def inspect = target_assigned? ? __getobj__.inspect : super
+  def !~(other) = __getobj__ !~ other
+  def ===(other) = __getobj__ === other
+  def <=>(other) = __getobj__ <=> other
 
   #
   # Delegates ! to the +__getobj__+
