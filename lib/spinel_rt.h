@@ -9921,6 +9921,18 @@ static sp_PolyPolyHash *sp_poly_as_poly_poly_hash(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_PolyPolyHash *)0;
   return sp_PolyPolyHash_from_poly(v);
 }
+/* ...and the same for the String-keyed Integer and String variants, whose rebuild is the parameter converter's: a
+   Hash[String, Integer] declared for a slot that holds the PolyPolyHash a block built (#3998). */
+static sp_StrIntHash *sp_poly_as_str_int_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_INT_HASH) return (sp_StrIntHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_StrIntHash *)0;
+  return sp_StrIntHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
+}
+static sp_StrStrHash *sp_poly_as_str_str_hash(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_STR_HASH) return (sp_StrStrHash *)v.v.p;
+  if (v.tag == SP_TAG_NIL || !sp_poly_is_hash_kind(v.cls_id)) return (sp_StrStrHash *)0;
+  return sp_StrStrHash_from_poly_hash(sp_poly_as_poly_poly_hash(v));
+}
 
 /* A boxed array entering a slot of a CONCRETE element kind. Exactly the defect
    the hash variants above had, and it outlived the fix for them: the kinds are
