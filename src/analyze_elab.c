@@ -13573,8 +13573,17 @@ unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int 
   LoadRecord *r = elab_fresh(c);
   ElabWindow w;
   int owners[64], n;
-  /* (a file the compiler did not read, an autoload's too, can give the class anything) */
-  if (g_require_unread || !r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES ||
+  /* (a file the compiler did not read, an autoload's too, can give the class
+     anything. A call named load alone adds to what the program wrote, and
+     what a compiled program's load can run is none of Kernel's: a call that
+     reaches Kernel#load is refused ("unsupported call ... load"), so each
+     call of that name that is left is a method of the program's or a
+     builtin's (Marshal.load) or runs never. The mixins asked for
+     (ELAB_GAIN_INHERITED) then stay as the record settled them, as the
+     include written ahead of the call is not undone) */
+  int unread = g_require_unread;
+  if (unread && !g_require_unread_other && kinds == ELAB_GAIN_INHERITED) unread = 0;
+  if (unread || !r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES ||
       (n = lr_ancestry_owners(c, cls, owners, 64, comp_class_is_module(c, &c->classes[cls]))) < 0) return kinds;
   return keep && r->plan_depth ? lr_unset_kept(c, cls, owners, n, id, w.from) & kinds
                                : lr_unsettled_of(c, cls, owners, n, kinds, id, w.from);
