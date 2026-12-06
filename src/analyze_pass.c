@@ -5787,6 +5787,7 @@ static int push_escape_widen(Compiler *c, int id, int recv, int is_push, TyKind 
 typedef struct {
   const char *name;
   int scope, depth, levels;
+  int next;   /* (the next visit of the bucket, with 16 or more visits: container_local_seen) */
 } ContainerLocalVisit;
 /* The levels a value is handed on through, a parameter's callers' or a
    `super`'s arguments: one each, as block_reach counts a block's forwards. */
@@ -5796,8 +5797,12 @@ typedef struct {
   int small[32];
   ContainerLocalVisit *locals;
   int nlocals, local_capacity;
+  int *local_buckets, local_nbuckets;
   ContainerLocalVisit small_locals[8];
   int levels;   /* (the hand-ons the walk is in: container_hand_on) */
+  struct ContainerNodeVisit { int node, depth, levels, next; } *visits;   /* (container_node_seen) */
+  int nvisits, visit_capacity;
+  int *visit_buckets, visit_nbuckets;   /* (built once there are 32 visits) */
   int builders; /* collect the Array constructors whose elements a store reaches */
   int calls;    /* take a row `Array.new(n, v)` builds too (container_block_rows) */
 } ContainerLiterals;
@@ -5805,6 +5810,9 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
 static void free_container_literals(ContainerLiterals *list) {
   if (list->items != list->small) free(list->items);
   if (list->locals != list->small_locals) free(list->locals);
+  free(list->visits);
+  free(list->visit_buckets);
+  free(list->local_buckets);
 }
 static int value_node_or_self(const NodeTable *nt, int n);
 /* Sets the Hash literals value `v` hands over to `want`. A chain of locals
@@ -10011,9 +10019,30 @@ static void add_container_literal(ContainerLiterals *out, int n, int nodes) {
    together are no one path's; a visit this one bounds is replaced. Keep
    separate visits for an element read's intermediate collection of
    receiver literals. */
+static unsigned container_local_hash(int scope, const char *name) {
+  unsigned h = (unsigned)scope * 2654435761u;
+  for (const char *q = name; *q; q++) h = h * 31u + (unsigned char)*q;
+  return h;
+}
+static void container_local_index(ContainerLiterals *out) {
+  free(out->local_buckets);
+  int nb = 64;
+  while (nb < out->nlocals * 2) nb *= 2;
+  out->local_buckets = sp_xmalloc(sizeof(int) * (size_t)nb);
+  for (int i = 0; i < nb; i++) out->local_buckets[i] = -1;
+  out->local_nbuckets = nb;
+  for (int i = 0; i < out->nlocals; i++) {
+    unsigned h = container_local_hash(out->locals[i].scope, out->locals[i].name) & (unsigned)(nb - 1);
+    out->locals[i].next = out->local_buckets[h];
+    out->local_buckets[h] = i;
+  }
+}
 static int container_local_seen(ContainerLiterals *out, int scope, const char *name, int depth) {
   int bounded = -1;
-  for (int i = 0; i < out->nlocals; i++) {
+  /* with many visits, the ones of this slot are found by a bucket, not a scan */
+  int indexed = out->nlocals >= 16 && out->local_nbuckets > 0;
+  int i = indexed ? out->local_buckets[container_local_hash(scope, name) & (unsigned)(out->local_nbuckets - 1)] : 0;
+  for (; indexed ? i >= 0 : i < out->nlocals; i = indexed ? out->locals[i].next : i + 1) {
     ContainerLocalVisit *visit = &out->locals[i];
     if (visit->scope != scope || !sp_streq(visit->name, name)) continue;
     if (visit->depth <= depth && visit->levels <= out->levels) return 1;
@@ -10035,7 +10064,14 @@ static int container_local_seen(ContainerLiterals *out, int scope, const char *n
     out->locals = larger;
     out->local_capacity = capacity;
   }
-  out->locals[out->nlocals++] = (ContainerLocalVisit){name, scope, depth, out->levels};
+  out->locals[out->nlocals] = (ContainerLocalVisit){name, scope, depth, out->levels, -1};
+  out->nlocals++;
+  if (out->nlocals >= 16 && out->nlocals * 2 > out->local_nbuckets) container_local_index(out);
+  else if (out->local_nbuckets > 0) {
+    unsigned h = container_local_hash(scope, name) & (unsigned)(out->local_nbuckets - 1);
+    out->locals[out->nlocals - 1].next = out->local_buckets[h];
+    out->local_buckets[h] = out->nlocals - 1;
+  }
   return 0;
 }
 
@@ -10312,6 +10348,55 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
     return;
   }
 }
+/* Whether node n was walked from a path that bounds this one (no greater depth
+   and no more hand-ons), so its literals are all out already. One visit is kept
+   for each node, in an array scanned as it is until there are 32 visits (most
+   walks have fewer), and through a bucket after that; a visit this one bounds
+   is replaced, and one neither bounds is walked and left. */
+enum { CONTAINER_VISIT_INDEX_AT = 32 };
+static unsigned container_node_hash(int n) { return (unsigned)n * 2654435761u; }
+static void container_visit_index(ContainerLiterals *out) {
+  free(out->visit_buckets);
+  int nb = 128;
+  while (nb < out->nvisits * 2) nb *= 2;
+  out->visit_buckets = sp_xmalloc(sizeof(int) * (size_t)nb);
+  for (int i = 0; i < nb; i++) out->visit_buckets[i] = -1;
+  out->visit_nbuckets = nb;
+  for (int i = 0; i < out->nvisits; i++) {
+    unsigned h = container_node_hash(out->visits[i].node) & (unsigned)(nb - 1);
+    out->visits[i].next = out->visit_buckets[h];
+    out->visit_buckets[h] = i;
+  }
+}
+static int container_node_seen(ContainerLiterals *out, int n, int depth) {
+  struct ContainerNodeVisit *v = NULL;
+  if (out->visit_nbuckets > 0) {
+    for (int i = out->visit_buckets[container_node_hash(n) & (unsigned)(out->visit_nbuckets - 1)]; i >= 0; i = out->visits[i].next)
+      if (out->visits[i].node == n) { v = &out->visits[i]; break; }
+  } else {
+    for (int i = 0; i < out->nvisits; i++)
+      if (out->visits[i].node == n) { v = &out->visits[i]; break; }
+  }
+  if (v) {
+    if (v->depth <= depth && v->levels <= out->levels) return 1;
+    if (depth <= v->depth && out->levels <= v->levels) { v->depth = depth; v->levels = out->levels; }
+    return 0;
+  }
+  if (out->nvisits == out->visit_capacity) {
+    int cap = out->visit_capacity ? out->visit_capacity * 2 : 16;
+    out->visits = sp_xrealloc(out->visits, sizeof *out->visits * (size_t)cap);
+    out->visit_capacity = cap;
+  }
+  out->visits[out->nvisits] = (struct ContainerNodeVisit){ n, depth, out->levels, -1 };
+  out->nvisits++;
+  if (out->nvisits >= CONTAINER_VISIT_INDEX_AT && out->nvisits * 2 > out->visit_nbuckets) container_visit_index(out);
+  else if (out->visit_nbuckets > 0) {
+    unsigned h = container_node_hash(n) & (unsigned)(out->visit_nbuckets - 1);
+    out->visits[out->nvisits - 1].next = out->visit_buckets[h];
+    out->visit_buckets[h] = out->nvisits - 1;
+  }
+  return 0;
+}
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
   n = value_node_or_self(nt, n);   /* `(a; [1])` is the literal */
@@ -10321,6 +10406,10 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
     add_container_literal(out, n, nt->count);
     return;
   }
+  /* Any other node is walked once from the paths no earlier visit bounds
+     (container_node_seen): a read reached by many chains of values and arguments was
+     walked again by each, a million calls for one read in a large program. */
+  if (container_node_seen(out, n, depth)) return;
   /* a named slot's read (an ivar, a global, a class variable, a constant
      by its name or its path): the value of each of the slot's writes
      (slot_writes_each), `N = [...]`, `@t ||= [...]`, `$g &&= [...]`, `M::N
