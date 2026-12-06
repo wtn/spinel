@@ -16725,7 +16725,7 @@ static sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
     return sp_box_nil();
   }
   /* a String Range (a Range of Symbols too) walks its members */
-  sp_RbVal walk = recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_STR_RANGE ? sp_poly_iter_subject(recv) : recv;
+  sp_RbVal walk = recv.tag == SP_TAG_OBJ && (recv.cls_id == SP_BUILTIN_STR_RANGE || recv.cls_id == SP_BUILTIN_OBJ_RANGE || recv.cls_id == SP_BUILTIN_TIME_RANGE) ? sp_poly_iter_subject(recv) : recv;   /* (a Range of objects walks its members by succ, a Range of Times raises) */
   sp_bool first_of_pair = FALSE, spread_pair = FALSE;
   int pair = sp_poly_yields_pair(recv);
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR) {
