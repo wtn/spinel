@@ -1468,6 +1468,54 @@ spinel: test/reject/delegate_class_body_raise.rb:21: unsupported superclass expr
 spinel: test/reject/delegate_class_body_superclass_class_eval.rb:21: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/delegate_class_body_superclass_class_eval.rb [promote] rc=1
 spinel: test/reject/delegate_class_body_superclass_class_eval.rb:21: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_dead_def_computed_name.rb [default] rc=1
+spinel: test/reject/delegate_class_dead_def_computed_name.rb:27: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_computed_name.rb [promote] rc=1
+spinel: test/reject/delegate_class_dead_def_computed_name.rb:27: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_named.rb [default] rc=1
+spinel: test/reject/delegate_class_dead_def_named.rb:27: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_named.rb [promote] rc=1
+spinel: test/reject/delegate_class_dead_def_named.rb:27: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_reopen_module_function.rb [default] rc=1
+spinel: test/reject/delegate_class_dead_def_reopen_module_function.rb:32: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_reopen_module_function.rb [promote] rc=1
+spinel: test/reject/delegate_class_dead_def_reopen_module_function.rb:32: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_reopen_path.rb [default] rc=1
+spinel: test/reject/delegate_class_dead_def_reopen_path.rb:32: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_reopen_path.rb [promote] rc=1
+spinel: test/reject/delegate_class_dead_def_reopen_path.rb:32: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_reopen_self.rb [default] rc=1
+spinel: test/reject/delegate_class_dead_def_reopen_self.rb:32: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_reopen_self.rb [promote] rc=1
+spinel: test/reject/delegate_class_dead_def_reopen_self.rb:32: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_respond_interp.rb [default] rc=1
+spinel: test/reject/delegate_class_dead_def_respond_interp.rb:27: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_respond_interp.rb [promote] rc=1
+spinel: test/reject/delegate_class_dead_def_respond_interp.rb:27: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_singleton_class.rb [default] rc=1
+spinel: test/reject/delegate_class_dead_def_singleton_class.rb:26: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_singleton_class.rb [promote] rc=1
+spinel: test/reject/delegate_class_dead_def_singleton_class.rb:26: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_singleton_methods.rb [default] rc=1
+spinel: test/reject/delegate_class_dead_def_singleton_methods.rb:27: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/delegate_class_dead_def_singleton_methods.rb [promote] rc=1
+spinel: test/reject/delegate_class_dead_def_singleton_methods.rb:27: undefined method 'public_api' for a Class: no class in the program defines a class method 'public_api' (NoMethodError)
+spinel: 1 refusal, nothing written
 == test/reject/delegate_class_delegator_basicobject.rb [default] rc=1
 spinel: test/reject/delegate_class_delegator_basicobject.rb:101: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/delegate_class_delegator_basicobject.rb [promote] rc=1
@@ -1520,6 +1568,18 @@ spinel: 1 refusal, nothing written
 == test/reject/delegate_class_reflection.rb [promote] rc=1
 spinel: test/reject/delegate_class_reflection.rb:101: unsupported `method_defined?` that can reach a class made from DelegateClass: the forwarding methods the call would define are not generated (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/delegate_class_try_k_defines_try.rb [default] rc=1
+spinel: test/reject/delegate_class_try_k_defines_try.rb:151: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_try_k_defines_try.rb [promote] rc=1
+spinel: test/reject/delegate_class_try_k_defines_try.rb:151: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_try_k_defines_try_bang.rb [default] rc=1
+spinel: test/reject/delegate_class_try_k_defines_try_bang.rb:151: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_try_k_defines_try_bang.rb [promote] rc=1
+spinel: test/reject/delegate_class_try_k_defines_try_bang.rb:151: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_try_tryable_module_eval.rb [default] rc=1
+spinel: test/reject/delegate_class_try_tryable_module_eval.rb:154: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/delegate_class_try_tryable_module_eval.rb [promote] rc=1
+spinel: test/reject/delegate_class_try_tryable_module_eval.rb:154: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/delegators_loop_table_changed.rb [default] rc=1
 spinel: test/reject/delegators_loop_table_changed.rb:13: def_instance_delegators with arguments other than a literal symbol list is not supported (write the names as symbols: `def_instance_delegators :@target, :name, ...`)
 == test/reject/delegators_loop_table_changed.rb [promote] rc=1
