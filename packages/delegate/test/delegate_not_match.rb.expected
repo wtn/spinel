@@ -1,0 +1,13 @@
+str hit: false
+str miss: true
+user =~: false
+no =~ (Bar): NoMethodError undefined method '=~' for an instance of Bar
+no =~ (Integer): NoMethodError undefined method '=~' for an instance of Integer
+no =~ (Array): NoMethodError undefined method '=~' for an instance of Array
+no =~ (true): NoMethodError undefined method '=~' for true
+no =~ (false): NoMethodError undefined method '=~' for false
+nil =~: true
+symbol: false
+string operand: TypeError type mismatch: String given
+symbol, string operand: TypeError type mismatch: String given
+own !~: :own

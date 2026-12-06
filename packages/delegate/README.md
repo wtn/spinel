@@ -23,6 +23,7 @@ Changes:
   locations.
 - No `Delegator.public_api`, which 0.6.1 only records for `DelegateClass`.
 - `hash` is the target's, as 0.6.1 forwards it (its Kernel copy has none).
+- `!~` is defined on `Delegator` as the target's `!~`: its own, `!(target =~ obj)` for an object of the program that defines `=~`, and the NoMethodError or TypeError CRuby raises for the rest. A target that answers `=~` only through `method_missing` raises NoMethodError.
 - `methods` and `public_methods` add the delegator's own public methods
   (written out as a list) where 0.6.1 adds `super`, Kernel's. `protected_methods`
   is the target's. `private_methods` is defined on `Delegator`, as a list of
@@ -40,6 +41,7 @@ Known gaps:
   `NoMethodError`, because a boxed builtin call has no route that takes a
   forwarded block and splat. Targets that are objects of the program work.
 - `DelegateClass`, as above.
+- `[d, d].join` of delegators of an Array joins their inspect text, where CRuby joins the Arrays.
 - `method(:name)` is not defined on a delegator, and `methods`,
   `public_methods` and `protected_methods` ask the boxed target, which
   raises `NoMethodError` (the gap above).
