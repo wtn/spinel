@@ -15450,8 +15450,11 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
            there). Where the walk bounds no class value, the receiver holds
            none. */
         const char *cvals = !self_recv && (rt == TY_POLY || rt == TY_CLASS) ? poly_recv_class_values(c, id) : NULL;
-        for (int k = 0; cvals && k < c->nclasses; k++) {
-          if (!cvals[k]) continue;
+        /* a Class-typed receiver the walk does not bound may be any class: each
+           class-level ivar takes the value's type */
+        int all_cls = !self_recv && rt == TY_CLASS && !cvals;
+        for (int k = 0; (cvals || all_cls) && k < c->nclasses; k++) {
+          if (!all_cls && !cvals[k]) continue;
           ClassInfo *ck = &c->classes[k];
           any = 1;
           for (int iv = 0; iv < ck->nivars; iv++) {

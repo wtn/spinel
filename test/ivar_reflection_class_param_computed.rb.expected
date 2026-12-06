@@ -1,0 +1,21 @@
+[2]
+[1]
+nil
+5
+5
+nil
+"s"
+"s"
+true
+'@' is not allowed as an instance variable name
+'@' is not allowed as an instance variable name
+'@1' is not allowed as an instance variable name
+'@1' is not allowed as an instance variable name
+'@a b' is not allowed as an instance variable name
+'@a b' is not allowed as an instance variable name
+'@@a' is not allowed as an instance variable name
+'@@a' is not allowed as an instance variable name
+'@a?' is not allowed as an instance variable name
+'@a?' is not allowed as an instance variable name
+'foo' is not allowed as an instance variable name
+'foo' is not allowed as an instance variable name
