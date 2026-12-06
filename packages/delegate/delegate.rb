@@ -169,6 +169,12 @@ class Delegator < BasicObject
     obj.eql?(__getobj__)
   end
 
+  # spinel: Delegator's Kernel copy has no =~ or !~; both go to the target
+  def !~(obj)
+    t = __getobj__
+    t !~ obj
+  end
+
   # spinel: the target's hash, as 0.6.1 forwards it through method_missing
   # (its Kernel copy has no hash; ::Kernel's is the identity's)
   def hash = __getobj__.hash
