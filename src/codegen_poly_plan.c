@@ -3869,8 +3869,14 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
           int at = id;
           while (at >= 0 && par && nt_int(nt, at, "node_line", 0) == 0) at = par[at];
           int ln; const char *file = unsup_pos(c, at >= 0 ? at : id, &ln);
-          buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_raise_cls(\"NotImplementedError\", \"%s:%d: `%s` on a class value returns nil, which the result type of the call cannot be: not supported by AOT compilation\");\nelse ",
-                     tv, file, ln, name);
+          buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_raise_cls(\"NotImplementedError\", \"", tv);
+          Buf fe; memset(&fe, 0, sizeof fe);
+          char lnb[40];
+          snprintf(lnb, sizeof lnb, ":%d: `", ln);
+          emit_c_escaped(&fe, file); emit_c_escaped(&fe, lnb); emit_c_escaped(&fe, name);
+          buf_puts(b, fe.p ? fe.p : "");
+          free(fe.p);
+          buf_puts(b, "` on a class value returns nil, which the result type of the call cannot be: not supported by AOT compilation\");\nelse ");
         }
       }
       else if (row && row->result == TY_NIL && ret != TY_POLY && !ty_is_nil_void_or_unknown(ret))
