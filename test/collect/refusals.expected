@@ -938,6 +938,60 @@ spinel: 1 refusal, nothing written
 == test/reject/class_new_site_local_methods_order.rb [promote] rc=1
 spinel: test/reject/class_new_site_local_methods_order.rb:13: unsupported call: node N (CallNode `instance_methods`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty8
 spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_call_result.rb [default] rc=1
+spinel: test/reject/class_new_superclass_call_result.rb:3: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_call_result.rb [promote] rc=1
+spinel: test/reject/class_new_superclass_call_result.rb:3: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_class_variable_block.rb [default] rc=1
+spinel: test/reject/class_new_superclass_class_variable_block.rb:3: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_class_variable_block.rb [promote] rc=1
+spinel: test/reject/class_new_superclass_class_variable_block.rb:3: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_local_multiple_assignment.rb [default] rc=1
+spinel: test/reject/class_new_superclass_local_multiple_assignment.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_local_multiple_assignment.rb [promote] rc=1
+spinel: test/reject/class_new_superclass_local_multiple_assignment.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_local_read_in_proc.rb [default] rc=1
+spinel: test/reject/class_new_superclass_local_read_in_proc.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_local_read_in_proc.rb [promote] rc=1
+spinel: test/reject/class_new_superclass_local_read_in_proc.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_local_written_by_branch.rb [default] rc=1
+spinel: test/reject/class_new_superclass_local_written_by_branch.rb:8: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_local_written_by_branch.rb [promote] rc=1
+spinel: test/reject/class_new_superclass_local_written_by_branch.rb:8: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_local_written_twice.rb [default] rc=1
+spinel: test/reject/class_new_superclass_local_written_twice.rb:5: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_local_written_twice.rb [promote] rc=1
+spinel: test/reject/class_new_superclass_local_written_twice.rb:5: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_made_per_call_beside_one_class.rb [default] rc=1
+spinel: test/reject/class_new_superclass_made_per_call_beside_one_class.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_made_per_call_beside_one_class.rb [promote] rc=1
+spinel: test/reject/class_new_superclass_made_per_call_beside_one_class.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_owner_of_method.rb [default] rc=1
+spinel: test/reject/class_new_superclass_owner_of_method.rb:4: Method#owner beside a class made at run time from a base made at run time is not supported (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_owner_of_method.rb [promote] rc=1
+spinel: test/reject/class_new_superclass_owner_of_method.rb:4: Method#owner beside a class made at run time from a base made at run time is not supported (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_param.rb [default] rc=1
+spinel: test/reject/class_new_superclass_param.rb:2: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_new_superclass_param.rb [promote] rc=1
+spinel: test/reject/class_new_superclass_param.rb:2: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_new_variable_block_argument.rb [default] rc=1
 spinel: test/reject/class_new_variable_block_argument.rb:5: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -950,35 +1004,11 @@ spinel: 1 refusal, nothing written
 == test/reject/class_new_variable_called_constant.rb [promote] rc=1
 spinel: test/reject/class_new_variable_called_constant.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/class_new_variable_constant.rb [default] rc=1
-spinel: test/reject/class_new_variable_constant.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_new_variable_constant.rb [promote] rc=1
-spinel: test/reject/class_new_variable_constant.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_new_variable_constant_block.rb [default] rc=1
-spinel: test/reject/class_new_variable_constant_block.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_new_variable_constant_block.rb [promote] rc=1
-spinel: test/reject/class_new_variable_constant_block.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
-spinel: 1 refusal, nothing written
 == test/reject/class_new_variable_included_hook.rb [default] rc=1
 spinel: test/reject/class_new_variable_included_hook.rb:5: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_new_variable_included_hook.rb [promote] rc=1
 spinel: test/reject/class_new_variable_included_hook.rb:5: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_new_variable_local.rb [default] rc=1
-spinel: test/reject/class_new_variable_local.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_new_variable_local.rb [promote] rc=1
-spinel: test/reject/class_new_variable_local.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_new_variable_local_block.rb [default] rc=1
-spinel: test/reject/class_new_variable_local_block.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_new_variable_local_block.rb [promote] rc=1
-spinel: test/reject/class_new_variable_local_block.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_new_variable_module_method.rb [default] rc=1
 spinel: test/reject/class_new_variable_module_method.rb:4: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)

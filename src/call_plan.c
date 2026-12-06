@@ -9906,6 +9906,40 @@ int cplan_class_value_may_be_rt(Compiler *c, int node) {
     if (cplan_rt_site(c, k) && cls_set_has(s, k + c->cls_fact_ncls)) return 1;
   return 0;
 }
+/* Can the class value of node be a class a Class.new made, which has no name
+   to test by? (A `when` on it asks the class itself.) */
+int cplan_class_value_may_be_anon(Compiler *c, int node) {
+  int any = 0;
+  for (int k = 0; k < c->nclasses && !any; k++) any = nt_int(c->nt, c->classes[k].def_node, "class_new_anonymous", 0) > 0;
+  if (!any) return 0;
+  NodeKind nk = node >= 0 ? nt_kind(c->nt, node) : NK_NilNode;
+  if (nt_is_const_ref_kind(nk) && const_node_class_index(c, node) >= 0) {
+    int ci = const_node_class_index(c, node);
+    return nt_int(c->nt, c->classes[ci].def_node, "class_new_anonymous", 0) > 0;
+  }
+  const ClsSet *s = node >= 0 ? cls_fact_node(c, node) : NULL;
+  if (!s || s->all || s->bc) return 1;
+  for (int k = 0; k < c->cls_fact_ncls && k < c->nclasses; k++)
+    if (nt_int(c->nt, c->classes[k].def_node, "class_new_anonymous", 0) > 0 && cls_set_has(s, k + c->cls_fact_ncls)) return 1;
+  return 0;
+}
+/* Does `a < b` (or <=, >, >=) of two boxed values need Module's answer, nil
+   for unrelated classes? Only a program with a Class.new class has class
+   values no name tells apart, and a program's own operator answers itself. */
+int cplan_boxed_cmp_classes(Compiler *c, const char *name, int recv, int arg) {
+  if (recv < 0 || arg < 0 || !(sp_streq(name, "<") || sp_streq(name, "<=") || sp_streq(name, ">") || sp_streq(name, ">="))) return 0;
+  if (an_user_defines_or_reads(c, name)) return 0;
+  int any = 0;
+  for (int k = 0; k < c->nclasses && !any; k++)
+    any = nt_int(c->nt, c->classes[k].def_node, "class_new_anonymous", 0) > 0;
+  if (!any) return 0;
+  /* (a value that may be a class: the facts name no class object it cannot be) */
+  const ClsSet *s = cls_fact_node(c, recv);
+  if (!s || s->all) return 1;
+  for (int k = 0; k < c->cls_fact_ncls && k < c->nclasses; k++)
+    if (nt_int(c->nt, c->classes[k].def_node, "class_new_anonymous", 0) > 0 && cls_set_has(s, k + c->cls_fact_ncls)) return 1;
+  return 0;
+}
 /* How cplan_method_value_runs reads a Method value's uses. MVU_MAY: any
    call on it but a reader's (is_method_reader_name) may run it, and so
    does a use it cannot follow (an argument, an element, a return). MVU_SURE:
@@ -14016,6 +14050,25 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   if (is_raise_alias(name) && nt_int(nt, id, "sclass_self", 0) && cplan_reachable(c, id))
     return "the ancestry and the method table of a singleton class are not modeled: its name, "
            "identity, instance_methods(false) and method_defined? are; see docs/limitations.md";
+  /* a class made from a base made at run time (Class.new(base), rt_super) that is itself one class: its base's
+     classes would not be its superclass */
+  if (nt_ref(nt, id, "rt_super") >= 0 && cplan_reachable(c, id)) {
+    int site = -1;
+    if (cplan_class_new(c, id, &site) != CNEW_RUNTIME && site >= 0 && c->classes[site].parent >= 0 &&
+        cplan_rt_site(c, c->classes[site].parent))
+      return "Class.new with a non-constant superclass is not supported; "
+             "use a constant superclass (see docs/limitations.md)";
+  }
+  /* Method#owner of a class made at run time answers the site class, which is not the class value the record
+     holds, in a program that makes a class from a base made at run time */
+  if (sp_streq(name, "owner") && cplan_reachable(c, id)) {
+    int any = 0;
+    for (int q = comp_kind_first(c, NK_CallNode); q >= 0 && !any; q = comp_kind_next(c, q))
+      any = nt_ref(nt, q, "rt_super") >= 0;
+    if (any)
+      return "Method#owner beside a class made at run time from a base made at run time is not supported "
+             "(see docs/limitations.md)";
+  }
   if (elab_builder_kind(c, id) == EB_DYNAMIC_SUPER && cplan_reachable(c, id))
     return "Class.new with a non-constant superclass is not supported; "
            "use a constant superclass (see docs/limitations.md)";
