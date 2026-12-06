@@ -567,7 +567,9 @@ int elab_module_on_class_singleton_chain(Compiler *c, int host, int mod);
    view, scope move or splice, so the answer from the record and the
    tables is kept for the passes that ask it again (by call, class and
    window), while none of the epochs of what it reads has moved. */
-enum { ELAB_GAIN_METHODS = 1, ELAB_GAIN_INHERITED = 2, ELAB_GAIN_CONSTS = 4, ELAB_GAIN_CVARS = 8 };
+/* ELAB_GAIN_ANCESTRY: the mixins alone, from the class, an ancestor or Object/Kernel/BasicObject: what the order of the ancestors
+   (a `const_get` through an include) depends on. A def in Object or main leaves it settled, as it changes no ancestor. */
+enum { ELAB_GAIN_METHODS = 1, ELAB_GAIN_INHERITED = 2, ELAB_GAIN_CONSTS = 4, ELAB_GAIN_CVARS = 8, ELAB_GAIN_ANCESTRY = 16 };
 unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int keep);
 /* the class whose body is node's lexical scope (cref), which owns a
    constant node writes: a class or module body's; a class builder's block
