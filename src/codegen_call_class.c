@@ -1926,6 +1926,11 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* the value or the class of that leaf, as the typing chose */
       int cg_cls;
       const char *cg_key = const_get_resolve_at(c, id, cg_rk, cg_qm, &cg_cls);
+      if (g_cgr_window_open) {
+        unsupported(c, id, "const_get in a method that may run before and after an include of its receiver's, which "
+                           "changes what the name reads (the include's own constants come first once it has run)");
+        return 1;
+      }
       /* a class value receiver reads the one slot only where its class
          sees it: a class whose chain holds no such constant raises
          NameError, as CRuby's lookup misses (`[Own, Other].each { |k|

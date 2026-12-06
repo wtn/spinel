@@ -6328,13 +6328,19 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
    may (LR_OPAQUE_*)? Its direct answer is enough: what it calls back in
    turn is one of these too. Kept once no such method may, or once the
    record is made. */
+/* The hooks of a mixin (included, extended, prepended): run by an include, extend or prepend call only, which is a
+   definition form of its own (the record fires the hook at its statement, lr_mix_event, and a body's include call
+   defines), so no other call calls one back. */
+static int lr_mixin_hook_name(const char *n) {
+  return sp_streq(n, "included") || sp_streq(n, "extended") || sp_streq(n, "prepended");
+}
 static int lr_callbacks_define(Compiler *c, int depth) {
   LoadRecord *r = c->lrec;
   if (r->callbacks && !r->watch) return r->callbacks - 1;
   int o = 0;
   for (int i = 0; i < r->nnames && o != LR_OPAQUE_DEFINES; i++)
     if ((i == 0 || strcmp(r->names[i - 1], r->names[i]) != 0) &&
-        (method_name_implicitly_invoked(r->names[i]) || ic_core_callback(r->names[i], 0)))
+        (method_name_implicitly_invoked(r->names[i]) || ic_core_callback(r->names[i], 0)) && !lr_mixin_hook_name(r->names[i]))
       o = lr_most(o, lr_callee_defines(c, r->names[i], 1, depth));
   /* (kept while a def is asked too: a def's root that finds its guess did
      not hold takes it back with the answers that may rest on the guess,
@@ -14196,6 +14202,21 @@ static int lr_scope_mixed_in(const Scope *sc) {
   return sc->origin_module_ci || sc->is_include_copy || sc->is_prepend_copy || sc->super_behind || sc->entry == ENTRY_TABLE;
 }
 
+/* Is mixin m an `extend M` written at the window's first statement p, with constants for its arguments? The statement runs
+   no code of the program's before the module is extended (a constant is read, and the program defines no extend_object),
+   so what the statement's own hooks (extended) run sees the mixin in effect: it is settled where a body runs first at p,
+   as the one of `P1.extend Mx` is for Mx's methods. */
+static int lr_extend_at_window(Compiler *c, const LrMixin *m, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  if (m->kind != LR_EXTEND || m->cond || m->may || m->node < 0 || nt_kind(nt, m->node) != NK_CallNode) return 0;
+  const LrStmt *s = lr_stmt_of(c->lrec, m->node);
+  if (!s || s->region < 0 || s->may || s->partial || elab_cmp(elab_point_of(c, m->node), p) != PROG_SAME) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, m->node, &ac);
+  for (int i = 0; i < ac; i++) if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) return 0;
+  for (int i = 0; i < c->nscopes; i++)
+    if (c->scopes[i].name && sp_streq(c->scopes[i].name, "extend_object")) return 0;
+  return 1;
+}
 /* What of `kinds` the record's histories and the class and scope tables
    leave unsettled for a reflection on cls at p (owners: its ancestry,
    lr_ancestry_owners): every entry the record holds of them, and every
@@ -14237,7 +14258,7 @@ static unsigned lr_unsettled_tables(Compiler *c, int cls, const int *owners, int
     if (o < 0 && a < 0) continue;
     const LrClass *kc = lr_class(r, a);
     for (int j = 0; kc && j < kc->nmix; j++)
-      if (o < 0 || a == LR_MAIN || !lr_settled(c, kc->mix[j].node, p)) un |= kinds & ~ELAB_GAIN_METHODS;
+      if (o < 0 || a == LR_MAIN || !(lr_settled(c, kc->mix[j].node, p) || lr_extend_at_window(c, &kc->mix[j], p))) un |= kinds & ~ELAB_GAIN_METHODS;
     if (a < 0) continue;
     const ClassInfo *ki = &c->classes[a];
     unsigned k = a == cls ? ELAB_GAIN_METHODS : ELAB_GAIN_INHERITED;
@@ -14346,7 +14367,7 @@ static int lr_unset_slot(const int *key, int cap, int id, int cls, LoadPoint w) 
    version and edits) */
 static unsigned lr_unset_kept(Compiler *c, int cls, const int *owners, int n, int id, LoadPoint w) {
   LoadRecord *r = c->lrec;
-  const unsigned all = ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED | ELAB_GAIN_CONSTS | ELAB_GAIN_CVARS;
+  const unsigned all = ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED | ELAB_GAIN_CONSTS | ELAB_GAIN_CVARS | ELAB_GAIN_ANCESTRY;
   if (!comp_scope_index_is_frozen()) return lr_unsettled_of(c, cls, owners, n, all, id, w);
   struct LrUnset *m = &r->unset;
   int same = m->key && m->of.hgen == r->hgen && m->of.sgen == comp_scope_index_gen() && m->of.shape == comp_class_shape_gen() &&
@@ -14375,8 +14396,17 @@ unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int 
   LoadRecord *r = elab_fresh(c);
   ElabWindow w;
   int owners[64], n;
-  /* (a file the compiler did not read, an autoload's too, can give the class anything) */
-  if (g_require_unread || !r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES ||
+  /* (a file the compiler did not read, an autoload's too, can give the class
+     anything. A call named load alone adds to what the program wrote, and
+     what a compiled program's load can run is none of Kernel's: a call that
+     reaches Kernel#load is refused ("unsupported call ... load"), so each
+     call of that name that is left is a method of the program's or a
+     builtin's (Marshal.load) or runs never. The mixins asked for
+     (ELAB_GAIN_INHERITED) then stay as the record settled them, as the
+     include written ahead of the call is not undone) */
+  int unread = g_require_unread;
+  if (unread && !g_require_unread_other && (kinds == ELAB_GAIN_INHERITED || kinds == ELAB_GAIN_ANCESTRY)) unread = 0;
+  if (unread || !r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES ||
       (n = lr_ancestry_owners(c, cls, owners, 64, comp_class_is_module(c, &c->classes[cls]))) < 0) return kinds;
   return keep && r->plan_depth ? lr_unset_kept(c, cls, owners, n, id, w.from) & kinds
                                : lr_unsettled_of(c, cls, owners, n, kinds, id, w.from);
