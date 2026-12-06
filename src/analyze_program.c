@@ -1687,11 +1687,14 @@ static const ProgSendLoads *prog_send_loads_get(const Compiler *c) {
   return l;
 }
 
+/* What prog_file_earliest answers for a file whose requirers are all files the walk is asking about */
+#define PROG_NO_BOUND (-2)
 /* The earliest position in the order (pos) at which file f's top level can
    begin: the least of the statements holding the requires that may load it,
    a require in a file with no place counting from that file's own earliest
    in turn. A requirer the walk is already asking about (a cycle of
-   requires) adds no way in. -1 when no bound is known: an autoload, a
+   requires) adds no way in, and a file all of whose requirers are such
+   bounds nothing (PROG_NO_BOUND, which its asker skips). -1 when no bound is known: an autoload, a
    require no statement holds, or a file nothing loads. With `sends`, a call
    that sends require (prog_call_sends_require) counts as a way in from its
    own statement as well. */
@@ -1707,7 +1710,7 @@ static int prog_file_earliest(Compiler *c, const int *parent, const int *pos, co
   for (int k = 0; k < c->nautoloads; k++)
     if (c->autoloads[k].file == f && seen[c->autoloads[k].node]) return -1;
   asking[depth] = f;
-  int best = -1, any = 0;
+  int best = -1, any = 0, skipped = 0;
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     if (!seen[id]) continue;
     int may = (int)nt_int(nt, id, "target_file", -1) == f || prog_load_open(nt, id);
@@ -1716,11 +1719,12 @@ static int prog_file_earliest(Compiler *c, const int *parent, const int *pos, co
     int from = prog_file_of(nt, id);
     int cyc = 0;
     for (int k = 0; k <= depth && !cyc; k++) cyc = asking[k] == from;
-    if (cyc) continue;
+    if (cyc) { skipped = 1; continue; }
     int ts = prog_top_stmt_of(c, parent, id), at = ts >= 0 ? pos[ts] : -1;
     /* (a BEGIN block runs ahead of the statements before it in the file) */
     if (sends && ts >= 0 && nt_kind(nt, ts) == NK_PreExecutionNode) return -1;
     if (at < 0) at = prog_file_earliest(c, parent, pos, seen, from, asking, depth + 1, sends);
+    if (at == PROG_NO_BOUND) { skipped = 1; continue; }
     if (at < 0) return -1;
     if (!any || at < best) best = at;
     any = 1;
@@ -1734,14 +1738,18 @@ static int prog_file_earliest(Compiler *c, const int *parent, const int *pos, co
     int from = prog_file_of(nt, id);
     int cyc = 0;
     for (int j = 0; j <= depth && !cyc; j++) cyc = asking[j] == from;
-    if (cyc) continue;
+    if (cyc) { skipped = 1; continue; }
     int ts = prog_top_stmt_of(c, parent, id), at = ts >= 0 ? pos[ts] : -1;
     if (ts >= 0 && nt_kind(nt, ts) == NK_PreExecutionNode) return -1;
     if (at < 0) at = prog_file_earliest(c, parent, pos, seen, from, asking, depth + 1, sends);
+    if (at == PROG_NO_BOUND) { skipped = 1; continue; }
     if (at < 0) return -1;
     if (!any || at < best) best = at;
     any = 1;
   }
+  /* (a file the walk reaches only through files it is already asking about is loaded no earlier than they
+     are, so it bounds nothing the asker's other requirers do not) */
+  if (!any && skipped && depth > 0) return PROG_NO_BOUND;
   return any ? best : -1;
 }
 

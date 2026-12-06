@@ -976,4 +976,26 @@ printf 'class Foo\n  def rfc2822 = "first"\n  alias rfc822 rfc2822\nend\n' > "$t
 printf 'class Foo\n  def rfc2822 = "later"\nend\n' > "$tmp/aoc_many/later.rb"
 refused aoc_many "$alias_msg"
 
+# A file whose only requirers are files the walk for the alias is already asking
+# about bounds nothing, and the bound comes from the other requirers: later.rb
+# and other.rb require each other, and main.rb requires later.rb once, after the
+# def holding the computed require (CRuby prints "first").
+mkdir "$tmp/aoc_cycle"
+printf 'require_relative "first"\ndef load_it(path) = require(path)\nrequire_relative "later"\np Foo.new.rfc822\n' > "$tmp/aoc_cycle/main.rb"
+printf 'class Foo\n  def rfc2822 = "first"\n  alias rfc822 rfc2822\nend\n' > "$tmp/aoc_cycle/first.rb"
+printf 'require_relative "other"\nclass Foo\n  def rfc2822 = "later"\nend\n' > "$tmp/aoc_cycle/later.rb"
+printf 'require_relative "later"\n' > "$tmp/aoc_cycle/other.rb"
+"$SPINEL" "$tmp/aoc_cycle/main.rb" -o "$tmp/aoc_cycle/bin" >/dev/null 2>"$tmp/aoc_cycle/err" &&
+  [ "$("$tmp/aoc_cycle/bin" | tail -1)" = '"first"' ] || { fail "a file required by a cycle and once from main"; head -3 "$tmp/aoc_cycle/err"; }
+# ...a cycle no require places and an autoload reaches stays refused
+mkdir "$tmp/aoc_cycle_auto"
+printf 'require_relative "first"\ndef load_it(path) = require(path)\nautoload :Later, "./later"\np Foo.new.rfc822\n' > "$tmp/aoc_cycle_auto/main.rb"
+cp "$tmp/aoc_cycle/first.rb" "$tmp/aoc_cycle/later.rb" "$tmp/aoc_cycle/other.rb" "$tmp/aoc_cycle_auto/"
+refused aoc_cycle_auto 'unresolved autoload registration'
+# ...and the file a placed statement requires ahead of the alias's file is bounded by that statement
+mkdir "$tmp/aoc_cycle_early"
+printf 'def load_it(path) = require(path)\nrequire_relative "later"\nrequire_relative "first"\np Foo.new.rfc822\n' > "$tmp/aoc_cycle_early/main.rb"
+cp "$tmp/aoc_cycle/first.rb" "$tmp/aoc_cycle/later.rb" "$tmp/aoc_cycle/other.rb" "$tmp/aoc_cycle_early/"
+refused aoc_cycle_early "$alias_msg"
+
 [ $ok -eq 1 ] && echo "load-graph-test: pass" || exit 1
