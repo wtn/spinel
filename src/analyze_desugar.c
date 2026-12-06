@@ -6927,6 +6927,116 @@ static int env_enum_method(const char *n) {
    in codegen poisoned the node-type cache (`!~` bool vs `=~` any, see #3018's
    note), a fresh node types independently (#3019). Receivers without a user
    `=~` (regex operands, bool/nil raises) keep their dedicated paths. */
+/* A boxed `!~` where classes of the program define `=~`, `!~` or method_missing:
+   1 when a class defines `=~` or method_missing and none defines `!~` (the
+   call is !(a =~ b)); 2 when some class defines `!~` and another only `=~`
+   (the call is `a.is_a?(C) ? a !~ b : !(a =~ b)` for the classes C that define
+   `!~`, which names them in gcls); 3 the same where a class has only method_missing
+   (a receiver other than a local keeps the call); else 0. */
+static int user_not_match_poly(Compiler *c, int id, const char ***gcls, int *ngcls) {
+  int has_match = 0, has_not = 0;
+  const int cap = c->nclasses > 0 ? c->nclasses : 1;
+  char *m = sp_xcalloc((size_t)cap, 1), *nn = sp_xcalloc((size_t)cap, 1), *mm = sp_xcalloc((size_t)cap, 1);
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || sc->class_id < 0 || sc->class_id >= cap || sc->is_cmethod) continue;
+    const ClassInfo *owner = &c->classes[sc->class_id];
+    if (name_list_has(owner->removes, owner->nremoves, sc->name)) {
+      if (cplan_removed_at(c, id, sc->class_id, CT_OWN, sc->name)) continue;
+      ElabWindow w;
+      const LrDef *last = NULL;
+      if (elab_call_window(c, id, &w) == ELAB_YES && !w.never &&
+          elab_method_at(c, sc->class_id, sc->name, 0, w.from, &last) == ELAB_NO &&
+          last && last->kind == LR_REMOVE) continue;
+    }
+    if (sp_streq(sc->name, "!~")) { nn[sc->class_id] = 1; has_not = 1; }
+    if (sp_streq(sc->name, "=~")) { m[sc->class_id] = 1; has_match = 1; }
+    if (sp_streq(sc->name, "method_missing")) { has_match = 1; mm[sc->class_id] = 1; }   /* (answers `=~` for its class) */
+  }
+  int only_match = 0, only_mm = 0;
+  for (int k = 0; k < cap; k++) {
+    if (m[k] && !nn[k]) only_match = 1;
+    if (mm[k] && !nn[k]) only_mm = 1;
+  }
+  int how = !has_not ? has_match : only_match ? 2 : only_mm ? 3 : 0;
+  *ngcls = 0;
+  *gcls = NULL;
+  if (how == 2 || how == 3) {
+    *gcls = sp_xmalloc(sizeof(char *) * (size_t)cap);
+    for (int k = 0; k < cap; k++) {
+      if (!nn[k]) continue;
+      const char *cn = c->classes[k].name;
+      if (!cn || !*cn || strstr(cn, "::")) { how = -1; break; }   /* (a name the guard cannot spell) */
+      (*gcls)[(*ngcls)++] = cn;
+    }
+  }
+  free(m); free(nn); free(mm);
+  return how;
+}
+/* `a !~ b` as `a.is_a?(C1) ? a !~ b : a.is_a?(C2) ? a !~ b : !(a =~ b)`: the
+   classes that define `!~` answer with it, and every other receiver as
+   CRuby's Object#!~ does, through `=~`. Hold the receiver and operand in evaluation order for the guard and
+   its arms. A safe call evaluates the operand inside the non-nil arm. */
+static void not_match_guard(Compiler *c, int id, int recv, const char *const *cls, int ncls) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int par = nt_parents(nt)[id];
+  int base = nt->count;
+  int safe = nt_safe_nav(nt, id);
+  Scope *scope = comp_scope_of(c, id);
+  char left[48], right[48];
+  int suffix = id;
+  do {
+    snprintf(left, sizeof left, "__sp_nm_recv%d", suffix);
+    snprintf(right, sizeof right, "__sp_nm_arg%d", suffix++);
+  } while (scope_local(scope, left) || scope_local(scope, right));
+  int lhs = an_temp_node(nt, scope, left, recv);
+  int rhs = -1, args = nt_ref(nt, id, "arguments"), argc = 0;
+  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  if (ncls && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) {
+    rhs = an_temp_node(nt, scope, right, argv[0]);
+    int read = ast_lvar_read(nt, right);
+    nt_node_set_arr(nt, args, "arguments", &read, 1);
+  }
+  nt_node_set_ref(nt, id, "receiver", ast_lvar_read(nt, left));
+  nt_set_safe_nav(nt, id, 0);
+  nt_node_set_int(nt, id, "nm_guarded", 1);
+  int kept = ncls ? nt_clone_subtree(nt, id) : id;
+  an_interpose_recv_call(c, kept, "=~", nt_ref(nt, kept, "arguments"));
+  nt_node_set_str(nt, kept, "name", "!");
+  nt_node_set_ref(nt, kept, "arguments", -1);
+  int expr = kept;
+  for (int k = ncls - 1; k >= 0; k--) {
+    int kr = ast_lvar_read(nt, left);
+    int cr = ast_const_read(nt, cls[k]);
+    nt_node_set_int(nt, cr, "root_anchored", 1);
+    int isa = ast_call(nt, kr, "is_a?", ast_args(nt, &cr, 1));
+    nt_mark_builtin_call(nt, isa);
+    int kst = ast_stmts(nt, &expr, 1);
+    int kel = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, kel, "statements", kst);
+    int ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, ifn, "predicate", isa);
+    int arm = k ? nt_clone_subtree(nt, id) : id;
+    nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &arm, 1));
+    nt_node_set_ref(nt, ifn, "subsequent", kel);
+    expr = ast_paren(nt, ast_stmts(nt, &ifn, 1));
+  }
+  if (rhs >= 0) {
+    int body[] = { rhs, expr };
+    expr = ast_paren(nt, ast_stmts(nt, body, 2));
+  }
+  if (safe) {
+    int check = ast_call(nt, ast_lvar_read(nt, left), "nil?", -1);
+    nt_mark_builtin_call(nt, check);
+    int guard = nt_new_node(nt, "UnlessNode");
+    nt_node_set_ref(nt, guard, "predicate", check);
+    nt_node_set_ref(nt, guard, "statements", ast_stmts(nt, &expr, 1));
+    expr = guard;
+  }
+  int body[] = { lhs, expr };
+  nt_replace_child(nt, par, id, ast_paren(nt, ast_stmts(nt, body, 2)));
+  comp_stamp_nodes_from(c, base, id);
+}
 int desugar_user_not_match(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -6938,13 +7048,40 @@ int desugar_user_not_match(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "!~")) continue;
+    if (nt_int(nt, id, "nm_guarded", 0)) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) continue;
     TyKind rt = infer_type(c, recv);
-    if (!ty_is_object(rt)) continue;
-    int cid = ty_object_class(rt);
-    if (cid < 0 || call_target(c, id, cid, "=~", CT_METHODS, NULL) < 0) continue;
-    if (call_target(c, id, cid, "!~", CT_METHODS, NULL) >= 0) continue;  /* user !~ wins */
+    if (rt == TY_POLY) {
+      /* a boxed receiver: when a class defines `=~` and none defines `!~`,
+         the call is !(a =~ b), through the `=~` arms of the classes and the
+         default for the rest */
+      const char **gcls; int ngcls;
+      int how = user_not_match_poly(c, id, &gcls, &ngcls);
+      if ((how == 2 || how == 3) && nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_parents(nt)[id] >= 0) {
+        not_match_guard(c, id, recv, gcls, ngcls);
+        free(gcls);
+        changed = 1;
+        continue;
+      }
+      free(gcls);
+      if (how == 2 || how == -1)
+        unsupported_feature_collect(c, id, "`!~` on a value that may be an instance of a class that defines `!~`, "
+                                    "beside another class that defines only `=~`, is supported for a local variable "
+                                    "receiver (assign the receiver to a local first): the boxed `!~` has no arm that "
+                                    "asks the second class's `=~`");
+      if (how != 1) continue;
+    } else {
+      if (!ty_is_object(rt)) continue;
+      int cid = ty_object_class(rt);
+      if (cid < 0 || call_target(c, id, cid, "=~", CT_METHODS, NULL) < 0) continue;
+      if (call_target(c, id, cid, "!~", CT_METHODS, NULL) >= 0) continue;  /* user !~ wins */
+    }
+    if (nt_safe_nav(nt, id) && nt_parents(nt)[id] >= 0) {
+      not_match_guard(c, id, recv, NULL, 0);
+      changed = 1;
+      continue;
+    }
     if (an_interpose_recv_call(c, id, "=~", nt_ref(nt, id, "arguments")) < 0) continue;
     nt_node_set_str(nt, id, "name", "!");
     nt_node_set_ref(nt, id, "arguments", -1);
@@ -6959,8 +7096,7 @@ int desugar_user_not_match(Compiler *c) {
    `obj =~ s`, and a Regexp's answer is the same both ways round. The swapped
    call takes the receiver's dispatch, which reaches the program's `=~`; the
    String receiver's arm matched only a Regexp, and its answer was refused as
-   a condition. Only operands whose reads have no effect swap, so the order
-   they run in is not seen. */
+   a condition. The receiver runs before the operand. */
 static int match_operand_pure(const NodeTable *nt, int n) {
   switch (nt_kind(nt, n)) {
     case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_ConstantReadNode:
@@ -6971,15 +7107,21 @@ static int match_operand_pure(const NodeTable *nt, int n) {
 }
 int desugar_user_match_operand(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int user = 0;
+  int user = 0, string_override = 0, nil_override = 0;
   /* every scope, not to the first: a String reopening's own =~ later in the
      table still keeps the call as written */
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
-    if (!sc->name || !sp_streq(sc->name, "=~") || sc->class_id < 0) continue;
+    if (!sc->name || sc->class_id < 0) continue;
+    if (!sc->is_cmethod && sp_streq(sc->name, "method_missing")) { user = 1; continue; }
+    if (!sp_streq(sc->name, "=~")) continue;
     /* (String's own =~ is an instance method: a `def self.=~` there answers String =~ x, not s =~ x) */
-    if (sp_streq(c->classes[sc->class_id].name, "String")) { if (!sc->is_cmethod) return 0; continue; }
+    if (sp_streq(c->classes[sc->class_id].name, "String") && !sc->is_cmethod) return 0;
     user = 1;
+    if (sc->is_cmethod) continue;
+    if (sp_streq(c->classes[sc->class_id].name, "NilClass") &&
+        (!sc->is_include_copy || sc->is_prepend_copy)) nil_override = 1;
+    if (class_builtin_parent(c, sc->class_id) == builtin_class_id("String")) string_override = 1;
   }
   if (!user) return 0;
   int changed = 0;
@@ -6990,11 +7132,139 @@ int desugar_user_match_operand(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
     int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), n = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
-    if (recv < 0 || n != 1 || !match_operand_pure(nt, recv) || !match_operand_pure(nt, av[0])) continue;
+    if (recv < 0 || n != 1 || nt_kind(nt, av[0]) == NK_SplatNode || nt_int(nt, id, "match_rhs", 0)) continue;
     TyKind rt = infer_type(c, recv), at = infer_type(c, av[0]);
+    if (rt == TY_POLY && (at == TY_POLY || at == TY_UNKNOWN) && !nt_int(nt, id, "match_receiver", 0)) {
+      int parent = nt_parents(nt)[id];
+      if (parent < 0) continue;
+      int base = nt->count, suffix = id;
+      Scope *scope = comp_scope_of(c, id);
+      char left[48], right[48];
+      do {
+        snprintf(left, sizeof left, "__sp_match_recv%d", suffix);
+        snprintf(right, sizeof right, "__sp_match_arg%d", suffix++);
+      } while (scope_local(scope, left) || scope_local(scope, right));
+      int body[3];
+      body[0] = an_temp_node(nt, scope, left, recv);
+      body[1] = an_temp_node(nt, scope, right, av[0]);
+      int kr = ast_const_read(nt, "String");
+      nt_node_set_int(nt, kr, "root_anchored", 1);
+      int check = ast_call(nt, ast_lvar_read(nt, left), "instance_of?", ast_args(nt, &kr, 1));
+      nt_mark_builtin_call(nt, check);
+      for (int k = 0; k < c->nclasses; k++) {
+        if (class_builtin_parent(c, k) != builtin_class_id("String") ||
+            comp_method_in_chain(c, k, "=~", NULL) >= 0) continue;
+        int sub = ast_const_read(nt, c->classes[k].name);
+        nt_node_set_int(nt, sub, "root_anchored", 1);
+        int test = ast_call(nt, ast_lvar_read(nt, left), "instance_of?", ast_args(nt, &sub, 1));
+        nt_mark_builtin_call(nt, test);
+        int either = nt_new_node(nt, "OrNode");
+        nt_node_set_ref(nt, either, "left", check);
+        nt_node_set_ref(nt, either, "right", test);
+        check = either;
+      }
+      int original = ast_lvar_read(nt, left), arg = ast_lvar_read(nt, right);
+      int delegate = ast_call(nt, arg, "=~", ast_args(nt, &original, 1));
+      nt_set_ignore_visibility(nt, delegate, 1);
+      nt_node_set_int(nt, delegate, "match_rhs", 1);
+      int string = ast_const_read(nt, "String");
+      nt_node_set_int(nt, string, "root_anchored", 1);
+      int string_arg = ast_call(nt, ast_lvar_read(nt, right), "is_a?", ast_args(nt, &string, 1));
+      nt_mark_builtin_call(nt, string_arg);
+      int exc = ast_const_read(nt, "TypeError");
+      nt_node_set_int(nt, exc, "root_anchored", 1);
+      int message[] = { exc, ast_str(nt, "type mismatch: String given") };
+      int fail = ast_call(nt, -1, "raise", ast_args(nt, message, 2));
+      nt_mark_builtin_call(nt, fail);
+      int refuse = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, refuse, "predicate", string_arg);
+      nt_node_set_ref(nt, refuse, "statements", ast_stmts(nt, &fail, 1));
+      int delegated[] = { refuse, delegate };
+      int call = ast_paren(nt, ast_stmts(nt, delegated, 2));
+      arg = ast_lvar_read(nt, right);
+      nt_node_set_arr(nt, args, "arguments", &arg, 1);
+      nt_node_set_ref(nt, id, "receiver", ast_lvar_read(nt, left));
+      nt_node_set_int(nt, id, "match_receiver", 1);
+      int els = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &id, 1));
+      int guard = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, guard, "predicate", check);
+      nt_node_set_ref(nt, guard, "statements", ast_stmts(nt, &call, 1));
+      nt_node_set_ref(nt, guard, "subsequent", els);
+      body[2] = guard;
+      nt_replace_child(nt, parent, id, ast_paren(nt, ast_stmts(nt, body, 3)));
+      comp_stamp_nodes_from(c, base, id);
+      changed = 1;
+      continue;
+    }
     if (!ty_is_string(rt)) continue;
     if (at == TY_REGEX || at == TY_STRING || at == TY_NIL || nt_kind(nt, av[0]) == NK_RegularExpressionNode) continue;
     int arg = av[0];
+    int pure = match_operand_pure(nt, recv) && match_operand_pure(nt, arg);
+    int maybe_nil = nt_kind(nt, recv) != NK_StringNode;
+    if ((at == TY_POLY || at == TY_UNKNOWN) && (string_override || maybe_nil || !pure)) {
+      int parent = nt_parents(nt)[id];
+      if (parent < 0) continue;
+      int base = nt->count;
+      Scope *scope = comp_scope_of(c, id);
+      char left[48], right[48], nil_recv[48];
+      int suffix = id;
+      do {
+        snprintf(left, sizeof left, "__sp_match_l%d", suffix);
+        snprintf(right, sizeof right, "__sp_match_r%d", suffix);
+        snprintf(nil_recv, sizeof nil_recv, "__sp_match_nil%d", suffix++);
+      } while (scope_local(scope, left) || scope_local(scope, right) || scope_local(scope, nil_recv));
+      int body[4], count = 0;
+      if (!pure) {
+        body[count++] = an_temp_node(nt, scope, left, recv);
+        recv = ast_lvar_read(nt, left);
+        if (string_override) {
+          body[count++] = an_temp_node(nt, scope, right, arg);
+          arg = ast_lvar_read(nt, right);
+        }
+      }
+      int normal = id;
+      if (string_override) {
+        int string = ast_const_read(nt, "String"), exc = ast_const_read(nt, "TypeError");
+        nt_node_set_int(nt, string, "root_anchored", 1);
+        nt_node_set_int(nt, exc, "root_anchored", 1);
+        int check = ast_call(nt, nt_clone_subtree(nt, arg), "is_a?", ast_args(nt, &string, 1));
+        nt_mark_builtin_call(nt, check);
+        int message[2] = { exc, ast_str(nt, "type mismatch: String given") };
+        int fail = ast_call(nt, -1, "raise", ast_args(nt, message, 2));
+        nt_mark_builtin_call(nt, fail);
+        int guard = nt_new_node(nt, "IfNode");
+        nt_node_set_ref(nt, guard, "predicate", check);
+        nt_node_set_ref(nt, guard, "statements", ast_stmts(nt, &fail, 1));
+        int checked[2] = { guard, id };
+        normal = ast_paren(nt, ast_stmts(nt, checked, 2));
+      }
+      if (maybe_nil) {
+        int nil = nt_new_node(nt, "NilNode");
+        int actions[2] = { nt_clone_subtree(nt, arg), nil };
+        if (nil_override) {
+          int arguments = ast_args(nt, actions, 1);
+          actions[0] = an_temp_node(nt, scope, nil_recv, nil);
+          lv_set_type(scope_local(scope, nil_recv), TY_POLY);
+          actions[1] = ast_call(nt, ast_lvar_read(nt, nil_recv), "=~", arguments);
+        }
+        int empty = ast_call(nt, nt_clone_subtree(nt, recv), "nil?", -1);
+        nt_mark_builtin_call(nt, empty);
+        int els = nt_new_node(nt, "ElseNode");
+        nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &normal, 1));
+        normal = nt_new_node(nt, "IfNode");
+        nt_node_set_ref(nt, normal, "predicate", empty);
+        nt_node_set_ref(nt, normal, "statements", ast_stmts(nt, actions, 2));
+        nt_node_set_ref(nt, normal, "subsequent", els);
+      }
+      body[count++] = normal;
+      int expr = ast_paren(nt, ast_stmts(nt, body, count));
+      nt_replace_child(nt, parent, id, expr);
+      comp_stamp_nodes_from(c, base, id);
+    }
+    else if (!pure) continue;
+    nt_set_ignore_visibility(nt, id, 1);
+    nt_node_set_int(nt, id, "match_rhs", 1);
     nt_node_set_arr(nt, args, "arguments", &recv, 1);
     nt_node_set_ref(nt, id, "receiver", arg);
     changed = 1;

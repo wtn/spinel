@@ -1,0 +1,64 @@
+Bar =~ int: NoMethodError undefined method '=~' for an instance of Bar
+Bar =~ re: NoMethodError undefined method '=~' for an instance of Bar
+Bar =~ str: NoMethodError undefined method '=~' for an instance of Bar
+Bar =~ nil: NoMethodError undefined method '=~' for an instance of Bar
+Bar !~ int: NoMethodError undefined method '=~' for an instance of Bar
+Bar !~ re: NoMethodError undefined method '=~' for an instance of Bar
+Bar !~ str: NoMethodError undefined method '=~' for an instance of Bar
+Bar !~ nil: NoMethodError undefined method '=~' for an instance of Bar
+Integer =~ int: NoMethodError undefined method '=~' for an instance of Integer
+Integer =~ re: NoMethodError undefined method '=~' for an instance of Integer
+Integer =~ str: NoMethodError undefined method '=~' for an instance of Integer
+Integer =~ nil: NoMethodError undefined method '=~' for an instance of Integer
+Integer !~ int: NoMethodError undefined method '=~' for an instance of Integer
+Integer !~ re: NoMethodError undefined method '=~' for an instance of Integer
+Integer !~ str: NoMethodError undefined method '=~' for an instance of Integer
+Integer !~ nil: NoMethodError undefined method '=~' for an instance of Integer
+String =~ int: NoMethodError undefined method '=~' for an instance of Integer
+String =~ re: 0
+String =~ str: TypeError type mismatch: String given
+String =~ nil: nil
+String !~ int: NoMethodError undefined method '=~' for an instance of Integer
+String !~ re: false
+String !~ str: TypeError type mismatch: String given
+String !~ nil: true
+Symbol =~ int: NoMethodError undefined method '=~' for an instance of Integer
+Symbol =~ re: 0
+Symbol =~ str: TypeError type mismatch: String given
+Symbol =~ nil: nil
+Symbol !~ int: NoMethodError undefined method '=~' for an instance of Integer
+Symbol !~ re: false
+Symbol !~ str: TypeError type mismatch: String given
+Symbol !~ nil: true
+NilClass =~ int: nil
+NilClass =~ re: nil
+NilClass =~ str: nil
+NilClass =~ nil: nil
+NilClass !~ int: true
+NilClass !~ re: true
+NilClass !~ str: true
+NilClass !~ nil: true
+TrueClass =~ int: NoMethodError undefined method '=~' for true
+TrueClass =~ re: NoMethodError undefined method '=~' for true
+TrueClass =~ str: NoMethodError undefined method '=~' for true
+TrueClass =~ nil: NoMethodError undefined method '=~' for true
+TrueClass !~ int: NoMethodError undefined method '=~' for true
+TrueClass !~ re: NoMethodError undefined method '=~' for true
+TrueClass !~ str: NoMethodError undefined method '=~' for true
+TrueClass !~ nil: NoMethodError undefined method '=~' for true
+Array =~ int: NoMethodError undefined method '=~' for an instance of Array
+Array =~ re: NoMethodError undefined method '=~' for an instance of Array
+Array =~ str: NoMethodError undefined method '=~' for an instance of Array
+Array =~ nil: NoMethodError undefined method '=~' for an instance of Array
+Array !~ int: NoMethodError undefined method '=~' for an instance of Array
+Array !~ re: NoMethodError undefined method '=~' for an instance of Array
+Array !~ str: NoMethodError undefined method '=~' for an instance of Array
+Array !~ nil: NoMethodError undefined method '=~' for an instance of Array
+Regexp =~ int: TypeError no implicit conversion of Integer into String
+Regexp =~ re: TypeError no implicit conversion of Regexp into String
+Regexp =~ str: 0
+Regexp =~ nil: nil
+Regexp !~ int: TypeError no implicit conversion of Integer into String
+Regexp !~ re: TypeError no implicit conversion of Regexp into String
+Regexp !~ str: false
+Regexp !~ nil: true

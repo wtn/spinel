@@ -4988,6 +4988,9 @@ static void pc_build(Compiler *c, const char *name, PolyCand **out, int *n_out) 
     PolyCand pc; pc.cls = k; pc.rdcls = -1; pc.native = c->classes[k].is_native_class;
     int mdc = -1, rdc = -1;
     pc.mi = comp_method_in_chain(c, k, name, &mdc);
+    /* NilClass owns =~ ahead of an included module. */
+    if (pc.mi >= 0 && c->classes[k].core_slot == CORE_NILCLASS && sp_streq(name, "=~") &&
+        c->scopes[pc.mi].is_include_copy && !c->scopes[pc.mi].is_prepend_copy) pc.mi = -1;
     /* a subclass of a native class that answers the name with the class's
        binding (#9269) */
     if (!pc.native && c->classes[k].nsub_root > 0 && comp_native_binding_class(c, k, name) >= 0) pc.native = 1;

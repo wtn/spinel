@@ -5020,6 +5020,20 @@ SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
 }
+SP_COLD static void sp_match_nomethod(sp_RbVal recv, sp_RbVal arg) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(arg);
+  const char *msg = sp_nomethod_msg("=~", recv); SP_GC_ROOT_STR(msg);
+  sp_raise_cls("NoMethodError", sp_stage_recv_args_msg(msg, recv, 1, &arg));
+}
+/* `a =~ b` on boxed values, as CRuby answers it: the position or nil, a
+   NoMethodError for the receiver or operand that has no =~. */
+SP_COLD static sp_oint sp_poly_match_index(sp_RbVal a, sp_RbVal b) {
+  int lacks = 0;
+  sp_oint r = sp_poly_match_index_chk(a, b, &lacks);
+  if (lacks) sp_match_nomethod(lacks == 1 ? a : b, lacks == 1 ? b : a);
+  return r;
+}
 /* The NameError of `recv.method(:m)` where the receiver has no such method:
    CRuby names the receiver's class ("undefined method 'm' for class
    'NilClass'"), where a call's NoMethodError describes the receiver. */

@@ -1,0 +1,28 @@
+Own =~ int: NoMethodError undefined method '=~' for an instance of Own
+Own !~ int: :own
+Own !~ re: :own
+Own !~ str: :own
+Bar =~ int: NoMethodError undefined method '=~' for an instance of Bar
+Bar !~ int: NoMethodError undefined method '=~' for an instance of Bar
+Bar !~ re: NoMethodError undefined method '=~' for an instance of Bar
+Bar !~ str: NoMethodError undefined method '=~' for an instance of Bar
+Integer =~ int: NoMethodError undefined method '=~' for an instance of Integer
+Integer !~ int: NoMethodError undefined method '=~' for an instance of Integer
+Integer !~ re: NoMethodError undefined method '=~' for an instance of Integer
+Integer !~ str: NoMethodError undefined method '=~' for an instance of Integer
+String =~ int: NoMethodError undefined method '=~' for an instance of Integer
+String !~ int: NoMethodError undefined method '=~' for an instance of Integer
+String !~ re: false
+String !~ str: TypeError type mismatch: String given
+Symbol =~ int: NoMethodError undefined method '=~' for an instance of Integer
+Symbol !~ int: NoMethodError undefined method '=~' for an instance of Integer
+Symbol !~ re: false
+Symbol !~ str: TypeError type mismatch: String given
+NilClass =~ int: nil
+NilClass !~ int: true
+NilClass !~ re: true
+NilClass !~ str: true
+Array =~ int: NoMethodError undefined method '=~' for an instance of Array
+Array !~ int: NoMethodError undefined method '=~' for an instance of Array
+Array !~ re: NoMethodError undefined method '=~' for an instance of Array
+Array !~ str: NoMethodError undefined method '=~' for an instance of Array

@@ -1,0 +1,16 @@
+text
+pattern
+1
+text
+pattern
+TypeError: type mismatch: String given
+text
+pattern
+éPost
+ArgumentError: from matcher
+text
+pattern
+nil
+text
+pattern
+nil
