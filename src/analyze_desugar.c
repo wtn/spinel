@@ -4602,7 +4602,12 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
     NodeKind k = nt_kind(nt, id);
     const char *v = NULL;
     int owner = -2;
-    if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
+    if (k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode || k == NK_ConstantOperatorWriteNode) {
+      /* (`X ||= v` writes X in its scope as `X = v` does) */
+      v = nt_str(nt, id, "name");
+      if (c->node_cbody) owner = c->node_cbody[id];
+    }
+    else if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
       int w = k == NK_ConstantWriteNode ? id : nt_ref(nt, id, "target");
       v = w >= 0 ? nt_str(nt, w, "name") : NULL;
       if (k == NK_ConstantWriteNode && c->node_cbody) owner = c->node_cbody[id];
@@ -4622,7 +4627,11 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
   }
   for (int k = 0; k < c->nclasses; k++) {
     const char *qn = class_ruby_name(c, k);
-    if (qn && strstr(qn, "::")) cg_cand_add(cs, qn, -2, 1);
+    if (!qn || !strstr(qn, "::")) continue;
+    cg_cand_add(cs, qn, -2, 1);
+    /* a path names the receiver's constants relative to it as well: `Inner::Deep` of `C::Inner::Deep` */
+    for (const char *sep = strstr(qn, "::"); sep; sep = strstr(sep + 2, "::"))
+      if (strstr(sep + 2, "::")) cg_cand_add(cs, sep + 2, -2, 1);
   }
 }
 
@@ -4810,6 +4819,13 @@ static int cg_share_key(Compiler *c, int id, int recv, int nrest, const char *nm
   else if (!nt_is_const_ref_kind(rvk)) return 0;
   int rk = const_get_recv_class(c, id, recv);
   if (rk < 0 && (self || rk != CG_OBJECT)) return 0;
+  /* a receiver that reaches a module of the program through an include (or prepend) reads the module's constants only
+     from where the include has run, which differs by site: each site's arms are its own, resolved from where it stands */
+  for (int k = rk, n = 0; k >= 0 && k < c->nclasses && n < 64; k = c->classes[k].parent, n++)
+    for (int i = 0; i < c->classes[k].nincluded_mods + c->classes[k].nprepended_mods; i++) {
+      int m = i < c->classes[k].nincluded_mods ? c->classes[k].included_mods[i] : c->classes[k].prepended_mods[i - c->classes[k].nincluded_mods];
+      if (m >= 0 && m < c->nclasses && c->classes[m].def_node >= 0) return 0;
+    }
   /* bi: the call may take the builtin top-level names' arms (a constant
      `Object` in the program's own files, as the const_get branch below
      requires), so it shares its arms with such calls alone */
@@ -37851,6 +37867,25 @@ int desugar_method_missing_why(Compiler *c) {
   return changed;
 }
 
+/* Does the class or module named MN have a superclass or a body holding an
+   include or prepend (their constants are the receiver's own to const_get)? */
+static int cg_mixes_in(const NodeTable *nt, const char *mn, int n0) {
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_opens_cref(nt, m)) continue;
+    const char *nm = class_def_name(nt, m);
+    if (!nm || !sp_streq(nm, mn)) continue;
+    if (nt_kind(nt, m) == NK_ClassNode && nt_ref(nt, m, "superclass") >= 0) return 1;
+    int body = class_def_body(nt, m);
+    int n = 0; const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int k = 0; k < n; k++) {
+      if (nt_kind(nt, st[k]) != NK_CallNode || nt_ref(nt, st[k], "receiver") >= 0) continue;
+      const char *cn = nt_str(nt, st[k], "name");
+      if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend"))) return 1;
+    }
+  }
+  return 0;
+}
+
 int desugar_dynamic_const_get(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -37908,6 +37943,12 @@ int desugar_dynamic_const_get(Compiler *c) {
         if (bn && sp_streq(bn, mn) && class_def_body(nt, m) >= 0) first = m;
       }
     if (first < 0) continue;
+    /* a class reads its superclasses' constants and a mixin's too, which a
+       table of its own bodies lacks: desugar_dynamic_const_get_arms has the
+       lookup order */
+    /* (an own-only `const_defined?(name, false)` asks the table of the class's own bodies, which is what it answers) */
+    int own_only = is_def && an == 2 && nt_kind(nt, av[1]) == NK_FalseNode;
+    if (!own_only && cg_mixes_in(nt, mn, n0)) continue;
     int seen = 0;
     for (int k = 0; k < ndone; k++) if (sp_streq(done[k], key)) seen = 1;
     if (!seen) {
