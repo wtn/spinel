@@ -2822,6 +2822,9 @@ int        const_defined_any_class(Compiler *c, const char *cgn);
 const char *const_key_leaf(const char *key);
 int        const_lookup_order(Compiler *c, int k, int *out, int cap);
 const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, int *cls);
+/* Set by the last const_get_resolve_at: its call stands in a body that may run before and after an include of the receiver
+   that changes the answer, which the lookup cannot say (the superclass walk's answer was returned). */
+extern int g_cgr_window_open;
 LocalVar  *const_get_literal_const(Compiler *c, int id, int *cls);
 int        const_get_value_guard(Compiler *c, int recv, int rk, const char *cgn, const char *key, int inherit);
 int        const_path_value_const(Compiler *c, int k, const char *nm, const int *cands, int ncands); /* what `m::NM` reads for m = class K: K's chain, not Object's (-1: NameError) */
