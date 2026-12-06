@@ -26717,6 +26717,51 @@ static void vis_precheck_key(Compiler *c, int k, int tv, Buf *b) {
   if (c->classes[k].ary_root > 0) buf_printf(b, "sp_bsub_cls_of(_t%d) == %d", tv, k);
   else buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d", tv, tv, k);
 }
+/* A protected method of class k's chain that call id may reach from a method whose class is a proper ancestor of the
+   method's owner: the call is open when self, at run time, is an instance of the owner. Writes ` && !(self is
+   kind_of owner)` for the raise's condition; 0 (nothing written) where the caller is unknown, in a class method
+   or a block that may run with another self. */
+static int protected_self_cond(Compiler *c, int id, int owner, Buf *b) {
+  if (!g_self || !cplan_protected_self_below(c, id, owner)) return 0;
+  buf_printf(b, "!sp_class_le((sp_Class){sp_obj_cls_id_of((void *)%s)}, (sp_Class){%d})", g_self, owner);
+  return 1;
+}
+static int emit_protected_self_open(Compiler *c, int id, int k, const char *vnm, Buf *b) {
+  int owner = -1;
+  if (cplan_method_vis(c, id, k, vnm, 0, &owner) != SP_VIS_PROTECTED) return 0;
+  Buf t = {0};
+  int r = protected_self_cond(c, id, owner, &t);
+  if (r) { buf_puts(b, " && "); buf_puts(b, t.p); }
+  free(t.p);
+  return r;
+}
+/* A typed receiver's call of a protected method whose owner is below the caller's class: the call runs when self is an
+   instance of the owner, else raises the protected NoMethodError. 1 when it wrote the call. */
+static int g_prot_guard_id = -1;
+static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
+  if (g_prot_guard_id == id || !g_self) return 0;
+  CplanVisRefusal vr;
+  g_prot_declared++;
+  int ok = cplan_vis_refusal_begin(c, id, &vr);
+  if (ok) cplan_vis_refusal_finish(c, id, &vr);
+  g_prot_declared--;
+  if (!ok || vr.kind != CVR_INSTANCE || vr.vis != SP_VIS_PROTECTED || !vr.plain || vr.at_main) return 0;
+  int owner = -1;
+  if (cplan_method_vis(c, id, vr.vcid, vr.vnm, 0, &owner) != SP_VIS_PROTECTED) return 0;
+  Buf cond = {0};
+  if (!protected_self_cond(c, id, owner, &cond)) { free(cond.p); return 0; }
+  g_prot_declared++;
+  buf_printf(b, "({ if (%s) (void)", cond.p);
+  emit_vis_refusal_guard_vis(c, id, SP_VIS_PROTECTED, b);
+  g_prot_declared--;
+  buf_puts(b, "; ");
+  g_prot_guard_id = id;
+  emit_call(c, id, b);
+  g_prot_guard_id = -1;
+  buf_puts(b, "; })");
+  free(cond.p);
+  return 1;
+}
 void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
   const NodeTable *nt = c->nt;
   int vrecv = nt_ref(nt, id, "receiver");
@@ -26774,13 +26819,18 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
     /* a protected method is open to the caller by the same rules as a
        typed receiver's call (method_vis_for_caller): a descendant, a class
        including the declaring module, a call inside that module */
+    g_prot_declared++;
     int vis = plain ? method_vis_for_caller(c, id, k, vnm) : cplan_method_vis(c, id, k, vnm, 0, NULL);
+    g_prot_declared--;
     if (vis == SP_VIS_PUBLIC || cplan_guarded_call_visibility(c, id, k, vnm)) continue;
     const char *vrn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
     {
       char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ",
                                vis == SP_VIS_PRIVATE ? "private" : "protected", vnm);
       buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
+      /* a protected method's owner below the caller's class: the caller's self may be an instance of it (a
+         superclass's method run on a subclass's object), which the run time tells */
+      if (vis == SP_VIS_PROTECTED && plain) emit_protected_self_open(c, id, k, vnm, b);
       buf_printf(b, ") { sp_exc_stage_recv(_t%d); sp_raise_cls(\"NoMethodError\", ", tv);
       char tvp[32]; snprintf(tvp, sizeof tvp, "_t%d.v.p", tv);
       if (!anon_class_text(c, k, tvp, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, vrn);
@@ -33096,6 +33146,7 @@ void emit_call(Compiler *c, int id, Buf *b) {
     return;
   }
   if (emit_pinned_vis_raise(c, id, b)) return;
+  if (emit_protected_self_guard(c, id, b)) return;
   if (emit_autoload_register(c, id, b)) return;
   if (emit_or_take_back(c, id, b, emit_range_literal_cover)) return;
   if (emit_call_on_missing_builtin_path(c, id, b)) return;

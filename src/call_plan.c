@@ -22629,6 +22629,19 @@ static int scalar_copy_self_class(Compiler *c, const Scope *s) {
 /* The visibility vcid's method vnm has for an explicit-receiver call at
    node id: the declared one, except that a protected method is public to a
    caller whose self is an instance of the declaring class. */
+int g_prot_declared;   /* >0: method_vis_for_caller answers a protected method's declared visibility (a runtime test of self follows) */
+int cplan_protected_self_below(Compiler *c, int id, int owner) {
+  if (owner < 0 || owner >= c->nclasses) return 0;
+  int rv = nt_ref(c->nt, id, "receiver");
+  if (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode) return 0;
+  Scope *cs = comp_scope_of(c, id);
+  if (!cs || cs->is_cmethod || cs->class_id < 0) return 0;
+  int caller = cplan_protected_caller(c, id, cs->class_id);
+  /* (where owner's or the caller's chain has a method_missing, the refused call is its answer: the call keeps the
+     split's static answer) */
+  return caller == cs->class_id && caller != owner && is_descendant(c, owner, caller) &&
+         !cplan_has_method_missing(c, id, owner, 0) && !cplan_has_method_missing(c, id, caller, 0);
+}
 int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm) {
   int owner = -1;
   int vis = cplan_method_vis(c, id, vcid, vnm, 0, &owner);
@@ -22652,6 +22665,9 @@ int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm) {
     int singleton = caller == scope && cs && cs->is_cmethod;
     if (cplan_protected_owner_open(c, singleton ? cs->class_id : caller, singleton, owner))
       vis = SP_VIS_PUBLIC;
+    /* an owner below the caller's class: self may be an instance of it, which the run time tells
+       (emit_protected_self_guard, and emit_poly_vis_precheck's arm) */
+    else if (!g_prot_declared && !singleton && cplan_protected_self_below(c, id, owner)) vis = SP_VIS_PUBLIC;
     /* a call in a module's own method (or a block in it): self there is an
        instance of a class that includes the module, so the module's
        protected method is callable on a receiver whose class includes it
