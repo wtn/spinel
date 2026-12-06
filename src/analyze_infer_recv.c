@@ -98,6 +98,9 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   if (args >= 0) argv = nt_arr(nt, args, "arguments", &argc);
   (void)argv; (void)recv;
   if (!name) return 0;
+  /* a method the program defines in Range answers a Range of any kind, as an Integer Range's does (the call's
+     own reopen target, infer_user_method_call) */
+  if (rt != TY_RANGE && an_range_reopened(c) && an_range_reopen_target(c, id) >= 0) return 0;
   /* A Float range (1.0..3.0) is a distinct type with float endpoints; it is
      not iterable, so its whole method face reduces to endpoint queries,
      membership tests, and the sole materializing method, step. */

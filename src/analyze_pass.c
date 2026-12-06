@@ -18760,7 +18760,8 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         if (tmi >= 0 && fmi >= 0) continue;
       }
       int bc = core_of_type(rt);
-      int bci = bc >= 0 && (bc == CORE_RANDOM || bc == CORE_STRING || builtin_class_of_type(rt) || ty_range_reopened(rt))
+      int bci = bc >= 0 && (bc == CORE_RANDOM || bc == CORE_STRING || builtin_class_of_type(rt) ||
+                            ((rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE) && an_range_reopened(c)))
                 ? comp_core_class(c, bc) : -1;
       int bmi = bci >= 0 ? call_target(c, id, bci, name, 0, NULL) : -1;
       if (bmi >= 0) {
