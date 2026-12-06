@@ -6328,13 +6328,19 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
    may (LR_OPAQUE_*)? Its direct answer is enough: what it calls back in
    turn is one of these too. Kept once no such method may, or once the
    record is made. */
+/* The hooks of a mixin (included, extended, prepended): run by an include, extend or prepend call only, which is a
+   definition form of its own (the record fires the hook at its statement, lr_mix_event, and a body's include call
+   defines), so no other call calls one back. */
+static int lr_mixin_hook_name(const char *n) {
+  return sp_streq(n, "included") || sp_streq(n, "extended") || sp_streq(n, "prepended");
+}
 static int lr_callbacks_define(Compiler *c, int depth) {
   LoadRecord *r = c->lrec;
   if (r->callbacks && !r->watch) return r->callbacks - 1;
   int o = 0;
   for (int i = 0; i < r->nnames && o != LR_OPAQUE_DEFINES; i++)
     if ((i == 0 || strcmp(r->names[i - 1], r->names[i]) != 0) &&
-        (method_name_implicitly_invoked(r->names[i]) || ic_core_callback(r->names[i], 0)))
+        (method_name_implicitly_invoked(r->names[i]) || ic_core_callback(r->names[i], 0)) && !lr_mixin_hook_name(r->names[i]))
       o = lr_most(o, lr_callee_defines(c, r->names[i], 1, depth));
   /* (kept while a def is asked too: a def's root that finds its guess did
      not hold takes it back with the answers that may rest on the guess,
@@ -14196,6 +14202,118 @@ static int lr_scope_mixed_in(const Scope *sc) {
   return sc->origin_module_ci || sc->is_include_copy || sc->is_prepend_copy || sc->super_behind || sc->entry == ENTRY_TABLE;
 }
 
+/* Is mixin m one that cannot change what a constant lookup on its class finds: an `extend` or a singleton class's prepend
+   puts a module in the singleton's chain, which Module#const_get does not walk. (The hooks it fires, and `extend_object`
+   where the program defines it, may do anything: their own entries and histories are asked, and no program that
+   defines extend_object skips one.) */
+static int lr_mixin_off_constants(Compiler *c, const LrMixin *m) {
+  if (m->kind != LR_EXTEND && m->kind != LR_SG_PREPEND) return 0;
+  return !lr_named(c, "extend_object");
+}
+
+/* Is the name one of a call that makes an UnboundMethod of a method of that name (instance_method, public_instance_method),
+   or of a name it does not spell, in the program? Cached for the one record and name. */
+static int lr_unbound_of_name(Compiler *c, const char *name) {
+  static LoadRecord *at; static int cnt, res; static char nm[128];
+  if (at == c->lrec && cnt == c->nt->count && sp_streq(nm, name)) return res;
+  const NodeTable *nt = c->nt;
+  int n = 0, hit = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  /* (the names the program gives the method by an `alias` or `alias_method`: a capture of one is a capture of it) */
+  int nal = 0;
+  const char *als[64];
+  const int *av0 = nt_nodes_of_kind(nt, NK_AliasMethodNode, &nal);
+  for (int i = 0; i < nal && i < 64; i++) {
+    int nn = nt_ref(nt, av0[i], "new_name");
+    const char *nw = nn >= 0 ? vis_arg_name(nt, nn) : NULL, *od = lr_alias_old(nt, av0[i]);
+    als[i] = od && sp_streq(od, name) ? nw : NULL;
+  }
+  for (int i = 0; i < n && !hit; i++) {
+    const char *cn = nt_str(nt, v[i], "name");
+    int ac = 0; const int *av = nt_call_args(nt, v[i], &ac);
+    /* (`Reader.method(:instance_method).call(:token)`: the capture is made by a method object of instance_method) */
+    if (cn && sp_streq(cn, "method") && ac > 0) {
+      const char *mn = vis_arg_name(nt, av[0]);
+      if (mn && (is_instance_method_name(mn) || sp_streq(mn, "private_instance_method") || sp_streq(mn, "protected_instance_method"))) { hit = 1; break; }
+    }
+    int via = cn && (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__"));
+    /* (a send of the capturing call by a literal name: `Class.send(:instance_method, :token)`) */
+    if (via && ac > 1) { const char *sn = vis_arg_name(nt, av[0]); if (sn) { cn = sn; av++; ac--; } }
+    if (!cn || (!is_instance_method_name(cn) && !sp_streq(cn, "private_instance_method") && !sp_streq(cn, "protected_instance_method"))) continue;
+    const char *an = ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
+    hit = !an || sp_streq(an, name);
+    for (int k = 0; k < nal && k < 64 && !hit; k++) hit = als[k] && sp_streq(als[k], an);
+    /* (an alias_method call's new name) */
+    if (!hit) {
+      int nc = 0;
+      const int *cv = nt_nodes_of_kind(nt, NK_CallNode, &nc);
+      for (int j = 0; j < nc && !hit; j++) {
+        const char *cj = nt_str(nt, cv[j], "name");
+        int ac2 = 0; const int *av2 = nt_call_args(nt, cv[j], &ac2);
+        if (cj && sp_streq(cj, "alias_method") && ac2 == 2) {
+          const char *nw = vis_arg_name(nt, av2[0]), *od = vis_arg_name(nt, av2[1]);
+          hit = !nw || !od || (sp_streq(od, name) && sp_streq(nw, an));
+        }
+      }
+    }
+  }
+  at = c->lrec; cnt = c->nt->count; res = hit;
+  snprintf(nm, sizeof nm, "%s", name);
+  return hit;
+}
+
+/* A method of a module runs with self a class value only once the module is in the class's singleton chain (its own
+   `extend M`, one of a superclass's, Object's), or through a method object the program makes of it. When that is not so
+   (no include or prepend of the module anywhere, no extend onto a receiver the record holds no class of, no
+   module_function copy of the method, no UnboundMethod of its name) a call of call id's method on cls cannot run before
+   the earliest `extend M` written in cls or a class above it: the mixins written ahead of that statement have run (the
+   ones of `Person` before its `extend ClassMethods`, the ones a module of its ancestry made at its own include). Else w.from stays. */
+static void lr_window_after_entry(Compiler *c, int cls, int id, ElabWindow *w) {
+  LoadRecord *r = c->lrec;
+  Scope *sc = comp_scope_of(c, id);
+  int m = sc && !sc->is_cmethod ? sc->class_id : -1;
+  if (sc && sc->is_cmethod && sc->name) {
+    /* (an extend's copy of the method in a class, or in a subclass of one, carries the module it came from) */
+    for (int a = sc->class_id, d = 0; a >= LR_MAIN && m < 0 && d < 64; a = lr_super(c, a), d++)
+      for (int i = 0; i < c->nscopes && m < 0; i++) {
+        const Scope *s2 = &c->scopes[i];
+        if (s2->class_id == a && s2->is_cmethod && s2->origin_module_ci > 0 && s2->name && sp_streq(s2->name, sc->name) &&
+            s2->def_node == sc->def_node) m = s2->origin_module_ci - 1;   /* (the copy's own def: a class's own `def self.name` is no module's) */
+      }
+  }
+  if (!sc || !sc->name || m < 0 || m >= c->nclasses || !comp_class_is_module(c, &c->classes[m])) return;
+  if (lr_named(c, "extend_object") || lr_unbound_of_name(c, sc->name)) return;
+  for (int i = 0; i < c->nscopes; i++)
+    if (c->scopes[i].class_id == m && c->scopes[i].is_cmethod && c->scopes[i].name && sp_streq(c->scopes[i].name, sc->name)) return;
+  int chain[64], nc = 0;
+  for (int a = cls; a >= LR_MAIN && nc < 64; a = lr_super(c, a)) chain[nc++] = a;
+  if (nc >= 64) return;
+  int rcv = nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
+  int explicit = rcv >= 0 && nt_kind(c->nt, rcv) != NK_SelfNode;
+  LoadPoint first = { -1, -1 };
+  for (int k = LR_MAIN; k + 1 < r->ncls; k++) {
+    LrClass *kc = lr_class(r, k);
+    if (kc && kc->unheld) return;
+    for (int i = 0; kc && i < kc->nmix; i++) {
+      LrMixin *mx = &kc->mix[i];
+      if (lr_mixin_class(c, mx) != m) continue;
+      if (mx->kind != LR_EXTEND || mx->node < 0) return;
+      int in = 0;
+      for (int q = 0; q < nc && !in; q++) in = chain[q] == k;
+      /* (an extend onto Module, Class or another builtin class a program class does not inherit from may still give the method to a class value) */
+      if (!in && k >= 0 && c->classes[k].is_builtin_const) return;
+      /* (a receiver written other than self reflects on that class whichever object runs the method: an extend of the module
+         onto a class outside its chain gives the method to receivers this window does not follow) */
+      if (!in && explicit) return;
+      if (!in) continue;
+      LoadPoint e = elab_point_of(c, mx->node);
+      if (e.region < 0 || (first.region >= 0 && (e.region != first.region || elab_cmp(e, first) == PROG_UNKNOWN))) return;
+      if (first.region < 0 || elab_cmp(e, first) == PROG_BEFORE) first = e;
+    }
+  }
+  if (first.region >= 0 && first.region == w->from.region && elab_cmp(first, w->from) == PROG_AFTER) w->from = first;
+}
+
 /* What of `kinds` the record's histories and the class and scope tables
    leave unsettled for a reflection on cls at p (owners: its ancestry,
    lr_ancestry_owners): every entry the record holds of them, and every
@@ -14236,8 +14354,10 @@ static unsigned lr_unsettled_tables(Compiler *c, int cls, const int *owners, int
     int a = o < 0 ? comp_core_class(c, cores[o + 3]) : owners[o];
     if (o < 0 && a < 0) continue;
     const LrClass *kc = lr_class(r, a);
-    for (int j = 0; kc && j < kc->nmix; j++)
+    for (int j = 0; kc && j < kc->nmix; j++) {
+      if (o >= 0 && a != LR_MAIN && kinds == ELAB_GAIN_ANCESTRY && lr_mixin_off_constants(c, &kc->mix[j])) continue;
       if (o < 0 || a == LR_MAIN || !lr_settled(c, kc->mix[j].node, p)) un |= kinds & ~ELAB_GAIN_METHODS;
+    }
     if (a < 0) continue;
     const ClassInfo *ki = &c->classes[a];
     unsigned k = a == cls ? ELAB_GAIN_METHODS : ELAB_GAIN_INHERITED;
@@ -14346,7 +14466,7 @@ static int lr_unset_slot(const int *key, int cap, int id, int cls, LoadPoint w) 
    version and edits) */
 static unsigned lr_unset_kept(Compiler *c, int cls, const int *owners, int n, int id, LoadPoint w) {
   LoadRecord *r = c->lrec;
-  const unsigned all = ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED | ELAB_GAIN_CONSTS | ELAB_GAIN_CVARS;
+  const unsigned all = ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED | ELAB_GAIN_CONSTS | ELAB_GAIN_CVARS | ELAB_GAIN_ANCESTRY;
   if (!comp_scope_index_is_frozen()) return lr_unsettled_of(c, cls, owners, n, all, id, w);
   struct LrUnset *m = &r->unset;
   int same = m->key && m->of.hgen == r->hgen && m->of.sgen == comp_scope_index_gen() && m->of.shape == comp_class_shape_gen() &&
@@ -14375,9 +14495,19 @@ unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int 
   LoadRecord *r = elab_fresh(c);
   ElabWindow w;
   int owners[64], n;
-  /* (a file the compiler did not read, an autoload's too, can give the class anything) */
-  if (g_require_unread || !r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES ||
+  /* (a file the compiler did not read, an autoload's too, can give the class
+     anything. A call named load alone adds to what the program wrote, and
+     what a compiled program's load can run is none of Kernel's: a call that
+     reaches Kernel#load is refused ("unsupported call ... load"), so each
+     call of that name that is left is a method of the program's or a
+     builtin's (Marshal.load) or runs never. The mixins asked for
+     (ELAB_GAIN_INHERITED) then stay as the record settled them, as the
+     include written ahead of the call is not undone) */
+  int unread = g_require_unread;
+  if (unread && !g_require_unread_other && (kinds == ELAB_GAIN_INHERITED || kinds == ELAB_GAIN_ANCESTRY)) unread = 0;
+  if (unread || !r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES ||
       (n = lr_ancestry_owners(c, cls, owners, 64, comp_class_is_module(c, &c->classes[cls]))) < 0) return kinds;
+  if (kinds == ELAB_GAIN_ANCESTRY) lr_window_after_entry(c, cls, id, &w);
   return keep && r->plan_depth ? lr_unset_kept(c, cls, owners, n, id, w.from) & kinds
                                : lr_unsettled_of(c, cls, owners, n, kinds, id, w.from);
 }

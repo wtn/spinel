@@ -1,0 +1,4 @@
+ActiveModel::Validations::PresenceValidator
+[:unknown, "NopeValidator"]
+ActiveModel::Validations::PresenceValidator
+Extra::ExtraValidator

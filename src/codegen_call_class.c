@@ -1157,6 +1157,53 @@ static int emit_class_value_const_defined_top(Compiler *c, int recv, const char 
   const_defined_presence_free(&top_cdp);
   return 1;
 }
+/* A constant name written into the C text of an error message: escaped for a C string, with `%` doubled where the
+   message goes through a format (a name is program text and may hold a quote, a backslash or a percent sign). */
+static char *cg_name_text(const char *nm, int fmt) {
+  Buf e; memset(&e, 0, sizeof e);
+  emit_c_escaped(&e, nm ? nm : "");
+  if (!fmt) return e.p ? e.p : sp_xstrdup("");
+  Buf o; memset(&o, 0, sizeof o);
+  for (const char *q = e.p ? e.p : ""; *q; q++) { if (*q == '%') buf_puts(&o, "%%"); else buf_putn(&o, q, 1); }
+  free(e.p);
+  return o.p ? o.p : sp_xstrdup("");
+}
+
+/* The NameError message of `recv.const_get("A::B")` that finds no constant, as CRuby words it: the first segment that is
+   no constant name is "wrong constant name <segment>", else the first one the lookup misses, qualified by the module it
+   was looked up in (QN, NULL for Object). RK is the receiver's class. */
+static char *cg_const_miss_message(Compiler *c, int rk, const char *qn, const char *path) {
+  Buf m; memset(&m, 0, sizeof m);
+  const char *p = path;
+  int cur = rk;
+  char owner[256]; owner[0] = 0;
+  if (qn) snprintf(owner, sizeof owner, "%s", qn);
+  if (p[0] == ':' && p[1] == ':') { p += 2; cur = CG_NONE; owner[0] = 0; }
+  for (;;) {
+    const char *sep = strstr(p, "::");
+    size_t l = sep ? (size_t)(sep - p) : strlen(p);
+    char seg[256];
+    if (l >= sizeof seg) l = sizeof seg - 1;
+    memcpy(seg, p, l); seg[l] = 0;
+    int ok = l > 0 && ((seg[0] >= 'A' && seg[0] <= 'Z') || (unsigned char)seg[0] >= 0x80);
+    for (size_t i = 1; ok && i < l; i++)
+      ok = (seg[i] >= 'A' && seg[i] <= 'Z') || (seg[i] >= 'a' && seg[i] <= 'z') || (seg[i] >= '0' && seg[i] <= '9') ||
+           seg[i] == '_' || (unsigned char)seg[i] >= 0x80;
+    if (!ok) { buf_printf(&m, "wrong constant name %s", seg); break; }
+    int k = -1;
+    int found = sep && cur != CG_NONE && !const_get_resolve(c, cur, seg, &k) && k >= 0;
+    if (!sep || !found) {
+      buf_printf(&m, "uninitialized constant %s%s%s", owner, owner[0] ? "::" : "", seg);
+      break;
+    }
+    const char *kn = class_ruby_name(c, k);
+    snprintf(owner, sizeof owner, "%s", kn ? kn : seg);
+    cur = k;
+    p = sep + 2;
+  }
+  return m.p ? m.p : sp_xstrdup("");
+}
+
 /* `B.const_get(:N, false)` where N is not B's own: CRuby's NameError,
    qualified by the receiver's name, with the receiver staged (#3762) */
 static void emit_const_get_own_miss(Compiler *c, int recv, const char *qm, Buf *b) {
@@ -1906,13 +1953,15 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
              with the receiver staged and the message qualified by its name as
              the literal rule below does -- but for Object and its kin */
           if (dflt < 0) {
+            char *qe0 = cg_name_text(cg_qm, 0), *qe1 = cg_name_text(cg_qm, 1);
             buf_printf(b, "if (_ck%d < 0) { const char *_cn%d = sp_class_to_s(_cr%d); "
                           "sp_exc_stage_recv(sp_box_class(_cr%d)); "
                           "if (strcmp(_cn%d, \"Object\") == 0 || strcmp(_cn%d, \"Kernel\") == 0 || "
                           "strcmp(_cn%d, \"BasicObject\") == 0) "
                           "sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
                           "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } ",
-                       t, t, t, t, t, t, t, cg_qm, cg_qm, t);
+                       t, t, t, t, t, t, t, qe0, qe1, t);
+            free(qe0); free(qe1);
           }
           if (boxed) buf_printf(b, "sp_box_class((sp_Class){_ck%d}); })", t);
           else buf_printf(b, "(sp_Class){_ck%d}; })", t);
@@ -1926,6 +1975,11 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* the value or the class of that leaf, as the typing chose */
       int cg_cls;
       const char *cg_key = const_get_resolve_at(c, id, cg_rk, cg_qm, &cg_cls);
+      if (g_cgr_window_open) {
+        unsupported(c, id, "const_get in a method that may run before and after an include of its receiver's, which "
+                           "changes what the name reads (the include's own constants come first once it has run)");
+        return 1;
+      }
       /* a class value receiver reads the one slot only where its class
          sees it: a class whose chain holds no such constant raises
          NameError, as CRuby's lookup misses (`[Own, Other].each { |k|
@@ -1952,19 +2006,23 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           if (!kk || !sp_streq(kk, cg_key)) continue;
           buf_printf(b, " case %d: _ok%d = 1; break;", k, t);
         }
+        char *qe0 = cg_name_text(cg_qm, 0), *qe1 = cg_name_text(cg_qm, 1);
         buf_printf(b, " default: break; } if (!_ok%d) { const char *_cn%d = sp_class_val_display(sp_box_class(_cr%d)); "
                       "sp_exc_stage_recv(sp_box_class(_cr%d)); "
                       "if (strcmp(_cn%d, \"Object\") == 0) sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
                       "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } }), ",
-                   t, t, t, t, t, cg_qm, cg_qm, t);
+                   t, t, t, t, t, qe0, qe1, t);
+        free(qe0); free(qe1);
       }
       if (cg_key) {
         LocalVar *cgv = comp_const(c, cg_key);
         if (const_has_flag(cgv)) {
           /* a constant not assigned yet is a NameError, qualified by a named receiver as below */
           const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
+          char *qe0 = cg_name_text(cg_qm, 0);
           buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
-                     cg_key, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
+                     cg_key, cgq ? cgq : "", cgq ? "::" : "", qe0);
+          free(qe0);
         }
         /* a constant holding the shared handle reads as a ConstantReadNode
            of it does (emit_constant_expr): the String, or the handle where
@@ -2033,15 +2091,15 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             (is_builtin_class_name(rcv_nm) || is_builtin_module_name(rcv_nm))) qn = rcv_nm;
         /* a reopened Object is a class of the program, but its constants are
            the top-level ones, named unqualified (#9468) */
-        if (qn && !sp_streq(qn, "Object")) {
-          buf_printf(b, "\"uninitialized constant %s::%s\"", qn, cg_qm);
-        }
-        else {
-          buf_printf(b, "\"uninitialized constant %s\"", cg_qm);
-        }
+        if (qn && sp_streq(qn, "Object")) qn = NULL;
+        char *msg = cg_const_miss_message(c, cg_rk, qn, cg_qm);
+        emit_str_literal(b, msg);
+        free(msg);
       }
       else {
-        buf_printf(b, "\"wrong constant name %s\"", cg_qm);
+        char *msg = cg_const_miss_message(c, cg_rk, NULL, cg_qm);
+        emit_str_literal(b, msg);
+        free(msg);
       }
       buf_puts(b, "), sp_box_nil())");
       return 1;
