@@ -1,0 +1,30 @@
+"a"
+1
+"a"
+"a"
+"b"
+nil
+"b"
+"b"
+[:calc, []]
+7
+[:t, 0]
+[:calc, []]
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 2, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+[:calc, [1, 2]]
+[:calc, [1, {k: 2}]]
+"given 1"
+"given 2"
+"given 1"
+"given 2"
+"given 2"
+"given 2"
+"given 1"
+"given 1"
+"given 1"
+"b"

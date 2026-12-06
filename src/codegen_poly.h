@@ -47,6 +47,7 @@ typedef struct {
 } PolyArgs;
 void poly_arm_layout(Compiler *c, Scope *ms, const PolyArgs *A, ArgLayout *L);
 /* can user arm ks take the argument temps' types (call_plan.c)? */
+int  cplan_attr_reader_arm(Compiler *c, int id, int k, const char *name, TyKind ret, int *slot_oint, PolyArm *a);
 int  cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc, const TyKind *atmp_ty,
                         int kwall_any);
 /* a poly dispatch with arguments, as its user-class arms read it */
