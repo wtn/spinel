@@ -15781,6 +15781,40 @@ int cplan_struct_aset(Compiler *c, int cid, const char *name, int argc) {
          !call_answers(c, -1, cid, name, 0, NULL);
 }
 
+/* An attr reader's arm for class k in a poly dispatch of `name` (the ivar load, as the arm emitter writes it) into a:
+   1 when k has one. slot_oint caches whether the call's result slot holds an sp_oint (-1: not asked yet). */
+int cplan_attr_reader_arm(Compiler *c, int id, int k, const char *name, TyKind ret, int *slot_oint, PolyArm *a) {
+  MethodLookup rml = { .def_class = -1 };
+  if (!call_attr_target(c, id, k, name, CT_ATTR, &rml)) return 0;
+  int rdcls = rml.def_class;
+  const char *rn = comp_resolve_alias(c, k, name);
+  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
+  int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
+  TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
+  /* an Integer or Float ivar with a nil bit goes with its nil into a
+     boxed result or a result slot that holds one (an sp_oint), as the
+     arm emitter writes it; one without a nil bit holds no nil, and
+     a boxed result takes its plain box */
+  int nilbit = ivx >= 0 && oint_kind(ivt) && ivar_has_nilbit(c, rdcls, ivx);
+  /* (the call's result slot, one for every arm: asked once) */
+  if (*slot_oint < 0) *slot_oint = is_scalar_ret(ret) && oint_kind(ret) && node_is_oint(c, id);
+  int conv = nilbit && (ret == TY_POLY || *slot_oint) ? PC_BOX_OR_NIL
+           : ivt == TY_STRING && ret == TY_STRING && cpoly_conv(ret, ivt) == PC_SAME ? PC_COPY
+           : cpoly_conv(ret, ivt);
+  memset(a, 0, sizeof *a);
+  a->kind = PA_READER; a->key = (short)k; a->mi = -1; a->vty = (unsigned char)ivt; a->conv = (unsigned char)conv;
+  a->def = (short)rdcls;
+  return 1;
+}
+static int cpoly_reader_arm(Compiler *c, int id, int k, const char *name, TyKind ret, int *slot_oint, PolyPlan *p,
+                            int *cap) {
+  PolyArm a;
+  if (!cplan_attr_reader_arm(c, id, k, name, ret, slot_oint, &a)) return 0;
+  cpoly_add(p, cap, PA_READER, k, -1, (TyKind)a.vty, a.conv);
+  p->arm[p->n - 1].def = a.def;
+  return 1;
+}
+
 /* The user-class arms of a zero-argument poly dispatch, in emission order.
    The plan supplies each class's method, reader, native binding or refusal. */
 static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, PolyPlan *p) {
@@ -15875,26 +15909,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
       p->arm[p->n - 1].def = (short)defcls;
       continue;
     }
-    MethodLookup rml = { .def_class = -1 };
-    if (call_attr_target(c, id, k, name, CT_ATTR, &rml)) {
-      int rdcls = rml.def_class;
-      const char *rn = comp_resolve_alias(c, k, name);
-      char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
-      int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
-      TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
-      /* an Integer or Float ivar with a nil bit goes with its nil into a
-         boxed result or a result slot that holds one (an sp_oint), as the
-         arm emitter writes it; one without a nil bit holds no nil, and
-         a boxed result takes its plain box */
-      int nilbit = ivx >= 0 && oint_kind(ivt) && ivar_has_nilbit(c, rdcls, ivx);
-      /* (the call's result slot, one for every arm: asked once) */
-      if (slot_oint < 0) slot_oint = is_scalar_ret(ret) && oint_kind(ret) && node_is_oint(c, id);
-      int conv = nilbit && (ret == TY_POLY || slot_oint) ? PC_BOX_OR_NIL
-               : ivt == TY_STRING && ret == TY_STRING && cpoly_conv(ret, ivt) == PC_SAME ? PC_COPY
-               : cpoly_conv(ret, ivt);
-      cpoly_add(p, &cap, PA_READER, k, -1, ivt, conv);
-      p->arm[p->n - 1].def = (short)rdcls;
-    }
+    cpoly_reader_arm(c, id, k, name, ret, &slot_oint, p, &cap);
   }
   free(ks);
 }
@@ -16228,6 +16243,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
   int attr_wr = poly_writer_attr_arms(c, id, name, argc, pos_argc, kwh, splat_a, wret,
                                       pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0]) : TY_POLY,
                                       is_setter_val, wbase, sizeof wbase);
+  int slot_oint_n = -1;
   for (int ki = 0; ki < nks; ki++) {
     int k = ks[ki];
     if (attr_wr && boxed_writer_attr_wins(c, k, wbase)) continue;
@@ -16273,7 +16289,14 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     /* an undef on k's chain below the method stops the lookup there: no arm,
        and k's values reach the default's NoMethodError, as a call on k does */
     if (mi >= 0 && cplan_undef_stops(c, id, k, name)) continue;
-    if (mi < 0) continue;
+    /* an attr reader takes no argument: its arm raises ArgumentError for any the call passes at run time (a
+       splat's elements, a `**`'s pairs), and answers the field when it passes none */
+    if (mi < 0) {
+      if (name[0] && name[strlen(name) - 1] != '=' && (has_splat_arg || kwh >= 0 || argc > 0) &&
+          c->classes[k].instantiated && !cplan_undef_stops(c, id, k, name))
+        cpoly_reader_arm(c, id, k, name, ret, &slot_oint_n, p, &cap);
+      continue;
+    }
     char arm_exp[600];
     int arm_fit = poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, splat_a, arm_exp, sizeof arm_exp);
     if (arm_fit == 0) continue;

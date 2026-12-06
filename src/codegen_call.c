@@ -34158,6 +34158,14 @@ int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
                    : (g_emitting_class_id >= 0) ? g_emitting_class_id : self->class_id;
   if (dispatch_cid < 0) return 0;
   if (implicit_self_reader_cid(c, id) >= 0) {
+    /* (a reader takes no argument: a splat, a `**` or a block given to it is counted at run time, as an explicit
+       receiver's is) */
+    if (!g_rdr_guard_open) {
+      int gac = 0; const int *gav = nt_call_args(nt, id, &gac);
+      if (gac > 0 && nt_argv_has(nt, gav, gac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK) &&
+          !nt_argv_has(nt, gav, gac, NT_ARG_FORWARDING) &&
+          emit_reader_dyn_guard(c, id, -1, dispatch_cid, name, gav, gac, b)) return 1;
+    }
     const char *rn = comp_resolve_alias(c, dispatch_cid, name);
     /* A shared-mutable slot reads out as a GC copy, as the reader with an
        explicit receiver reads it: the raw handle in a plain string context
