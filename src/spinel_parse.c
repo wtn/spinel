@@ -4595,6 +4595,46 @@ static int sp_load_target(SpLoadGraph *g, int from, int rel, const char *path, i
   return how;
 }
 
+/* Is a require that is not found, written where this is true, one the
+   program expects to fail (an optional gem)? It sits in the body of a begin
+   whose rescue names LoadError, ScriptError or Exception (a bare rescue and
+   StandardError do not catch a LoadError), or in an if or unless whose
+   condition is a `defined?`. Set by the site walk for the call it resolves. */
+static int g_req_guarded = 0;
+static int sp_rescue_catches_load(const pm_rescue_node_t *r) {
+  for (; r; r = r->subsequent) {
+    for (size_t i = 0; i < r->exceptions.size; i++) {
+      const pm_node_t *e = r->exceptions.nodes[i];
+      pm_constant_id_t id = 0;
+      if (PM_NODE_TYPE(e) == PM_CONSTANT_READ_NODE) id = ((const pm_constant_read_node_t *)e)->name;
+      else if (PM_NODE_TYPE(e) == PM_CONSTANT_PATH_NODE) id = ((const pm_constant_path_node_t *)e)->name;
+      else continue;
+      if (sp_pm_name_is(g_parser, id, "LoadError") || sp_pm_name_is(g_parser, id, "ScriptError") ||
+          sp_pm_name_is(g_parser, id, "Exception")) return 1;
+    }
+  }
+  return 0;
+}
+static int sp_defined_guard(const pm_node_t *p, int depth) {
+  if (!p || depth > 4) return 0;
+  switch (PM_NODE_TYPE(p)) {
+    case PM_DEFINED_NODE: return 1;
+    case PM_AND_NODE: return sp_defined_guard(((const pm_and_node_t *)p)->left, depth + 1) || sp_defined_guard(((const pm_and_node_t *)p)->right, depth + 1);
+    case PM_OR_NODE: return sp_defined_guard(((const pm_or_node_t *)p)->left, depth + 1) || sp_defined_guard(((const pm_or_node_t *)p)->right, depth + 1);
+    case PM_PARENTHESES_NODE: {
+      const pm_node_t *b = ((const pm_parentheses_node_t *)p)->body;
+      if (b && PM_NODE_TYPE(b) == PM_STATEMENTS_NODE && ((const pm_statements_node_t *)b)->body.size == 1)
+        return sp_defined_guard(((const pm_statements_node_t *)b)->body.nodes[0], depth + 1);
+      return 0;
+    }
+    case PM_CALL_NODE: {
+      const pm_call_node_t *c = (const pm_call_node_t *)p;
+      return sp_pm_name_is(g_parser, c->name, "!") && sp_defined_guard(c->receiver, depth + 1);
+    }
+    default: return 0;
+  }
+}
+
 /* A require written in a file read for g_require_unread, resolved: a file
    of the graph, read before or now, or what the runtime provides (or a
    closed set of them) */
@@ -4608,6 +4648,9 @@ static int sp_load_resolve(SpLoadGraph *g, int from, const char *method, const c
   int rel = force_rel || (method && strcmp(method, "require_relative") == 0), to = -1;
   int how = sp_load_target(g, from, rel, path, &to);
   if (how == SP_LOAD_FILE || how == SP_LOAD_NATIVE || how == SP_LOAD_CORE) sp_load_resolved(g, from);
+  /* (a require expected to fail is no file the compiler left unread: the
+     binary raises its LoadError when it runs) */
+  else if (how == SP_LOAD_NONE && g_req_guarded && method && strstr(method, "require")) sp_load_resolved(g, from);
   sp_load_edge(&g->edge, &g->nedge, &g->edgecap, from, line, !rel, path, how, to);
   return g->nedge - 1;
 }
@@ -5709,7 +5752,7 @@ static char *sp_seed_dirs(const SpLoadGraph *g) {
    kept with its call node, which flatten's LoadNode looks it up by
    (sp_graph_site_take). `stack` holds the nodes above the one visited,
    from the file's root. */
-typedef struct { SpLoadGraph *g; int f, stmt; const pm_node_t *top; const pm_node_t **stack; int depth, cap; SpFileReturn ret; const SpPreFileCtx *pre; int in_bo; } SpSiteWalk;
+typedef struct { SpLoadGraph *g; int f, stmt; const pm_node_t *top; const pm_node_t **stack; int depth, cap; SpFileReturn ret; const SpPreFileCtx *pre; int in_bo; int guard; } SpSiteWalk;
 
 /* The edge of a require whose path is no literal: the one file a known path
    names, as that literal does; the files a known set or the files beside
@@ -6062,6 +6105,23 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
       return false;
     }
   }
+  if (PM_NODE_TYPE(node) == PM_BEGIN_NODE && sp_rescue_catches_load(((const pm_begin_node_t *)node)->rescue_clause)) {
+    const pm_begin_node_t *b = (const pm_begin_node_t *)node;
+    w->guard++;
+    if (b->statements) pm_visit_node((const pm_node_t *)b->statements, sp_graph_site_visit, w);
+    w->guard--;
+    if (b->rescue_clause) pm_visit_node((const pm_node_t *)b->rescue_clause, sp_graph_site_visit, w);
+    if (b->else_clause) pm_visit_node((const pm_node_t *)b->else_clause, sp_graph_site_visit, w);
+    if (b->ensure_clause) pm_visit_node((const pm_node_t *)b->ensure_clause, sp_graph_site_visit, w);
+    return false;
+  }
+  if ((PM_NODE_TYPE(node) == PM_IF_NODE && sp_defined_guard(((const pm_if_node_t *)node)->predicate, 0)) ||
+      (PM_NODE_TYPE(node) == PM_UNLESS_NODE && sp_defined_guard(((const pm_unless_node_t *)node)->predicate, 0))) {
+    w->guard++;
+    pm_visit_child_nodes(node, sp_graph_site_visit, w);
+    w->guard--;
+    return false;
+  }
   if (PM_NODE_TYPE(node) == PM_CALL_NODE && sp_load_call((const pm_call_node_t *)node)) {
     SpGraphFile *rf = sp_graph_rec(w->g, w->f);
     for (int si = 0; si < rf->nsite; si++)
@@ -6075,9 +6135,11 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
       const pm_string_t *u = &((const pm_string_node_t *)arg)->unescaped;
       path = strndup((const char *)pm_string_source(u), pm_string_length(u));
       if (!path) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+      g_req_guarded = w->guard > 0;
       e = sp_load_resolve(w->g, w->f, method, path, line, 0);
+      g_req_guarded = 0;
     }
-    else e = sp_graph_computed(w, n, method, line);
+    else { g_req_guarded = w->guard > 0; e = sp_graph_computed(w, n, method, line); g_req_guarded = 0; }
     w->g->edge[e].stmt = w->stmt;
     w->g->edge[e].top = !auto_load && node == w->top;
     w->g->edge[e].begin_block = PM_NODE_TYPE(w->top) == PM_PRE_EXECUTION_NODE;
