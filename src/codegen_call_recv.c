@@ -18604,20 +18604,21 @@ static void emit_ivar_switch_key(Compiler *c, int tv, Buf *b) {
 static void emit_ivar_name_sym(Compiler *c, int arg, Buf *b) {
   TyKind st = repr_of(c, arg).as_ty;
   if (st == TY_SYMBOL) emit_expr(c, arg, b);
-  else if (st == TY_STRING) { buf_puts(b, "sp_sym_intern("); emit_expr(c, arg, b); buf_puts(b, ")"); }
   else {
+    /* (sp_ivar_name_check: TypeError for a value that is neither a Symbol nor a String, NameError for a
+       name with a NUL or a bad encoding, ahead of the interning that reads up to the first NUL) */
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, arg, b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_s(_t%d)); })",
-               tn, tn, tn);
+    buf_printf(b, "; sp_ivar_name_check(_t%d); _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_name(_t%d)); })",
+               tn, tn, tn, tn);
   }
 }
 
 /* NameError for a name without its leading `@`, as CRuby raises before it
    looks anything up */
 static void emit_ivar_name_check(const char *syv, Buf *b) {
-  buf_printf(b, "if (sp_sym_to_s(%s)[0] != '@') sp_raise_cls(\"NameError\", "
-                "sp_sprintf(\"'%%s' is not allowed as an instance variable name\", sp_sym_to_s(%s))); ", syv, syv);
+  buf_printf(b, "if (sp_sym_to_s(%s)[0] != '@' || !sp_sym_plain_name_p(sp_sym_to_s(%s) + 1, FALSE)) sp_raise_cls(\"NameError\", "
+                "sp_sprintf(\"'%%s' is not allowed as an instance variable name\", sp_sym_to_s(%s))); ", syv, syv, syv);
 }
 
 /* The read of the ivar the sp_sym `syv` names on an instance of class k at
@@ -18886,12 +18887,48 @@ int emit_object_ivar_set_computed(Compiler *c, int id, int recv, int cid, int ar
   return 1;
 }
 
+/* A computed ivar name on a Class value reads and writes the class's slots
+   by name. Refused where a `class << self` accessor holds one of the slots
+   (its value lives apart from the class's own, so the two disagree), and
+   where the program freezes a Class value (the write would not raise
+   FrozenError). */
+static void refuse_computed_class_ivar(Compiler *c, int id, const char *what, int set) {
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (is_builtin_reopen(ci->name) || (!ci->nsg_readers && !ci->nsg_writers)) continue;
+    char msg[200];
+    snprintf(msg, sizeof msg, "%s with a computed name on a Class value where a class has a `class << self` accessor (see docs/limitations.md)", what);
+    unsupported_feature(c, id, msg);
+  }
+  if (!set) return;
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, f) {
+    const char *fn = nt_str(nt, f, "name");
+    int fr = nt_ref(nt, f, "receiver");
+    /* (a freeze on a value of no settled type may hold a Class) */
+    int cls_frozen = fn && sp_streq(fn, "freeze") && fr >= 0 && (comp_ntype(c, fr) == TY_CLASS || comp_ntype(c, fr) == TY_POLY);
+    /* a receiverless freeze in a class or module body freezes that class, and one in a method or a block
+       (def self.lock, class << self, an extended module's method, define_singleton_method) may run on one */
+    if (fn && sp_streq(fn, "freeze") && fr < 0 && nt_ref(nt, f, "arguments") < 0) {
+      const int *par = comp_parent_map(c);
+      for (int q = par[f], dep = 0; q >= 0 && dep < 64; q = par[q], dep++) {
+        NodeKind qk = nt_kind(nt, q);
+        if (qk == NK_DefNode || qk == NK_LambdaNode || qk == NK_BlockNode || nt_is_class_or_mod_kind(qk) ||
+            qk == NK_SingletonClassNode) { cls_frozen = 1; break; }
+      }
+    }
+    if (cls_frozen)
+      unsupported_feature(c, id, "instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)");
+  }
+}
+
 /* the computed set on a boxed receiver: the class dispatch of the literal
    arm, each arm storing by name (emit_poly_ivar_call) */
 static void emit_poly_ivar_set_computed(Compiler *c, int id, int recv, TyKind rt, const int *argv, Buf *b) {
+  if (rt == TY_CLASS) refuse_computed_class_ivar(c, id, "instance_variable_set", 1);
   int tv = ++g_tmp;
   char syv[24], ivn[24], boxv[24], bst[200];
-  buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
+  buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION || rt == TY_CLASS, tv, 1, " ", b);
   snprintf(syv, sizeof syv, "_sy%d", tv);
   snprintf(ivn, sizeof ivn, "_ivs%d", tv);
   snprintf(boxv, sizeof boxv, "_t%d", tv);
@@ -18957,13 +18994,14 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
   }
   /* instance_variable_get with a computed name on a POLY receiver: the
      class dispatch of the literal form below, each arm reading by name */
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && sp_streq(name, "instance_variable_get") &&
+  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION || rt == TY_CLASS) && sp_streq(name, "instance_variable_get") &&
       argc == 1 && nt_ref(nt, id, "block") < 0 &&
       nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode &&
       !poly_class_defines(c, name)) {
+    if (rt == TY_CLASS) refuse_computed_class_ivar(c, id, "instance_variable_get", 0);
     int tv = ++g_tmp;
     char syv[24], ivn[24];
-    buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
+    buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION || rt == TY_CLASS, tv, 1, " ", b);
     snprintf(syv, sizeof syv, "_sy%d", tv);
     snprintf(ivn, sizeof ivn, "_ivg%d", tv);
     buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, argv[0], b); buf_puts(b, "; ");
@@ -19000,7 +19038,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
     *out = 1; return 1;
   }
   /* instance_variable_set with a computed name on a POLY receiver (#8219) */
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && sp_streq(name, "instance_variable_set") &&
+  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION || rt == TY_CLASS) && sp_streq(name, "instance_variable_set") &&
       argc == 2 && nt_ref(nt, id, "block") < 0 &&
       nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode &&
       !poly_class_defines(c, name)) {

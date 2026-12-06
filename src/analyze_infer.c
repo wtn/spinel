@@ -8396,8 +8396,14 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
   /* ...and on a class value, the value written, boxed: the class arm
      stores it in whichever class's slot the receiver has, or the runtime's
      map (emit_class_ivar_arm) */
-  if (recv >= 0 && rt == TY_CLASS && sp_streq(name, "instance_variable_set") && argc == 2 &&
-      nt_is_str_or_sym_kind(nt_kind(nt, argv[0]))) {
+  if (recv >= 0 && rt == TY_CLASS && sp_streq(name, "instance_variable_set") && argc == 2) {
+    int ncm = 0;
+    comp_cmethod_candidates(c, name, &ncm);
+    if (!ncm) { *out = TY_POLY; return 1; }
+  }
+  /* ...and a computed name read, boxed (emit_poly_ivar_call's class arm) */
+  if (recv >= 0 && rt == TY_CLASS && nt_ref(nt, id, "block") < 0 && sp_streq(name, "instance_variable_get") &&
+      argc == 1 && !nt_is_str_or_sym_kind(nt_kind(nt, argv[0]))) {
     int ncm = 0;
     comp_cmethod_candidates(c, name, &ncm);
     if (!ncm) { *out = TY_POLY; return 1; }
