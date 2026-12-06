@@ -3535,7 +3535,17 @@ const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, i
   const char *ok = const_get_resolve(c, rk, cgn, &ocls);
   g_cgr_superclass_only = 0;
   if (ocls == *cls && (ok == k || (ok && k && sp_streq(ok, k)))) return k;
-  if (!(elab_class_unsettled(c, rk, ELAB_GAIN_INHERITED, id, 0) & ELAB_GAIN_INHERITED)) return k;
+  if (!(elab_class_unsettled(c, rk, ELAB_GAIN_ANCESTRY, id, 0) & ELAB_GAIN_ANCESTRY)) {
+    /* (a class of an included module whose `class` statement has not run where this call, written outside a method body,
+       runs is not there to read: the superclass walk's answer stands) */
+    int kc = *cls;
+    if (kc >= 0 && kc != ocls && kc < c->nclasses && c->classes[kc].def_node >= 0 && !elab_in_method_body(c, id) &&
+        elab_order(c, c->classes[kc].def_node, id) != PROG_BEFORE) {
+      *cls = ocls;
+      return ok;
+    }
+    return k;
+  }
   *cls = ocls;
   return ok;
 }
