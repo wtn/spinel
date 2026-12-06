@@ -5841,12 +5841,24 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int oci = class_recv_static_ci(c, recv);
       own_op = oci >= 0 && cplan_cmethod_target(c, id, oci, name, 0) >= 0;
     }
-    if (!own_op && ((crt == TY_CLASS && cat != TY_CLASS) || (crr.kind == RK_BOXED && cat == TY_CLASS))) {
+    if (!own_op && ((crt == TY_CLASS && cat != TY_CLASS) || (crr.kind == RK_BOXED && cat == TY_CLASS) ||
+                    (crr.kind == RK_BOXED && cat == TY_POLY && cplan_boxed_cmp_classes(c, name, recv, argv[0])))) {
       int op = sp_streq(name, "<") ? 0 : sp_streq(name, "<=") ? 1 :
                sp_streq(name, ">") ? 2 : sp_streq(name, ">=") ? 3 : 4;
-      buf_puts(b, "sp_class_op_rv("); emit_boxed(c, recv, b);
-      buf_puts(b, ", "); emit_boxed(c, argv[0], b);
-      buf_printf(b, ", %d)", op);
+      /* (two Integers compare in place, as the poly operators do: the helper is for the rest) */
+      if (op < 4 && crr.kind == RK_BOXED && cat == TY_POLY) {
+        static const char *const rel[] = { "<", "<=", ">", ">=" };
+        int tf = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _cf%da = ", tf); emit_boxed(c, recv, b);
+        buf_printf(b, "; sp_RbVal _cf%db = ", tf); emit_boxed(c, argv[0], b);
+        buf_printf(b, "; (_cf%da.tag == SP_TAG_INT && _cf%db.tag == SP_TAG_INT) ? sp_box_bool(_cf%da.v.i %s _cf%db.v.i) "
+                      ": sp_class_op_rv(_cf%da, _cf%db, %d); })", tf, tf, tf, rel[op], tf, tf, tf, op);
+      }
+      else {
+        buf_puts(b, "sp_class_op_rv("); emit_boxed(c, recv, b);
+        buf_puts(b, ", "); emit_boxed(c, argv[0], b);
+        buf_printf(b, ", %d)", op);
+      }
       return 1;
     }
   }
@@ -9874,11 +9886,17 @@ int emit_op_class_new(Compiler *c, const BopCtx *x, Buf *b) {
   int site;
   if (cplan_class_new(c, x->id, &site) != CNEW_RUNTIME) { buf_printf(b, "((sp_Class){%d})", site); return 1; }
   int body = cplan_rt_site_body(c, site);
-  if (body < 0) { buf_printf(b, "sp_rtclass_new(%d, %d)", site, comp_class_is_module(c, &c->classes[site])); return 1; }
+  /* `Class.new(base)` of a base made at run time: the record keeps it as its superclass */
+  int sup = nt_ref(c->nt, x->id, "rt_super");
+  Buf sb = {0};
+  if (sup >= 0) { buf_puts(&sb, "sp_rtclass_new_sub("); buf_printf(&sb, "%d, %d, ", site, comp_class_is_module(c, &c->classes[site])); emit_expr(c, sup, &sb); buf_puts(&sb, ")"); }
+  else buf_printf(&sb, "sp_rtclass_new(%d, %d)", site, comp_class_is_module(c, &c->classes[site]));
+  if (body < 0) { buf_puts(b, sb.p ? sb.p : ""); free(sb.p); return 1; }
   int t = ++g_tmp;
   char cls[32];
   snprintf(cls, sizeof cls, "_t%d", t);
-  buf_printf(b, "({ sp_Class _t%d = sp_rtclass_new(%d, %d); ", t, site, comp_class_is_module(c, &c->classes[site]));
+  buf_printf(b, "({ sp_Class _t%d = %s; ", t, sb.p ? sb.p : "");
+  free(sb.p);
   buf_printf(b, "(void)%s(", mc_method(c, &c->scopes[body]));
   emit_cmethod_self_cls_arg(c, body, site, cls, b);
   buf_printf(b, "); _t%d; })", t);

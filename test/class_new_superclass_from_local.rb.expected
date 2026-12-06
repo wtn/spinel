@@ -1,0 +1,55 @@
+"Named"
+"anon"
+true
+true
+true
+1: "leaf>mid>base-mid"
+2: [:leaf, :base_who]
+3: :mid
+4: :cm
+5: :mk
+6: true
+7: true
+8: true
+9: false
+10: false
+11: true
+12: true
+13: true
+14: true
+15: false
+16: false
+17: true
+18: false
+19: true
+20: true
+21: true
+22: true
+23: false
+24: true
+25: -1
+26: 1
+27: nil
+28: true
+29: false
+30: true
+31: true
+32: true
+33: true
+34: false
+35: 7
+36: false
+37: true
+38: true
+39: false
+40: true
+41: true
+42: true
+43: false
+44: true
+45: true
+46: false
+47: [1, 2, 3, 3]
+48: :mid
+49: [true, true, true]
+50: [0, 1, 1]

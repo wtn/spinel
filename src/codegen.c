@@ -14721,20 +14721,40 @@ static int obj_deconstruct_keys_method(Compiler *c, int ci, int *defc) {
   return mi;
 }
 
+/* Does the program make a class at run time from a base made at run time (a Class.new call that keeps its
+   base, rt_super)? Only such a program has records that name another record as their superclass. */
+static int prog_has_rt_super(Compiler *c) {
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id))
+    if (nt_ref(c->nt, id, "rt_super") >= 0) return 1;
+  return 0;
+}
 /* Class#subclasses' entry for the program's class k, pushed onto the
    PolyArray arr: the class boxed by id (a class-side dispatch switches on
    it, and sp_class_to_s names it), listed once its header has run (the
    flag the constant pass had the call ask); for a site class, the classes
    made at run time from it instead, newest first as CRuby lists them.
    when (C, NULL for none) is a condition the entry is listed under. */
+/* (the class id whose subclasses are listed, where a record's is asked: a class made at run time from a
+   base made at run time is its base's subclass alone) */
+static const char *g_subclass_recv;
 void emit_subclass_push(Compiler *c, int k, const char *arr, const char *when, Buf *b) {
   if (cplan_rt_site(c, k)) {
     int r = ++g_tmp;
     if (when) buf_printf(b, " if (%s)", when);
-    buf_printf(b, " for (sp_int _t%d = sp_rtclass_made(); _t%d-- > 0; )"
-                  " if (sp_rtclass_at(SP_RTCLASS_BASE + _t%d)->site == %d)"
-                  " sp_PolyArray_push(%s, sp_box_class(((sp_Class){SP_RTCLASS_BASE + _t%d, NULL})));",
-               r, r, r, k, arr, r);
+    char own[192] = "1";
+    if (prog_has_rt_super(c))
+      snprintf(own, sizeof own, "(sp_rtclass_super(SP_RTCLASS_BASE + _t%d) < 0 || sp_rtclass_super(SP_RTCLASS_BASE + _t%d) == %s)",
+               r, r, g_subclass_recv ? g_subclass_recv : "-1");
+    if (prog_has_rt_super(c))
+      buf_printf(b, " for (sp_int _t%d = sp_rtclass_made(); _t%d-- > 0; )"
+                    " if (sp_rtclass_at(SP_RTCLASS_BASE + _t%d)->site == %d && %s)"
+                    " sp_PolyArray_push(%s, sp_box_class(((sp_Class){SP_RTCLASS_BASE + _t%d, NULL})));",
+                 r, r, r, k, own, arr, r);
+    else
+      buf_printf(b, " for (sp_int _t%d = sp_rtclass_made(); _t%d-- > 0; )"
+                    " if (sp_rtclass_at(SP_RTCLASS_BASE + _t%d)->site == %d)"
+                    " sp_PolyArray_push(%s, sp_box_class(((sp_Class){SP_RTCLASS_BASE + _t%d, NULL})));",
+                 r, r, r, k, arr, r);
     return;
   }
   int present = an_class_presence_is_read(c, k);
@@ -14797,7 +14817,9 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
     for (int k = 0; k < c->nclasses; k++) {
       if (c->classes[k].parent != i || is_builtin_reopen(c->classes[k].name)) continue;
       if (c->classes[k].is_singleton_of) continue;   /* a singleton class is not listed */
+      g_subclass_recv = "v.cls_id";
       emit_subclass_push(c, k, "a", NULL, b);
+      g_subclass_recv = NULL;
     }
     buf_puts(b, " return a;\n");
   }
@@ -24534,7 +24556,9 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
   buf_puts(b, "static sp_Class sp_builtin_superclass(sp_Class c);\n");
   {
     buf_puts(b, "static sp_Class sp_class_superclass(sp_Class c){\n  sp_sclass_unmodeled(c);\n");
-    emit_rtclass_arm(c, "c.cls_id=sp_rtclass_site(c.cls_id);\n", b);
+    /* a class made at run time of a base made at run time (`Class.new(base)`) answers that record */
+    emit_rtclass_arm(c, prog_has_rt_super(c) ? "{sp_int _s=sp_rtclass_super(c.cls_id);if(_s>=0)return ((sp_Class){_s,NULL});c.cls_id=sp_rtclass_site(c.cls_id);}\n"
+                                              : "c.cls_id=sp_rtclass_site(c.cls_id);\n", b);
     /* A class carried by its name with cls_id 0 (a Range's #class) would
        otherwise read as user class 0; resolve those by name first (#3031). */
     buf_puts(b, "  if(c.name){const char*_p=sp_exc_parent_of_name(c.name);"

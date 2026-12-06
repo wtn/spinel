@@ -1,0 +1,27 @@
+1: :cv
+2: :base_dm
+3: [:mid, :base_dm]
+4: :mid_sing
+5: [:leaf, :mid_sing]
+6: true
+7: 1
+8: true
+9: true
+10: ERR NoMethodError
+11: 3
+12: true
+13: true
+14: true
+15: true
+16: true
+17: true
+18: :base_dm
+19: :cv
+20: nil
+21: true
+22: true
+23: Class
+24: true
+25: false
+26: true
+27: false

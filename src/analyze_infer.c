@@ -11346,6 +11346,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      class-typed receiver. */
   if (recv >= 0 && argc == 1 && rt == TY_POLY && infer_type(c, argv[0]) == TY_CLASS &&
       (is_cmp_op(name) || sp_streq(name, "<=>"))) return TY_POLY;
+  if (recv >= 0 && argc == 1 && rt == TY_POLY && infer_type(c, argv[0]) == TY_POLY &&
+      cplan_boxed_cmp_classes(c, name, recv, argv[0])) return TY_POLY;
   /* A class method of the name reachable through a Class value the box
      holds meets the builtin's Array answer in the boxed Array, which the
      dispatch's builtin arm fills (#9192). Any other disagreement leaves the
