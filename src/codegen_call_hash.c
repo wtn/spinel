@@ -154,11 +154,21 @@ int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b) {
   snprintf(key, sizeof key, " _hdp_tramp_%s(", hnn);
   if (!g_procs.p || !strstr(g_procs.p, key)) {
     int set = prog_calls_default_proc_set(c);
-    char set_check[128] = "";
+    char set_check[256] = "";
     if (set) {
       ensure_hash_dproc_set_tramp(rt);
       snprintf(set_check, sizeof set_check,
                "  if (h->dproc == _sp_hash_dproc_set_%s) return (sp_Proc *)h->dproc_self;\n", hnn);
+    }
+    /* a Proc given to Hash.new as its block (`Hash.new(&lam)`, a block
+       lowered to a proc, a Class value's `new`) or copied from a hash of
+       another layout is called through sp_dyn_hash_dproc with the Proc as
+       dproc_self: returned as it was given too. (Asked of dproc_self, as
+       the runtime asks it: sp_dyn_hash_dproc is static, a copy per unit.) */
+    if (hdp_v == 1) {
+      size_t used = strlen(set_check);
+      snprintf(set_check + used, sizeof set_check - used,
+               "  if (sp_hash_default_is_proc(h->dproc_self)) return (sp_Proc *)h->dproc_self;\n");
     }
     if (!g_needs_proc_poly_argslot) {
       g_needs_proc_poly_argslot = 1;

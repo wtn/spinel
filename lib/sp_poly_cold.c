@@ -1908,13 +1908,21 @@ sp_PolyPolyHash *sp_poly_hash_merge(sp_RbVal a, sp_RbVal b)
       default: break;
     }
     int has_dproc = 0;
+    void *dself = NULL;
     switch (a.cls_id) {
-      case SP_BUILTIN_STR_POLY_HASH: has_dproc = ((sp_StrPolyHash *)a.v.p)->dproc != NULL; break;
-      case SP_BUILTIN_SYM_POLY_HASH: has_dproc = ((sp_SymPolyHash *)a.v.p)->dproc != NULL; break;
-      case SP_BUILTIN_POLY_POLY_HASH: has_dproc = ((sp_PolyPolyHash *)a.v.p)->dproc != NULL; break;
+      case SP_BUILTIN_STR_POLY_HASH: has_dproc = ((sp_StrPolyHash *)a.v.p)->dproc != NULL; dself = ((sp_StrPolyHash *)a.v.p)->dproc_self; break;
+      case SP_BUILTIN_SYM_POLY_HASH: has_dproc = ((sp_SymPolyHash *)a.v.p)->dproc != NULL; dself = ((sp_SymPolyHash *)a.v.p)->dproc_self; break;
+      case SP_BUILTIN_POLY_POLY_HASH: has_dproc = ((sp_PolyPolyHash *)a.v.p)->dproc != NULL; dself = ((sp_PolyPolyHash *)a.v.p)->dproc_self; break;
       default: break;
     }
-    if (has_dproc) {
+    /* a Ruby Proc (one given to default_proc= or Hash.new) is the copy's
+       default proc as it is, called with the copy, so default_proc answers
+       that Proc (lambda? and equal? included) */
+    if (has_dproc && sp_hash_default_is_proc(dself)) {
+      r->dproc = sp_dyn_hash_dproc;
+      r->dproc_self = dself;
+      sp_gc_wb((void *)r);
+    } else if (has_dproc) {
       sp_poly_hash_dproc_ctx *ctx = (sp_poly_hash_dproc_ctx *)sp_gc_alloc(
           sizeof(*ctx), NULL, sp_poly_hash_dproc_ctx_scan);
       ctx->source = a;
