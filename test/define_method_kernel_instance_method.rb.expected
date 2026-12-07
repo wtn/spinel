@@ -1,0 +1,10 @@
+"hi 1"
+Thing
+true
+false
+false
+"#<Thing:"
+Direct
+"#<Direct:"
+true
+[:hello, :plain_class, :plain_frozen?, :plain_respond_to?, :plain_to_s]

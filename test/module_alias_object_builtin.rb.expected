@@ -1,0 +1,17 @@
+Thing
+true
+false
+"#<Thing:"
+false
+"#<Thing:"
+true
+false
+true
+Kid
+"#<Kid:"
+true
+[]
+[:plain_class, :plain_frozen?, :plain_hash, :plain_inspect, :plain_respond_to?, :plain_to_s, :same?]
+Nested
+Direct
+DirectKid

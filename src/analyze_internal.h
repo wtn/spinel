@@ -604,6 +604,8 @@ int body_only_declares(const NodeTable *nt, int body, const ANameHash *defnames)
 void cbi_lower_op_writes(NodeTable *nt, int node);
 void resolve_inherited_aliases(Compiler *c);
 void settle_object_builtin_aliases(Compiler *c);
+/* Is od one of the Object / Kernel methods an alias in a program class captures as the builtin's (analyze_scope.c)? */
+int alias_object_builtin(const char *od);
 void settle_mixin_aliases(Compiler *c);       /* an alias names the method in effect where it appears */
 void process_include_body(Compiler *c, int ci, int body_node);
 void desugar_module_prepends(Compiler *c);

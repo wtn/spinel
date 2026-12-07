@@ -5464,10 +5464,10 @@ static const char *alias_embedding_parent(Compiler *c, ClassInfo *cls, const cha
    call through the alias runs the builtin's own (builtin_only), as CRuby's
    alias keeps the body in effect where it appeared, whatever the class
    defines of the name after it (`alias original_dup dup; def dup = self`). */
-static int alias_object_builtin(const char *od) {
+int alias_object_builtin(const char *od) {
   static const char *const names[] = { "dup", "clone", "inspect", "to_s", "hash", "==", "!=",
     "eql?", "equal?", "freeze", "frozen?", "object_id", "is_a?", "kind_of?", "instance_of?",
-    "itself", "respond_to?", NULL };
+    "itself", "respond_to?", "class", NULL };
   for (int i = 0; names[i]; i++) if (sp_streq(od, names[i])) return 1;
   return 0;
 }
@@ -5549,7 +5549,7 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
      there yet: the builtin's, unless an ancestor or a module turns out to
      define it (settle_object_builtin_aliases, once the chains are known) */
   else if (s >= 0 && cid >= 0 && !singleton && !alias_prim_class(cls->name) && !ep &&
-           !is_builtin_reopen(cls->name) && !comp_class_is_module(c, cls) && alias_object_builtin(od) &&
+           !is_builtin_reopen(cls->name) && alias_object_builtin(od) &&
            !alias_target_defined_before(c, cls, cid, od, s, 0)) {
     for (int i = cls->naliases - 1; i >= 0; i--)
       if (cls->alias_node[i] == s && sp_streq(cls->alias_new[i], nw)) { cls->alias_builtin[i] = 3; comp_class_shape_changed(); break; }
@@ -10607,6 +10607,14 @@ void register_include_attrs(Compiler *c) {
         const char *shadow = comp_method_in_class(c, ci, old_nm) >= 0
                              ? include_shadow_copy(c, ci, mi, old_nm) : NULL;
         comp_add_alias(cls, mod->alias_new[a], shadow ? shadow : old_nm);
+        /* (the module's alias of an Object / Kernel method, alias_builtin 3, is the builtin's in the class too,
+           where no method of the class's chain has the name) */
+        if (mod->alias_builtin && mod->alias_builtin[a] == 3 && !shadow && comp_method_in_chain(c, ci, old_nm, NULL) < 0)
+          for (int i = cls->naliases - 1; i >= 0; i--)
+            if (cls->alias_node[i] < 0 && sp_streq(cls->alias_new[i], mod->alias_new[a]) && sp_streq(cls->alias_old[i], old_nm)) {
+              if (cls->alias_builtin[i] != 3) { cls->alias_builtin[i] = 3; comp_class_shape_changed(); }
+              break;
+            }
       }
     }
     if (cls->nreaders + cls->nwriters + cls->naliases != n0) grew = 1;
