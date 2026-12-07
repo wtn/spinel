@@ -11356,6 +11356,99 @@ static int dsend_arm_block_for(Compiler *c, NodeTable *nt, int id, int blk, cons
   return cp;
 }
 
+/* Does subtree n call a method that changes the class or module the local
+   `param` holds (`base.extend(M)`, `base.class_eval { ... }`,
+   `base.attr_accessor :x`)? Such a call on a value is refused. */
+static int dsend_shapes_param(const NodeTable *nt, int n, const char *param) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) return 0;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    int r = nt_ref(nt, n, "receiver");
+    if (nm && r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, r, "name"), param) &&
+        (is_mixin_call(nm) || is_eval_exec_family(nm) || is_attr_reader_family(nm) || is_attr_writer_family(nm) ||
+         sp_streq(nm, "attr") || is_define_method_name(nm) || is_alias_method_name(nm) || is_send_family(nm)))
+      return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);)
+    if (dsend_shapes_param(nt, ch, param)) return 1;
+  return 0;
+}
+
+/* The modules whose `def self.<hook>(base)` answers the mixin hook name m
+   (included, extended, prepended), into mods (up to cap), when each of the
+   program's definitions of m is such a def and changes base: the mixins
+   splice that body where they run (lr_fire_mixin), and a computed send's
+   arm is the one other way in. Count of modules; 0 when a definition of m
+   is another kind (an instance method, a class's, a hook that leaves base
+   as it is), whose arm the send keeps. */
+static int dsend_hook_modules(Compiler *c, const char *m, int *mods, int cap) {
+  const NodeTable *nt = c->nt;
+  if (!sp_streq(m, "included") && !sp_streq(m, "extended") && !sp_streq(m, "prepended")) return 0;
+  int n = 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || !sp_streq(sc->name, m)) continue;
+    int dn = sc->def_node, ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1, rn = 0;
+    const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+    const char *param = rn == 1 ? nt_str(nt, rq[0], "name") : NULL;
+    if (!sc->is_cmethod || sc->class_id < 0 || sc->class_id >= c->nclasses ||
+        !comp_class_is_module(c, &c->classes[sc->class_id]) || !param ||
+        !dsend_shapes_param(nt, nt_ref(nt, dn, "body"), param) || n >= cap)
+      return 0;
+    mods[n++] = sc->class_id;
+  }
+  return n;
+}
+
+/* The arm of the hook name m on a send's receiver recv, when the modules
+   dsend_hook_modules lists define m: `raise NotImplementedError` where recv
+   is one of the modules (dsend_hook_guard, `recv.equal?(M) || ...`), and
+   the NoMethodError the arm raised before on another receiver (codegen
+   reads dsend_hook_recv for its message). The hook's body would change a
+   class known only at run time, so the def is not called: its mixins'
+   splices run it. The guard's tests go into tests (up to 16), whose
+   receivers follow recv. -1 when m is another name. */
+static int dsend_hook_arm(Compiler *c, int id, int recv, const char *m, int *tests, int *ntests) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int mods[16], nm = recv >= 0 ? dsend_hook_modules(c, m, mods, 16) : 0, guard = -1, nt0 = *ntests;
+  if (nm <= 0 || nt0 + nm > 16) return -1;
+  for (int q = 0; q < nm; q++) {
+    const char *rn = class_ruby_name(c, mods[q]);
+    int kp = rn ? mm_path_node(nt, id, rn) : -1;
+    int test = kp >= 0 ? fwd_new_call(nt, recv, "equal?", kp) : -1;
+    if (test < 0) { *ntests = nt0; return -1; }
+    nt_mark_builtin_call(nt, test);
+    tests[(*ntests)++] = test;
+    if (guard < 0) { guard = test; continue; }
+    int or = nt_new_node(nt, "OrNode");
+    nt_node_set_ref(nt, or, "left", guard);
+    nt_node_set_ref(nt, or, "right", test);
+    guard = or;
+  }
+  char msg[160];
+  snprintf(msg, sizeof msg, "spinel: the %s hook called by a send of a name the run gives is not supported", m);
+  int ex = fwd_new_node_like(nt, id, "ConstantReadNode"), ms = nt_new_str_like(nt, id, msg);
+  int args = fwd_new_node_like(nt, id, "ArgumentsNode"), call = fwd_new_node_like(nt, id, "CallNode");
+  if (ex < 0 || ms < 0 || args < 0 || call < 0) { *ntests = nt0; return -1; }
+  nt_node_set_str(nt, ex, "name", "NotImplementedError");
+  int av[2] = { ex, ms };
+  nt_node_set_arr(nt, args, "arguments", av, 2);
+  nt_node_set_ref(nt, call, "receiver", -1);
+  nt_node_set_str(nt, call, "name", "raise");
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_int(nt, call, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, call);
+  nt_node_set_int(nt, call, "dyn_arm", 1);
+  nt_node_set_str(nt, call, "dyn_name", m);
+  nt_node_set_ref(nt, call, "dsend_hook_guard", guard);
+  nt_node_set_ref(nt, call, "dsend_hook_recv", recv);
+  comp_sym_intern(c, m);
+  return call;
+}
+
 static int desugar_dynamic_send_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -11854,6 +11947,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (rk == NK_SplatNode || rk == NK_KeywordHashNode) rest_variadic = 1;
     }
     int *arms = (int *)sp_xmalloc(sizeof(int) * (size_t)(nuse + 1)); int narm = 0;   /* (and the method_missing arm) */
+    int hook_tests[16], nhook_tests = 0;
     /* the program's names no definition of which takes this count: no arm,
        but their case raises the ArgumentError of the receiver's method
        (emit_dynamic_send), as a call of that count does */
@@ -11871,6 +11965,11 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          where a program's own `Box#__remove` is not. */
       if (comp_name_is_shadow_copy(c, use[k], SHADOW_PREP)) continue;
       if (computed && (name_is_synth_method(c, use[k]) || dsend_name_is_helper(c, obj_recv, use[k]))) continue;
+      /* (a mixin hook name only modules' base-changing hooks define: dsend_hook_arm) */
+      if (!sock_name) {
+        int ha = dsend_hook_arm(c, id, recv, use[k], hook_tests, &nhook_tests);
+        if (ha >= 0) { arms[narm++] = ha; continue; }
+      }
       /* A method the program defines takes only the arities its definitions
          take: with a fixed argument list, a name no definition accepts at
          that count gets no arm (a reader takes none, a writer one). The
@@ -12017,8 +12116,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     free(amiss.p);
     /* the names the run-time method table holds rows for (dt_names): this
        routed send's candidates */
-    for (int k = 0; narm > 0 && !sock_name && k < nuse; k++)
-      if (!anh_has(&c->dt_names, use[k])) anh_add(&c->dt_names, sp_xstrdup(use[k]));
+    for (int k = 0; narm > 0 && !sock_name && k < nuse; k++) {
+      int hook = 0;
+      for (int a = 0; a < narm && !hook; a++)
+        hook = nt_ref(nt, arms[a], "dsend_hook_guard") >= 0 && sp_streq(nt_str(nt, arms[a], "dyn_name"), use[k]);
+      if (!hook && !anh_has(&c->dt_names, use[k])) anh_add(&c->dt_names, sp_xstrdup(use[k]));
+    }
     /* a receiver that runs code (a call, a conditional, a
        sequence) is evaluated once into a local the arms read, as `x = recv;
        x.send(name)` has it: every arm then sees a variable's read, and the
@@ -12045,8 +12148,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         nt_node_set_ref(nt, pr, "body", st);
         nt_node_set_int(nt, pr, "dsr_recv", 1);
         scope_local_intern(comp_scope_of(c, id), tname);
-        for (int k = 0; k < narm; k++) nt_node_set_ref(nt, arms[k], "receiver", ta);
+        for (int k = 0; k < narm; k++)
+          nt_node_set_ref(nt, arms[k], nt_ref(nt, arms[k], "dsend_hook_guard") >= 0 ? "dsend_hook_recv" : "receiver", ta);
         for (int k = 0; k < nmm_tests; k++) nt_node_set_ref(nt, mm_tests[k], "receiver", ta);
+        for (int k = 0; k < nhook_tests; k++) nt_node_set_ref(nt, hook_tests[k], "receiver", ta);
         /* the arms' receiver holds what the send's did: their dispatch
            takes the classes that one can be (comp_poly_candidates_at) */
         cls_fact_same(c, ta, recv);
