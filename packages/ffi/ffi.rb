@@ -1539,10 +1539,39 @@ module FFI
       return nil
     end
     return nil if script.nil? || script.bytesize > 65536
-    t = /(?:GROUP|INPUT)\s*\(\s*([^\s)]+)/.match(script)
-    # (an absolute target only: a bare name would start a loader search
-    # the caller's path did not ask for)
-    t && t[1].start_with?("/") ? DynamicLibrary.try_open(t[1], flags) : nil
+    # (a linker script's /* ... */ comments are not names, and may mention GROUP)
+    script = script.gsub(%r{/\*.*?\*/}m, " ")
+    m = /(?:GROUP|INPUT)\s*\(/.match(script)
+    return nil unless m
+    # the names inside the parentheses, AS_NEEDED( ... ) included, until the
+    # one that closes the list
+    rest = m.post_match
+    body = ""
+    depth = 1
+    i = 0
+    while i < rest.length && depth > 0
+      ch = rest[i]
+      if ch == "("
+        depth += 1
+        body += " "
+      elsif ch == ")"
+        depth -= 1
+        body += " "
+      else
+        body += ch
+      end
+      i += 1
+    end
+    # (a list that is not closed is a syntax error to ld)
+    return nil if depth > 0
+    # (an absolute name only: a bare name would start a loader search the
+    # caller's path did not ask for; the first that opens is the library)
+    body.split.each do |t|
+      next unless t.start_with?("/")
+      lib = DynamicLibrary.try_open(t, flags)
+      return lib if lib
+    end
+    nil
   end
 
   def self.__open_library(name, flags)
