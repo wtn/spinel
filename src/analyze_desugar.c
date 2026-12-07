@@ -10380,7 +10380,7 @@ typedef struct {
   int allow_rbconfig;
   const unsigned char *match_hot;   /* per node: its frame reads the match state, so a match there runs */
   int core_mixed;   /* a module is mixed into a core class: String#== is still String's own, every other fold stops */
-  int eq_in_block;  /* `==` is written, or a module prepended, where the class may be String: in a block a hook may run on String, or on a constant other than String */
+  int eq_in_block;  /* `==` is written, or a module prepended, where the class may be String: in a block a hook may run on String, or on a constant other than String; or a method is written under a name from a variable */
 } PreNtCtx;
 
 static int pre_nt_is_core_op_owner(const char *nm) {
@@ -10794,6 +10794,62 @@ static int pre_nt_in_block(NodeTable *nt, int id) {
   return 0;
 }
 
+/* Is the constant `leaf` written by an assignment (`Target = String`, a
+   multiple assignment, `||=`), so that it may be String? A `class Target`
+   or `module Target` header writes a class of the program. */
+static int pre_nt_const_assigned(NodeTable *nt, int n0, const char *leaf) {
+  for (int id = 0; leaf && id < n0; id++) {
+    if (nt_is_class_or_mod_kind(nt_kind(nt, id))) continue;
+    const char *wn = engine_written(nt, id);
+    if (wn && sp_streq(wn, leaf)) return 1;
+  }
+  return 0;
+}
+
+/* Does a define_method, alias_method, undef_method or remove_method call
+   take its name from a variable (from `first`, past the name of a send)?
+   A block parameter of a literal list (`[:==].each { |n| ... }`) is one:
+   the list is unrolled after this scan. */
+static int pre_nt_args_name_var(NodeTable *nt, const int *av, int ac, int first) {
+  return ac > first && !vis_arg_name(nt, av[first]);
+}
+
+/* Does a class_eval family call take a text with an interpolation
+   (`"def #{name}(o) = true"`)? */
+static int pre_nt_args_interp(NodeTable *nt, const int *av, int ac, int first) {
+  for (int i = first; i < ac; i++) {
+    if (nt_kind(nt, av[i]) == NK_InterpolatedStringNode) return 1;
+  }
+  return 0;
+}
+
+/* Is node `id` in a block of a method body, or in a lambda or the block of
+   a class_eval family call? A class method of an extended module has the
+   extending class as self (`def loosen = [:==].each { |n| define_method(n)
+   { ... } }`, called in a reopened String). A block written in a class or
+   module body has that class as self. */
+static int pre_nt_in_def_block(NodeTable *nt, int id) {
+  const int *par = nt_parents(nt);
+  int seen = 0;
+  for (int p = par ? par[id] : -1; p >= 0; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_LambdaNode) return 1;
+    if (pk == NK_BlockNode) {
+      int call = par[p];
+      if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 1;
+      const char *cn = nt_str(nt, call, "name");
+      if (cn && (sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") ||
+                 sp_streq(cn, "class_exec") || sp_streq(cn, "module_exec") ||
+                 sp_streq(cn, "instance_eval") || sp_streq(cn, "instance_exec"))) return 1;
+      seen = 1;
+      continue;
+    }
+    if (pk == NK_DefNode) return seen;
+    if (nt_is_class_or_mod_kind(pk)) return 0;
+  }
+  return 0;
+}
+
 static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   int ndefs = sp_pre_define_count();
   ctx->allow_engine = 1;
@@ -10852,12 +10908,18 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
            String#== is still String's own; `prepend` into String, or into a
            receiver that may be String, is in front of it */
         else if (sp_streq(nm, "prepend") && maybe_string) ctx->core_ops_reopened = 1;
+        /* (`Target = String`, then `Target.prepend(M)`) */
+        else if (sp_streq(nm, "prepend") && rk == 1 && !owner && pre_nt_const_assigned(nt, n0, leaf)) ctx->core_ops_reopened = 1;
         else if (owner && (sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) ctx->core_mixed = 1;
         else if (maybe_string && mutator && pre_nt_args_name_eq(nt, av, ac, via)) ctx->core_ops_reopened = 1;
         else if (maybe_string && evals && pre_nt_subtree_writes_eq(nt, id, 0)) ctx->core_ops_reopened = 1;
         /* a constant such as `Target` (`Target = String`) may be String */
         else if (rk == 1 && ((mutator && pre_nt_args_name_eq(nt, av, ac, via)) ||
                              (evals && pre_nt_subtree_writes_eq(nt, id, 0)))) ctx->eq_in_block = 1;
+        /* `base.define_method(name)` in a hook, with `name` from a literal
+           list, and `base.class_eval "def #{name}(o) = true"` */
+        else if (rk != 0 && !owner && ((mutator && pre_nt_args_name_var(nt, av, ac, via)) ||
+                                       (evals && pre_nt_args_interp(nt, av, ac, via)))) ctx->eq_in_block = 1;
         /* (`String.send(name, ...)`: a name read at run time) */
         else if (owner && !via && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")))
           ctx->core_ops_reopened = 1;
@@ -10867,6 +10929,15 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
         if (cn && rn && pre_nt_is_core_op_owner(rn) && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")))
           ctx->core_ops_reopened = 1;   /* (a name read at run time) */
       }
+      /* `define_method(name)` with self as the receiver and `name` from a
+         literal list, in a block of a method body */
+      if (!ctx->eq_in_block && nm && nt_ref(nt, id, "receiver") < 0 &&
+          (((sp_streq(nm, "define_method") || sp_streq(nm, "alias_method") ||
+             sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method")) && pre_nt_args_name_var(nt, av, ac, via)) ||
+           ((sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "instance_eval")) &&
+            pre_nt_args_interp(nt, av, ac, via))) &&
+          pre_nt_in_def_block(nt, id))
+        ctx->eq_in_block = 1;
       /* `alias_method :==, :x` or `prepend M` with self as the receiver, in
          a block */
       if (!ctx->eq_in_block && nm && nt_ref(nt, id, "receiver") < 0 &&

@@ -1082,33 +1082,23 @@ String. Beside a module mixed into a core class by `include` or `extend`
 (`Object.include(M)`), `==` between two Strings is the one comparison replaced:
 the module is behind String in the ancestors.
 
-Please note one case. A redefinition of `String#==` whose name is a variable
-at the `define_method` call is outside what the compiler reads. With a name
-read at run time (`String.send(:define_method, n) { ... }`, `n` from `ARGV`)
-the program is refused at compile time or raises NotImplementedError at the
-call, as the `define_method` rows above describe. With a name taken from a
-literal list, which is unrolled at compile time, the program compiles and the
-redefinition runs:
+Beside such a module, a call that may write `==` under a name the compiler
+reads later also makes the comparison a run-time call: `define_method`,
+`alias_method`, `undef_method` or `remove_method` with a variable as the name
+(`[:==].each { |name| base.define_method(name) { |other| true } }` in an
+`included` hook, where the literal list is unrolled at compile time), on a
+receiver other than a core class constant or in a block of a method body, and
+a `class_eval` family call with an interpolated text
+(`base.class_eval "def #{name}(other) = true"`). A block written in the body
+of a class or module of the program (`[:x, :y].each { |name|
+define_method(name) { ... } }`) has that class as self, and the comparison is
+replaced beside it. A `prepend` on a constant written by an assignment
+(`Target = String`, then `Target.prepend(M)`) makes the comparison a run-time
+call too.
 
-```ruby
-module Loose
-  def self.included(base)
-    [:==].each { |name| base.define_method(name) { |other| true } }
-  end
-end
-
-class String
-  include Loose
-end
-
-p RUBY_ENGINE == "jruby"   #=> false   (CRuby: true)
-p "a" == "b"               #=> true    (CRuby: true)
-```
-
-The second comparison calls the new method; the first was replaced by `false`
-at compile time. An `extended` hook with `extend Loose` has the same result.
-With the name written at the call (`base.define_method(:==) { |other| true }`)
-both lines print `true`.
+With a name read at run time (`String.send(:define_method, n) { ... }`, `n`
+from `ARGV`) the program is refused at compile time or raises
+NotImplementedError at the call, as the `define_method` rows above describe.
 
 #### Two DISTINCT self-containing Sets compare equal
 
