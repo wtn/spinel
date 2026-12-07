@@ -1,0 +1,11 @@
+"bb"
+{a: 1, b: "bb"}
+"cc"
+{c: "cc"}
+PH
+"dd"
+{1 => 2, z: 3, d: "dd"}
+"www"
+{x: 0, w: "www"}
+"mm"
+{m: "mm"}
