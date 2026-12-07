@@ -12509,6 +12509,7 @@ static int rtm_live_at(Compiler *c, int id) {
        s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
     const Scope *sc = &c->scopes[s];
     if (sc->def_node < 0 || sc->is_cmethod || sc->entry) continue;   /* (a class's own: asked of no instance; a version entry is no def of the program's) */
+    if (nt_ref(c->nt, sc->def_node, "receiver") >= 0) continue;   /* (`def o.respond_to_missing?`: o's alone, which the method table answers) */
     int held = nt_int(c->nt, sc->def_node, "cond_lone", 0);   /* (a held def's entry tests its cell where the call runs, and its else arm is Kernel's false) */
     if (sc->class_id < 0 || (!held && !elab_def_applied(c, sc->def_node))) return 0;
     if (exc && !rtm_exc_may_reach(c, sc->class_id)) continue;
@@ -12542,22 +12543,49 @@ static int rtm_class_own(Compiler *c, int id) {
   return d >= 0 && !nt_int(c->nt, d, "cond_lone", 0) && !nt_int(c->nt, d, "cond_dispatch", 0) && elab_def_applied(c, d);
 }
 /* What the program's own respond_to? methods are, asked once for a pass over the calls: 0 none (by def,
-   define_method or alias); 2 one that any receiver may reach, a top-level def's, Object's or a module's;
+   define_method or alias); 2 one that any receiver may reach, a top-level def's or Object's;
    1 those of classes alone. */
 static int rtm_program_respond_to(Compiler *c) {
   if (!program_own_respond_to(c)) return 0;
   for (int s = an_scopes_named_first(c, RESPOND_TO_NAME); s >= 0; s = an_scopes_named_next(c, RESPOND_TO_NAME, s)) {
     const Scope *sc = &c->scopes[s];
     const ClassInfo *k = sc->class_id >= 0 ? &c->classes[sc->class_id] : NULL;
-    if (!sc->is_cmethod && (!k || (k->name && is_object_root(k->name)) || comp_class_is_module(c, k))) return 2;
+    if (!sc->is_cmethod && (!k || (k->name && is_object_root(k->name)))) return 2;
   }
   return 1;
 }
+/* The classes that have a respond_to? of their own, ascending, each once, as 2 * class + a: a 0 for a method
+   scope of the name (a def's or a define_method's), which the plan places at a call, a 1 for an alias or
+   alias_method of the name to another method, which it does not. The caller frees the list. Made once for a
+   pass over the calls, from the scopes of the name and the classes' alias records. */
+static int rtm_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static int *rtm_respond_to_classes(Compiler *c, int *n) {
+  int cap = c->nclasses, m = 0;
+  for (int s = an_scopes_named_first(c, RESPOND_TO_NAME); s >= 0; s = an_scopes_named_next(c, RESPOND_TO_NAME, s)) cap++;
+  int *ks = sp_xmalloc(sizeof *ks * (size_t)(cap + 1));
+  for (int s = an_scopes_named_first(c, RESPOND_TO_NAME); s >= 0; s = an_scopes_named_next(c, RESPOND_TO_NAME, s))
+    if (!c->scopes[s].is_cmethod && c->scopes[s].class_id >= 0) ks[m++] = 2 * c->scopes[s].class_id;
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *al = comp_resolve_alias(c, k, RESPOND_TO_NAME);
+    if (al && !is_respond_to_name(al)) ks[m++] = 2 * k + 1;
+  }
+  qsort(ks, (size_t)m, sizeof *ks, rtm_int_cmp);
+  int u = 0;
+  for (int i = 0; i < m; i++) {
+    if (u && ks[u - 1] / 2 == ks[i] / 2) ks[u - 1] |= ks[i] & 1;
+    else ks[u++] = ks[i];
+  }
+  *n = u;
+  return ks;
+}
 /* May call id's respond_to? run a respond_to? the program defines (def, alias or
    define_method), in a program that has one (own: rtm_program_respond_to's
-   answer)? The receiver of a class that nothing under or over it gives
-   one (and no Object-level one) asks Kernel's, which asks respond_to_missing?;
-   any other receiver may be one that does. */
+   answer)? 0: no. 1: its receiver's class has one, own or inherited
+   (an Object-level one among them), which reaches Kernel's, and so
+   respond_to_missing?, through its own `super`. 2: the receiver may be of a
+   class under its static one, or of any class (a boxed value), that has
+   one: respond_to_missing? is asked where the receiver is none of those
+   classes. */
 static int rtm_call_own_respond_to(Compiler *c, int id, int own) {
   if (!own || cplan_builtin_call(c, id)) return 0;   /* (a super's, lowered: Kernel's own) */
   int recv = nt_ref(c->nt, id, "receiver"), cid = -1;
@@ -12569,20 +12597,23 @@ static int rtm_call_own_respond_to(Compiler *c, int id, int own) {
     Scope *es = comp_scope_of(c, id);
     if (es && !es->is_cmethod && es->class_id >= 0) cid = es->class_id;
   }
-  if (own == 2 || cid < 0 || comp_class_is_module(c, &c->classes[cid])) return 1;
-  /* (the plan's answer at the call for the receiver's class, whose chain holds the classes over it, and for each
-     class under it (comp_descendants), which the receiver may be: a method of the program's, or one the plan
-     cannot place) */
-  int nd = 0;
+  if (own == 2) return 1;
+  if (cid < 0) return 2;
+  if (comp_class_is_module(c, &c->classes[cid])) return 1;
+  /* (the plan's answer at the call for each class: a method of the program's, or one the plan cannot place.
+     The receiver's class's, whose chain holds the classes over it, is the exact one; a class under it
+     (comp_descendants), which the receiver may be, has one of its own where its answer is not the receiver's
+     class's) */
+  int exact = 0, below = 0, nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
-  int hit = 0;
   mtab_enter(c);
-  for (int q = -1; q < nd && !hit; q++) {
+  for (int q = -1; q < nd && !exact && !below; q++) {
     MethodLookup ml = { .def_class = -1 };
-    if (call_target(c, id, q < 0 ? cid : ds[q], RESPOND_TO_NAME, 0, &ml) >= 0 || (ml.kind != ML_NONE && ml.kind != ML_BUILTIN)) hit = 1;
+    if (call_target(c, id, q < 0 ? cid : ds[q], RESPOND_TO_NAME, 0, &ml) < 0 && (ml.kind == ML_NONE || ml.kind == ML_BUILTIN)) continue;
+    if (q < 0) exact = 1; else below = 1;
   }
   mtab_leave(c);
-  return hit;
+  return exact ? 1 : below ? 2 : 0;
 }
 int desugar_respond_to_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -12594,14 +12625,15 @@ int desugar_respond_to_missing(Compiler *c) {
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   if (ncalls == 0) { free(calls); return 0; }
   elab_hold(c, 1);
-  int own_rt = -1;   /* (rtm_program_respond_to, asked at the first call that needs it) */
+  int prog_rt = -1;   /* (rtm_program_respond_to, asked at the first call that needs it) */
+  int *rt_cls = NULL, nrt_cls = 0;   /* (rtm_respond_to_classes, likewise) */
   for (int q = 0; q < ncalls; q++) {
-    int id = calls[q];
+    int id = calls[q], own_rt = 0;
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "rtm_or", 0) ||
         nt_int(nt, id, "dyn_arm", 0) || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0 ||
-        rtm_call_own_respond_to(c, id, own_rt < 0 ? (own_rt = rtm_program_respond_to(c)) : own_rt)) continue;
+        (own_rt = rtm_call_own_respond_to(c, id, prog_rt < 0 ? (prog_rt = rtm_program_respond_to(c)) : prog_rt)) == 1) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc < 1 || argc > 2 || !argv) continue;
     NodeKind k0 = nt_kind(nt, argv[0]);
@@ -12658,8 +12690,47 @@ int desugar_respond_to_missing(Compiler *c) {
     nt_set_ignore_visibility(nt, mc, 1);
     nt_node_set_str(nt, mc, "send_blind", "1");
     int orn = nt_new_node(nt, "OrNode");
+    int rtm_side = rtm_bool_of(nt, mc);
+    if (own_rt == 2 && recv >= 0) {
+      /* where the receiver is of a class that defines respond_to? itself, that
+         method answers, and asks respond_to_missing? only through its super */
+      int any_is = -1;
+      if (!rt_cls) rt_cls = rtm_respond_to_classes(c, &nrt_cls);
+      for (int jq = 0; jq < nrt_cls; jq++) {
+        int j = rt_cls[jq] / 2;
+        const char *jn = c->classes[j].name;
+        /* (the plan's answer at the call: the class's own method, or one the plan cannot place; an alias's
+           class as it is) */
+        MethodLookup jl = { .def_class = -1 };
+        if (!jn || (!(rt_cls[jq] & 1) && call_target(c, id, j, RESPOND_TO_NAME, CT_OWN, &jl) < 0 &&
+                    (jl.kind == ML_NONE || jl.kind == ML_BUILTIN))) continue;
+        int cr = nt_new_node(nt, "ConstantReadNode");
+        nt_node_set_str(nt, cr, "name", jn);
+        comp_node_set_class(c, cr, j);
+        int ca = nt_new_node(nt, "ArgumentsNode");
+        nt_node_set_arr(nt, ca, "arguments", &cr, 1);
+        int isa = nt_new_node(nt, "CallNode");
+        nt_node_set_ref(nt, isa, "receiver", rtm_read(c, nt, id, recv, tr, rtemp));
+        nt_node_set_str(nt, isa, "name", "is_a?");
+        nt_node_set_ref(nt, isa, "arguments", ca);
+        nt_node_set_ref(nt, isa, "block", -1);
+        if (any_is < 0) any_is = isa;
+        else { int o2 = nt_new_node(nt, "OrNode"); nt_node_set_ref(nt, o2, "left", any_is); nt_node_set_ref(nt, o2, "right", isa); any_is = o2; }
+      }
+      if (any_is >= 0) {
+        int neg = nt_new_node(nt, "CallNode");
+        nt_node_set_ref(nt, neg, "receiver", any_is);
+        nt_node_set_str(nt, neg, "name", "!");
+        nt_node_set_ref(nt, neg, "arguments", -1);
+        nt_node_set_ref(nt, neg, "block", -1);
+        int an2 = nt_new_node(nt, "AndNode");
+        nt_node_set_ref(nt, an2, "left", neg);
+        nt_node_set_ref(nt, an2, "right", rtm_side);
+        rtm_side = an2;
+      }
+    }
     nt_node_set_ref(nt, orn, "left", keep);
-    nt_node_set_ref(nt, orn, "right", rtm_bool_of(nt, mc));
+    nt_node_set_ref(nt, orn, "right", rtm_side);
     int stm[4], ns = 0;
     if (rw >= 0) stm[ns++] = rw;
     if (nw >= 0) stm[ns++] = nw;
@@ -12679,6 +12750,7 @@ int desugar_respond_to_missing(Compiler *c) {
     changed = 1;
   }
   elab_hold(c, 0);
+  free(rt_cls);
   free(calls);
   return changed;
 }
