@@ -18446,6 +18446,29 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       buf_printf(b, " %s; })", repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(0)" : "0");
       return;
     }
+    /* A class object is an Object: a `super` from a class method that a reopened Module (or Class) copied
+       onto it, with no class method behind it, reaches the instance method of Object's (or Kernel's) own
+       reopening, which takes the class value boxed as its self */
+    if (cmi < 0 && !cshadow && !builtin_instance_method_known("Class", uname) && !builtin_instance_method_known("Module", uname)) {
+      int omi = -1;
+      for (int si = 1; si < c->nscopes && omi < 0; si++) {
+        const Scope *os = &c->scopes[si];
+        if (os->is_cmethod || !os->name || !sp_streq(os->name, uname) || os->entry || !os->reachable) continue;
+        const char *ocn = os->class_id >= 0 && os->class_id < c->nclasses ? c->classes[os->class_id].name : NULL;
+        if ((!ocn || is_object_root(ocn) || os->class_id == c->toplevel_class) && repr_self_boxed(c, si)) omi = si;
+      }
+      if (omi >= 0) {
+        char own[48];
+        snprintf(own, sizeof own, "((sp_Class){%d, NULL})", s->class_id);
+        buf_printf(b, "%s(sp_box_class(%s)", mc_method(c, &c->scopes[omi]),
+                   cmethod_takes_self_cls(c, s) ? cmethod_self_cls(c, s) : own);
+        if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) emit_zsuper_args(c, s, &c->scopes[omi], ", ", b);
+        else emit_args_filled(c, omi, nt_ref(c->nt, id, "arguments"), ", ", b);
+        emit_super_block_arg(c, id, s, &c->scopes[omi], 1, b);
+        buf_puts(b, ")");
+        return;
+      }
+    }
     if (cmi < 0) {
       /* CRuby's NoMethodError for the receiving class: this one, or the one the run passes when the method takes it
          (a subclass's call; a spliced body's call site holds it), its message built when it is read
