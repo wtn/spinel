@@ -3851,6 +3851,7 @@ static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, co
 
 
 /* new and allocate on a Class value, a poly receiver, self's class or a constant */
+
 int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   if (emit_class_value_aref(c, id, b, recv, argc, argv)) return 1;
   /* .new WITH arguments on a Class value whose class is only known at run time.
@@ -4040,8 +4041,11 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
                    ci, pre9, rt2, c->classes[ci].c_name, c->classes[ci].c_name, args9);
       else {
         /* an Array subclass instance is boxed as its Array (arysub_box_id) */
-        buf_printf(b, "case %d: { %s_t%d=sp_box_obj(sp_%s_new(%s),",
-                   ci, pre9, rt2, c->classes[ci].c_name, args9);
+        char o9[1200];
+        snprintf(o9, sizeof o9, "sp_%s_new(%s)", c->classes[ci].c_name, args9);
+        buf_printf(b, "case %d: { %s_t%d=sp_box_obj(", ci, pre9, rt2);
+        emit_ctor_hsub_obj(c, ci, initm, o9, b);
+        buf_puts(b, ",");
         arysub_box_id(c, ty_object(ci), b);
         buf_puts(b, "); } break;");
       }
@@ -4193,7 +4197,11 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
             buf_printf(&av, "sp_box_vobj_%s(sp_%s_new(%s))",
                        c->classes[ci].c_name, c->classes[ci].c_name, ad.p ? ad.p : "");
           else {
-            buf_printf(&av, "sp_box_obj(sp_%s_new(%s),", c->classes[ci].c_name, ad.p ? ad.p : "");
+            char oa[1200];
+            snprintf(oa, sizeof oa, "sp_%s_new(%s)", c->classes[ci].c_name, ad.p ? ad.p : "");
+            buf_puts(&av, "sp_box_obj(");
+            emit_ctor_hsub_obj(c, ci, initm, oa, &av);
+            buf_puts(&av, ",");
             arysub_box_id(c, ty_object(ci), &av);
             buf_puts(&av, ")");
           }
