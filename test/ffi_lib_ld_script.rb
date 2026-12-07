@@ -18,4 +18,12 @@ module Stub
 end
 
 p Stub.xfn
+
+# a relative request: glibc's message names the relative path
+module Rel
+  extend FFI::Library
+end
+Dir.chdir(DIR) { Rel.ffi_lib "./libsmall.so" }
+Rel.attach_function :xfn, [], :int
+p Rel.xfn
 FileUtils.rm_rf(DIR)

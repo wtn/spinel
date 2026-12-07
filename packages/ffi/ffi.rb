@@ -1520,7 +1520,10 @@ module FFI
   # carry the path of a dependency instead, whose script is not followed.
   def self.__open_ld_script(err, flags, tried)
     m = /(([^ \t()])+\.so([^ \t:()])*):([ \t])*(invalid ELF header|file too short|invalid file format)/.match(err.to_s)
-    return nil unless m && m[1].start_with?("/") && File.file?(m[1])
+    # (a relative path in the message names a library of the working directory: it is the requested
+    # one only when the request is a path too; a bare request is searched by the loader, and a relative
+    # name there may be a dependency's)
+    return nil unless m && (m[1].start_with?("/") || tried.include?("/")) && File.file?(m[1])
     # (a bare `tried` is searched by the loader in directories this code
     # does not know: only its file name can be compared)
     if tried.include?("/")
