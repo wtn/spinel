@@ -14020,7 +14020,12 @@ void emit_ctor_arm_case(Compiler *c, int id, int ci, int initm, int rt2, int sel
     free(ia.p);
     buf_printf(&obj, "_t%d", self_t);
   }
-  else buf_printf(&obj, "%s(%s)", ctor.p, cargs);
+  else {
+    Buf co; memset(&co, 0, sizeof co);
+    buf_printf(&co, "%s(%s)", ctor.p, cargs);
+    emit_ctor_hsub_obj(c, ci, initm, co.p, &obj);
+    free(co.p);
+  }
   if (c->classes[ci].is_value_type) buf_printf(b, "_t%d=sp_box_vobj_%s(%s);", rt2, cn, obj.p);
   else {
     /* an Array subclass instance is boxed as its Array (arysub_box_id) */
@@ -14594,14 +14599,32 @@ static int ctor_recv_may_be_builtin(Compiler *c, int id) {
   const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
   return !cs || cs->all || cs->bc;
 }
+/* Does an arm of `new` for class ci that runs initm (-1: Hash's own
+   initialize) take the block as the default proc of a Poly-keyed Hash
+   subclass, as `Hash.new { }` does? */
+static int ctor_hsub_takes_dproc(Compiler *c, int ci, int initm) {
+  return initm < 0 && ci >= 0 && ci < c->nclasses && comp_ary_is_hash(c, ci) &&
+         comp_ary_kind(c, ci) == TY_POLY_POLY_HASH;
+}
+/* See codegen_internal.h. */
+void emit_ctor_hsub_obj(Compiler *c, int ci, int initm, const char *obj, Buf *b) {
+  if (g_ctor_blk_tmp < 0 || !ctor_hsub_takes_dproc(c, ci, initm)) { buf_puts(b, obj); return; }
+  int t = g_ctor_blk_tmp;
+  buf_printf(b, "({ sp_PolyPolyHash *_hs = (sp_PolyPolyHash *)%s; if (_t%d) { _hs->dproc = sp_dyn_hash_dproc; "
+                "_hs->dproc_self = (void *)_t%d; sp_gc_wb((void *)_hs); } (sp_%s *)_hs; })",
+             obj, t, t, c->classes[ci].c_name);
+}
 int hoist_ctor_block(Compiler *c, int id, Buf *b) {
   int sv = g_ctor_blk_tmp;
   g_ctor_blk_tmp = -1;
   if (nt_ref(c->nt, id, "block") < 0) return sv;
-  int takes = 0;
+  int takes = 0, recv = nt_ref(c->nt, id, "receiver");
   for (int k = 0; k < c->nclasses && !takes; k++) {
     int im = cplan_new_arm_initialize(c, id, k);
     takes = ctor_init_takes_block(c, im) && ctor_init_uses_block(c, im);
+    /* (a Hash subclass's arm takes it as its default proc) */
+    if (!takes && c->classes[k].instantiated && ctor_hsub_takes_dproc(c, k, im))
+      takes = recv < 0 || !cls_fact_excludes_class_value(c, recv, k);
   }
   if (!takes && ctor_block_splices(c, id) && !ctor_recv_may_be_builtin(c, id)) return sv;
   Buf pb; memset(&pb, 0, sizeof pb);

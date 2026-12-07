@@ -4048,6 +4048,10 @@ int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 
 void emit_cext_dispatch(Compiler *c, Buf *b);
 #define g_ctor_blk_tmp (g_cg.fn.ctor_blk_tmp)
+/* obj, a new instance of class ci whose arm runs initm: with the hoisted
+   block (_t<g_ctor_blk_tmp>) installed as its default proc when ci is a
+   Poly-keyed Hash subclass with Hash's own initialize (codegen_call.c) */
+void emit_ctor_hsub_obj(Compiler *c, int ci, int initm, const char *obj, Buf *b);
 typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
 #define g_face_oint_id  (g_face_oint.id)
