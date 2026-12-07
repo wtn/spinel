@@ -10794,16 +10794,40 @@ static int pre_nt_in_block(NodeTable *nt, int id) {
   return 0;
 }
 
-/* Is the constant `leaf` written by an assignment (`Target = String`, a
-   multiple assignment, `||=`), so that it may be String? A `class Target`
-   or `module Target` header writes a class of the program. */
-static int pre_nt_const_assigned(NodeTable *nt, int n0, const char *leaf) {
-  for (int id = 0; leaf && id < n0; id++) {
+static int pre_nt_name_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* The constants written by an assignment (`Target = String`, a multiple
+   assignment, `||=`), sorted by name: each may be String. A `class Target`
+   or `module Target` header writes a class of the program, and so does
+   `Point = Struct.new(...)`, `Class.new`, `Module.new` or `Data.define`.
+   Built once per scan: a program has one class body per class. */
+static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
+  const char **set = NULL;
+  int n = 0, cap = 0;
+  for (int id = 0; id < n0; id++) {
     if (nt_is_class_or_mod_kind(nt_kind(nt, id))) continue;
     const char *wn = engine_written(nt, id);
-    if (wn && sp_streq(wn, leaf)) return 1;
+    if (!wn) continue;
+    int val = nt_ref(nt, id, "value");
+    if (val >= 0 && nt_kind(nt, val) == NK_CallNode) {
+      const char *cn = nt_str(nt, val, "name");
+      const char *rn = pre_nt_const_name(nt, nt_ref(nt, val, "receiver"), 1);
+      if (cn && rn && sp_streq(cn, "new") && (sp_streq(rn, "Struct") || sp_streq(rn, "Class") || sp_streq(rn, "Module"))) continue;
+      if (cn && rn && sp_streq(cn, "define") && sp_streq(rn, "Data")) continue;
+    }
+    if (n == cap) { cap = cap ? cap * 2 : 16; set = sp_xrealloc(set, (size_t)cap * sizeof *set); }
+    set[n++] = wn;
   }
-  return 0;
+  if (n > 1) qsort(set, (size_t)n, sizeof *set, pre_nt_name_cmp);
+  *count = n;
+  return set;
+}
+
+/* Is the constant `leaf` in the set pre_nt_assigned_consts built? */
+static int pre_nt_const_assigned(const char **set, int count, const char *leaf) {
+  return leaf && count > 0 && bsearch(&leaf, set, (size_t)count, sizeof *set, pre_nt_name_cmp) != NULL;
 }
 
 /* Does a define_method, alias_method, undef_method or remove_method call
@@ -10864,6 +10888,8 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   ctx->cli_defined_only = 0;
   ctx->def_shadowed = ndefs > 0 ? sp_xcalloc((size_t)ndefs, 1) : NULL;
   ctx->match_hot = pre_nt_match_hot(nt, n0);
+  int nassigned = 0;
+  const char **assigned = pre_nt_assigned_consts(nt, n0, &nassigned);
   for (int id = 0; id < n0; id++) {
     if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_BUILTIN)
       continue;
@@ -10909,7 +10935,7 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
            receiver that may be String, is in front of it */
         else if (sp_streq(nm, "prepend") && maybe_string) ctx->core_ops_reopened = 1;
         /* (`Target = String`, then `Target.prepend(M)`) */
-        else if (sp_streq(nm, "prepend") && rk == 1 && !owner && pre_nt_const_assigned(nt, n0, leaf)) ctx->core_ops_reopened = 1;
+        else if (sp_streq(nm, "prepend") && rk == 1 && !owner && pre_nt_const_assigned(assigned, nassigned, leaf)) ctx->core_ops_reopened = 1;
         else if (owner && (sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) ctx->core_mixed = 1;
         else if (maybe_string && mutator && pre_nt_args_name_eq(nt, av, ac, via)) ctx->core_ops_reopened = 1;
         else if (maybe_string && evals && pre_nt_subtree_writes_eq(nt, id, 0)) ctx->core_ops_reopened = 1;
@@ -10960,6 +10986,11 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
               if (sp_streq(nm, "prepend") && sp_streq(on, "String")) ctx->core_ops_reopened = 1;
               else ctx->core_mixed = 1;
             }
+            /* (`Target = String`, then `class Target; prepend M; end`) */
+            else if (on && pre_nt_const_assigned(assigned, nassigned, on)) {
+              if (sp_streq(nm, "prepend")) ctx->core_ops_reopened = 1;
+              else ctx->core_mixed = 1;
+            }
             break;
           }
         }
@@ -10970,6 +11001,10 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
         mo_def_is_toplevel(nt, id)) {
       if (pre_nt_body_redefines_op(nt, class_def_body(nt, id), 0)) ctx->core_ops_reopened = 1;
     }
+    /* `Target = String`, then `class Target; def ==(o) ...; end` */
+    else if (!ctx->core_ops_reopened && nt_is_class_or_mod_kind(k) && pre_nt_const_assigned(assigned, nassigned, class_def_name(nt, id)) &&
+             pre_nt_body_redefines_op(nt, class_def_body(nt, id), 0))
+      ctx->core_ops_reopened = 1;
     if (!ctx->eq_in_block && (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode)) {
       int eq = 0;
       if (k == NK_DefNode) { const char *n = nt_str(nt, id, "name"); eq = n && sp_streq(n, "==") && nt_ref(nt, id, "receiver") < 0; }
@@ -11000,6 +11035,7 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   /* a hook of the module mixed in may run the block on String, and the
      constant may be String */
   if (ctx->core_mixed && ctx->eq_in_block) ctx->core_ops_reopened = 1;
+  free((void *)assigned);
 }
 
 int desugar_engine_branches(Compiler *c) {

@@ -1094,7 +1094,10 @@ of a class or module of the program (`[:x, :y].each { |name|
 define_method(name) { ... } }`) has that class as self, and the comparison is
 replaced beside it. A `prepend` on a constant written by an assignment
 (`Target = String`, then `Target.prepend(M)`) makes the comparison a run-time
-call too.
+call too. So does a reopening through that constant (`class Target; prepend M;
+end`, `class Target; def ==(other) ...; end`). A constant written as
+`Struct.new`, `Class.new`, `Module.new` or `Data.define` is a class of the
+program, and the comparison is replaced beside its reopening.
 
 With a name read at run time (`String.send(:define_method, n) { ... }`, `n`
 from `ARGV`) the program is refused at compile time or raises
