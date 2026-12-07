@@ -20311,15 +20311,34 @@ static int dmp_local_writes(NodeTable *nt, int id, int lvl, const char *nm) {
   return n;
 }
 
+/* Is recv the constant Kernel or Object, and x one of their methods an alias captures (alias_object_builtin) that
+   no def of the program has the name of? `Kernel.instance_method(:x)` is then the builtin's, as an alias of x in
+   a class that has no x of its own is. */
+static int dmp_kernel_instance_method(const NodeTable *nt, int recv, const char *x) {
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk != NK_ConstantReadNode && !(rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) return 0;
+  const char *cn = nt_str(nt, recv, "name");
+  if (!cn || !x || (!sp_streq(cn, "Kernel") && !sp_streq(cn, "Object")) || !alias_object_builtin(x)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && sp_streq(dn, x)) return 0;
+  }
+  return 1;
+}
 /* `define_method(:m, instance_method(:x))` -> `alias_method(:m, :x)`: both
-   copy x's current body under the new name. */
+   copy x's current body under the new name. So does `define_method(:m, Kernel.instance_method(:x))` for a
+   builtin x the program defines nowhere (dmp_kernel_instance_method). */
 static int dmp_instance_method_alias(NodeTable *nt, int call, const char *cn, int src, int blk) {
   if (!sp_streq(cn, "define_method") || blk >= 0 || nt_kind(nt, src) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, src, "name");
   int recv = nt_ref(nt, src, "receiver");
-  if (!nm || nt_ref(nt, src, "block") >= 0 || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) return 0;
   int sargs = nt_ref(nt, src, "arguments");
   int sn = 0; const int *sv = sargs >= 0 ? nt_arr(nt, sargs, "arguments", &sn) : NULL;
+  if (!nm || nt_ref(nt, src, "block") >= 0) return 0;
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode &&
+      !(sp_streq(nm, "instance_method") && sn == 1 && nt_kind(nt, sv[0]) == NK_SymbolNode &&
+        dmp_kernel_instance_method(nt, recv, nt_str(nt, sv[0], "value"))))
+    return 0;
   /* `send(:instance_method, :x)` (or __send__ / public_send) is the same
      UnboundMethod; it was left as a call, and the method never defined */
   if ((is_send_family(nm)) &&
