@@ -5640,6 +5640,18 @@ static int lr_def_ahead(Compiler *c, int def, LoadPoint p) {
   return 0;
 }
 
+/* Is def written straight in the block of a class_eval-family call (`base.class_eval do def self.x ... end end`,
+   as an included hook writes it)? Where it lands is the receiver's, and the record places no version of it, but
+   what a call of it does is its own body's, which is asked as a reached def's is. */
+static int lr_def_in_class_eval_block(Compiler *c, int def) {
+  const NodeTable *nt = c->nt;
+  const int *par = lr_par(c, 1);
+  LoadRecord *r = c->lrec;
+  if (!par || def < 0 || def >= r->n || nt_kind(nt, def) != NK_DefNode) return 0;
+  int blk = lr_body_around(nt, par, r->n, def);
+  return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && par[blk] >= 0 && class_eval_block(nt, par[blk]) == blk;
+}
+
 static int lr_callee_defines(Compiler *c, const char *name, int direct, int depth) {
   LoadRecord *r = c->lrec;
   int o = 0;
@@ -5713,6 +5725,8 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
       if (!tree && !r->recorded && !held && lr_def_ahead(c, d[i].node, p))   /* (a watching ask's under keys of its own) */
         o = lr_most(o, lr_body_defines_as(c, d[i].node, direct, depth + 1,
                                           r->watch ? r->watch_ahead_key[direct != 0] : direct ? "ahead-direct" : "ahead"));
+      else if (!tree && !r->recorded && p.region < 0 && lr_def_in_class_eval_block(c, d[i].node))
+        o = lr_most(o, lr_body_defines(c, d[i].node, direct, depth + 1));
       else if (!tree && !r->recorded && (p.region < 0 ? !held : p.seq >= r->frontier))
         return LR_OPAQUE_DEFINES;
       else o = lr_most(o, lr_body_defines(c, d[i].node, direct, depth + 1));
