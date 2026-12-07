@@ -634,9 +634,11 @@ static int format_recv_maybe_string(Compiler *c, int id, int typed) {
    its class to be opened so; reached, it brings its ancestors along.
 
    A program that finds classes by name or by enumeration -- const_get, eval,
-   Marshal, ObjectSpace, subclasses, a C extension, or an included /
-   extended / prepended / const_missing hook -- keeps every class open, and
-   an inherited hook its class's descendants. Before this, `require "date"`
+   Marshal, ObjectSpace, subclasses, a C extension, or a const_missing hook
+   -- keeps every class open; an inherited hook keeps its class's
+   descendants open, and a module's included, extended or prepended hook
+   the classes that mix the module in. A module nothing mixes in has no
+   instance method a call reaches (cr_live_unmixed). Before this, `require "date"`
    compiled most of the date package into a program that never named Date:
    `<=>`, `new` and `jd` are called somewhere, and every initialize was a
    root. */
@@ -665,6 +667,7 @@ typedef struct {
   int typed;                    /* the node types are settled */
   int *kid_first, *kid_next;    /* class -> its first subclass (parent link), class -> the next */
   int *desc, *desc_seen, kid_n, desc_stamp;  /* cr_live_desc's answer and its visit stamps */
+  unsigned char *unmixed; int nunmixed;  /* per class: a module nothing mixes in (cr_live_unmixed) */
 } CrLive;
 
 /* A builtin exception class the runtime builds whether or not the program writes a `new` of it: the errors
@@ -963,6 +966,38 @@ static int cr_live_admitted(CrLive *lv, int k, const char *nm) {
   return anh_has(lv->adm, key) || (!lv->held_c[k] && anh_has(lv->dyn, nm));
 }
 
+/* The modules nothing mixes in, into lv->unmixed: a module of the
+   program's (a `module` body) that no class or module includes, prepends
+   or extends, and that the top level does not include. Its instance
+   methods do not run as themselves (an include runs copies, cr_live_reach_as
+   skips them), so a call by their name does not reach them. A program that
+   asks for a module's instance method as an object (`instance_method`,
+   `public_instance_method`) or refines a class leaves every module out. */
+static void cr_live_unmixed(CrLive *lv) {
+  Compiler *c = lv->c;
+  const NodeTable *nt = c->nt;
+  lv->nunmixed = c->nclasses;
+  lv->unmixed = sp_xcalloc((size_t)(c->nclasses ? c->nclasses : 1), 1);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && (sp_streq(nm, "instance_method") || sp_streq(nm, "public_instance_method") ||
+               sp_streq(nm, "refine") || sp_streq(nm, "using"))) return;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    lv->unmixed[k] = comp_class_is_module(c, ci) && ci->def_node >= 0 && nt_kind(nt, ci->def_node) == NK_ModuleNode &&
+                     !ci->is_builtin_const && !ci->is_native_class && !is_builtin_reopen_name(ci->name);
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ck = &c->classes[k];
+    for (int q = 0; q < ck->nincluded_mods; q++) if (ck->included_mods[q] >= 0 && ck->included_mods[q] < c->nclasses) lv->unmixed[ck->included_mods[q]] = 0;
+    for (int q = 0; q < ck->nprepended_mods; q++) if (ck->prepended_mods[q] >= 0 && ck->prepended_mods[q] < c->nclasses) lv->unmixed[ck->prepended_mods[q]] = 0;
+    for (int q = 0; q < ck->nextended_mods; q++) if (ck->extended_mods[q] >= 0 && ck->extended_mods[q] < c->nclasses) lv->unmixed[ck->extended_mods[q]] = 0;
+  }
+  for (int i = 0; i < c->ntoplevel_includes; i++)
+    if (c->toplevel_includes[i] >= 0 && c->toplevel_includes[i] < c->nclasses) lv->unmixed[c->toplevel_includes[i]] = 0;
+}
+
 /* Reach scope t, or hold it for its class: a singleton method until a call
    that can run it (bound: a call resolved to it, once its class is named),
    an instance method until an instance can exist */
@@ -971,6 +1006,9 @@ static void cr_live_reach_as(CrLive *lv, int t, int bound) {
   Scope *sc = &c->scopes[t];
   if (sc->reachable) return;
   int k = sc->class_id;
+  /* (an instance method of a module nothing mixes in) */
+  if (!lv->all && lv->unmixed && k >= 0 && k < lv->nunmixed && lv->unmixed[k] && !sc->is_cmethod && !sc->is_module_function)
+    return;
   if (k >= 0 && k < c->nclasses && lv->pend_c[k] != -2) {
     /* a copy the compiler made of a singleton method (an inherited or
        included copy `__inc 0 m`, a proc form `m#pf`) runs for the calls the
@@ -1277,8 +1315,14 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
   for (int s = 0; s < c->nscopes && !all; s++) {
     const char *nm = c->scopes[s].name;
     if (!nm || c->scopes[s].def_node < 0 || nt_int(c->nt, c->scopes[s].def_node, "node_bi", 0)) continue;
-    if (sp_streq(nm, "included") || sp_streq(nm, "extended") || sp_streq(nm, "prepended") ||
-        sp_streq(nm, "const_missing")) all = 1;
+    if (sp_streq(nm, "const_missing")) all = 1;
+    /* a mixin hook is handed the classes that mix its module in (opened
+       below); one that is no module's own singleton
+       method may be handed any class */
+    else if ((sp_streq(nm, "included") || sp_streq(nm, "extended") || sp_streq(nm, "prepended")) &&
+             (!c->scopes[s].is_cmethod || c->scopes[s].class_id < 0 || c->scopes[s].class_id >= c->nclasses ||
+              !comp_class_is_module(c, &c->classes[c->scopes[s].class_id])))
+      all = 1;
   }
   for (int k = 0; k < c->nclasses; k++) {
     /* an ungated class reaches each method by name, as before */
@@ -1295,6 +1339,7 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
     lv->seg_next[k] = lv->seg_first[i]; lv->seg_first[i] = k;
   }
   if (all) { lv->all = 1; return; }
+  cr_live_unmixed(lv);
   /* an inherited hook is handed each subclass as it is defined, a body that
      hands self out does so as the program loads, and an --ext-entry is
      called from C */
@@ -1307,6 +1352,21 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
         }
     if ((sc->is_ext_entry || sc->is_ext_method) && sc->class_id >= 0 && lv->pend_c[sc->class_id] != -2) {
       lv->held_c[sc->class_id] = lv->held_i[sc->class_id] = 0; lv->pend_c[sc->class_id] = -2;
+    }
+    /* a module's included, extended or prepended hook is handed each class
+       that mixes the module in, which its body may build or call on: those
+       classes are open from the start, and the module too */
+    if (sc->name && sc->is_cmethod && sc->class_id >= 0 && sc->def_node >= 0 &&
+        (sp_streq(sc->name, "included") || sp_streq(sc->name, "extended") || sp_streq(sc->name, "prepended"))) {
+      int m = sc->class_id;
+      for (int k = 0; k < c->nclasses; k++) {
+        const ClassInfo *ck = &c->classes[k];
+        int mixes = k == m;
+        for (int q = 0; !mixes && q < ck->nincluded_mods; q++) mixes = ck->included_mods[q] == m;
+        for (int q = 0; !mixes && q < ck->nprepended_mods; q++) mixes = ck->prepended_mods[q] == m;
+        for (int q = 0; !mixes && q < ck->nextended_mods; q++) mixes = ck->extended_mods[q] == m;
+        if (mixes && lv->pend_c[k] != -2) { lv->held_c[k] = lv->held_i[k] = 0; lv->pend_c[k] = -2; }
+      }
     }
   }
   for (int id = 0; id < c->nt->count; id++) {
@@ -1358,6 +1418,7 @@ static void cr_live_end(CrLive *lv) {
   free(lv->open_next); free(lv->cls_first); free(lv->cls_next); free(lv->weak_done);
   free(lv->seg_first); free(lv->seg_next); anh_free(&lv->seg);
   free(lv->kid_first); free(lv->kid_next); free(lv->desc); free(lv->desc_seen);
+  free(lv->unmixed);
 }
 
 /* The scopes of a name, from `first` along `link`, that can take `argc`
