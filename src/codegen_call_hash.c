@@ -114,14 +114,29 @@ int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b) {
       g_needs_proc_poly_argslot = 1;
       buf_puts(&g_proc_protos, "extern SP_TLS sp_RbVal _sp_proc_poly_args[SP_PROC_ARG_SLOTS];\n");
     }
-    const char *kexpr = hdp_v == 0 ? "(sp_sym)sp_poly_to_i(_sp_proc_poly_args[1])" : "_sp_proc_poly_args[1]";
+    const char *kexpr = hdp_v == 0 ? "(sp_sym)sp_poly_to_i(_k)" : "_k";
+    /* The hash the Proc is called with (`pr.call(h, k)`): one of this
+       variant as it is (a Hash subclass instance is boxed as its Hash),
+       and, for the Poly-keyed variant, a Hash of another layout through a
+       Poly-keyed copy whose entries are written back after (a `{}`
+       literal is String-keyed, and its cast crashed on the first store).
+       A key the given Hash cannot hold is refused by the write-back. */
     buf_printf(&g_procs,
       "static sp_int _hdp_tramp_%s(void *cap, sp_int argc, sp_int *args) {\n"
       "  sp_%sHash *src = (sp_%sHash *)cap; (void)args;\n"
-      "  sp_%sHash *h = (argc >= 1 && _sp_proc_poly_args[0].tag == SP_TAG_OBJ)"
-      " ? (sp_%sHash *)_sp_proc_poly_args[0].v.p : src;\n"
-      "  _sp_proc_poly_ret = (src && src->dproc && argc >= 2)"
+      "  sp_RbVal _a0 = argc >= 1 ? _sp_proc_poly_args[0] : sp_box_nil(); SP_GC_ROOT_RBVAL(_a0);\n"
+      "  sp_RbVal _k = argc >= 2 ? _sp_proc_poly_args[1] : sp_box_nil(); SP_GC_ROOT_RBVAL(_k);\n"
+      "  sp_PolyPolyHash *_work = NULL; SP_GC_ROOT(_work);\n"
+      "  sp_%sHash *h = src;\n"
+      "  if (_a0.tag == SP_TAG_OBJ) {\n"
+      "    if (_a0.cls_id == %s) h = (sp_%sHash *)_a0.v.p;\n"
+      "%s"
+      "    else h = (sp_%sHash *)_a0.v.p;\n"
+      "  }\n"
+      "  sp_RbVal _r = (src && src->dproc && argc >= 2)"
       " ? src->dproc(h, %s, src->dproc_self) : sp_box_nil();\n"
+      "  if (_work) { SP_GC_ROOT_RBVAL(_r); sp_poly_hash_writeback_ex(_a0, _work, 0); }\n"
+      "  _sp_proc_poly_ret = _r;\n"
       "  return 0;\n}\n"
       /* the Proc keeps the default proc it was read with: a shell holding
          a copy, so a later default= or default_proc= on the hash does not
@@ -132,7 +147,9 @@ int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b) {
       "  sp_%sHash *snap = sp_%sHash_new(); SP_GC_ROOT(snap);\n"
       "  snap->dproc = h->dproc; snap->dproc_self = h->dproc_self;\n"
       "  return sp_proc_new_meta((void *)_hdp_tramp_%s, snap, sp_bm_cap_scan, 2, FALSE, 0, NULL, NULL);\n}\n",
-      hnn, hnn, hnn, hnn, hnn, kexpr, hnn, hnn, hnn, hnn, hnn);
+      hnn, hnn, hnn, hnn, hash_box_cls(rt), hnn,
+      hdp_v == 1 ? "    else if (sp_poly_is_hash_kind(_a0.cls_id)) { _work = sp_poly_as_pp_hash(_a0, \"call\"); h = (sp_PolyPolyHash *)_work; }\n" : "",
+      hnn, kexpr, hnn, hnn, hnn, hnn, hnn);
   }
   buf_printf(b, "_hdp_%s(", hnn);
   emit_expr(c, recv, b);
