@@ -11356,6 +11356,15 @@ static int dsend_arm_block_for(Compiler *c, NodeTable *nt, int id, int blk, cons
   return cp;
 }
 
+/* Does block or lambda n declare the local `name` (a parameter, or a local
+   of its own), so that reads of `name` inside are not of an outer one? */
+static int dsend_scope_declares(const NodeTable *nt, int n, const char *name) {
+  int ln = 0;
+  const char *const *ls = nt_scope_locals(nt, n, &ln);
+  for (int i = 0; i < ln; i++) if (ls[i] && sp_streq(ls[i], name)) return 1;
+  return 0;
+}
+
 /* Does subtree n call a method that changes the class or module the local
    `param` holds (`base.extend(M)`, `base.class_eval { ... }`,
    `base.attr_accessor :x`)? Such a call on a value is refused. */
@@ -11363,6 +11372,8 @@ static int dsend_shapes_param(const NodeTable *nt, int n, const char *param) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_DefNode) return 0;
+  /* (a block or lambda whose parameter is also `param`: its reads are of that parameter) */
+  if ((k == NK_BlockNode || k == NK_LambdaNode) && dsend_scope_declares(nt, n, param)) return 0;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, n, "name");
     int r = nt_ref(nt, n, "receiver");
@@ -11430,9 +11441,11 @@ static int dsend_hook_arm(Compiler *c, int id, int recv, const char *m, int *tes
   }
   char msg[160];
   snprintf(msg, sizeof msg, "spinel: the %s hook called by a send of a name the run gives is not supported", m);
-  int ex = fwd_new_node_like(nt, id, "ConstantReadNode"), ms = nt_new_str_like(nt, id, msg);
+  /* (::NotImplementedError: a program's Outer::NotImplementedError is not the builtin) */
+  int ex = fwd_new_node_like(nt, id, "ConstantPathNode"), ms = nt_new_str_like(nt, id, msg);
   int args = fwd_new_node_like(nt, id, "ArgumentsNode"), call = fwd_new_node_like(nt, id, "CallNode");
   if (ex < 0 || ms < 0 || args < 0 || call < 0) { *ntests = nt0; return -1; }
+  nt_node_set_ref(nt, ex, "parent", -1);
   nt_node_set_str(nt, ex, "name", "NotImplementedError");
   int av[2] = { ex, ms };
   nt_node_set_arr(nt, args, "arguments", av, 2);

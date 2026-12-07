@@ -26,3 +26,16 @@ rescue NotImplementedError => e
   puts e.message
 end
 p target.send([:equal?, :included].first, 3)
+
+# Inside a namespace with its own NotImplementedError, the raise is still the builtin's.
+module Outer
+  class NotImplementedError < StandardError; end
+  def self.go(name, target)
+    target.send(name, Object.new)
+  rescue ::NotImplementedError
+    puts "builtin NotImplementedError"
+  rescue StandardError => e
+    puts "other #{e.class}"
+  end
+end
+Outer.go(name, target)
