@@ -12541,22 +12541,67 @@ static int rtm_class_own(Compiler *c, int id) {
   int d = mi >= 0 && !ml.unsure && !c->scopes[mi].entry ? c->scopes[mi].def_node : -1;
   return d >= 0 && !nt_int(c->nt, d, "cond_lone", 0) && !nt_int(c->nt, d, "cond_dispatch", 0) && elab_def_applied(c, d);
 }
+/* What the program's own respond_to? methods are, asked once for a pass over the calls: 0 none (by def,
+   define_method or alias); 2 one that any receiver may reach, a top-level def's, Object's or a module's;
+   1 those of classes alone. */
+static int rtm_program_respond_to(Compiler *c) {
+  if (!program_own_respond_to(c)) return 0;
+  for (int s = an_scopes_named_first(c, RESPOND_TO_NAME); s >= 0; s = an_scopes_named_next(c, RESPOND_TO_NAME, s)) {
+    const Scope *sc = &c->scopes[s];
+    const ClassInfo *k = sc->class_id >= 0 ? &c->classes[sc->class_id] : NULL;
+    if (!sc->is_cmethod && (!k || (k->name && is_object_root(k->name)) || comp_class_is_module(c, k))) return 2;
+  }
+  return 1;
+}
+/* May call id's respond_to? run a respond_to? the program defines (def, alias or
+   define_method), in a program that has one (own: rtm_program_respond_to's
+   answer)? The receiver of a class that nothing under or over it gives
+   one (and no Object-level one) asks Kernel's, which asks respond_to_missing?;
+   any other receiver may be one that does. */
+static int rtm_call_own_respond_to(Compiler *c, int id, int own) {
+  if (!own || cplan_builtin_call(c, id)) return 0;   /* (a super's, lowered: Kernel's own) */
+  int recv = nt_ref(c->nt, id, "receiver"), cid = -1;
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) {
+    TyKind rt = infer_type(c, recv);
+    if (ty_is_object(rt)) cid = ty_object_class(rt);
+  }
+  else {
+    Scope *es = comp_scope_of(c, id);
+    if (es && !es->is_cmethod && es->class_id >= 0) cid = es->class_id;
+  }
+  if (own == 2 || cid < 0 || comp_class_is_module(c, &c->classes[cid])) return 1;
+  /* (the plan's answer at the call for the receiver's class, whose chain holds the classes over it, and for each
+     class under it (comp_descendants), which the receiver may be: a method of the program's, or one the plan
+     cannot place) */
+  int nd = 0;
+  const int *ds = comp_descendants(c, cid, &nd);
+  int hit = 0;
+  mtab_enter(c);
+  for (int q = -1; q < nd && !hit; q++) {
+    MethodLookup ml = { .def_class = -1 };
+    if (call_target(c, id, q < 0 ? cid : ds[q], RESPOND_TO_NAME, 0, &ml) >= 0 || (ml.kind != ML_NONE && ml.kind != ML_BUILTIN)) hit = 1;
+  }
+  mtab_leave(c);
+  return hit;
+}
 int desugar_respond_to_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* (a program's own respond_to?, by def, alias or define_method, answers
      itself) */
-  if (an_scopes_named_first(c, RESPOND_TO_MISSING_NAME) < 0 || program_own_respond_to(c)) return 0;
+  if (an_scopes_named_first(c, RESPOND_TO_MISSING_NAME) < 0) return 0;
   int changed = 0, n0 = nt->count;
   static const char *const calls_of[] = { "respond_to?", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   if (ncalls == 0) { free(calls); return 0; }
   elab_hold(c, 1);
+  int own_rt = -1;   /* (rtm_program_respond_to, asked at the first call that needs it) */
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "rtm_or", 0) ||
-        nt_int(nt, id, "dyn_arm", 0) || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) continue;
+        nt_int(nt, id, "dyn_arm", 0) || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0 ||
+        rtm_call_own_respond_to(c, id, own_rt < 0 ? (own_rt = rtm_program_respond_to(c)) : own_rt)) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc < 1 || argc > 2 || !argv) continue;
     NodeKind k0 = nt_kind(nt, argv[0]);
