@@ -2309,6 +2309,10 @@ typedef struct { TyKind ret, got; } ClsValueProbe;
 static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   ClsValueProbe *pr = ctx;
   TyKind got = infer_type(c, id);
+  /* freeze, dup, clone and itself answer the class there (emit_call_class_value_arms),
+     whatever the program's class methods of the name join into the call's type */
+  int pac = 0; (void)call_args(c->nt, id, &pac);
+  if (pac == 0 && nt_ref(c->nt, id, "block") < 0 && cls_self_answer_name(nt_str(c->nt, id, "name"))) got = TY_CLASS;
   if (got == TY_UNKNOWN || (pr->ret != TY_POLY && got != pr->ret) ||
       (oint_kind(got) && node_is_oint(c, id))) return;
   pr->got = got;
@@ -3512,6 +3516,23 @@ int user_defines_calls_super(Compiler *c, const char *name) {
 
 /* Does a plain program class (no builtin ancestor, not a module) define instance method `name`? Its calls to the
    name go to that class's method, which a poly call's builtin shortcut would skip. */
+/* Is call id a freeze, dup, clone or itself on a boxed receiver that may
+   hold a class with its own class method of the name (`def self.freeze`)?
+   Then the per-class dispatch with its class-value arm answers it, not the
+   builtin shortcut for every value (poly_cls_value_may_arm). */
+int cls_self_answer_owned(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *name = nt_str(nt, id, "name");
+  int argc = 0; (void)call_args(nt, id, &argc);
+  if (recv < 0 || argc != 0 || nt_ref(nt, id, "block") >= 0 || !(cls_self_answer_name(name) || is_object_copy(name))) return 0;
+  /* (a block's boxed self is a class only under instance_exec, which this
+     does not follow) */
+  if (cplan_builtin_call(c, id) || nt_kind(nt, recv) == NK_SelfNode) return 0;
+  Repr r = repr_of(c, recv);
+  if (r.kind != RK_BOXED && r.as_ty != TY_POLY) return 0;
+  return poly_cls_value_may_arm(c, id, name);
+}
 int user_plain_class_defines(Compiler *c, const char *name) {
   if (!name) return 0;
   for (int s = 0; s < c->nscopes; s++) {
@@ -28996,7 +29017,9 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           else if (eb2.p && eb2.p[0] &&
                    ((cplan_cls_value_arm(c, id) && class_value_builtin_answers(c, nm, 0)) ||
                     (argc == 0 && nt_ref(nt, id, "block") < 0 && g_gen_cls_answers &&
-                     is_record_block_self_cmethod(nm))))
+                     is_record_block_self_cmethod(nm)) ||
+                    /* (and freeze, dup, clone and itself, which answer the class) */
+                    (argc == 0 && nt_ref(nt, id, "block") < 0 && cls_self_answer_name(nm))))
             snprintf(cls_raise, sizeof cls_raise, "%s", "");
           else snprintf(cls_raise, sizeof cls_raise, "%s", raise);
           /* The class arms read the receiver and the arguments hoisted

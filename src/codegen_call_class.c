@@ -6031,10 +6031,28 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     /* Class/Module#freeze flips the per-class runtime flag (a class value is
        an unboxed {cls_id, name}, so the flag lives in a global map); frozen?
        reads it back (#3101). */
-    if (sp_streq(name, "freeze") && argc == 0) {
+    /* (a class with its own `def self.freeze`, or a class value that may be
+       one, takes the class-method dispatch below, whose default is this
+       builtin) */
+    int frz_own = 0;
+    if (sp_streq(name, "freeze") && argc == 0 && !cplan_builtin_call(c, id) && !g_poly_builtin_arm) {
+      if (class_recv_user_cmethod(c, id, recv, "freeze") >= 0) frz_own = 1;
+      else if (class_recv_static_ci(c, recv) < 0 && class_recv_is_dynamic(c, recv)) {
+        int ncc = 0; comp_cmethod_candidates(c, name, &ncc);
+        frz_own = ncc > 0;
+      }
+    }
+    if (sp_streq(name, "freeze") && argc == 0 && !frz_own) {
       int _cft = ++g_tmp;
       buf_printf(b, "({ sp_Class _cl%d = ", _cft); emit_expr(c, recv, b);
       buf_printf(b, "; sp_class_freeze_id(_cl%d.cls_id); _cl%d; })", _cft, _cft);
+      return 1;
+    }
+    /* dup, clone and itself in a dispatch's builtin arm (no class method of
+       the program's answers there): the class itself, as freeze above */
+    if (argc == 0 && nt_ref(nt, id, "block") < 0 && cls_self_answer_name(name) &&
+        (g_poly_builtin_arm || cplan_builtin_call(c, id))) {
+      emit_expr(c, recv, b);
       return 1;
     }
     if (sp_streq(name, "frozen?") && argc == 0) {
@@ -6769,6 +6787,15 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                          slot9 == TY_POLY ? "sp_box_poly_array(" : "", tk9, slot9 == TY_POLY ? ")" : "");
             else
               buf_printf(b, " default: _t%d = sp_cls_keyword_init_p(sp_box_class(_t%d)); break;", tr9, tk9);
+          }
+          /* freeze, dup, clone and itself for a class without its own: the
+             class (freeze flags it first) */
+          else if (!rdef9 && argc == 0 && nt_ref(nt, id, "block") < 0 && cls_self_answer_name(name) &&
+                   (slot9 == TY_POLY || slot9 == TY_CLASS)) {
+            char sv9[96];
+            if (sp_streq(name, "freeze")) snprintf(sv9, sizeof sv9, "(sp_class_freeze_id(_t%d.cls_id), _t%d)", tk9, tk9);
+            else snprintf(sv9, sizeof sv9, "_t%d", tk9);
+            buf_printf(b, slot9 == TY_POLY ? " default: _t%d = sp_box_class(%s); break;" : " default: _t%d = %s; break;", tr9, sv9);
           }
           else if (!rdef9 && argc <= 4 && cls_value_row_default(c, id, recv, name, argc, argv, argt9, tk9, tr9, slot9, b)) {}
           else if (!rdef9 && cls_value_object_default(c, id, recv, name, argc, argv, splat9, argsN9, tk9, tr9, slot9, slot9_h, onil9, b)) {}

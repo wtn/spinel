@@ -1114,6 +1114,12 @@ int is_object_copy(const char *n) {
   return sp_streq(n, "dup") || sp_streq(n, "clone");
 }
 
+/* The names a class value answers with the class itself, without an
+   argument (freeze, itself; dup and clone, which copy it in CRuby) */
+int cls_self_answer_name(const char *n) {
+  return n && (sp_streq(n, "freeze") || sp_streq(n, "itself"));
+}
+
 /* The reflective ivar write */
 int is_ivar_set_name(const char *n) {
   return sp_streq(n, "instance_variable_set");

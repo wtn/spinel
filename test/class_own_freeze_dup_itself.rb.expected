@@ -1,0 +1,30 @@
+[Registry]
+String
+[1]
+[:itself, Registry]
+String
+[1]
+[:dup, Registry]
+"s"
+[1]
+[:clone, Registry]
+"s"
+[1]
+[Registry]
+Integer
+:chain
+[:itself, Registry]
+Integer
+:chain_itself
+[Registry]
+Float
+true
+[:itself, Registry]
+Symbol
+[Registry]
+Hash
+true
+[:itself, Registry]
+Range
+:box
+[[Registry], Array]

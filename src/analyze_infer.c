@@ -7448,6 +7448,31 @@ int class_eqq_answers_value(Compiler *c) {
   return 0;
 }
 
+/* May class-typed receiver recv of call id be class k, whose own class
+   method of the name would answer: self in a class method is its class or
+   one under it, any other receiver as the class-value walk bounds it
+   (poly_cls_value_reaches) */
+static int an_cls_recv_may_be(Compiler *c, int id, int recv, int k) {
+  if (nt_kind(c->nt, recv) == NK_SelfNode) {
+    Scope *s = comp_scope_of(c, id);
+    if (s && s->is_cmethod && s->class_id >= 0) return k == s->class_id || is_descendant(c, k, s->class_id);
+  }
+  return poly_cls_value_reaches(c, id, k);
+}
+/* Is a class method of `name` (freeze, dup, clone, itself) one class-typed
+   receiver recv may answer with, of a type other than a class's? *any is set
+   when one may answer at all. */
+static int an_cls_self_answer_other(Compiler *c, int id, int recv, const char *name, int *any) {
+  int ncc = 0, other = 0;
+  const PolyCand *pc = comp_cmethod_candidates(c, name, &ncc);
+  for (int k = 0; k < ncc; k++) {
+    if (!an_cls_recv_may_be(c, id, recv, pc[k].cls)) continue;
+    if (any) *any = 1;
+    TyKind kr = (TyKind)c->scopes[cplan_cand_target(c, id, name, &pc[k], CT_CMETHOD)].ret;
+    if (kr != TY_CLASS && kr != TY_UNKNOWN) other = 1;
+  }
+  return other;
+}
 static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind *out) {
   /* k = Struct.new(:a, :b): the value IS the synthesized anonymous struct
      class, as a first-class class object */
@@ -7492,6 +7517,17 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
         if (kr != TY_STRING && kr != TY_UNKNOWN) other = 1;
       }
       *out = other ? TY_POLY : TY_STRING; return 1;
+    }
+    /* freeze, dup, clone and itself answer the class (Kernel's, on a class
+       value), unless the class answers with a class method of its own,
+       whose dispatch below types the call. A class known only at run time
+       may be one with such a method or one without: boxed, either answer. */
+    if (argc == 0 && nt_ref(nt, id, "block") < 0 && cls_self_answer_name(name) &&
+        class_recv_user_cmethod(c, id, recv, name) < 0) {
+      int other = !cplan_builtin_call(c, id) && !an_builtin_reading(recv) &&
+                  class_recv_static_ci(c, recv) < 0 && class_recv_is_dynamic(c, recv) &&
+                  an_cls_self_answer_other(c, id, recv, name, NULL);
+      *out = other ? TY_POLY : TY_CLASS; return 1;
     }
     /* Thread.current / Fiber.current through a class value: a boxed handle
        (activesupport's IsolatedExecutionState keeps its scope as the class
@@ -11494,8 +11530,12 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   TyKind a0 = argc >= 1 ? infer_type(c, argv[0]) : TY_UNKNOWN;
   /* Object#itself is the receiver, whatever its type -- the scattered per-type
      arms below predate this and remain harmless. */
+  int itself_any = 0;
   if (recv >= 0 && argc == 0 && is_itself_name(name) &&
       nt_ref(nt, id, "block") < 0 && !an_user_defines_or_reads(c, "itself") &&
+      /* (a class value that may be one with its own `def self.itself`:
+         infer_class_module_call) */
+      !(rt == TY_CLASS && !cplan_builtin_call(c, id) && (an_cls_self_answer_other(c, id, recv, "itself", &itself_any), itself_any)) &&
       !(!cplan_builtin_call(c, id) && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
         const_node_class_index(c, recv) >= 0 &&
         call_target(c, id, const_node_class_index(c, recv), name, CT_CMETHOD, NULL) >= 0))

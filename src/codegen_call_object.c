@@ -1604,9 +1604,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     }
   }
 
-  /* identity methods -> the receiver itself */
+  /* identity methods -> the receiver itself (not where a class value's own
+     class method of the name may answer: cls_self_answer_owned) */
   if (recv >= 0 &&
-      is_self_copy(name) &&
+      is_self_copy(name) && !cls_self_answer_owned(c, id) &&
       /* a generated READER of the name owns it, as in CRuby (#4190), and so
          does a method the class defines itself: Nokogiri's Node#dup is a deep
          copy, and the built-in shallow copy took its place (#5450). Not for
