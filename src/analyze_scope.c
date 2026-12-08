@@ -9559,6 +9559,27 @@ static void mixin_copies_rename(Compiler *c, int ci, int own, const char *shadow
   }
 }
 
+static void ensure_module_attr_defs(Compiler *c, int mod_id);
+/* The readers and writers module mod takes from the modules it includes,
+   put in its own lists now (register_include_attrs does it for every class
+   later), so that ensure_module_attr_defs makes a def of each */
+static void module_attr_surface_now(Compiler *c, int mod, char *seen, int depth) {
+  if (mod < 0 || mod >= c->nclasses || seen[mod] || depth > 64) return;
+  seen[mod] = 1;
+  for (int k = 0; k < c->classes[mod].nincluded_mods; k++) {
+    int mi = c->classes[mod].included_mods[k];
+    if (mi < 0 || mi >= c->nclasses || mi == mod) continue;
+    module_attr_surface_now(c, mi, seen, depth + 1);
+    for (int w = 0; w < 2; w++)
+      for (int r = 0; r < (w ? c->classes[mi].nwriters : c->classes[mi].nreaders); r++) {
+        const char *nm = w ? c->classes[mi].writers[r] : c->classes[mi].readers[r];
+        char ivname[256];
+        snprintf(ivname, sizeof ivname, "@%s", nm);
+        comp_ivar_intern(&c->classes[mod], ivname, IVS_INST);
+        if (w) comp_add_writer(&c->classes[mod], nm); else comp_add_reader(&c->classes[mod], nm);
+      }
+  }
+}
 /* Copy module mod_id's instance methods into class ci, one clone per
    includer, as `include` does (process_include_body). guard: an include a
    reopening runs after the class's first body; the copy that becomes the
@@ -9600,6 +9621,14 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       int live = comp_self_method_in_chain(c, mod_id, src->name, NULL);
       if (live >= 0 && live != ms && (src->is_cmethod ? !c->scopes[live].is_cmethod : (mod_mf && c->scopes[live].is_module_function)))
         continue;
+    }
+    /* (a guarded include's accessor the class answers with an accessor of
+       its own of that kind: the class's is in front and reads the same
+       slot, and a guarded copy would stand in front of it) */
+    if (guard && src->def_node >= 0 && nt_int(nt, src->def_node, "attr_def", 0)) {
+      char abase[256];
+      int aw = setter_base_name(src->name, abase, sizeof abase);
+      if (aw ? comp_is_writer(&c->classes[ci], abase) : comp_is_reader(&c->classes[ci], src->name)) continue;
     }
     const char *dst_name = src->name;
     char inc_shadow[256];
@@ -10397,6 +10426,14 @@ void process_include_body(Compiler *c, int ci, int body_node) {
       if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
       continue;
     }
+    /* (a guarded include's accessors: the module's attr forms as its defs, so that each gets a guarded copy as a
+       def does. The class's reader and writer lists hold no guard.) */
+    if (guard && mx[j].conditional) {
+      char *aseen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+      module_attr_surface_now(c, mod_id, aseen, 0);
+      free(aseen);
+      ensure_module_attr_defs(c, mod_id);
+    }
     int *cells = guard ? sp_xcalloc((size_t)c->nclasses, sizeof(int)) : NULL;
     int s0 = c->nscopes;
     int plain = (here && !guard) || unplaced;
@@ -11170,6 +11207,7 @@ static void ensure_module_attr_defs(Compiler *c, int mod_id) {
       int loc = anode >= 0 ? anode : (mod->def_node >= 0 ? mod->def_node : 0);
       int def = attr_as_def(nt, loc, base, w);
       if (def < 0) continue;
+      nt_node_set_int(nt, def, "attr_def", 1);
       comp_grow_node_arrays(c);
       int psc = (loc >= 0 && loc < c->node_cap && c->nscope[loc] >= 0) ? c->nscope[loc] : 0;
       int e = c->nscopes;
