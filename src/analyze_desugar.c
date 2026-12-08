@@ -18694,12 +18694,51 @@ static int errno_resolve(const NodeTable *nt, const int *par, int ctx, const cha
   }
   return snprintf(out, n, "%s", sp) < (int)n && ew_list_has(&g_ew_bodies, out);
 }
+/* (each constant a class or module body writes by name, `App = ::Actual`
+   inside `module B`, and each class body with a superclass or body that
+   calls `include` or `prepend`: there a header's first segment may be
+   another module, so errno_body_resolved leaves it as written) */
+static int *g_ew_cw_body, g_ew_cw_n, g_ew_cw_cap, *g_ew_anc, g_ew_anc_n, g_ew_anc_cap;
+static const char **g_ew_cw_name;
+static void ew_cw_clear(void) {
+  free(g_ew_cw_body); free(g_ew_cw_name); free(g_ew_anc);
+  g_ew_cw_body = NULL; g_ew_cw_name = NULL; g_ew_anc = NULL;
+  g_ew_cw_n = g_ew_cw_cap = g_ew_anc_n = g_ew_anc_cap = 0;
+}
+static int ew_same_body(const NodeTable *nt, const int *par, int a, const char *bpath) {
+  char ap[512];
+  return errno_body_path(nt, par, a, ap, sizeof ap) && strcmp(ap, bpath) == 0;
+}
+/* Writes the path of body b with a qualified header's first segment
+   resolved through the enclosing bodies into buf (`module App::Inner`
+   inside `module B` is App::Inner, where B defines no App); 0 for another
+   header, or where an enclosing body writes a constant with that name, or
+   the innermost body has a superclass or an included module. */
+static int errno_body_resolved(const NodeTable *nt, const int *par, int b, char *buf, size_t n) {
+  int cp = class_def_path(nt, b);
+  char own[256], first[256], xp[512], cand[512];
+  int e = errno_body(nt, par, b);
+  if (cp < 0 || errno_spell(nt, cp, own, sizeof own) != 0 || e < 0) return 0;
+  const char *sep = strstr(own, "::");
+  if (!sep) return 0;
+  snprintf(first, sizeof first, "%.*s", (int)(sep - own), own);
+  if (!errno_body_path(nt, par, e, xp, sizeof xp)) return 0;
+  for (int i = 0; i < g_ew_anc_n; i++) if (ew_same_body(nt, par, g_ew_anc[i], xp)) return 0;
+  for (int x = e, g = 0; x >= 0 && g++ < 256; x = errno_body(nt, par, x)) {
+    if (!errno_body_path(nt, par, x, xp, sizeof xp)) return 0;
+    for (int i = 0; i < g_ew_cw_n; i++)
+      if (sp_streq(g_ew_cw_name[i], first) && ew_same_body(nt, par, g_ew_cw_body[i], xp)) return 0;
+    if (snprintf(cand, sizeof cand, "%s::%s", xp, first) < (int)sizeof cand && ew_list_has(&g_ew_bodies, cand))
+      return snprintf(buf, n, "%s::%s", xp, own) < (int)n;
+  }
+  return ew_list_has(&g_ew_bodies, first) && snprintf(buf, n, "%s", own) < (int)n;
+}
 static void errno_scan(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (g_ew_nt != nt || g_ew_count != nt->count) {
     const int *par = nt_parents(nt);
     g_ew_nt = nt; g_ew_count = nt->count; g_ew_n = 0;
-    ew_list_clear(&g_ew_owners); ew_list_clear(&g_ew_bodies);
+    ew_list_clear(&g_ew_owners); ew_list_clear(&g_ew_bodies); ew_cw_clear();
     /* (the definitions of an Errno under a path, or by name inside a body:
        pairs of the defining node and the body or path parent, resolved
        after the loop) */
@@ -18708,16 +18747,40 @@ static void errno_scan(Compiler *c) {
       NodeKind k = nt_kind(nt, id);
       const char *nm = NULL;
       {
+        int ab = -1;
+        if (k == NK_ClassNode && nt_ref(nt, id, "superclass") >= 0) ab = id;
+        else if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 &&
+                 (sp_streq(nt_str(nt, id, "name"), "include") || sp_streq(nt_str(nt, id, "name"), "prepend")))
+          ab = errno_body(nt, par, id);
+        if (ab >= 0) {
+          if (g_ew_anc_n == g_ew_anc_cap) {
+            g_ew_anc_cap = g_ew_anc_cap ? g_ew_anc_cap * 2 : 16;
+            g_ew_anc = (int *)realloc(g_ew_anc, (size_t)g_ew_anc_cap * sizeof *g_ew_anc);
+          }
+          g_ew_anc[g_ew_anc_n++] = ab;
+        }
+      }
+      {
         /* (an Errno defined under a path, or by name inside a body) */
         int dp = -1, ob = -1, opp = -1;
         if (nt_is_class_or_mod_kind(k)) dp = class_def_path(nt, id);
         else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
                  k == NK_ConstantPathOperatorWriteNode) dp = nt_ref(nt, id, "target");
         else if (k == NK_ConstantPathTargetNode) dp = id;
-        else if ((k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
-                  k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode) &&
-                 sp_streq(nt_str(nt, id, "name"), "Errno"))
-          ob = errno_body(nt, par, id);
+        else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+                 k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode) {
+          int wb = errno_body(nt, par, id);
+          const char *wn = nt_str(nt, id, "name");
+          if (wn && sp_streq(wn, "Errno")) ob = wb;
+          if (wn && wb >= 0) {
+            if (g_ew_cw_n == g_ew_cw_cap) {
+              g_ew_cw_cap = g_ew_cw_cap ? g_ew_cw_cap * 2 : 16;
+              g_ew_cw_body = (int *)realloc(g_ew_cw_body, (size_t)g_ew_cw_cap * sizeof *g_ew_cw_body);
+              g_ew_cw_name = (const char **)realloc(g_ew_cw_name, (size_t)g_ew_cw_cap * sizeof *g_ew_cw_name);
+            }
+            g_ew_cw_body[g_ew_cw_n] = wb; g_ew_cw_name[g_ew_cw_n++] = wn;
+          }
+        }
         if (dp >= 0 && sp_streq(nt_str(nt, dp, "name"), "Errno")) {
           NodeKind dk = nt_kind(nt, dp);
           int pp = dk == NK_ConstantPathNode || dk == NK_ConstantPathTargetNode ? nt_ref(nt, dp, "parent") : -1;
@@ -18813,6 +18876,9 @@ int desugar_errno_aliases_left(Compiler *c, LowerCtx *lc, int id) {
     char bp[512], sp[256], rp[512];
     for (int b = errno_body(nt, pa, id), g = 0; b >= 0 && g++ < 256; b = errno_body(nt, pa, b)) {
       if (errno_body_path(nt, pa, b, bp, sizeof bp) && ew_list_has(&g_ew_owners, bp)) return 0;
+      /* (a qualified reopen inside another body, `module App::Inner` inside
+         `module B`, whose resolved path is an owner) */
+      if (errno_body_resolved(nt, pa, b, bp, sizeof bp) && ew_list_has(&g_ew_owners, bp)) return 0;
       /* (a superclass that resolves to an owner; one that resolves to no body folds) */
       int sc = nt_kind(nt, b) == NK_ClassNode ? nt_ref(nt, b, "superclass") : -1;
       int r = sc >= 0 ? errno_spell(nt, sc, sp, sizeof sp) : -1;
@@ -50146,7 +50212,7 @@ int desugar_fwd_super_to_rest_left(Compiler *c, LowerCtx *lc, int id) {
 void analyze_desugar_caches_free(const Compiler *c) {
   if (!c) return;
   g_ew_nt = NULL; g_ew_count = -1; g_ew_n = 0;
-  ew_list_clear(&g_ew_owners); ew_list_clear(&g_ew_bodies);
+  ew_list_clear(&g_ew_owners); ew_list_clear(&g_ew_bodies); ew_cw_clear();
   sce_pending_clear();
   free(g_sce_pend); g_sce_pend = NULL; g_sce_cpend = 0;
   free(g_sce_vis); g_sce_vis = NULL; g_sce_cvis = 0;
