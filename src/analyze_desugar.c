@@ -20641,7 +20641,13 @@ static int fwd_dyn_send_walk(const NodeTable *nt, int n, int depth, char *seen) 
    leaving a call to a function it never made. (Not the keywords: a keyword
    rest costs each call that passes none an empty Hash, and each forward a
    copy of it.) Cached per def. */
+static int fwd_mm_cycles(const NodeTable *nt, int def);
 static int fwd_mm_channels(const NodeTable *nt, int def) {
+  return fwd_mm_cycles(nt, def) ? 0 : 4;
+}
+/* Does method_missing DefNode `def`'s chain pass the block on through a
+   send of a computed name on self (fwd_dyn_send_walk)? Cached per def. */
+static int fwd_mm_cycles(const NodeTable *nt, int def) {
   static const NodeTable *cnt; static int ccount; static signed char *cache;
   if (def < 0) return 0;
   if (cnt != nt || ccount != nt->count) {
@@ -20655,7 +20661,47 @@ static int fwd_mm_channels(const NodeTable *nt, int def) {
     cache[def] = fwd_dyn_send_walk(nt, nt_ref(nt, def, "body"), 8, seen) ? 1 : 2;
     free(seen);
   }
-  return cache[def] == 1 ? 0 : 4;
+  return cache[def] == 1;
+}
+/* Mark in seen[] the defs the subtree at `n` calls with no receiver,
+   followed up to `depth` deep. */
+static void fwd_chain_collect(const NodeTable *nt, int n, int depth, char *seen) {
+  if (n < 0) return;
+  if (nt_kind(nt, n) == NK_CallNode && depth > 0 && nt_ref(nt, n, "receiver") < 0) {
+    const char *nm = nt_str(nt, n, "name");
+    if (nm) NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      if (seen[d] || nt_ref(nt, d, "receiver") >= 0) continue;
+      const char *dn = nt_str(nt, d, "name");
+      if (!dn || !sp_streq(dn, nm)) continue;
+      seen[d] = 1;
+      fwd_chain_collect(nt, nt_ref(nt, d, "body"), depth - 1, seen);
+    }
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    fwd_chain_collect(nt, ch, depth, seen);
+}
+/* Is DefNode `def` a method_missing whose chain passes the block on through
+   a send of a computed name on self (fwd_mm_cycles), or a def such a
+   method_missing calls with no receiver, up to eight deep? The yield
+   inliner calls these through their proc forms: spliced, the send can
+   reach method_missing again and the copies nest without end. Cached. */
+int fwd_mm_chain_member(const NodeTable *nt, int def) {
+  static const NodeTable *cnt; static int ccount; static char *marks;
+  if (def < 0 || def >= nt->count) return 0;
+  if (cnt != nt || ccount != nt->count) {
+    free(marks);
+    marks = sp_xcalloc((size_t)nt->count + 1, 1);
+    cnt = nt; ccount = nt->count;
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      const char *dn = nt_str(nt, d, "name");
+      if (!dn || !sp_streq(dn, "method_missing") || nt_ref(nt, d, "receiver") >= 0) continue;
+      if (!fwd_mm_cycles(nt, d)) continue;
+      marks[d] = 1;
+      fwd_chain_collect(nt, nt_ref(nt, d, "body"), 8, marks);
+    }
+  }
+  return marks[def];
 }
 /* The channels the calls of `name` hand a `...` forwarder beyond the
    positional one: 2 when one passes keywords, 4 when one passes a block. A

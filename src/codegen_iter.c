@@ -664,6 +664,51 @@ static int inline_target_same(const InlineTarget *a, const InlineTarget *b) {
          a->cm_self_id == b->cm_self_id && a->implicit_self == b->implicit_self && a->self_below == b->self_below;
 }
 
+/* Does the subtree at `n`, `lvl` blocks inside a literal block, read or
+   write a local from outside that block? */
+static int mm_blk_reads_outer(const NodeTable *nt, int n, int lvl) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if ((k == NK_LocalVariableReadNode || k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
+       k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) &&
+      nt_int(nt, n, "depth", 0) > lvl) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (mm_blk_reads_outer(nt, ch, nt_is_block_kind(nt_kind(nt, ch)) ? lvl + 1 : lvl)) return 1;
+  return 0;
+}
+/* Does block body n hold a `return` or a `redo` of its own (not one in a
+   lambda or a def inside it)? Run as a proc in the clone, the block's
+   `return` did not leave the method around the call, and its `redo` did
+   not run the block again. */
+static int mm_blk_jumps(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ReturnNode || k == NK_RedoNode) return 1;
+  if (k == NK_LambdaNode || k == NK_DefNode) return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (mm_blk_jumps(nt, ch)) return 1;
+  return 0;
+}
+/* May call `id` to a method of a block-forwarding method_missing chain run
+   the method's clone with its block? With no block; with a forwarded one
+   that is a real proc (a function's parameter, outside any splice); with a
+   literal block that reads no local from outside it and has no `return`
+   or `redo` of its own. Any other literal block is spliced, as before: the
+   proc built from it could not capture the local, and a proc's `return`
+   or `redo` does not act on the method around the call. */
+static int mm_clone_call_safe(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0) return 1;
+  if (nt_kind(nt, blk) == NK_BlockArgumentNode)
+    return g_inline_depth == 0 || forwarded_real_proc(blk, resolve_forwarded_block(c, blk)) != NULL;
+  if (nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int body = nt_ref(nt, blk, "body");
+  return !mm_blk_reads_outer(nt, body, 0) && !mm_blk_jumps(nt, body);
+}
+
 int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   if (g_plan_check) ucall_emitted(id);
   const NodeTable *nt = c->nt;
@@ -710,6 +755,12 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   }
   Scope *m = &c->scopes[mi];
   if (!m->yields) return 0;
+  /* a call that passes its block on (`&blk`) to a method of a
+     method_missing chain that passes the block on through a computed send
+     runs the method's clone (make_yield_proc_forms): spliced, the send
+     could reach method_missing again and the copies nested until the
+     renames ran out. A literal block's call still splices the chain once. */
+  int mm_pf = fwd_mm_chain_member(nt, m->def_node) && !m->is_cmethod ? scope_proc_form_of(c, mi) : -1;
   if (reopen_self_defaults(c, mi) && !repr_self_handle(c, mi)) return 0;
   /* A subclass overriding the method takes its own arm of the cls_id switch;
      splicing this body answered for every class with the base's method. The
@@ -729,6 +780,27 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
       disp_cls = g_emitting_class_id;
   }
   if (takes_class_dispatch(c, id, mi, disp_cls, name)) return 0;
+  /* A method of a method_missing chain that passes the block on through a
+     computed send on self runs by its clone (make_yield_proc_forms), with
+     the call's block as a proc, where the block allows it
+     (mm_clone_call_safe): spliced, the send could come back to
+     method_missing, and the copies nested until the renames ran out and
+     left a call to a function never made. */
+  if (mm_pf >= 0 && c->scopes[mm_pf].class_id >= 0 && (recv >= 0 ? recv_class >= 0 : implicit_self) &&
+      mm_clone_call_safe(c, id)) {
+    Buf rt; memset(&rt, 0, sizeof rt);
+    buf_printf(&rt, "(sp_%s *)", c->classes[c->scopes[mm_pf].class_id].c_name);
+    if (recv >= 0) { buf_puts(&rt, "("); emit_expr(c, recv, &rt); buf_puts(&rt, ")"); }
+    else buf_puts(&rt, g_self ? g_self : "self");
+    int cb = nt_ref(nt, id, "block");
+    int tblk = cb >= 0 ? resolve_forwarded_block(c, cb) : -1;
+    Buf ob; memset(&ob, 0, sizeof ob);
+    emit_reopen_pf_call(c, id, mm_pf, tblk, rt.p, NULL, &ob);
+    if (as_expr) buf_puts(b, ob.p ? ob.p : "0");
+    else { emit_indent(b, indent); buf_printf(b, "(void)(%s);\n", ob.p ? ob.p : "0"); }
+    free(ob.p); free(rt.p);
+    return 1;
+  }
   /* a private or protected method refuses an outside receiver before its body
      is spliced in, as the plain call does */
   {

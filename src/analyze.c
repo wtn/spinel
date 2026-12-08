@@ -29752,6 +29752,12 @@ static char *pf_init_versions(Compiler *c, int n0) {
   return mark;
 }
 
+/* A yielding method in a method_missing chain that passes the block on
+   through a send of a computed name (fwd_mm_chain_member): the inliner
+   calls it through its clone and never splices it. */
+static int pf_missing_chain(Compiler *c, const Scope *src) {
+  return src->class_id >= 0 && !src->is_cmethod && fwd_mm_chain_member(c->nt, src->def_node);
+}
 int make_yield_proc_forms(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   NodeTable *nt = (NodeTable *)c->nt;
@@ -29822,7 +29828,7 @@ int make_yield_proc_forms(Compiler *c) {
     int named = pf_scope_named(c, src, src->name);
     int entry_arm = src->replaced && named >= 0 && named != s && c->scopes[named].entry && !c->scopes[named].yields;
     if (src->class_id >= 0 && !shadow_clone && !exc_init && !display && !exc_text && !hook && !init_version && !entry_arm && !pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) &&
-        !pf_alias_wanted(c, src) && !pf_in_class_dispatch(c, src) && !(src->ctor_cycle && ctor_graph_init(c, s)))
+        !pf_alias_wanted(c, src) && !pf_in_class_dispatch(c, src) && !pf_missing_chain(c, src) && !(src->ctor_cycle && ctor_graph_init(c, s)))
       continue;
     /* A method the program reopens has two definitions in the scope table
        and the last one wins (comp_method_in_class): only that one gets the
