@@ -848,6 +848,32 @@ static int zip_hash_arm_builtin(Compiler *c) {
   return 1;
 }
 
+/* Can a Class or Module value of the program answer each or to_ary? A def
+   self.each (or `class << self`), a define_singleton_method, or a module
+   with an instance each or to_ary that some extend call may put on a class.
+   CRuby's zip then iterates the class value; the Class box here has no
+   :each to send, so in such a program the zip of a class value is
+   NotImplementedError where it runs, and any other program gets CRuby's
+   TypeError. */
+static int class_value_may_answer_each(Compiler *c) {
+  int mod_each = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->def_node < 0 || !sc->name) continue;
+    if (!sp_streq(sc->name, "each") && !sp_streq(sc->name, "to_ary")) continue;
+    if (sc->is_cmethod) return 1;
+    int k = sc->class_id;
+    if (k >= 0 && k < c->nclasses && comp_class_is_module(c, &c->classes[k])) mod_each = 1;
+  }
+  NT_FOREACH_KIND(c->nt, NK_CallNode, cn) {
+    const char *nm = nt_str(c->nt, cn, "name");
+    if (!nm) continue;
+    if (sp_streq(nm, "define_singleton_method")) return 1;
+    if (mod_each && sp_streq(nm, "extend")) return 1;
+  }
+  return 0;
+}
+
 static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const int *tb, TyKind *at,
                           const char *rlen, Buf *b) {
   for (int j = 0; j < nargs; j++) {
@@ -916,6 +942,25 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
       buf_printf(b, " sp_PolyArray *_t%d = ({ (void)(", tb[j]); emit_expr_for_effect(c, argv[j], b);
       buf_printf(b, "); sp_raise_cls(\"TypeError\", \"wrong argument type %s (must respond to :each)\"); (sp_PolyArray *)0; });",
                  conv_builtin_class_name(at[j]));
+      at[j] = TY_POLY_ARRAY;
+      continue;
+    }
+    /* a Class or a Module value: no :each to send to it, so CRuby's TypeError,
+       unless the program defines an each or to_ary some class value may answer */
+    if (at[j] == TY_CLASS) {
+      buf_printf(b, " sp_PolyArray *_t%d = ", tb[j]);
+      if (class_value_may_answer_each(c)) {
+        /* (the program is built, and the zip that reaches such a class value is NotImplementedError where it runs) */
+        buf_puts(b, "({ (void)(");
+        emit_expr_for_effect(c, argv[j], b);
+        buf_puts(b, "); sp_raise_cls(\"NotImplementedError\", \"Array#zip of a Class or Module value that defines each or to_ary is not supported\"); (sp_PolyArray *)0; });");
+      }
+      else {
+        buf_puts(b, "sp_zip_arg(");
+        emit_boxed(c, argv[j], b);
+        buf_puts(b, ");");
+      }
+      buf_printf(b, " SP_GC_ROOT(_t%d);", tb[j]);
       at[j] = TY_POLY_ARRAY;
       continue;
     }
@@ -16669,9 +16714,16 @@ static int face_probe_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      and break state an arm abandoned partway through left set: a `times`
      arm dropped inside its loop left the loop depth raised, and the next
      method's ensure emitted a `continue` with no loop round it) */
+  /* (an arm dropped partway through leaves the plain name a String bang's
+     re-entry wrote into the node: the name the call has is put back) */
+  char arm_name[128];
+  snprintf(arm_name, sizeof arm_name, "%s", nt_str(c->nt, id, "name"));
   ArmProbe ap; arm_probe_begin(c, &ap, pre);
   if (setjmp(g_unsup_recover) == 0) *nat = emit_face_arm(c, id, kind, flags, box, in_switch, val);
-  else { ok = 0; arm_probe_dropped(&ap); }
+  else {
+    ok = 0; arm_probe_dropped(&ap);
+    if (!sp_streq(nt_str(c->nt, id, "name"), arm_name)) nt_node_set_str((NodeTable *)c->nt, id, "name", arm_name);
+  }
   arm_probe_end(c, &ap, ok);
   view_unbind(sv_argov);
   return ok;
