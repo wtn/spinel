@@ -1580,6 +1580,8 @@ static int cf_protocol_name(const char *nm) {
   return 0;
 }
 
+int an_protocol_method_name(const char *nm) { return cf_protocol_name(nm); }
+
 /* the statements' value: the last one, -1 for none */
 static int cf_tail(CF *f, int st) {
   if (st < 0) return -1;
