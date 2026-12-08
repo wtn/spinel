@@ -444,15 +444,22 @@ const char *sp_file_readlink(const char *path) {SP_GC_ROOT_STR(path); sp_file_pa
    raising while it is on; the caller reads it back and answers nil (#3893). */
 sp_bool sp_convert_soft = 0;
 sp_bool sp_convert_failed = 0;
-/* A rational-syntax denominator written as digits that reads zero raises
-   ZeroDivisionError, as CRuby's does, with `exception: false` too. The raise
-   leaves the parse before its caller clears sp_convert_soft, so it is
-   cleared here first. */
-static void sp_str_to_c_zero_den(const char *dp, double d) {
-  if (d == 0.0 && *dp >= '0' && *dp <= '9') {
+/* A rational-syntax denominator that reads zero raises ZeroDivisionError,
+   as CRuby's does, with `exception: false` too. The raise leaves the parse
+   before its caller clears sp_convert_soft, so it is cleared here first. */
+static void sp_str_to_c_zero_den(double d) {
+  if (d == 0.0) {
     sp_convert_soft = 0;
     sp_raise_cls("ZeroDivisionError", "divided by 0");
   }
+}
+static double sp_c_strtod(const char *p, size_t n) {
+  char sb[64], *buf = n < sizeof sb ? sb : (char *)malloc(n + 1);
+  if (!buf) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  memcpy(buf, p, n); buf[n] = '\0';
+  double v = strtod(buf, NULL);
+  if (buf != sb) free(buf);
+  return v;
 }
 /* One number of a Complex string, by Ruby's syntax: digits, a fraction
    (".5" too) and an exponent. strtod also reads "nan", "inf", "infinity",
@@ -470,14 +477,17 @@ static double sp_c_num(const char *p, char **end) {
     if (*e == '+' || *e == '-') e++;
     if (*e >= '0' && *e <= '9') { while (*e >= '0' && *e <= '9') e++; q = e; }
   }
-  size_t n = (size_t)(q - p);
-  char sb[64], *buf = n < sizeof sb ? sb : (char *)malloc(n + 1);
-  if (!buf) sp_raise_cls("NoMemoryError", "failed to allocate memory");
-  memcpy(buf, p, n); buf[n] = '\0';
-  double v = strtod(buf, NULL);
-  if (buf != sb) free(buf);
   *end = (char *)q;
-  return v;
+  return sp_c_strtod(p, (size_t)(q - p));
+}
+/* A rational-syntax denominator: digits only, as CRuby's read_den takes
+   it, so "1/-2", "1/.5" and "1/2e1" end the number at the slash or after
+   the digits */
+static double sp_c_den(const char *p, char **end) {
+  const char *q = p;
+  while (*q >= '0' && *q <= '9') q++;
+  *end = (char *)q;
+  return q == p ? 0.0 : sp_c_strtod(p, (size_t)(q - p));
 }
 /* A part the parse read as a Float ("1.0", "2e3") or as a Rational ("1/2",
    which a Complex keeps in its Float slot, as Complex(Rational(1, 2), 0)
@@ -502,7 +512,7 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
     if (end != p) {
       parsed = 1;
       /* rational-syntax component "n/d" */
-      if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); a /= d; end = de; } }
+      if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_den(dp, &de); if (de != dp) { sp_str_to_c_zero_den(d); a /= d; end = de; } }
       int af = sp_c_num_is_f(p, end);
       if (*end == 'i') { im = a; fin = end + 1; if (af) fl |= SP_CPLX_IM_F; }
       else {
@@ -511,7 +521,7 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
         const char *q = end;
         double b2 = sp_c_num(q, &end);
         if (end != q) {
-          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); b2 /= d; end = de; } }
+          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_den(dp, &de); if (de != dp) { sp_str_to_c_zero_den(d); b2 /= d; end = de; } }
           if (*end == 'i') { im = b2; fin = end + 1; if (sp_c_num_is_f(q, end)) fl |= SP_CPLX_IM_F; }
           else fin = q;   /* an imaginary number without the 'i' suffix ("1+2") is invalid */
         }
