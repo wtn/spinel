@@ -8749,7 +8749,8 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
             emit_indent(g_pre, g_indent);
             buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", ht, ab2.p ? ab2.p : "sp_box_nil()");
             free(ab2.p);
-            /* A poly-VALUED variant takes the converting entry rather than a
+            /* A poly-VALUED variant, or a String-keyed Integer or String one a declared
+               signature pinned, takes the converting entry rather than a
                pointer cast: the variants are separate C structs, so a boxed
                hash of another one read through the cast kept its keys and read
                every value as another type's zero -- silently (#3998). The
@@ -8757,7 +8758,9 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
                matches, so an already-right hash keeps its identity. */
             const char *conv2 = pt == TY_STR_POLY_HASH  ? "sp_poly_as_str_poly_hash"
                               : pt == TY_SYM_POLY_HASH  ? "sp_poly_as_sym_poly_hash"
-                              : pt == TY_POLY_POLY_HASH ? "sp_poly_as_poly_poly_hash" : NULL;
+                              : pt == TY_POLY_POLY_HASH ? "sp_poly_as_poly_poly_hash"
+                              : pt == TY_STR_INT_HASH   ? "sp_poly_as_str_int_hash"
+                              : pt == TY_STR_STR_HASH   ? "sp_poly_as_str_str_hash" : NULL;
             if (conv2) buf_printf(out, "%s(_t%d)", conv2, ht);
             else       buf_printf(out, "(sp_%sHash *)_t%d.v.p", hn, ht);
             return;
