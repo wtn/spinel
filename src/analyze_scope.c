@@ -2598,6 +2598,52 @@ static int mf_module_of(Compiler *c, int dn) {
    alias, undef or define a method (an accessor, or a def of `base`, its
    first `len` bytes, nested in other code), reach or list one by name, or
    call `base` at all? */
+/* Does `defined?(nm.m)` in the body of module ci ask another constant's method? Only when nm provably names something else: no
+   write of the name in any form (`nm = v`, `Scope::nm = v`, `||=`, `&&=`, an operator write, a multiple assignment's target, an
+   autoload) anywhere, no `module nm` or `class nm` body that is ci's, and no way to write a name the program does not spell
+   (a const_set with a computed name, an eval or a class_eval with a string). A constant the program neither defines nor writes
+   (OpenSSL) and one a module or class of the program other than ci opens both qualify. A const_set of the name, on any receiver,
+   is a write of it. */
+static int mf_names_other(Compiler *c, int ci, const char *nm) {
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *wn = NULL;
+    if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+        k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode)
+      wn = nt_str(nt, id, "name");
+    else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+             k == NK_ConstantPathOperatorWriteNode) {
+      int t = nt_ref(nt, id, "target");
+      wn = t >= 0 ? nt_str(nt, t, "name") : NULL;
+      if (t < 0) return 0;
+    }
+    else if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (!cn) continue;
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      if (sp_streq(cn, "const_set") || sp_streq(cn, "autoload")) {
+        const char *an = ac > 0 && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode)
+                         ? nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content") : NULL;
+        if (!an || sp_streq(an, nm)) return 0;
+      }
+      else if (sp_streq(cn, "eval") || ((sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "instance_eval") ||
+                                         sp_streq(cn, "class_exec") || sp_streq(cn, "module_exec")) && ac > 0))
+        return 0;
+    }
+    else if (k == NK_ClassNode || k == NK_ModuleNode) {
+      const char *leaf = NULL;
+      int owner;
+      if (elab_header_class(c, id, &owner, &leaf) < 0 && !leaf) continue;
+      if (leaf && sp_streq(leaf, nm) && mf_module_of(c, id) == ci) return 0;
+      continue;
+    }
+    if (wn && sp_streq(wn, nm)) return 0;
+  }
+  return 1;
+}
+static int mf_own_ci = -1;   /* (the module mf_module_blocks reads) */
+static Compiler *mf_comp;
 static int mf_body_blocks(const NodeTable *nt, int node, const char *base, int len) {
   static const char *const names[] = { "public", "private", "protected", "private_class_method",
     "public_class_method", "alias_method", "remove_method", "undef_method", "define_method",
@@ -2613,6 +2659,13 @@ static int mf_body_blocks(const NodeTable *nt, int node, const char *base, int l
     return dn && (int)strlen(dn) == len && !strncmp(dn, base, (size_t)len);
   }
   if (nt_is_module_body_kind(k)) return 0;
+  /* `defined?(Other.base)` asks another constant's method and calls nothing; one of the module's own answers by
+     what has run, so that stays a block */
+  if (k == NK_DefinedNode) {
+    int v = nt_ref(nt, node, "value"), r = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+    const char *vn = r >= 0 ? nt_str(nt, v, "name") : NULL, *rn = r >= 0 && (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode) ? nt_str(nt, r, "name") : NULL;
+    if (vn && rn && mf_comp && mf_names_other(mf_comp, mf_own_ci, rn) && (int)strlen(vn) == len && !strncmp(vn, base, (size_t)len)) return 0;
+  }
   if (k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
   const char *nm = k == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
@@ -2626,6 +2679,7 @@ static int mf_body_blocks(const NodeTable *nt, int node, const char *base, int l
    method as written (the dispatcher among them), not one to block on. */
 static int mf_module_blocks(Compiler *c, int ci, const char *base, int len) {
   const NodeTable *nt = c->nt;
+  mf_comp = c; mf_own_ci = ci;
   for (int dn = 0; dn < nt->count; dn++) {
     if (!class_def_is_module(nt, dn) || mf_module_of(c, dn) != ci) continue;
     int body = class_def_body(nt, dn), n = 0;
