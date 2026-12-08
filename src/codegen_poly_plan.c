@@ -121,11 +121,31 @@ static long g_pa_trial_kept, g_pa_trial_dropped;
 /* (codegen_internal.h) the kinds sp_poly_enum_proc walks, and a Float Range,
    which it answers with the TypeError a walk of one raises (without it the
    Range fell to the user-class switch's NoMethodError) */
-void emit_penum_kind_test(Buf *b, int tv) {
+/* Has the program a Range of objects or of Times (a Range of Dates), whose walk the builtin arm does by succ? */
+static int prog_has_obj_range(Compiler *c) {
+  static Compiler *memo_c; static int memo_n = -1, memo_v;
+  if (memo_c == c && memo_n == c->nt->count) return memo_v;
+  int any = 0;
+  for (int id = comp_kind_first(c, NK_RangeNode); id >= 0 && !any; id = comp_kind_next(c, id)) {
+    int ends[2] = { nt_ref(c->nt, id, "left"), nt_ref(c->nt, id, "right") };
+    for (int e = 0; e < 2 && !any; e++) {
+      if (ends[e] < 0) continue;
+      TyKind t = comp_ntype(c, ends[e]);
+      any = !(t == TY_INT || t == TY_FLOAT || t == TY_STRING || t == TY_SYMBOL || t == TY_NIL || t == TY_BIGINT || t == TY_UNKNOWN);
+    }
+  }
+  /* (a Range built by Range.new, or by a call, is not seen here) */
+  memo_c = c; memo_n = c->nt->count; memo_v = any;
+  return any;
+}
+void emit_penum_kind_test(Compiler *c, Buf *b, int tv) {
   buf_printf(b, "_t%d.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(_t%d.cls_id) || sp_poly_is_hash_kind(_t%d.cls_id) || "
                 "_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE || _t%d.cls_id == SP_BUILTIN_ENUMERATOR || "
-                "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE)",
+                "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE",
              tv, tv, tv, tv, tv, tv, tv);
+  if (prog_has_obj_range(c))
+    buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_OBJ_RANGE || _t%d.cls_id == SP_BUILTIN_TIME_RANGE", tv, tv);
+  buf_puts(b, ")");
 }
 /* (codegen_internal.h) an Array (or Hash) subclass instance is boxed as its
    Array (or Hash): one whose class answers `name` itself keys the dispatch
@@ -2054,7 +2074,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
          user-class switch's NoMethodError (#4840). So does a String Range
          (a Range of Symbols too), over its members. */
       buf_puts(b, "if (");
-      emit_penum_kind_test(b, tv);
+      emit_penum_kind_test(c, b, tv);
       emit_arysub_own_name_exclusions(c, id, name, b, tv);
       buf_printf(b, ") { _t%d = ", tr);
       plan_put_result(c, id, ret, pcall, b);
