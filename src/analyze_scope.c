@@ -9286,6 +9286,37 @@ static const char *include_shadow_copy(Compiler *c, int ci, int mod, const char 
   return NULL;
 }
 
+/* Set by process_include_body while it copies a conditional include's
+   methods: the defs ensure_module_alias_defs makes are copied then alone */
+static int g_inc_alias_defs;
+/* The aliases module mod makes of its defs (`alias_method :b, :a`), each
+   as a def of the module's, a copy of the method it names under the new
+   name: a conditional include gives a class a guarded copy of each, as of a
+   def. The class's alias table, which an include that runs for sure fills
+   (register_include_attrs), holds no guard. Made once for a module. */
+static void ensure_module_alias_defs(Compiler *c, int mod_id) {
+  if (mod_id < 0 || mod_id >= c->nclasses) return;
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int a = 0; a < c->classes[mod_id].naliases; a++) {
+    ClassInfo *mod = &c->classes[mod_id];
+    if (mod->alias_sg && mod->alias_sg[a]) continue;
+    const char *nw = mod->alias_new[a], *old = module_alias_root(mod, mod->alias_old[a]);
+    if (!nw || !old || comp_method_in_class(c, mod_id, nw) >= 0) continue;
+    int src = comp_method_in_class(c, mod_id, old);
+    int sd = src >= 0 ? c->scopes[src].def_node : -1;
+    if (sd < 0 || nt_kind(nt, sd) != NK_DefNode || c->scopes[src].shadow) continue;
+    int def = nt_clone_subtree(nt, sd);
+    if (def < 0) continue;
+    nt_node_set_str(nt, def, "name", nw);
+    nt_node_set_int(nt, def, "alias_def", 1);
+    comp_grow_node_arrays(c);
+    int loc = c->classes[mod_id].alias_node && c->classes[mod_id].alias_node[a] >= 0 ? c->classes[mod_id].alias_node[a] : c->classes[mod_id].def_node;
+    int psc = loc >= 0 && loc < c->node_cap && c->nscope[loc] >= 0 ? c->nscope[loc] : 0;
+    int e = c->nscopes;
+    walk_scope(c, def, psc, mod_id);
+    if (e < c->nscopes && c->scopes[e].def_node == def) c->scopes[e].is_transplanted_source = 1;
+  }
+}
 /* Does class ci's own table carry a visibility for name? */
 static int class_declares_vis(const ClassInfo *ci, const char *name) {
   for (int i = 0; i < ci->nvis; i++)
@@ -9584,6 +9615,8 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
   for (int ms = 0; ms < snap; ms++) {
     Scope *src = &c->scopes[ms];
     if (src->class_id != mod_id || !src->name) continue;
+    /* (an alias's def: a conditional include's alone) */
+    if (!g_inc_alias_defs && src->def_node >= 0 && nt_int(nt, src->def_node, "alias_def", 0)) continue;
     /* a module function is the module's private instance method too, so
        an includer gets a copy, as of an instance method; every other
        class-level method stays module-side */
@@ -10400,7 +10433,10 @@ void process_include_body(Compiler *c, int ci, int body_node) {
     int *cells = guard ? sp_xcalloc((size_t)c->nclasses, sizeof(int)) : NULL;
     int s0 = c->nscopes;
     int plain = (here && !guard) || unplaced;
+    g_inc_alias_defs = guard && mx[j].conditional;
+    if (g_inc_alias_defs) ensure_module_alias_defs(c, mod_id);
     include_module_methods(c, ci, mod_id, guard, plain, cells, mx[j].stmt);
+    g_inc_alias_defs = 0;
     for (int s = s0; plain && s < c->nscopes; s++)
       if (c->scopes[s].class_id == ci && c->scopes[s].is_include_copy) { c->scopes[s].mixin_unversioned = 1; comp_touch_scope_shape(c, s); }
     for (int s = s0; here && !guard && !layered && s < c->nscopes; s++)

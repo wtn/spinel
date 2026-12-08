@@ -1,0 +1,16 @@
+[:dep, 1]
+[:dep, 2]
+[:dep, 5]
+true
+:none
+:none
+false
+[:dep, 1]
+[:own, 1]
+[:dep, 5]
+[:dep, 1]
+:parent
+:none
+[:dep, 1]
+[:dep, 4]
+[:dep, 5]
