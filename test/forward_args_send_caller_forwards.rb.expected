@@ -1,0 +1,6 @@
+[:a, 1, 2, :blk]
+[:b, 1, 0, :noblk]
+[:c, nil, 0, :only]
+[:d, 3, 0, :noblk]
+[:e, 1, 2, :deep]
+[:f, nil, 0, :noblk]

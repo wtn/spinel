@@ -20507,6 +20507,7 @@ static int fwd_same_name_builtin(const FwdCtx *fx, int def, int call, const char
 }
 static int any_call_passes_keywords(const NodeTable *nt, const char *name);
 static int any_call_passes_block(const NodeTable *nt, const char *name);
+static int fwd_callers_channels(const NodeTable *nt, const char *name, int depth);
 /* a name whose builtin takes any arguments: a proc's call, a send */
 static int fwd_takes_anything_name(const char *name) {
   return sp_streq(name, "call") || sp_streq(name, "send") || sp_streq(name, "__send__") ||
@@ -20525,8 +20526,9 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
        (keywords into `pr.call(...)` were dropped beside json's call) */
     if (sh >= 0 && fwd_takes_anything_name(name)) {
       const char *dname = nt_str(nt, def, "name");
-      if (dname && any_call_passes_keywords(nt, dname)) sh |= 3;
-      if (dname && any_call_passes_block(nt, dname)) sh |= 4;
+      int cc = dname ? fwd_callers_channels(nt, dname, 8) : 0;
+      if (cc & 2) sh |= 3;
+      if (cc & 4) sh |= 4;
     }
     /* every def of the name a `...` forwarder (io-event's Timers::Handle
        `def call(...) = @block.call(...)`, its own name): a name that takes
@@ -20598,6 +20600,85 @@ static int any_call_passes_block(const NodeTable *nt, const char *name) {
     if (fwd_call_names(nt, id, name, &skip) && nt_ref(nt, id, "block") >= 0) return 1;
   }
   return 0;
+}
+/* Does the subtree at `n` pass a block on through a send on self whose name
+   is not a literal (`__send__(m, ...)`, `self.send(name, &b)`), or call a def
+   that does,
+   followed through the defs it calls with no receiver up to `depth` deep?
+   seen[] marks the defs already followed. */
+static int fwd_dyn_send_walk(const NodeTable *nt, int n, int depth, char *seen) {
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    int ac = 0; const int *av = nt_call_args(nt, n, &ac);
+    int blk = nt_ref(nt, n, "block");
+    int passes = (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) ||
+                 (ac >= 1 && av && nt_kind(nt, av[ac - 1]) == NK_ForwardingArgumentsNode);
+    int on_self = nt_ref(nt, n, "receiver") < 0 || nt_kind(nt, nt_ref(nt, n, "receiver")) == NK_SelfNode;
+    if (nm && passes && on_self && is_send_family(nm) && ac >= 1 && av &&
+        nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) return 1;
+    if (nm && depth > 0 && nt_ref(nt, n, "receiver") < 0) {
+      NT_FOREACH_KIND(nt, NK_DefNode, d) {
+        if (seen[d] || nt_ref(nt, d, "receiver") >= 0) continue;
+        const char *dn = nt_str(nt, d, "name");
+        if (!dn || !sp_streq(dn, nm)) continue;
+        seen[d] = 1;
+        if (fwd_dyn_send_walk(nt, nt_ref(nt, d, "body"), depth - 1, seen)) return 1;
+      }
+    }
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (fwd_dyn_send_walk(nt, ch, depth, seen)) return 1;
+  return 0;
+}
+/* The channel a method_missing `...` forwarder (DefNode `def`) takes
+   beyond the positional one: the block. The calls that end in it are
+   rewritten into its calls later, in the fixpoint, so none is a call of it
+   by name. Not where its chain passes the block on through a send of a
+   computed name on self: that send can come back to method_missing, and
+   the yield inliner then splices the chain until its renames run out,
+   leaving a call to a function it never made. (Not the keywords: a keyword
+   rest costs each call that passes none an empty Hash, and each forward a
+   copy of it.) Cached per def. */
+static int fwd_mm_channels(const NodeTable *nt, int def) {
+  static const NodeTable *cnt; static int ccount; static signed char *cache;
+  if (def < 0) return 0;
+  if (cnt != nt || ccount != nt->count) {
+    free(cache);
+    cache = sp_xcalloc((size_t)nt->count + 1, 1);
+    cnt = nt; ccount = nt->count;
+  }
+  if (!cache[def]) {
+    char *seen = sp_xcalloc((size_t)nt->count + 1, 1);
+    seen[def] = 1;
+    cache[def] = fwd_dyn_send_walk(nt, nt_ref(nt, def, "body"), 8, seen) ? 1 : 2;
+    free(seen);
+  }
+  return cache[def] == 1 ? 0 : 4;
+}
+/* The channels the calls of `name` hand a `...` forwarder beyond the
+   positional one: 2 when one passes keywords, 4 when one passes a block. A
+   call that forwards a `...` of its own carries what the calls of its
+   method pass, followed up to `depth` methods up (`def go(n, ...) =
+   fwd(n, ...)` into `def fwd(n, ...) = __send__(:target, n, ...)`). */
+static int fwd_callers_channels(const NodeTable *nt, const char *name, int depth) {
+  int ch = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int skip;
+    if (!fwd_call_names(nt, id, name, &skip)) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    if (ac >= 1 + skip && av && nt_kind(nt, av[ac - 1]) == NK_KeywordHashNode) ch |= 2;
+    if (nt_ref(nt, id, "block") >= 0) ch |= 4;
+    if (depth > 0 && ac >= 1 && av && nt_kind(nt, av[ac - 1]) == NK_ForwardingArgumentsNode) {
+      int up = fwd_def_around(nt, id);
+      const char *un = up >= 0 ? nt_str(nt, up, "name") : NULL;
+      if (un && sp_streq(un, "method_missing")) ch |= fwd_mm_channels(nt, up);
+      else if (un && !sp_streq(un, name)) ch |= fwd_callers_channels(nt, un, depth - 1);
+    }
+    if (ch == 6) break;
+  }
+  return ch;
 }
 /* Rewrite the anonymous `&` forwards in one method body into reads of the
    method's synthetic block param. A nested def/class/module is a scope of its
@@ -21720,7 +21801,8 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
              channel always, keywords when a caller passes them, the block
              when one passes a block). A fixed-arity builtin keeps the
              refusal below. */
-          sh = 1 | (any_call_passes_keywords(nt, dname) ? 2 : 0) | (any_call_passes_block(nt, dname) ? 4 : 0);
+          sh = 1 | fwd_callers_channels(nt, dname, 8);
+          if (sp_streq(dname, "method_missing")) sh |= fwd_mm_channels(nt, def);
         }
         /* A forwarder no call names, of a name the runtime calls itself
            in the shape of the builtin it forwards to (fwd_uncalled_rest),

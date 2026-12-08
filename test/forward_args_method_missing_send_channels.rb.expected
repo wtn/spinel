@@ -1,0 +1,8 @@
+[:zz, 1, :blk]
+[:zz, 1, :noblk]
+[:zz, nil, :only]
+[:go_a, [1, 2], 20]
+[:go_b, [], :noblk]
+:other
+[3, 3]
+[-2, -6]
