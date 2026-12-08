@@ -18023,7 +18023,13 @@ int desugar_value_callable_forwards(Compiler *c) {
     else if (rt == TY_POLY && fwd_poly_recv_one_param_iter(name) &&
              (anon || (blockless_form && nt_ref(nt, id, "arguments") < 0 && fwd_own_named_block(c, id, ex) &&
               !hash_two_value_iter(name) && !recv_may_reach_program_method(c, id, rt, name)) || sp_streq(name, "each_char") || sp_streq(name, "each_line") ||
-              sp_streq(name, "each_byte"))) {
+              sp_streq(name, "each_byte") ||
+              /* (a Proc or Method local that is no block of the method's own, `x.each_slice(2, &b)`: never nil, so
+                 the block form alone; each_slice and each_cons yield one Array, which the callable takes as the
+                 block would) */
+              (ct == TY_PROC || ct == TY_METHOD) && (sp_streq(name, "each_slice") || sp_streq(name, "each_cons")) &&
+              ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode &&
+              !fwd_own_named_block(c, id, ex) && !hash_two_value_iter(name) && !recv_may_reach_program_method(c, id, rt, name))) {
       /* A poly receiver (`@mutex.synchronize { @items.dup }.each(&)`, a
          snapshot handed out from under a lock) has no static element type
          to read a yield shape from, and the decline below left the forward
