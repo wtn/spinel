@@ -1,0 +1,148 @@
+---
+v: !ruby/hash-with-ivars:K
+  ivars:
+    :@foo: :sym
+    :@none:
+    :@h:
+      a:
+      - 1.5
+      - true
+  elements: {}
+==
+---
+v:
+  w:
+  - !ruby/hash-with-ivars:K
+    ivars:
+      :@foo: :sym
+      :@none:
+      :@h:
+        a:
+        - 1.5
+        - true
+    elements: {}
+  - x: !ruby/array:A
+    - !ruby/hash:P {}
+    - !ruby/string:S "y"
+==
+--- !ruby/hash-with-ivars:K
+ivars:
+  :@foo: :sym
+  :@none:
+  :@h:
+    a:
+    - 1.5
+    - true
+elements:
+  1: !ruby/string:S '<<'
+  ! '': !ruby/array:A []
+==
+---
+- !ruby/string:S "y"
+- !ruby/string:S 'a: b'
+- !ruby/string:S " lead"
+- !ruby/string:S 'true'
+- !ruby/string:S |-
+  multi
+  line
+- !ruby/string:S "- x"
+- !ruby/string:S ":s"
+==
+---
+s: !ruby/string:S |
+  multi
+  line
+t: !ruby/string:S ''
+==
+--- !ruby/hash:M::Deep
+q: 1
+==
+---
+- - !ruby/array:A
+    - !ruby/array:A
+      - 1
+==
+--- !ruby/hash:P {}
+--- !ruby/array:A
+- 1
+Psych::DisallowedClass: Tried to dump unspecified class: P
+==
+Psych::DisallowedClass: Tried to dump unspecified class: A
+==
+Psych::DisallowedClass: Tried to dump unspecified class: S
+==
+---
+a: !ruby/hash:P {}
+--- !ruby/hash-with-ivars:K
+ivars:
+  :@foo: :sym
+  :@none:
+  :@h:
+    a:
+    - 1.5
+    - true
+elements: {}
+--- !ruby/hash-with-ivars:Plain
+ivars:
+  :@foo: bar
+elements: {}
+==
+--- !ruby/hash-with-ivars:Plain
+ivars:
+  :@foo: bar
+elements:
+  a: 1
+  :b:
+  - 1
+  - 2
+==
+--- !ruby/hash:P {}
+==
+--- !ruby/hash:P
+a:
+  z: 1
+==
+--- !ruby/array:A []
+==
+--- !ruby/array:A
+- 1
+- - 2
+- x
+==
+--- !ruby/string:S x
+==
+--- !ruby/string:S ''
+==
+--- !ruby/string:S '123'
+==
+---
+k: !ruby/hash:P
+  a:
+    z: 1
+a: !ruby/array:A
+- 1
+s: !ruby/string:S v
+e: !ruby/hash:P {}
+ea: !ruby/array:A []
+==
+---
+- !ruby/hash:P
+  a:
+    z: 1
+- !ruby/array:A
+  - 1
+- !ruby/string:S v
+- !ruby/hash:P {}
+- !ruby/array:A []
+- !ruby/hash-with-ivars:Plain
+  ivars:
+    :@foo: bar
+  elements:
+    a: 1
+    :b:
+    - 1
+    - 2
+==
+---
+!ruby/string:S key: 1
+==

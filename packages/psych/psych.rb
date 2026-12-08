@@ -23,7 +23,12 @@
 # once the load permits its class (a Date or Time included) or under
 # unsafe_load, an Encoding (!ruby/encoding), an ordered map (!!omap),
 # `freeze: true`, dumping a value Psych would tag (a Range, a program's own
-# object), and a collection as a mapping key in a dump. Psych.parse and
+# object), and a collection as a mapping key in a dump. A subclass of Hash,
+# Array or String is dumped under Psych's tag (!ruby/hash:Name,
+# !ruby/array:Name, !ruby/string:Name, and !ruby/hash-with-ivars:Name for a
+# Hash subclass with instance variables); loading such a document back, and
+# dumping an Array or String subclass with instance variables, raise
+# NotImplementedError. Psych.parse and
 # the event and node APIs (Psych::Nodes, Psych::Handler) are not provided.
 
 module Psych
@@ -1339,12 +1344,34 @@ module Psych
 
     def node(obj, root: false, sequence: false, mapping: false, simple_key: false)
       if obj.is_a?(Hash)
+        unless obj.instance_of?(Hash)
+          # a Hash subclass: Psych's !ruby/hash:Name, or with instance
+          # variables a mapping of `ivars` and `elements`
+          ivars = obj.instance_variables
+          if ivars.empty?
+            write_indicator("!ruby/hash:#{obj.class.name}", true, false, false)
+          else
+            write_indicator("!ruby/hash-with-ivars:#{obj.class.name}", true, false, false)
+            vars = {}
+            ivars.each { |name| vars[name] = obj.instance_variable_get(name) }
+            elements = {}
+            obj.each { |k, v| elements[k] = v }
+            block_mapping({ "ivars" => vars, "elements" => elements }, mapping)
+            return
+          end
+        end
         if obj.empty?
           flow_empty("{", "}")
         else
           block_mapping(obj, mapping)
         end
       elsif obj.is_a?(Array)
+        unless obj.instance_of?(Array)
+          unless obj.instance_variables.empty?
+            raise NotImplementedError, "Psych.dump of an Array subclass with instance variables is not supported in Spinel's psych"
+          end
+          write_indicator("!ruby/array:#{obj.class.name}", true, false, false)
+        end
         if obj.empty?
           flow_empty("[", "]")
         else
@@ -1418,18 +1445,25 @@ module Psych
         raise NotImplementedError, "an empty Symbol is not supported in Spinel's psych dump" if obj.to_s.empty?
         emit_scalar(":#{obj}", "plain", simple_key)
       elsif obj.is_a?(String)
-        string_node(obj, simple_key)
+        tagged = !obj.instance_of?(String)
+        if tagged
+          unless obj.instance_variables.empty?
+            raise NotImplementedError, "Psych.dump of a String subclass with instance variables is not supported in Spinel's psych"
+          end
+          write_indicator("!ruby/string:#{obj.class.name}", true, false, false)
+        end
+        string_node(obj, simple_key, tagged)
       else
         raise NotImplementedError, "Psych.dump of a #{obj.class} is not supported in Spinel's psych"
       end
     end
 
-    def string_node(o, simple_key)
+    def string_node(o, simple_key, tagged = false)
       style = "plain"
       if o.match?(/\n(?!\Z)/)
         style = "|"
       elsif o == "<<"
-        write_indicator("!!str", true, false, false)
+        write_indicator("!!str", true, false, false) unless tagged
         emit_scalar(o, "'", simple_key)
         return
       elsif o == "y" || o == "Y" || o == "n" || o == "N"
@@ -1679,6 +1713,12 @@ module Psych
   end
 
   def self.sp_check_dump(o, classes, symbols)
+    # a subclass of Hash, Array or String is dumped under its own tag
+    if (o.is_a?(Hash) && !o.instance_of?(Hash)) || (o.is_a?(Array) && !o.instance_of?(Array)) ||
+       (o.is_a?(String) && !o.instance_of?(String))
+      raise DisallowedClass.new("dump", o.class.name) unless classes.include?(o.class.name)
+      o.instance_variables.each { |name| sp_check_dump(o.instance_variable_get(name), classes, symbols) }
+    end
     if o.is_a?(Hash)
       o.each do |k, v|
         sp_check_dump(k, classes, symbols)
