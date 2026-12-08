@@ -1983,9 +1983,13 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (!blk && !fx_basic_only(f->self, name) && fx_kernel(name, argc, argv, &out)) return out;
   /* initialize_copy and its kin of Object do nothing: a super from the
      program's answers the object */
-  if (fx_is_fx_object(f->self) && argc == 1 &&
-      (!strcmp(name, "initialize_copy") || !strcmp(name, "initialize_dup") || !strcmp(name, "initialize_clone")))
+  if (fx_is_fx_object(f->self) && argc >= 1 && argc <= 2 &&
+      (!strcmp(name, "initialize_copy") || !strcmp(name, "initialize_dup") || !strcmp(name, "initialize_clone"))) {
+    /* initialize_dup and initialize_clone of Object call initialize_copy */
+    if (name[12] != 'o' && fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy")))
+      fx_send(f->self, "initialize_copy", 1, argv);
     return f->self;
+  }
   /* the hooks of Class and Module do nothing by default: a super from the
      hook of the program answers nil */
   if (f->self.tag == SP_TAG_CLASS && argc == 1 &&
