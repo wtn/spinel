@@ -1,6 +1,6 @@
 # A `...` forwarder into a builtin of its own name, with a destructuring
-# leading parameter, is refused: the destructured `(x, y)` is not passed
-# to the builtin as it is.
+# leading parameter, hands the builtin what follows the destructured
+# `(x, y)`, as passed.
 class Box
   def first((x, y), ...) = [1, 2, 3].first(...)
 end
