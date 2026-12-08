@@ -16981,6 +16981,7 @@ void sp_Fiber_init_opts(sp_Fiber *f, sp_RbVal kw);
    proc's lifetime. The per-variant lookup fn is emitted by codegen
    alongside the hash type it closes over. */
 void sp_hashproc_cap_scan(void *p);
+sp_RbVal sp_poly_hash_to_proc(sp_RbVal h);   /* lib/sp_poly_cold.c */
 
 /* Random instance methods + Kernel#srand moved to lib/sp_random.c
    (see sp_random.h for the sp_Random type and prototypes). */
