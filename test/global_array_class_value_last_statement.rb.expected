@@ -1,0 +1,8 @@
+"Alpha"
+"Beta"
+[:helper, :test_a]
+[:helper, :test_a]
+[:hidden]
+[:test_b]
+[:test_b]
+[]

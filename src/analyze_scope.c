@@ -15092,6 +15092,16 @@ static int pivs_var_stores(Compiler *c, NodeKind rk, const char *vn, int key, ch
    by its name, in every class. 0 when another store or read reaches it, or
    no write is in sight. The variable's nodes are read off the index
    (PX_GVAR, PX_CVAR), in node order. */
+/* Is call u's value thrown away: a statement before its list's last
+   (comp_value_dropped) or the program's own last statement, whose value
+   nothing reads, also through the branches of an if or unless that is
+   one itself? */
+static int pivs_value_thrown(Compiler *c, int u) {
+  if (comp_value_dropped(c, u)) return 1;
+  VpUp up;
+  VpUpKind k = vp_climb(c->nt, comp_parent_map(c), u, VPS_IF | VPS_UNLESS, &up);
+  return k == VPU_DROPPED || (k == VPU_ENDED && nt_kind(c->nt, up.parent) == NK_ProgramNode);
+}
 static int pivs_var_elems(Compiler *c, NodeKind rk, const char *vn, char *set, int depth) {
   const NodeTable *nt = c->nt;
   int glob = rk == NK_GlobalVariableReadNode, saw = 0;
@@ -15122,7 +15132,7 @@ static int pivs_var_elems(Compiler *c, NodeKind rk, const char *vn, char *set, i
     const char *un = nt_str(nt, u, "name");
     int self = 0;
     for (int i = 0; PIVS_SELF[i] && un && !self; i++) self = sp_streq(un, PIVS_SELF[i]);
-    if (self && !comp_value_dropped(c, u)) return 0;
+    if (self && !pivs_value_thrown(c, u)) return 0;
     if (!pivs_local_push_ok(c, u, set, depth)) return 0;
   }
   return 1;
