@@ -20632,19 +20632,7 @@ static int fwd_dyn_send_walk(const NodeTable *nt, int n, int depth, char *seen) 
     if (fwd_dyn_send_walk(nt, ch, depth, seen)) return 1;
   return 0;
 }
-/* The channel a method_missing `...` forwarder (DefNode `def`) takes
-   beyond the positional one: the block. The calls that end in it are
-   rewritten into its calls later, in the fixpoint, so none is a call of it
-   by name. Not where its chain passes the block on through a send of a
-   computed name on self: that send can come back to method_missing, and
-   the yield inliner then splices the chain until its renames run out,
-   leaving a call to a function it never made. (Not the keywords: a keyword
-   rest costs each call that passes none an empty Hash, and each forward a
-   copy of it.) Cached per def. */
 static int fwd_mm_cycles(const NodeTable *nt, int def);
-static int fwd_mm_channels(const NodeTable *nt, int def) {
-  return fwd_mm_cycles(nt, def) ? 0 : 4;
-}
 /* Does method_missing DefNode `def`'s chain pass the block on through a
    send of a computed name on self (fwd_dyn_send_walk)? Cached per def. */
 static int fwd_mm_cycles(const NodeTable *nt, int def) {
@@ -20719,7 +20707,7 @@ static int fwd_callers_channels(const NodeTable *nt, const char *name, int depth
     if (depth > 0 && ac >= 1 && av && nt_kind(nt, av[ac - 1]) == NK_ForwardingArgumentsNode) {
       int up = fwd_def_around(nt, id);
       const char *un = up >= 0 ? nt_str(nt, up, "name") : NULL;
-      if (un && sp_streq(un, "method_missing")) ch |= fwd_mm_channels(nt, up);
+      if (un && sp_streq(un, "method_missing")) ch |= 4;   /* (as the forward below) */
       else if (un && !sp_streq(un, name)) ch |= fwd_callers_channels(nt, un, depth - 1);
     }
     if (ch == 6) break;
@@ -21848,7 +21836,14 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
              when one passes a block). A fixed-arity builtin keeps the
              refusal below. */
           sh = 1 | fwd_callers_channels(nt, dname, 8);
-          if (sp_streq(dname, "method_missing")) sh |= fwd_mm_channels(nt, def);
+          /* (a method_missing takes the block: the calls that end in it
+             are rewritten into its calls later, in the fixpoint, so none
+             is a call of it by name. A chain that passes it on through a
+             send of a computed name on self runs by the clone,
+             fwd_mm_chain_member. Not the keywords: a keyword rest costs
+             each call that passes none an empty Hash, and each forward a
+             copy of it.) */
+          if (sp_streq(dname, "method_missing")) sh |= 4;
         }
         /* A forwarder no call names, of a name the runtime calls itself
            in the shape of the builtin it forwards to (fwd_uncalled_rest),
