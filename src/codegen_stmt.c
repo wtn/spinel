@@ -4241,6 +4241,14 @@ static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
     emit_boxed_text(c, pt, sn, b);
     buf_printf(b, ", _t%d); })", tp);
   }
+  /* ...and an Integer subject against a Bignum value (`in ^big`), where a
+     Bignum that fits a word equals the Integer of its value */
+  else if (pt == TY_INT && comp_ntype(c, valnode) == TY_BIGINT && repr_of(c, valnode).kind != RK_BOXED) {
+    int tp = ++g_tmp;
+    buf_printf(b, "({ sp_Bigint *_t%d = ", tp);
+    emit_expr(c, valnode, b);
+    buf_printf(b, "; _t%d && sp_bigint_fits_int(_t%d) && (sp_int)sp_bigint_to_int(_t%d) == _t%d; })", tp, tp, tp, t);
+  }
   /* an Integer scrutinee against a Float value, or the reverse, is equal
      exactly, as == is (#7505); a literal within 2^53 keeps the plain C
      comparison, which is exact then */
@@ -8277,6 +8285,20 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
   }
   else if (pt == TY_BIGINT && comp_ntype(c, cond) == TY_BIGINT) {
     buf_printf(b, "(sp_bigint_cmp(_t%d, ", t); emit_expr(c, cond, b); buf_puts(b, ") == 0)");
+  }
+  else if ((pt == TY_BIGINT && comp_ntype(c, cond) == TY_INT && repr_of(c, cond).kind != RK_BOXED) ||
+           (pt == TY_INT && comp_ntype(c, cond) == TY_BIGINT && repr_of(c, cond).kind != RK_BOXED)) {
+    /* a Bignum and an Integer: a Bignum that fits a word equals the Integer
+       of its value (2**64 - 2**64 + 5 matches `when 5`); comparing the
+       pointer with the integer never matched */
+    int tb = ++g_tmp, ti = ++g_tmp;
+    if (pt == TY_BIGINT) {
+      buf_printf(b, "({ sp_int _t%d = ", ti); emit_expr(c, cond, b);
+      buf_printf(b, "; sp_Bigint *_t%d = _t%d; ", tb, t);
+    } else {
+      buf_printf(b, "({ sp_int _t%d = _t%d; sp_Bigint *_t%d = ", ti, t, tb); emit_expr(c, cond, b); buf_puts(b, "; ");
+    }
+    buf_printf(b, "_t%d && sp_bigint_fits_int(_t%d) && (sp_int)sp_bigint_to_int(_t%d) == _t%d; })", tb, tb, tb, ti);
   }
   else return 0;
   return 1;
