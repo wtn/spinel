@@ -22741,6 +22741,10 @@ typedef struct EmitUnitState {
      and a global's `||=` emitted after it took the guard, naming a `self`
      the top level has none of */
   const char *orw_store_guard;
+  /* the call statement whose warn(uplevel:) call-site record is written
+     (g_upl_wrapped): a refusal inside it skipped the restore, and a later
+     emission of the call took it as recorded and wrote no record */
+  int upl_wrapped;
   int move_depth;   /* instance_exec scope moves (comp_scope_move_unwind) */
   int view_depth;   /* codegen views (view_unwind) */
   MtabMark mt;      /* --method-table-check's frame and brackets (mtab_unwind) */
@@ -22773,6 +22777,7 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->open_defaults = g_open_defaults;
   s->ctor_blk_tmp = g_ctor_blk_tmp;
   s->orw_store_guard = g_orw_store_guard;
+  s->upl_wrapped = g_upl_wrapped;
 }
 
 static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
@@ -22790,6 +22795,7 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   g_open_defaults = s->open_defaults;
   g_ctor_blk_tmp = s->ctor_blk_tmp;
   g_orw_store_guard = s->orw_store_guard;
+  g_upl_wrapped = s->upl_wrapped;
 }
 /* A probe's snapshot of the emitter state, for a probe that may be
    abandoned by a longjmp partway through a loop or a nested body. */
