@@ -1245,6 +1245,19 @@ static int np_check_ahead_ok(Compiler *c, int id, int fe) {
   for (int i = 0; i < an; i++) if (!np_operand_pure(c, av[i])) return 0;
   return 1;
 }
+/* Is call id's `&` argument settled ahead of the call: checked where it
+   runs (CB_CHECK) with the check put ahead, by emit_call_non_proc_block for
+   a value and emit_call_block_arg_stmt for a statement, or bound as written
+   in a program with no to_proc of its own? */
+int block_arg_checked_ahead(Compiler *c, int id) {
+  const char *cn;
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0 || nt_kind(c->nt, blk) != NK_BlockArgumentNode || nt_safe_nav(c->nt, id)) return 0;
+  int cb = cplan_block_arg(c, id, &cn);
+  /* (one bound as written converts nothing where the program has no to_proc) */
+  if (cb == CB_BINDS) return !an_user_defines_method(c, "to_proc");
+  return cb == CB_CHECK && np_check_ahead_ok(c, id, nt_ref(c->nt, blk, "expression"));
+}
 static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cn;
