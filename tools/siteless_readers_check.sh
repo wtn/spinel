@@ -47,6 +47,7 @@ src/codegen.c:inspect_ivars_pick_scope
 src/codegen.c:obj_arm_calls_own_inspect1
 src/codegen.c:obj_deconstruct_keys_method
 src/codegen.c:pp_prints_by_rt
+src/codegen.c:reject_range_to_json_nonint
 src/codegen.c:user_deconstruct_scope
 src/compiler.c:prog_has_cls_user_display
 src/analyze.c:pdn_lookup
