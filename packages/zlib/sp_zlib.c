@@ -756,7 +756,7 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
   const unsigned char *p = (const unsigned char *)src;
   int kind = sp_zlib_wrap_kind((int)window_bits);
   size_t off = 0;
-  uint32_t want = 0;
+  uint32_t want = 0, gz_isize = 0;
   int check = 0;   /* 0 none, 1 adler32, 2 crc32 */
 
   if (kind == SP_Z_AUTO) {
@@ -795,13 +795,20 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
   /* The trailer follows the last deflate block, at the byte the inflate
      stopped on (the whole bytes its bit buffer read ahead are not yet
      used); bytes after the trailer are ignored, as CRuby's inflate ignores
-     them. A trailer cut short is not checked. */
+     them. A gzip trailer cut short is an error the Ruby side names; a zlib one is
+     not checked. */
   {
     size_t t = off + s.pos - (size_t)(s.bitcnt / 8);
     if (check == 1 && n >= t + 4)
       want = ((uint32_t)p[t] << 24) | ((uint32_t)p[t + 1] << 16) | ((uint32_t)p[t + 2] << 8) | (uint32_t)p[t + 3];
-    else if (check == 2 && n >= t + 8)
+    else if (check == 2 && n >= t + 8) {
       want = (uint32_t)p[t] | ((uint32_t)p[t + 1] << 8) | ((uint32_t)p[t + 2] << 16) | ((uint32_t)p[t + 3] << 24);
+      gz_isize = (uint32_t)p[t + 4] | ((uint32_t)p[t + 5] << 8) | ((uint32_t)p[t + 6] << 16) | ((uint32_t)p[t + 7] << 24);
+    }
+    else if (check == 2) {
+      /* a gzip trailer cut short: none of it, or part (the Ruby side names the error) */
+      free(o.p); sp_zlib_err = n <= t ? "footer is not found" : "footer is truncated"; return NULL;
+    }
     else check = 0;
   }
   if (check == 1 && sp_zlib_adler32(1, o.p, o.len) != want) {
@@ -809,6 +816,9 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
   }
   if (check == 2 && sp_zlib_crc32(0, o.p, o.len) != want) {
     free(o.p); sp_zlib_err = "invalid compressed data -- crc error"; return NULL;
+  }
+  if (check == 2 && gz_isize != (uint32_t)o.len) {
+    free(o.p); sp_zlib_err = "invalid compressed data -- length error"; return NULL;
   }
 
   char *r = sp_str_alloc_raw(o.len + 1);
