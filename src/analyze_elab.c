@@ -6672,6 +6672,18 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
   return o;
 }
 
+/* Is name a mixin's hook (included, extended, prepended)? Only include,
+   extend and prepend call one back, and each is a load effect the node's own
+   ask answers (lr_call_defines) */
+static int lr_mix_hook_name(const char *name) {
+  for (int kind = 0; kind < 3; kind++) {
+    const char *h[2];
+    int nh = definition_form_hooks((const char *[]){ "include", "extend", "prepend" }[kind], 0, h);
+    for (int j = 0; j < nh; j++) if (sp_streq(h[j], name)) return 1;
+  }
+  return 0;
+}
+
 /* What may a method the runtime calls back by itself (a protocol's,
    method_name_implicitly_invoked; one a builtin or a node's syntax
    calls on an object, ic_core_callback) do: 0 nothing, else the most any
@@ -6683,7 +6695,7 @@ static int lr_callbacks_define(Compiler *c, int depth) {
   if (r->callbacks && !r->watch) return r->callbacks - 1;
   int o = 0;
   for (int i = 0; i < r->nnames && o != LR_OPAQUE_DEFINES; i++)
-    if ((i == 0 || strcmp(r->names[i - 1], r->names[i]) != 0) &&
+    if ((i == 0 || strcmp(r->names[i - 1], r->names[i]) != 0) && !lr_mix_hook_name(r->names[i]) &&
         (method_name_implicitly_invoked(r->names[i]) || ic_core_callback(r->names[i], 0)))
       o = lr_most(o, lr_callee_defines(c, r->names[i], 1, depth));
   /* (kept while a def is asked too: a def's root that finds its guess did
