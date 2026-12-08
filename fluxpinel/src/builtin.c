@@ -1589,6 +1589,10 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
       const char *cls = caller ? fx_bt_builtin_cls(recv, name, &singleton) : NULL;
       int d __attribute__((cleanup(fx_bt_builtin_exit))) = cls ? fx_bt_builtin_enter(cls, name, singleton) : -1;
       if (fx_class_core(NULL, recv, name, argc, argv, blk, &out)) return out;
+      /* a method of a reopened Class or Module; one of Object comes after
+         the builtin methods, below */
+      m = fx_find_method(fx_lookup_class(recv), fx_name_sym(name));
+      if (m && m->owner == L.object) m = NULL;
     }
   } else if (fx_is_kernel_object(recv)) {
     /* an object of the kernel: the methods of its class are the rows of
