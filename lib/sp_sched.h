@@ -85,6 +85,8 @@ typedef struct sp_thread {
                                       it on another worker corrupts both workers' TLS. */
   unsigned char     placed;        /* queued on home_wid by placement and not yet run: a worker
                                       going into a blocking call gives it back (sched_unplace_locked) */
+  short             sib_wid, sib_n; /* SPINEL_PLACE_SIBLINGS: the helper of the group of threads this
+                                       one starts, and how many it holds (0: none open) */
   double            readied_at;  /* SPINEL_SCHED_STATS=2: when it was last put on a run queue */
   struct sp_thread *rq_next;     /* run-queue link while RUNNABLE */
   struct sp_thread *joiners;     /* threads parked in #join/#value on this one */
