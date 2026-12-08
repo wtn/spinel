@@ -1,0 +1,19 @@
+nil
+:users
+:users
+:tags
+:tags
+nil
+"d"
+"d"
+1
+2
+:u
+[:u]
+1
+11
+"undefined method 'count' for nil"
+[NoMethodError, "private method 'secret=' called for an instance of Plain"]
+[NoMethodError, "undefined method 'secret=' for an instance of Locked"]
+[FrozenError, "can't modify frozen Locked: #<Locked>"]
+:a

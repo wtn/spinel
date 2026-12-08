@@ -14473,6 +14473,38 @@ static void cow_bind_temp(NodeTable *nt, int tw, int tr1, int tr2, const char *t
   nt_node_set_str(nt, tr2, "name", tname); nt_node_set_int(nt, tr2, "depth", 0);
 }
 
+/* Is `recv` a read of an instance variable that the classes of its
+   hierarchy fill with objects of more than one class? A parent's
+   `attr_reader :ast` over `@ast = A.new` in one subclass and `@ast = B.new`
+   in another: through the fixpoint each subclass reads its own class and
+   the parent reads none, and the slot is the boxed join of them once the
+   hierarchy's ivars are joined (propagate_ivars_up, infer_inherited_ivars),
+   after the last round that could take the two calls. */
+static int cow_ivar_joins_boxed(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, recv) != NK_InstanceVariableReadNode) return 0;
+  Scope *s = comp_scope_of(c, recv);
+  const char *ivn = nt_str(nt, recv, "name");
+  if (!s || s->class_id < 0 || s->is_cmethod || !ivn) return 0;
+  int top = -1;
+  for (int a = s->class_id; a >= 0; a = c->classes[a].parent)
+    if (comp_ivar_index(&c->classes[a], ivn) >= 0) top = a;
+  if (top < 0) return 0;
+  TyKind join = TY_UNKNOWN;
+  for (int k = 0; k < c->nclasses; k++) {
+    int under = 0;
+    for (int x = k; x >= 0 && !under; x = c->classes[x].parent) under = x == top;
+    int iv = under ? comp_ivar_index(&c->classes[k], ivn) : -1;
+    if (iv < 0 || !comp_ivar_on(&c->classes[k], iv, IVS_INST)) continue;
+    TyKind kt = c->classes[k].ivar_types[iv];
+    if (ty_is_nil_void_or_unknown(kt)) continue;
+    if (!ty_is_object(kt)) return 0;
+    if (join != TY_UNKNOWN && join != kt) return 1;
+    join = kt;
+  }
+  return 0;
+}
+
 /* `recv.attr ||= value` / `&&=` where the receiver is a builtin a reopening
    gave the reader and the writer to -- a Thread with the accessor
    `Thread.attr_accessor` declared, activesupport's IsolatedExecutionState
@@ -14498,6 +14530,8 @@ int desugar_call_or_write_reopen(Compiler *c) {
     /* (under defined? nothing runs: the operator write stays, "assignment") */
     if (recv < 0 || !attr || val < 0 || defined_operand(nt, id)) continue;
     TyKind rt = infer_type(c, recv);
+    /* (an ivar the hierarchy joins to a boxed slot is a receiver of several kinds) */
+    if ((ty_is_object(rt) || rt == TY_UNKNOWN) && cow_ivar_joins_boxed(c, recv)) rt = TY_POLY;
     if (ty_is_nil_void_or_unknown(rt)) continue;
     free(wname);
     wname = setter_name_of(attr);
