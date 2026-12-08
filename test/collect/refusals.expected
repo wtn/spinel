@@ -1990,6 +1990,54 @@ spinel: 1 refusal, nothing written
 == test/reject/io_reopen_yielding_call.rb [promote] rc=1
 spinel: test/reject/io_reopen_yielding_call.rb:10: unsupported call: node N (CallNode `twice`) recv=GlobalVariableReadNode/ty45 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_accessor.rb [default] rc=1
+spinel: test/reject/ivar_set_computed_class_accessor.rb:9: instance_variable_set with a computed name on a Class value where a class has a `class << self` accessor (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_accessor.rb [promote] rc=1
+spinel: test/reject/ivar_set_computed_class_accessor.rb:9: instance_variable_set with a computed name on a Class value where a class has a `class << self` accessor (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_freeze_body.rb [default] rc=1
+spinel: test/reject/ivar_set_computed_class_freeze_body.rb:8: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_freeze_body.rb [promote] rc=1
+spinel: test/reject/ivar_set_computed_class_freeze_body.rb:8: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_freeze_define_singleton.rb [default] rc=1
+spinel: test/reject/ivar_set_computed_class_freeze_define_singleton.rb:8: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_freeze_define_singleton.rb [promote] rc=1
+spinel: test/reject/ivar_set_computed_class_freeze_define_singleton.rb:8: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_freeze_extend.rb [default] rc=1
+spinel: test/reject/ivar_set_computed_class_freeze_extend.rb:11: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_freeze_extend.rb [promote] rc=1
+spinel: test/reject/ivar_set_computed_class_freeze_extend.rb:11: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_freeze_singleton_class.rb [default] rc=1
+spinel: test/reject/ivar_set_computed_class_freeze_singleton_class.rb:10: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_freeze_singleton_class.rb [promote] rc=1
+spinel: test/reject/ivar_set_computed_class_freeze_singleton_class.rb:10: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_freeze_singleton_def.rb [default] rc=1
+spinel: test/reject/ivar_set_computed_class_freeze_singleton_def.rb:8: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_freeze_singleton_def.rb [promote] rc=1
+spinel: test/reject/ivar_set_computed_class_freeze_singleton_def.rb:8: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_frozen.rb [default] rc=1
+spinel: test/reject/ivar_set_computed_class_frozen.rb:6: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_frozen.rb [promote] rc=1
+spinel: test/reject/ivar_set_computed_class_frozen.rb:6: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_frozen_poly.rb [default] rc=1
+spinel: test/reject/ivar_set_computed_class_frozen_poly.rb:8: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/ivar_set_computed_class_frozen_poly.rb [promote] rc=1
+spinel: test/reject/ivar_set_computed_class_frozen_poly.rb:8: instance_variable_set with a computed name on a Class value in a program that freezes a Class (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/kernel_class_eval_def_class_value_receiver.rb [default] rc=1
 spinel: test/reject/kernel_class_eval_def_class_value_receiver.rb:16: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
