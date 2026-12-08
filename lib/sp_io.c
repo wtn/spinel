@@ -194,11 +194,16 @@ static double sp_io_deadline(sp_File *f) {
    the FILE rather than closing the caller's descriptor -- the FILE structure
    leaks, which is the price of libc having no fdclose(3); the for_fd
    autoclose:false path wraps a dup(2) instead and never pays it (#4208). */
+/* Nor does it close standard input, output or error: a collected
+   `IO.new(1)` closed fd 1 under the program, and its later output went
+   nowhere. CRuby's finalizer leaves descriptors 0 to 2 open, as its #close
+   does (sp_io_retire). */
 static void sp_File_fin(void *p) {
   sp_File *f = (sp_File *)p;
   free(f->rbuf); f->rbuf = NULL;   /* freed here only: a reader takes rbuf without a use (sp_io_use) */
   if (!f->fp || f->closed) return;   /* closed: the FILE is the shared sentinel */
-  if (f->no_autoclose && !f->fno_plus1) { fflush(f->fp); f->fp = NULL; return; }
+  int fd = fileno(f->fp);
+  if ((f->no_autoclose && !f->fno_plus1) || (fd >= 0 && fd <= 2)) { fflush(f->fp); f->fp = NULL; return; }
   fclose(f->fp); f->fp = NULL;
 }
 static void sp_File_scan(void *p) { sp_File *f = (sp_File *)p; if (f->path) sp_mark_string(f->path); if (f->mode) sp_mark_string(f->mode); sp_io_timeout *timeout = SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE); if (timeout) sp_gc_mark(timeout); }
@@ -483,8 +488,12 @@ static int sp_io_retire(sp_File *f) {
   SP_ATOMIC_STORE(&f->fp, sp_io_closed_sentinel(), __ATOMIC_RELAXED);
   /* autoclose=false on an IO that wraps the fd itself: flush and abandon
      the FILE (see sp_File_fin); a for_fd wrapper holds a dup, so its
-     fclose never reaches the caller's descriptor (#4208) */
-  if (f->no_autoclose && !f->fno_plus1) { fflush(fp); return 0; }
+     fclose never reaches the caller's descriptor (#4208). So does a close
+     of descriptor 0, 1 or 2: the handle is closed, its writes raise, and
+     the descriptor stays open, as CRuby leaves standard input, output and
+     error (`IO.new(1).close` closed stdout under the program). */
+  int fd = fp ? fileno(fp) : -1;
+  if ((f->no_autoclose && !f->fno_plus1) || (fd >= 0 && fd <= 2)) { fflush(fp); return 0; }
   return fclose(fp) == 0 ? 0 : -1;
 }
 /* Drop a use. The last one out of a closed handle releases the FILE and
