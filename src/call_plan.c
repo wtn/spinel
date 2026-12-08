@@ -14248,6 +14248,12 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
              "object for the anonymous class", anon_reflect == 1 ? "superclass" : "ancestors");
     return buf;
   }
+  if (nt_int(nt, id, "dc_reflect", 0) && cplan_reachable(c, id)) {
+    *lx = LX_BINDING;
+    snprintf(buf, cap, "unsupported `%s` that can reach a class made from DelegateClass: the "
+             "forwarding methods the call would define are not generated (see docs/limitations.md)", name);
+    return buf;
+  }
   /* a const_set on a receiver known only at run time, of a name constants
      of more than one module share (const_set_slot): constants are C
      globals, one per owner, and which owner's this sets is the receiver's */
