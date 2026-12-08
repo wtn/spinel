@@ -2972,6 +2972,13 @@ static int a_scope_forwards_block_to_keeper(Compiler *c, int mi, int depth) {
     else {
       TyKind rt = infer_type(c, recv);
       if (ty_is_object(rt)) tmi = call_target(c, nid, cls = ty_object_class(rt), tn, 0, NULL);
+      /* `klass.new(&block)` on a class held as a value: an initialize of the program that keeps its block keeps it */
+      else if ((rt == TY_CLASS || ty_is_untyped(rt)) && sp_streq(tn, "new"))
+        for (int si = 1; si < c->nscopes; si++) {
+          const Scope *is = &c->scopes[si];
+          if (is->name && sp_streq(is->name, "initialize") && is->class_id >= 0 && !is->is_cmethod && is->blk_param && is->blk_param[0] &&
+              (!is->yields || a_scope_forwards_block_to_keeper(c, si, depth + 1))) return 1;
+        }
     }
     if (tmi < 0 || tmi == mi) continue;
     Scope *t = &c->scopes[tmi];
