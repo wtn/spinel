@@ -134,6 +134,8 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_builtin_ivars_at, NULL, "an instance variable in a def a builtin class's reopening holds" },
   [LW_SELF_SUPERCLASS] = { "desugar_self_superclass", LF_STMT | LF_FRAMES, { NK_NONE },
     desugar_self_superclass_at, desugar_self_superclass_left, "`class I < self` in a class body" },
+  [LW_DELEGATE_CLASS] = { "desugar_delegate_class", 0, { NK_CallNode },
+    desugar_delegate_class_at, desugar_delegate_class_left, "`DelegateClass(K)` where the program's DelegateClass starts `klass = Class.new(Base)`", desugar_delegate_class_gate },
   [LW_STRUCT_SUBCLASS_NEW_WRITE] = { "desugar_struct_subclass_new_write", 0, { NK_ConstantWriteNode },
     desugar_struct_subclass_new_write_at, desugar_struct_subclass_new_write_left, "`X = K.new(..)` where K < Struct" },
   [LW_REFUSE_SUPERCLASS_EXPRS] = { "refuse_superclass_exprs", 0, { NK_ClassNode },

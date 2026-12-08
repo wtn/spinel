@@ -8697,6 +8697,59 @@ static int anon_super_class(Compiler *c, int k) {
   }
   return 0;
 }
+/* A class below a lowered DelegateClass call (desugar_delegate_class_at),
+   or a descendant of one: the forwarding methods the call would have made
+   are not there. */
+static int dc_super_class(Compiler *c, int k) {
+  for (int x = k, g = 0; x >= 0 && x < c->nclasses && g < 256; x = c->classes[x].parent, g++) {
+    int dn = c->classes[x].def_node;
+    if (!class_def_is_class(c->nt, dn)) continue;
+    if (nt_int(c->nt, dn, "dc_super", 0)) return 1;
+    int b = class_def_builder(c->nt, dn);
+    if (b >= 0 && nt_int(c->nt, b, "dc_lowered", 0)) return 1;
+  }
+  return 0;
+}
+static int is_dc_reflect_name(const char *n) {
+  return n && (sp_streq(n, "method_defined?") || sp_streq(n, "public_method_defined?") ||
+               sp_streq(n, "private_method_defined?") || sp_streq(n, "protected_method_defined?") ||
+               sp_streq(n, "instance_methods") || sp_streq(n, "public_instance_methods") ||
+               sp_streq(n, "private_instance_methods") || sp_streq(n, "protected_instance_methods") ||
+               sp_streq(n, "instance_method") || sp_streq(n, "public_instance_method"));
+}
+/* Mark the calls that list or look up a method of a class below a lowered
+   DelegateClass call: on a constant naming one, on self inside one, and on
+   any receiver the program does not name statically while one exists. The
+   call plan refuses a marked call that codegen emits. */
+static void mark_dc_class_reflection(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = 0;
+  for (int k = 0; k < c->nclasses && !any; k++) any = dc_super_class(c, k);
+  if (!any) return;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    int hit = is_dc_reflect_name(nm);
+    if (!hit && nm && is_send_or_method(nm)) {
+      int a = nt_ref(nt, id, "arguments"), ac = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+      hit = ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode && is_dc_reflect_name(nt_str(nt, av[0], "value"));
+    }
+    if (!hit) continue;
+    int k = -1, known = 0;
+    if (recv >= 0 && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
+      k = const_node_class_index(c, recv);
+      known = 1;
+    }
+    else if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+      Scope *s = comp_scope_of(c, id);
+      if (s && s->class_id >= 0 && s->is_cmethod) { k = s->class_id; known = 1; }
+      else if (c->node_cbody[id] >= 0 && (!s || !s->name)) { k = c->node_cbody[id]; known = 1; }
+    }
+    if (known && (k < 0 || !dc_super_class(c, k))) continue;
+    nt_node_set_int(nt, id, "dc_reflect", 1);
+  }
+}
 static int is_anon_reflect_name(const char *n) {
   return n && (sp_streq(n, "superclass") || sp_streq(n, "ancestors"));
 }
@@ -8982,6 +9035,7 @@ void resolve_parents(Compiler *c) {
   }
   resolve_inherited_aliases(c);
   mark_anon_superclass_reflection(c);
+  mark_dc_class_reflection(c);
 }
 
 /* The site classes of the Class.new and Module.new calls evaluated more than

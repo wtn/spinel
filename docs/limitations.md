@@ -330,8 +330,20 @@ where no class from Options up to Struct defines its own `new`): the class is
 a Struct with those members below Options, and Options' methods answer with
 its members. As with `class S < Struct.new(:a)`, its `superclass` and
 `ancestors` are refused, since no class object stands for the anonymous
-Struct between. Any other call, such as a class method that builds the class
-at run time (`class Logger < Filter[debug: 0, info: 1]`), is refused.
+Struct between.
+
+A call `DelegateClass(K)` or `Mod.DelegateClass(K)` with a constant K,
+written as a superclass, as the value of a constant or as a top-level local, is
+read as `Class.new(Base)` where the program defines `DelegateClass` itself and
+each definition is Active Support's (`ActiveSupport::Delegation`), the text of
+activesupport's delegation.rb. A call to a method of K calls Base's
+`method_missing`, which calls the method on `__getobj__`. The class's own
+methods are those of its body and Base, so `method_defined?`,
+`instance_methods` and `instance_method` on it are refused, as are its
+`superclass` and `ancestors`.
+
+Any other call, such as a class method that builds the class at run time
+(`class Logger < Filter[debug: 0, info: 1]`), is refused.
 For example, the first assignment works, but the second is unsupported:
 
 ```ruby
