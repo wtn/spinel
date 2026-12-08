@@ -1,0 +1,32 @@
+time first(2): TypeError: can't iterate from Time
+time first(2) direct: TypeError: can't iterate from Time
+time last(2): TypeError: can't iterate from Time
+time last(2) direct: TypeError: can't iterate from Time
+time min(2): TypeError: can't iterate from Time
+time min(2) direct: TypeError: can't iterate from Time
+time max(2): TypeError: can't iterate from Time
+time max(2) direct: TypeError: can't iterate from Time
+time excl first(2): TypeError: can't iterate from Time
+time excl first(2) direct: TypeError: can't iterate from Time
+time excl last(2): TypeError: can't iterate from Time
+time excl last(2) direct: TypeError: can't iterate from Time
+time excl min(2): TypeError: can't iterate from Time
+time excl min(2) direct: TypeError: can't iterate from Time
+time excl max(2): TypeError: can't iterate from Time
+time excl max(2) direct: TypeError: can't iterate from Time
+float first(2): TypeError: can't iterate from Float
+float first(2) direct: TypeError: can't iterate from Float
+float last(2): TypeError: can't iterate from Float
+float last(2) direct: TypeError: can't iterate from Float
+float min(2): TypeError: can't iterate from Float
+float min(2) direct: TypeError: can't iterate from Float
+float max(2): TypeError: can't iterate from Float
+float max(2) direct: TypeError: can't iterate from Float
+float excl first(2): TypeError: can't iterate from Float
+float excl first(2) direct: TypeError: can't iterate from Float
+float excl last(2): TypeError: can't iterate from Float
+float excl last(2) direct: TypeError: can't iterate from Float
+float excl min(2): TypeError: can't iterate from Float
+float excl min(2) direct: TypeError: can't iterate from Float
+float excl max(2): TypeError: can't iterate from Float
+float excl max(2) direct: TypeError: can't iterate from Float
