@@ -1,0 +1,3 @@
+class ReflectedShelf
+  @items: Array[String]
+end

@@ -28423,7 +28423,11 @@ static int one_reflect_widen(Compiler *c) {
     for (int k = 0; k < c->nclasses; k++) {
       ClassInfo *kc = &c->classes[k];
       for (int i = 0; i < kc->nivars; i++)
-        if (kc->ivar_types[i] == TY_STR_ARRAY && one_reflect_named(&rf, kc->ivars[i])) {
+        /* (one a signature declares keeps the declared form, as a seeded
+           constant does below: the seed check compares the slot with what
+           is assigned, and a widened slot refused its own String Array) */
+        if (kc->ivar_types[i] == TY_STR_ARRAY && !class_ivar_pinned(kc, kc->ivars[i]) &&
+            one_reflect_named(&rf, kc->ivars[i])) {
           ivar_set_type(kc, i, TY_POLY_ARRAY); changed = 1;
         }
       for (int i = 0; i < kc->ncvars; i++)
