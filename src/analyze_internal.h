@@ -1601,6 +1601,8 @@ void topup_forwarding_arity(Compiler *c);
 void expand_struct_forwarding_super(Compiler *c);
 void refuse_super_init_value(Compiler *c);
 void refuse_initialize_call_value(Compiler *c);
+void collect_mixin_feature_overrides(Compiler *c);
+void refuse_mixin_feature_overrides(Compiler *c);
 void refuse_readonly_global_write(Compiler *c);
 void refuse_cond_core_mixins(Compiler *c);   /* analyze_desugar.c: a builtin module's include or extend under a run-time condition */
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: one site of it */
