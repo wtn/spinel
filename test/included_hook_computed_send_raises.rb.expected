@@ -1,0 +1,4 @@
+:hello
+spinel: the included hook called by a send of a name the run gives is not supported
+false
+builtin NotImplementedError
