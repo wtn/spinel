@@ -3175,6 +3175,15 @@ static SP_UNUSED sp_int sp_bigint_shift_count(sp_Bigint *b) {
    one the slot cannot hold is CRuby's RangeError, as a boxed one is
    (sp_poly_arg_int_chk_slow). Its low word deleted a[0] for
    `a.delete_at(2**70)`. */
+/* Integer#equal? of two Integers held as Bignums (NULL is a nilable slot's
+   nil): the same object, or two values in CRuby's Fixnum range (one bit
+   short of the word), which are one object there by value */
+static SP_UNUSED sp_bool sp_bigint_equal_p(sp_Bigint *a, sp_Bigint *b) {
+  if (a == b) return 1;
+  if (!a || !b) return 0;
+  sp_int fix = (sp_int)(sizeof(sp_int) * 8 - 2);
+  return sp_bigint_bit_length(a) <= fix && sp_bigint_bit_length(b) <= fix && sp_bigint_cmp(a, b) == 0;
+}
 static SP_UNUSED sp_int sp_bigint_arg_int_chk(sp_Bigint *b) {
   if (!sp_bigint_fits_int(b)) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   return (sp_int)sp_bigint_to_int(b);
