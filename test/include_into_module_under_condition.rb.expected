@@ -1,0 +1,25 @@
+[:dep, :nosuper]
+:runs
+:none
+:skips
+[:dep, :parent]
+:parent
+true
+false
+true
+[A, Runs, Dep]
+[:own, [:dep, :nosuper]]
+[:own, :nosuper]
+:only
+:none
+[:over, [:dep, :nosuper]]
+[:over, :nosuper]
+[:kid, [:dep, :nosuper]]
+:only
+:none
+[:dep, :nosuper]
+:topper
+:only
+:only
+:only
+:only

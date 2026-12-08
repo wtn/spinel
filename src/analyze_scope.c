@@ -9816,7 +9816,7 @@ static int module_prepend_list(Compiler *c, int mod_id, int *out, int max);
 /* One module a mixin call in a class body brings: the call, the argument
    naming it (-1 for one a module it names prepends), the module's class
    (-1 for none of the program's) and the LrMixKind. */
-typedef struct { int stmt, ref, mod, kind, list, conditional, body; } BodyMix;
+typedef struct { int stmt, ref, mod, kind, list, conditional, body, via; } BodyMix;
 
 /* The builtin readers have an explicit fallback. Ordinary names use the
    same inherited lookup as a later prepend onto a program class. */
@@ -10298,6 +10298,84 @@ static int mod_in_root_ancestors(Compiler *c, int ci, const char *mod) {
   int rs = root ? builtin_core_class_slot(root) : -1, ms = builtin_core_class_slot(mod);
   return rs >= 0 && ms >= 0 && builtin_core_is_a(rs, ms);
 }
+/* The includes module mod runs under a condition in its own body, and
+   those of the modules it includes for sure, each as a class that includes
+   mod takes it: a conditional include of its own, of the statement the
+   module wrote, late from the module's first body (via). The module holds
+   no copy for such an include: the method behind a guarded copy is each
+   includer's own. One under a condition inside one under a condition is
+   left out. */
+static void cond_includes_brought(Compiler *c, int mod, BodyMix **v, int *k, int *cap, char *seen, int depth) {
+  if (mod < 0 || mod >= c->nclasses || seen[mod] || depth > 64) return;
+  seen[mod] = 1;
+  int n = 0, nb = 0;
+  const LrMixin *mm = elab_class_mixins(c, mod, &n);
+  for (int i = 0; i < n; i++) {
+    if (mm[i].kind != LR_INCLUDE) continue;
+    int d = elab_mixin_module(c, &mm[i]);
+    if (d < 0) continue;
+    if (mm[i].applied) { cond_includes_brought(c, d, v, k, cap, seen, depth + 1); mm = elab_class_mixins(c, mod, &n); continue; }
+    if (mm[i].body > 0) continue;
+    int list = elab_conditional_mixin_list(c, &mm[i]);
+    const LrOpen *ob = elab_class_bodies(c, mod, &nb);
+    if (list < 0 || nb <= 0 || ob[0].node < 0) continue;
+    if (*k + 1 > *cap) { *cap = (*k + 1) * 2; *v = sp_xrealloc(*v, sizeof **v * (size_t)*cap); }
+    (*v)[(*k)++] = (BodyMix){ mm[i].node, -1, d, LR_INCLUDE, list, 1, 0, ob[0].node + 1 };
+  }
+}
+/* Does module m bring module d for sure, by the record: it is d, or an
+   include of its that is not under a condition brings it? */
+static int include_brings_for_sure(Compiler *c, int m, int d, char *seen, int depth) {
+  if (m == d) return 1;
+  if (m < 0 || m >= c->nclasses || seen[m] || depth > 64) return 0;
+  seen[m] = 1;
+  int n = 0;
+  const LrMixin *mm = elab_class_mixins(c, m, &n);
+  for (int i = 0; i < n; i++) {
+    if (mm[i].kind != LR_INCLUDE || !mm[i].applied) continue;
+    if (include_brings_for_sure(c, elab_mixin_module(c, &mm[i]), d, seen, depth + 1)) return 1;
+    mm = elab_class_mixins(c, m, &n);
+  }
+  return 0;
+}
+/* mx with those put ahead of each include of a module that brings them
+   (the brought module sits behind the one that brings it) */
+static BodyMix *body_mixins_with_brought(Compiler *c, int ci, BodyMix *mx, int *n) {
+  if (comp_class_is_module(c, &c->classes[ci]) || !*n) return mx;
+  BodyMix *v = NULL;
+  int k = 0, cap = 0, any = 0;
+  char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  for (int j = 0; j < *n; j++) {
+    if (mx[j].kind == LR_INCLUDE && !mx[j].conditional && mx[j].mod >= 0) {
+      int k0 = k;
+      memset(seen, 0, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+      cond_includes_brought(c, mx[j].mod, &v, &k, &cap, seen, 0);
+      any |= k > k0;
+    }
+    if (k + 1 > cap) { cap = (k + 1) * 2; v = sp_xrealloc(v, sizeof *v * (size_t)cap); }
+    v[k++] = mx[j];
+  }
+  /* (not one the class has for sure by an include of its own, in any of
+     its bodies: its copies are that include's, as before) */
+  int nown = 0;
+  const LrMixin *own = any ? elab_class_mixins(c, ci, &nown) : NULL;
+  for (int j = 0, w = 0; any && j <= k; j++) {
+    if (j == k) { k = w; break; }
+    int drop = 0;
+    for (int i = 0; v[j].via && i < nown && !drop; i++) {
+      if (own[i].kind != LR_INCLUDE || !own[i].applied) continue;
+      memset(seen, 0, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+      drop = include_brings_for_sure(c, elab_mixin_module(c, &own[i]), v[j].mod, seen, 0);
+      own = elab_class_mixins(c, ci, &nown);
+    }
+    if (!drop) v[w++] = v[j];
+  }
+  free(seen);
+  if (!any) { free(v); return mx; }
+  free(mx);
+  *n = k;
+  return v;
+}
 void process_include_body(Compiler *c, int ci, int body_node) {
   const NodeTable *nt = c->nt;
   /* (a core class's or module's reopening keeps its includes as they were:
@@ -10315,6 +10393,7 @@ void process_include_body(Compiler *c, int ci, int body_node) {
     c->classes[ci].cmp_inc_at = 1;
   int n = 0, cond_late = -2;
   BodyMix *mx = body_mixins(c, ci, body_node, 1u << LR_INCLUDE | 1u << LR_PREPEND, &n);
+  if (!core) mx = body_mixins_with_brought(c, ci, mx, &n);
   for (int j = 0; j < n; j++) {
     int arg = mx[j].ref, mod_id = mx[j].mod;
     /* (a conditional prepend is the prepend pass's alone; a conditional
@@ -10323,9 +10402,10 @@ void process_include_body(Compiler *c, int ci, int body_node) {
        their cells) */
     if (mx[j].conditional && (mx[j].kind == LR_PREPEND || core || mod_id < 0 || comp_class_is_module(c, &c->classes[ci])))
       continue;
-    if (mx[j].conditional && late < 0 && cond_late == -2)
+    if (mx[j].conditional && !mx[j].via && late < 0 && cond_late == -2)
       cond_late = mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);
     int jlate = mx[j].conditional && late < 0 ? (mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body_node) : cond_late) : late, list = mx[j].list;
+    if (mx[j].via) jlate = mx[j].via - 1;   /* (one a module it includes brings: late from that module's body) */
     NodeKind ak = arg >= 0 ? nt_kind(nt, arg) : NK_NONE;
     const char *mname = arg < 0 ? c->classes[mod_id].name
                       : nt_is_const_ref_kind(ak) ? key_name(c, arg) : NULL;
