@@ -54,6 +54,9 @@ module Zlib
     # CRuby's error for a gzip stream used out of order (a header field set
     # after the header went out, a closed stream)
     class Error < Zlib::Error; end
+    class NoFooter < Error; end
+    class CRCError < Error; end
+    class LengthError < Error; end
   end
 
   # the OS a gzip header names (CRuby's Zlib::OS_CODE on Unix)
@@ -113,7 +116,47 @@ module Zlib
   end
 
   def gunzip(str)
-    raw_inflate(str, MAX_WBITS + 16)
+    raise GzipFile::Error, "unexpected end of string" if str.bytesize < 10
+    gz_check_flags(str)
+    gz_inflate(str, false)
+  end
+
+  # The flags byte of a gzip header: the header-CRC flag (FHCRC), the
+  # encryption flag and the reserved bits are refused before the member is
+  # read, with CRuby's messages (the reserved bits print as a signed char).
+  def gz_check_flags(str)
+    return unless str.bytesize > 3 && str.getbyte(0) == 0x1f && str.getbyte(1) == 0x8b
+    f = str.getbyte(3)
+    raise GzipFile::Error, "multi-part gzip file is not supported" if (f & 2) != 0
+    raise GzipFile::Error, "encrypted gzip file is not supported" if (f & 0x20) != 0
+    if (f & 0xc0) != 0
+      v = f >= 128 ? f - 256 : f
+      raise GzipFile::Error, "unknown flags 0x%x" % (v & 0xffffffff)
+    end
+  end
+
+  # A gzip stream inflated, its failures named as CRuby names them: a bad
+  # header, checksum or length, a footer missing (NoFooter) or, from gunzip,
+  # cut short; a stream that ends after its header
+  def gz_inflate(str, reader)
+    out = Native.inflate(str, MAX_WBITS + 16)
+    return out unless out.nil?
+    msg = Native.last_error
+    # a stream that ends after a header whose flags promise a field (FEXTRA, FNAME, FCOMMENT)
+    if msg == "not in gzip format" && str.bytesize == 10 && str.getbyte(0) == 0x1f && str.getbyte(1) == 0x8b &&
+       str.getbyte(2) == 8 && (str.getbyte(3) & 0x1c) != 0 && (str.getbyte(3) & 0xe2) == 0
+      raise GzipFile::Error, reader ? "unexpected end of file" : "unexpected end of string"
+    end
+    raise GzipFile::Error, "not in gzip format" if msg == "not in gzip format"
+    raise GzipFile::CRCError, msg if msg == "invalid compressed data -- crc error"
+    raise GzipFile::LengthError, msg if msg == "invalid compressed data -- length error"
+    raise GzipFile::NoFooter, "footer is not found" if msg == "footer is not found"
+    if msg == "footer is truncated"
+      raise GzipFile::NoFooter, "footer is not found" if reader
+      raise GzipFile::Error, "unexpected end of string"
+    end
+    raise GzipFile::Error, "unexpected end of file" if str.bytesize == 10 && str.getbyte(3) == 0
+    raise DataError, msg
   end
 
   def gzip(str, level: DEFAULT_COMPRESSION, strategy: nil)
@@ -549,8 +592,14 @@ module Zlib
     #   def run; begin; yield 7; ensure; nil; end; end
     #   p run { |x| x == 7 }   #=> true
     #   p run { |x| x * 3 }    #=> true, where CRuby says 21
-    def self.open(path)
-      r = new(File.open(path.to_s, "rb"))
+    def self.open(path, **options)
+      f = File.open(path.to_s, "rb")
+      begin
+        r = new(f, **options)
+      rescue Exception
+        f.close
+        raise
+      end
       return r unless block_given?
       result = nil
       begin
@@ -562,8 +611,8 @@ module Zlib
     end
 
     # GzipReader.wrap(io) { |gz| ... }: as open, over an IO it is handed
-    def self.wrap(io)
-      gz = new(io)
+    def self.wrap(io, **options)
+      gz = new(io, **options)
       return gz unless block_given?
       result = nil
       begin
@@ -593,6 +642,35 @@ module Zlib
       @sync = false
       # where the gzip member starts in the IO: rewind goes back there
       @start = io.respond_to?(:pos) ? io.pos : 0
+      @enc = __external_encoding(options[:external_encoding] || options[:encoding])
+      raw = __raw
+      raise Zlib::GzipFile::Error, "not in gzip format" if raw.nil? || raw.bytesize < 2 || raw.getbyte(0) != 0x1f || raw.getbyte(1) != 0x8b
+      Zlib.gz_check_flags(raw)
+    end
+
+    # the encoding the text readers answer: the option (an Encoding, or a
+    # name, "ext:int" taking its first part), else the default external
+    def __external_encoding(e)
+      enc = e.nil? ? Encoding.default_external : e.is_a?(Encoding) ? e : nil
+      if enc.nil?
+        # a transcoding pair ("ext:int") is not modelled
+        raise NotImplementedError, "Zlib::GzipReader encoding #{e.to_s.inspect} is not supported" if e.to_s.include?(":")
+        enc = Encoding.find(e.to_s)
+      end
+      # strings model only UTF-8 and binary
+      unless enc == Encoding::UTF_8 || enc == Encoding::BINARY
+        raise NotImplementedError, "Zlib::GzipReader encoding #{enc.name} is not supported"
+      end
+      enc
+    end
+
+    def external_encoding
+      @enc
+    end
+
+    # a String read as text: the external encoding's
+    def __text(s)
+      s.empty? ? s : s.force_encoding(@enc)
     end
 
     def __open_check
@@ -601,7 +679,7 @@ module Zlib
 
     def data
       __open_check
-      @inflated ||= Zlib.raw_inflate(__raw, Zlib::MAX_WBITS + 16)
+      @inflated ||= Zlib.gz_inflate(__raw, true)
       @data ||= @inflated
     end
 
@@ -625,7 +703,7 @@ module Zlib
         outbuf.replace("") if outbuf
         return nil
       end
-      s = len.nil? ? __take(d.bytesize - @at) : __take(len)
+      s = len.nil? ? __text(__take(d.bytesize - @at)) : __take(len)
       return s unless outbuf
       outbuf.replace(s)
       outbuf
@@ -699,7 +777,7 @@ module Zlib
     def getc
       d = data
       return nil if @at >= d.bytesize
-      __take(__utf8_len(d, @at))
+      __text(__take(@enc == Encoding::BINARY ? 1 : __utf8_len(d, @at)))
     end
 
     # the length of the well-formed UTF-8 character at `at`, or 1: the second
@@ -775,7 +853,7 @@ module Zlib
         e = i ? i + sep.bytesize : d.bytesize
       end
       e = @at + limit if limit && limit >= 0 && @at + limit < e
-      line = __take(e - @at)
+      line = __text(__take(e - @at))
       while para && @at < d.bytesize && d.getbyte(@at) == 10
         @at += 1
         @pos += 1
@@ -824,7 +902,7 @@ module Zlib
 
     def __unget(s)
       d = data
-      @data = d.byteslice(0, @at) + s + d.byteslice(@at, d.bytesize - @at)
+      @data = d.byteslice(0, @at) + s.b + d.byteslice(@at, d.bytesize - @at)
       @pos -= s.bytesize
     end
 
