@@ -11703,6 +11703,20 @@ static int ext_raw_cmp(const void *a, const void *b) {
 typedef struct {
   int stmt, ref, mod, kind, list, conditional, body, open, fbody, own_bi;
 } ExtMix;
+/* Is mixin statement `node` under nothing but branches of conditions on
+   its way up to the class body `open` (an if, an unless, a case arm)? One
+   in a block or a loop may run no time or several, and stays left out. */
+static int ext_under_branches(Compiler *c, int node, int open) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = par ? par[node] : -1, d = 0; p >= 0 && d < 256; p = par[p], d++) {
+    if (p == open) return 1;
+    NodeKind k = nt_kind(nt, p);
+    if (k != NK_StatementsNode && k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode &&
+        k != NK_CaseNode && k != NK_WhenNode) return 0;
+  }
+  return 0;
+}
 /* All singleton mixins (extend / singleton_class.prepend / class << self /
    class << K / K.extend / method-body extends / bsm_mixin) of class ci, in
    exact load execution order (elab_sort_key), deduplicated against ci's own
@@ -11725,7 +11739,12 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
               : mx[i].open >= 0 ? elab_stmt_list(c, mx[i].node, NULL) : -1;
     int list = fbody;
     if (!mx[i].applied) {
-      if (!(mx[i].kind == LR_EXTEND && mx[i].body > 0)) continue;
+      /* (a conditional extend in a class's own body is late from that body,
+         as a conditional include is: its copies are guarded by a cell its
+         statement sets. Not a module's, nor a builtin's.) */
+      int cbody = mx[i].kind == LR_EXTEND && mx[i].body <= 0 && own_bi >= 0 && ci >= 0 &&
+                  !comp_class_is_module(c, &c->classes[ci]) && ext_under_branches(c, mx[i].node, mx[i].open);
+      if (!(mx[i].kind == LR_EXTEND && mx[i].body > 0) && !cbody) continue;
       list = elab_conditional_mixin_list(c, &mx[i]);
       if (list < 0 || ci == comp_core_class(c, CORE_STRING)) continue;
     }
@@ -11810,7 +11829,8 @@ void register_extends(Compiler *c) {
       int is_body = mx[j].body > 0;
       int body = mx[j].fbody;
       int own_bi = mx[j].own_bi;
-      int list = is_body ? mx[j].list : body;
+      int cond_body = !is_body && mx[j].conditional;
+      int list = is_body || cond_body ? mx[j].list : body;
       int set_list = list;
       if (!is_body && !list_has_stmt(c->nt, set_list, s)) {
         int actual = elab_stmt_list(c, s, NULL);
@@ -11855,7 +11875,7 @@ void register_extends(Compiler *c) {
           uncond_seen = sp_xrealloc(uncond_seen, sizeof(int) * (size_t)capseen);
         }
         seen[nseen++] = mod_id;
-        if (!is_body) uncond_seen[nuncond++] = mod_id;
+        if (!is_body && !cond_body) uncond_seen[nuncond++] = mod_id;
         if (sprep) {
           if (nseen_prep == capseen_prep) {
             capseen_prep *= 2;
@@ -11879,11 +11899,12 @@ void register_extends(Compiler *c) {
         if (!is_body && stmt_late == -2)
           stmt_late = jlate = (sprep || own_bi >= 0 || sclass_open) && body >= 0
                               ? prepend_late_stmt(c, ci, body, 0, 0, (1u << LR_EXTEND) | (1u << LR_SG_PREPEND)) : -1;
+        if (cond_body && jlate < 0 && own_bi >= 0) jlate = mixin_cond_late_stmt(c, ci, ob[own_bi].body);
         int guard = jlate >= 0;
         int plain = !guard && !is_body && own_bi > 0 && reopening_may_not_run(c, ob[own_bi].node);
         if (guard && !cells) cells = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int));
         int s0 = c->nscopes;
-        did_clone |= extend_class_with(c, ci, mod_id, inherited, sprep, plain, guard ? cells : NULL, is_body);
+        did_clone |= extend_class_with(c, ci, mod_id, inherited, sprep, plain, guard ? cells : NULL, is_body || cond_body);
         if (is_body && guard) body_stmt_guarded = 1;
         for (int k = s0; plain && k < c->nscopes; k++)
           if (c->scopes[k].class_id == ci && c->scopes[k].is_cmethod) { c->scopes[k].mixin_unversioned = 1; comp_touch_scope_shape(c, k); }
