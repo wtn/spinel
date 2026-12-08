@@ -1,0 +1,25 @@
+true
+true
+false
+true
+false
+true
+true
+true
+[:own]
+[]
+[]
+true
+[:gown]
+[]
+[]
+[:sg]
+[:sg]
+[:gown, :sg]
+true
+true
+true
+false
+true
+[:sg]
+NoMethodError
