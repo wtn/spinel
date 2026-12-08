@@ -42783,6 +42783,28 @@ static void super_spread_by_length(Compiler *c, int id, const int *range) {
     if (kn && sp_streq(kn, nm)) nt_node_set_int(nt, k, "stands_written", 1);
   }
 }
+/* Does a `super` in the program's method `name` of the reopened Array, Hash
+   or Range `ci` lower to the builtin's own call on self? The method the
+   super runs is Enumerable's, and the lowered call is the class's builtin
+   of the name, so only the names whose builtin on a boxed self does what
+   Enumerable's does: Hash#select, which makes a Hash where Enumerable's
+   makes an Array of pairs, is not one, and a name the boxed call has no
+   arm for is left as it was (the super raises NoMethodError when run). */
+static int core_enum_super_takes(Compiler *c, int ci, const char *name) {
+  static const char *const ary[] = { "any?", "all?", "none?", "count", "collect", "map", "detect", "find", "find_all",
+    "select", "filter", "reject", "drop", "take", "first", "each_cons", "each_slice", "entries", "to_a", "inject",
+    "reduce", "sort_by", "sum", "uniq", "zip", NULL };
+  static const char *const hsh[] = { "all?", "any?", "none?", "count", "collect", "map", "detect", "find", "drop",
+    "take", "first", "each_cons", "each_slice", "entries", "to_a", "inject", "reduce", "sort_by",
+    "uniq", "zip", "to_h", NULL };
+  static const char *const rng[] = { "all?", "any?", "none?", "one?", "count", "collect", "map", "select", "filter",
+    "reject", "each_with_index", "reverse_each", "inject", "reduce", "sort", "sort_by", "sum", "uniq", "zip", NULL };
+  const char *const *t = ci == comp_core_class(c, CORE_ARRAY) ? ary : ci == comp_core_class(c, CORE_HASH) ? hsh :
+                         ci == comp_core_class(c, CORE_RANGE) ? rng : NULL;
+  for (int k = 0; t && t[k]; k++) if (sp_streq(t[k], name)) return 1;
+  return 0;
+}
+
 /* Each `super` the call plan finds no method of the program's for, whose
    builtin owner has a call path from a program object's self
    (CallPlan.bpath), is the builtin's own call on self: its name, with
@@ -42815,7 +42837,9 @@ static void lower_builtin_supers(Compiler *c) {
     const char *mname = comp_scope_user_name(st);
     /* (Enumerable's method, which no builtin owner carries: the site's copy desugar_builtins made answers it) */
     int ecopy = (int)nt_int(nt, id, "enum_copy", -1);
-    int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && comp_enum_reaches(c, st->class_id) &&
+    /* (a reopened Array, Hash or Range has Enumerable behind its own methods too: core_enum_super_takes) */
+    int core_enum = st->class_id >= 0 && mname && core_enum_super_takes(c, st->class_id, mname);
+    int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && (core_enum || comp_enum_reaches(c, st->class_id)) &&
                      (ecopy >= 0 || core_method_vis("Enumerable", mname, 0, NULL) == 1);   /* (not is_array_enum_method's Array-only extras: join) */
     if (path == BSP_NONE && !enum_super) continue;
     int blk = nt_ref(nt, id, "block");
@@ -42867,6 +42891,7 @@ static void lower_builtin_supers(Compiler *c) {
     for (int n = id; enum_super && n < m0; n = n == id ? pre : n + 1) {
       if (n >= nt->count) break;
       if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), mn) && cplan_builtin_call(c, n)) {
+        if (core_enum) continue;   /* (the builtin's own arm of the reopened class is that method: no copy) */
         if (ecopy >= 0) nt_node_set_int(nt, n, "enum_copy", ecopy);
         nt_node_set_int(nt, n, "enum_super", 1);
       }
