@@ -23008,6 +23008,151 @@ int desugar_method_override_super(Compiler *c) {
   return changed;
 }
 
+/* `super` in a method of the program's own `class Hash` or `class Array`
+   whose name is one of Enumerable's: the method replaced the builtin, and
+   the super runs Enumerable's, over the elements `each` yields. For an
+   Array that is the builtin's own method; for a Hash it is the Array
+   method over the pairs (`to_a`). Each call binds the builtin. The names
+   are the ones whose result is a new value (each_with_index and the like
+   return the receiver). */
+static int rse_name(const char *nm) {
+  static const char *const names[] = { "select", "filter", "reject", "map", "collect", "sort_by", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  return 0;
+}
+/* Can a method `nm` of the program's stand above Hash or Array: a def of
+   the name outside the two classes' own bodies, an alias or define_method
+   (also one named at run time), or a module mixed into one of the two? */
+static int rse_other_method(const NodeTable *nt, int n0, const int *parent, const char *nm) {
+  for (int d = 0; d < n0; d++) {
+    NodeKind k = nt_kind(nt, d);
+    const char *nn = NULL;
+    if (k == NK_DefNode) {
+      int st = parent[d], owner = st >= 0 ? parent[st] : -1;
+      int cp = owner >= 0 && nt_kind(nt, owner) == NK_ClassNode ? nt_ref(nt, owner, "constant_path") : -1;
+      const char *cn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+      if (nt_ref(nt, d, "receiver") < 0 && cn && (sp_streq(cn, "Hash") || sp_streq(cn, "Array"))) continue;
+      nn = nt_str(nt, d, "name");
+    }
+    else if (k == NK_AliasMethodNode) {
+      nn = sym_or_str_literal(nt, nt_ref(nt, d, "new_name"));
+      if (!nn) return 1;
+    }
+    else if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, d, "name");
+      if (!cn) continue;
+      if (sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend")) {
+        int st = parent[d], owner = st >= 0 ? parent[st] : -1;
+        int cp = owner >= 0 && nt_kind(nt, owner) == NK_ClassNode ? nt_ref(nt, owner, "constant_path") : -1;
+        const char *on = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+        if (nt_ref(nt, d, "receiver") >= 0 || (on && (sp_streq(on, "Hash") || sp_streq(on, "Array")))) return 1;
+        continue;
+      }
+      if (!sp_streq(cn, "define_method") && !sp_streq(cn, "alias_method")) continue;
+      int an = 0; const int *av = nt_call_args(nt, d, &an);
+      nn = an > 0 ? sym_or_str_literal(nt, av[0]) : NULL;
+      if (!nn) return 1;
+    }
+    if (nn && sp_streq(nn, nm)) return 1;
+  }
+  return 0;
+}
+static void rse_rewrite(NodeTable *nt, int n, const char *nm, int hash, const int *preq, int npreq,
+                        const char *bname, int *changed) {
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_scope_owner_kind(k)) return;
+  if (nt_is_super_kind(k)) {
+    int args = k == NK_SuperNode ? nt_ref(nt, n, "arguments") : -1;
+    int blk = nt_ref(nt, n, "block");
+    if (k == NK_ForwardingSuperNode && npreq > 0) {
+      int *el = sp_xmalloc(sizeof(int) * (size_t)npreq);
+      for (int i = 0; i < npreq; i++) {
+        el[i] = fwd_new_node_like(nt, n, "LocalVariableReadNode");
+        nt_node_set_str(nt, el[i], "name", nt_str(nt, preq[i], "name"));
+        nt_node_set_int(nt, el[i], "depth", 0);
+      }
+      args = fwd_new_node_like(nt, n, "ArgumentsNode");
+      nt_node_set_arr(nt, args, "arguments", el, npreq);
+      free(el);
+    }
+    /* (a super with no block of its own hands on the method's) */
+    if (blk < 0 && bname) {
+      int rd = fwd_new_node_like(nt, n, "LocalVariableReadNode");
+      nt_node_set_str(nt, rd, "name", bname);
+      nt_node_set_int(nt, rd, "depth", 0);
+      blk = fwd_new_node_like(nt, n, "BlockArgumentNode");
+      nt_node_set_ref(nt, blk, "expression", rd);
+    }
+    int recv = fwd_new_node_like(nt, n, "SelfNode");
+    if (hash) {
+      int pairs = fwd_new_node_like(nt, n, "CallNode");
+      nt_node_set_str(nt, pairs, "name", "to_a");
+      nt_node_set_ref(nt, pairs, "receiver", recv);
+      nt_node_set_ref(nt, pairs, "arguments", -1);
+      nt_node_set_ref(nt, pairs, "block", -1);
+      nt_mark_builtin_call(nt, pairs);
+      recv = pairs;
+    }
+    nt_node_reset_keep_loc(nt, n, "CallNode");
+    nt_node_set_str(nt, n, "name", nm);
+    nt_node_set_ref(nt, n, "receiver", recv);
+    nt_node_set_ref(nt, n, "arguments", args);
+    nt_node_set_ref(nt, n, "block", blk);
+    nt_mark_builtin_call(nt, n);
+    *changed = 1;
+    /* (the arguments and a literal block of the super may hold a super too) */
+    rse_rewrite(nt, args, nm, hash, preq, npreq, bname, changed);
+    return;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) rse_rewrite(nt, _ch, nm, hash, preq, npreq, bname, changed); }
+}
+int desugar_reopen_enumerable_super(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, *parent = NULL, n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_DefNode || nt_ref(nt, id, "receiver") >= 0) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !rse_name(nm)) continue;
+    int body = nt_ref(nt, id, "body");
+    if (body < 0 || (!nt_subtree_has_kind(nt, body, NK_SuperNode) && !nt_subtree_has_kind(nt, body, NK_ForwardingSuperNode))) continue;
+    if (!parent && !(parent = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    /* a statement of a top-level `class Hash` or `class Array` body */
+    int st = parent[id];
+    int owner = st >= 0 ? parent[st] : -1;
+    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || owner < 0 || nt_kind(nt, owner) != NK_ClassNode ||
+        nt_ref(nt, owner, "superclass") >= 0) continue;
+    int ost = parent[owner];
+    if (ost < 0 || nt_kind(nt, ost) != NK_StatementsNode || parent[ost] < 0 ||
+        nt_kind(nt, parent[ost]) != NK_ProgramNode) continue;
+    int cp = nt_ref(nt, owner, "constant_path");
+    const char *cn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+    if (!cn || (!sp_streq(cn, "Hash") && !sp_streq(cn, "Array"))) continue;
+    int ps = nt_ref(nt, id, "parameters"), npreq = 0;
+    const int *preq = NULL;
+    const char *bname = NULL;
+    if (ps >= 0) {
+      if (nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0) continue;
+      int no = 0, nk = 0, npo = 0;
+      nt_arr(nt, ps, "optionals", &no); nt_arr(nt, ps, "keywords", &nk); nt_arr(nt, ps, "posts", &npo);
+      if (no || nk || npo) continue;
+      preq = nt_arr(nt, ps, "requireds", &npreq);
+      int ok = 1;
+      for (int i = 0; i < npreq && ok; i++) ok = nt_kind(nt, preq[i]) == NK_RequiredParameterNode && nt_str(nt, preq[i], "name");
+      if (!ok) continue;
+      int bp = nt_ref(nt, ps, "block");
+      if (bp >= 0 && !(bname = nt_str(nt, bp, "name"))) continue;
+    }
+    /* (a method with no `&b` hands its block to a bare super all the same,
+       and there is no name to read it by: left as it is) */
+    if (!bname) continue;
+    if (rse_other_method(nt, n0, parent, nm)) continue;
+    rse_rewrite(nt, body, nm, sp_streq(cn, "Hash"), preq, npreq, bname, &changed);
+  }
+  free(parent);
+  return changed;
+}
+
 /* A program's Array#concat replaces an existing method. Keep that builtin
    as the first version, so a call in a method or a kept block can choose
    it until the program's definition runs, through the usual version cells. */
