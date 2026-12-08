@@ -1398,6 +1398,21 @@ int cplan_super_chain_mi(Compiler *c, int id, const Scope *s, int par, const cha
       }
     }
   }
+  /* a class object is an Object: a class method with no class method behind it (a reopened Module's, copied onto
+     each class value) goes on to the instance method of Object's own reopening, which takes the class value as
+     its self (the codegen's super from a class method) */
+  /* (not a name Class or Module answers itself, which comes first: Class#superclass) */
+  if (mi < 0 && s->is_cmethod && s->class_id >= 0 && !builtin_instance_method_known("Class", name) &&
+      !builtin_instance_method_known("Module", name)) {
+    int top = s->class_id;
+    while (c->classes[top].parent >= 0) top = c->classes[top].parent;
+    if (!class_is_blank_slate(c, top) && !cplan_root_under_builtin(c, top)) {
+      int obj = comp_class_is_module(c, &c->classes[top]) ? comp_core_class(c, CORE_OBJECT) : comp_super_parent(c, top, 0);
+      if (obj >= 0 && obj != top) mi = call_target(c, id, obj, name, CT_REACH, ml);
+      /* (one that takes a block is not reached: its function form is the proc one) */
+      if (mi >= 0 && (c->scopes[mi].yields || c->scopes[mi].blk_param)) { mi = -1; *ml = (MethodLookup){ .kind = ML_NONE, .def_class = -1 }; }
+    }
+  }
   if (mi < 0) ml->def_class = -1;
   ml->from = start;
   return mi;
