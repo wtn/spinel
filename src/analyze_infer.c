@@ -2889,7 +2889,8 @@ const char *an_value_methods_class(Compiler *c, int recv, TyKind rt, const char 
                                    const int *argv) {
   if (!name || (!sp_streq(name, "methods") && !sp_streq(name, "public_methods"))) return NULL;
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) return NULL;
-  if (an_object_methods_all_arg(c, -1, argc, argv) != 1) return NULL;
+  int all = an_object_methods_all_arg(c, -1, argc, argv);
+  if (all < 0) return NULL;
   const char *cn = rt == TY_NIL ? "NilClass" : rt == TY_BOOL ? "TrueClass"
                  : rt == TY_INT || rt == TY_BIGINT ? "Integer" : rt == TY_FLOAT ? "Float"
                  : ty_is_string(rt) ? "String" : rt == TY_SYMBOL ? "Symbol"
