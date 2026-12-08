@@ -2551,6 +2551,22 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   return 0;
 }
 
+/* Puts the module m among the ancestors of k, as include ('i'), prepend
+   ('p') or extend ('e') does. */
+static void fx_module_insert(FxClass *k, FxClass *m, int how) {
+  /* a module among the ancestors already stays where it is */
+  const FxClass *anc[128];
+  int na = how == 'i' ? fx_ancestors(k, anc, 128) : 0, have = 0;
+  for (int j = 0; j < na; j++) have |= anc[j] == m;
+  if (how == 'i') {
+    if (!have) fx_push_class(&k->includes, &k->nincludes, &k->includes_cap, m);
+  } else if (how == 'p') fx_push_class(&k->prepends, &k->nprepends, &k->prepends_cap, m);
+  else fx_push_class(&k->extends, &k->nextends, &k->extends_cap, m);
+  /* a module in a builtin class reopens it, as a def does */
+  if (how != 'e' && k->cls_id < 0 && k != L.object) fx_reopened_builtins++;
+  if (how != 'e') fx_fast_dirty = 1;
+}
+
 static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
                            const FxBlock *blk, sp_RbVal *out) {
   FxClass *k = fx_class_value(r);
@@ -2805,26 +2821,30 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
                                  argc, argv, blk);
     return 1;
   }
+  /* M.append_features(base) and M.prepend_features(base): what include
+     and prepend do with M, and where a super from the program's goes */
+  if (argc == 1 && k->is_module && (!strcmp(name, "append_features") || !strcmp(name, "prepend_features"))) {
+    FxClass *base = fx_class_value(argv[0]);
+    if (!base) sp_raise_cls("TypeError", "wrong argument type (expected Class or Module)");
+    fx_module_insert(base, k, name[0] == 'a' ? 'i' : 'p');
+    *out = r;
+    return 1;
+  }
   if (!strcmp(name, "include") || !strcmp(name, "extend") || !strcmp(name, "prepend")) {
     for (int i = argc - 1; i >= 0; i--) {
       SP_GC_ROOT_RBVAL(r);
       FxClass *m = fx_class_value(argv[i]);
       if (!m || !m->is_module) sp_raise_cls("TypeError", "wrong argument type (expected Module)");
-      /* a module among the ancestors already stays where it is */
-      const FxClass *anc[128];
-      int na = name[0] == 'i' ? fx_ancestors(k, anc, 128) : 0, have = 0;
-      for (int j = 0; j < na; j++) have |= anc[j] == m;
-      if (name[0] == 'i') {
-        if (!have) fx_push_class(&k->includes, &k->nincludes, &k->includes_cap, m);
-      } else if (name[0] == 'p') fx_push_class(&k->prepends, &k->nprepends, &k->prepends_cap, m);
-      else fx_push_class(&k->extends, &k->nextends, &k->extends_cap, m);
-      /* a module in a builtin class reopens it, as a def does */
-      if (name[0] != 'e' && k->cls_id < 0 && k != L.object) fx_reopened_builtins++;
-      if (name[0] != 'e') fx_fast_dirty = 1;
+      /* an append_features or prepend_features of the program takes the
+         place of the builtin one */
+      const char *feat = meta || name[0] == 'e' ? NULL : name[0] == 'i' ? "append_features" : "prepend_features";
+      FxMethod *fm = feat ? fx_find_smethod(m, sp_sym_intern(feat)) : NULL;
+      if (fm) fx_invoke(fm, argv[i], 1, &r);
+      else fx_module_insert(k, m, name[0]);
       /* the hook of the module: included(base), prepended(base) or
          extended(base) */
       const char *hk = name[0] == 'i' ? "included" : name[0] == 'p' ? "prepended" : "extended";
-      FxMethod *hook = fx_table_get(&m->smethods, sp_sym_intern(hk));
+      FxMethod *hook = fx_find_smethod(m, sp_sym_intern(hk));
       if (hook) fx_invoke(hook, argv[i], 1, &r);
     }
     *out = r;
