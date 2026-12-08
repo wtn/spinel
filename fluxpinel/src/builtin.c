@@ -1514,6 +1514,16 @@ static int fx_vis_denied(const FxMethod *m, int check, const sp_RbVal *caller) {
   if (caller->tag == SP_TAG_CLASS && fx_table_get(&m->owner->smethods, m->name) == m)
     for (const FxClass *k = fx_class_value(*caller); k; k = k->super)
       if (k == m->owner) return 0;
+  /* a protected method of a module that the class of the caller, or a
+     class above it, extends */
+  if (caller->tag == SP_TAG_CLASS)
+    for (const FxClass *k = fx_class_value(*caller); k; k = k->super)
+      for (int i = 0; i < k->nextends; i++) {
+        const FxClass *anc[128];
+        int n = fx_ancestors(k->extends[i], anc, 128);
+        for (int j = 0; j < n; j++)
+          if (anc[j] == m->owner) return 0;
+      }
   return FX_MISS_PROTECTED;
 }
 
