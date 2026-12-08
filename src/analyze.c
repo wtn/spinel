@@ -36276,6 +36276,44 @@ static void mark_nullable_int_locals(Compiler *c) {
           !ivar_assigned_in_initialize(c, k, ci->ivars[iv]))
         { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); }
   }
+  /* String#+@, #-@ and #dedup copy a String subclass instance without its
+     initialize (sp_X__dup, modes 4 and 5), so an Integer or Float ivar of
+     the copy reads nil until written, whatever initialize assigns. A
+     receiver typed as a String subclass names it, its subclasses and the
+     classes above it that share its fields; a receiver with no one type
+     names every String subclass. One pass over the calls. */
+  {
+    unsigned char *cp = NULL;
+    int any = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, u) {
+      const char *nm = nt_str(nt, u, "name");
+      if (!nm || !(sp_streq(nm, "-@") || sp_streq(nm, "+@") || sp_streq(nm, "dedup"))) continue;
+      int r = nt_ref(nt, u, "receiver");
+      if (r < 0) continue;
+      TyKind rt = comp_ntype(c, r);
+      if (ty_is_object(rt)) {
+        int rc = ty_object_class(rt);
+        if (rc < 0 || rc >= c->nclasses || !comp_ary_is_str(c, rc)) continue;
+        if (!cp) cp = sp_xcalloc((size_t)c->nclasses, 1);
+        cp[rc] = 1;
+      }
+      else if (rt == TY_POLY || ty_is_untyped(rt)) { any = 1; break; }
+    }
+    for (int k = 0; (cp || any) && k < c->nclasses; k++) {
+      ClassInfo *ci = &c->classes[k];
+      if (ci->is_struct || k == toplevel_cid || !comp_ary_is_str(c, k)) continue;
+      int hit = any;
+      /* (the receiver's class or one above k; or k above the receiver's class) */
+      for (int a = k, hop = 0; !hit && a >= 0 && hop < 64; a = c->classes[a].parent, hop++) hit = cp[a];
+      for (int j = 0; !hit && j < c->nclasses; j++)
+        if (cp[j]) for (int a = c->classes[j].parent, hop = 0; !hit && a >= 0 && hop < 64; a = c->classes[a].parent, hop++) hit = a == k;
+      if (!hit) continue;
+      for (int iv = 0; iv < ci->nivars; iv++)
+        if (ty_is_int_or_float(ci->ivar_types[iv]) && !ci->ivar_nullable_int[iv])
+          { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); }
+    }
+    free(cp);
+  }
   /* Method returns propagate through this fixpoint too (a pass-through method
      is nilable because its callee is), so the cap has to clear a chain of
      them rather than the single hop the local marking used to need. Every
