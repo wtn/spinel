@@ -6280,14 +6280,38 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       }
     }
     /* Class#subclasses: the direct, instantiated subclasses, known from the
-       compile-time class graph. Constant class receiver only. (#2656) */
+       compile-time class graph, newest first as CRuby lists them. Constant
+       class receiver only. (#2656) A builtin exception class lists the
+       builtin classes under it too (emit_builtin_exc_subclasses); any other
+       builtin class but Integer is refused, as the builtin classes under it
+       are not known. */
     if (sp_streq(name, "subclasses") && argc == 0) {
       NodeKind sck = nt_kind(nt, recv);
       int scid = (sck == NK_ConstantReadNode) ? const_node_class_index(c, recv) : -1;
+      const char *bexc = scid < 0 && (sck == NK_ConstantReadNode || sck == NK_ConstantPathNode)
+                         ? superclass_builtin_exc_name(c, nt, recv) : NULL;
+      if (bexc && is_builtin_module_name(bexc)) bexc = NULL;
+      const char *bname = scid >= 0 ? (is_builtin_reopen(c->classes[scid].name) ? class_ruby_name(c, scid) : NULL)
+                        : sck == NK_ConstantReadNode && builtin_class_id(nt_str(nt, recv, "name")) != 0 &&
+                          !is_builtin_module_name(nt_str(nt, recv, "name")) ? nt_str(nt, recv, "name") : NULL;
+      if (bname && !is_builtin_exception_name(bname) && !sp_streq(bname, "Integer")) {
+        char why[256];
+        snprintf(why, sizeof why, "Class#subclasses of %s, a builtin class other than an exception class, is not "
+                                  "supported: the builtin classes under it are not known (see docs/limitations.md)", bname);
+        unsupported_feature(c, id, why);
+      }
+      if (bexc && scid < 0) {
+        int ta = ++g_tmp;
+        char arr[24]; snprintf(arr, sizeof arr, "_t%d", ta);
+        buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+        emit_builtin_exc_subclasses(c, errno_canonical_name(bexc), arr, 1, b);
+        buf_printf(b, " _t%d; })", ta);
+        return 1;
+      }
       if (scid >= 0) {
         int ta = ++g_tmp;
         buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
-        for (int k = 0; k < c->nclasses; k++) {
+        for (int k = c->nclasses - 1; k >= 0; k--) {
           if (c->classes[k].parent != scid) continue;   /* defined subclasses, even if never .new'd */
           if (is_builtin_reopen(c->classes[k].name)) continue;
           /* the class a `def obj.m` synthesizes under the object's class is a
@@ -6295,6 +6319,11 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           if (c->classes[k].is_singleton_of) continue;
           char arr[24]; snprintf(arr, sizeof arr, "_t%d", ta);
           emit_subclass_push(c, k, arr, NULL, b);
+        }
+        /* (a reopened builtin exception class: the builtin classes under it) */
+        if (bname && is_builtin_exception_name(bname)) {
+          char arr[24]; snprintf(arr, sizeof arr, "_t%d", ta);
+          emit_builtin_exc_subclasses(c, errno_canonical_name(bname), arr, 0, b);
         }
         buf_printf(b, " _t%d; })", ta);
         return 1;

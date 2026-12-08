@@ -1204,6 +1204,12 @@ spinel: test/reject/class_reopens_queue_in_object.rb:5: reopening the builtin cl
 spinel: test/reject/class_reopens_sized_queue.rb:3: reopening the builtin class SizedQueue is not supported
 == test/reject/class_reopens_sized_queue.rb [promote] rc=1
 spinel: test/reject/class_reopens_sized_queue.rb:3: reopening the builtin class SizedQueue is not supported
+== test/reject/class_subclasses_builtin_class.rb [default] rc=1
+spinel: test/reject/class_subclasses_builtin_class.rb:8: Class#subclasses of Object, a builtin class other than an exception class, is not supported: the builtin classes under it are not known (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_subclasses_builtin_class.rb [promote] rc=1
+spinel: test/reject/class_subclasses_builtin_class.rb:8: Class#subclasses of Object, a builtin class other than an exception class, is not supported: the builtin classes under it are not known (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_subclasses_monitor.rb [default] rc=1
 spinel: test/reject/class_subclasses_monitor.rb:5: class A::Monitor < Monitor: subclassing Monitor is not supported yet (a subclass would answer differently from CRuby); wrap a Monitor in an instance variable instead
 == test/reject/class_subclasses_monitor.rb [promote] rc=1

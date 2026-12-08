@@ -99,82 +99,85 @@ const char *const *sp_exc_modules_of_name(const char *cls) {
 
 /* The builtin exception hierarchy, as {class, direct superclass} pairs: the
    one source of the name walk (sp_exc_parent_of_name, shared by
-   Exception#is_a? and the by-name #superclass lookup, #3031) and of the id
-   hierarchy below. */
+   Exception#is_a? and the by-name #superclass lookup, #3031), of the id
+   hierarchy below and of Class#subclasses (sp_exc_subclass_next). The
+   children of one class run in the order CRuby's Class#subclasses lists
+   them, newest first; the names are SPL literals, which a class value boxed
+   by its name may carry. */
 static const char *const SP_EXC_HIER[][2] = {
-  {"RuntimeError",          "StandardError"},
-  {"ArgumentError",         "StandardError"},
-  {"TypeError",             "StandardError"},
-  {"NameError",             "StandardError"},
-  {"NoMethodError",         "NameError"},
-  {"IndexError",            "StandardError"},
-  {"KeyError",              "IndexError"},
-  {"RangeError",            "StandardError"},
-  {"IOError",               "StandardError"},
-  {"IO::TimeoutError",      "IOError"},
+  {SPL("StringScanner::Error"),  SPL("StandardError")},
   /* the socket library's: a lookup that fails is the subclass */
-  {"SocketError",           "StandardError"},
-  {"Socket::ResolutionError", "SocketError"},
-  {"EOFError",              "IOError"},
-  {"ZeroDivisionError",     "StandardError"},
-  {"NotImplementedError",   "ScriptError"},
-  {"StopIteration",         "IndexError"},
-  {"FloatDomainError",      "RangeError"},
-  {"Math::DomainError",      "StandardError"},
-  {"FrozenError",           "RuntimeError"},
-  {"EncodingError",         "StandardError"},
-  {"Encoding::UndefinedConversionError", "EncodingError"},
-  {"Encoding::InvalidByteSequenceError", "EncodingError"},
-  {"Encoding::CompatibilityError",       "EncodingError"},
-  {"Encoding::ConverterNotFoundError",   "EncodingError"},
+  {SPL("SocketError"),           SPL("StandardError")},
+  /* the json package's errors descend from StandardError through JSONError, as
+     CRuby's do: an explicit `rescue StandardError` and `is_a?(StandardError)` say so (#7797) */
+  {SPL("JSON::JSONError"),       SPL("StandardError")},
+  {SPL("FiberError"),            SPL("StandardError")},
+  {SPL("NoMethodError"),         SPL("NameError")},
+  {SPL("ThreadError"),           SPL("StandardError")},
+  {SPL("StopIteration"),         SPL("IndexError")},
+  {SPL("Math::DomainError"),      SPL("StandardError")},
+  {SPL("LocalJumpError"),        SPL("StandardError")},   /* (#3025) */
+  {SPL("IO::TimeoutError"),      SPL("IOError")},
+  {SPL("IOError"),               SPL("StandardError")},
+  {SPL("Socket::ResolutionError"), SPL("SocketError")},
+  {SPL("EOFError"),              SPL("IOError")},
+  {SPL("RegexpError"),           SPL("StandardError")},
+  {SPL("NotImplementedError"),   SPL("ScriptError")},
+  {SPL("KeyError"),              SPL("IndexError")},
+  {SPL("FloatDomainError"),      SPL("RangeError")},
+  {SPL("ZeroDivisionError"),     SPL("StandardError")},
+  {SPL("IO::Buffer::InvalidatedError"), SPL("RuntimeError")},
+  {SPL("SystemCallError"),       SPL("StandardError")},
+  {SPL("Encoding::ConverterNotFoundError"),   SPL("EncodingError")},
+  {SPL("Encoding::InvalidByteSequenceError"), SPL("EncodingError")},
+  {SPL("Encoding::UndefinedConversionError"), SPL("EncodingError")},
+  {SPL("Encoding::CompatibilityError"),       SPL("EncodingError")},
   /* a LoadError is a ScriptError: `rescue StandardError` and `rescue => e`
      let it through, as sp_exc_is_standard_error already said */
-  {"LoadError",             "ScriptError"},
-  {"RegexpError",           "StandardError"},
-  {"StringScanner::Error",  "StandardError"},
+  {SPL("LoadError"),             SPL("ScriptError")},
+  {SPL("NoMatchingPatternError"), SPL("StandardError")},
+  {SPL("EncodingError"),         SPL("StandardError")},
   /* the json package raises these by name; NestingError is what a document
      too deep to serialize raises, and `rescue JSON::ParserError` catches it
      in CRuby because it is a ParserError */
-  {"JSON::NestingError",    "JSON::ParserError"},
-  /* the json package's errors descend from StandardError through JSONError, as
-     CRuby's do: an explicit `rescue StandardError` and `is_a?(StandardError)` say so (#7797) */
-  {"JSON::JSONError",       "StandardError"},
-  {"JSON::ParserError",     "JSON::JSONError"},
+  {SPL("JSON::NestingError"),    SPL("JSON::ParserError")},
+  {SPL("RuntimeError"),          SPL("StandardError")},
   /* a Float JSON has no spelling for (Infinity, NaN) is refused with it */
-  {"JSON::GeneratorError",  "JSON::JSONError"},
+  {SPL("JSON::GeneratorError"),  SPL("JSON::JSONError")},
+  {SPL("JSON::ParserError"),     SPL("JSON::JSONError")},
   /* IO::Buffer's errors (lib/sp_iobuffer.c raises them by name): all
      RuntimeError subclasses in CRuby, except MaskError < ArgumentError */
-  {"IO::Buffer::AccessError",      "RuntimeError"},
-  {"IO::Buffer::LockedError",      "RuntimeError"},
-  {"IO::Buffer::AllocationError",  "RuntimeError"},
-  {"IO::Buffer::InvalidatedError", "RuntimeError"},
-  {"IO::Buffer::MaskError",        "ArgumentError"},
-  {"FiberError",            "StandardError"},
-  {"UncaughtThrowError",    "ArgumentError"},
-  {"SyntaxError",           "ScriptError"},
-  {"ScriptError",           "Exception"},
-  {"StandardError",         "Exception"},
-  {"SecurityError",         "Exception"},
-  {"SignalException",       "Exception"},
-  {"Interrupt",             "SignalException"},
-  {"ThreadError",           "StandardError"},
-  {"ClosedQueueError",      "StopIteration"},
-  {"NoMatchingPatternError", "StandardError"},
-  {"NoMatchingPatternKeyError", "NoMatchingPatternError"},
-  {"LocalJumpError",        "StandardError"},   /* (#3025) */
-  {"SystemExit",            "Exception"},
-  {"SystemStackError",      "Exception"},
-  {"NoMemoryError",         "Exception"},
-  {"SystemCallError",       "StandardError"},
+  {SPL("IO::Buffer::AccessError"),      SPL("RuntimeError")},
+  {SPL("IO::Buffer::AllocationError"),  SPL("RuntimeError")},
+  {SPL("IO::Buffer::LockedError"),      SPL("RuntimeError")},
+  {SPL("FrozenError"),           SPL("RuntimeError")},
+  {SPL("IO::Buffer::MaskError"),        SPL("ArgumentError")},
+  {SPL("NameError"),             SPL("StandardError")},
+  {SPL("UncaughtThrowError"),    SPL("ArgumentError")},
+  {SPL("SyntaxError"),           SPL("ScriptError")},
+  {SPL("SystemStackError"),      SPL("Exception")},
+  {SPL("NoMemoryError"),         SPL("Exception")},
+  {SPL("SecurityError"),         SPL("Exception")},
+  {SPL("ScriptError"),           SPL("Exception")},
+  {SPL("Interrupt"),             SPL("SignalException")},
+  {SPL("RangeError"),            SPL("StandardError")},
+  {SPL("ClosedQueueError"),      SPL("StopIteration")},
+  {SPL("IndexError"),            SPL("StandardError")},
+  {SPL("NoMatchingPatternKeyError"), SPL("NoMatchingPatternError")},
+  {SPL("ArgumentError"),         SPL("StandardError")},
+  {SPL("StandardError"),         SPL("Exception")},
+  {SPL("SignalException"),       SPL("Exception")},
+  {SPL("SystemExit"),            SPL("Exception")},
+  {SPL("TypeError"),             SPL("StandardError")},
   /* The non-blocking readiness exceptions. Each is an Errno subclass that
      also includes IO::WaitReadable / IO::WaitWritable (see
      sp_exc_modules_of_name) -- the module is why a single-parent chain could
      not express them: WaitWritable is included by classes under two
      different Errno parents. */
-  {"IO::EAGAINWaitReadable",      "Errno::EAGAIN"},
-  {"IO::EAGAINWaitWritable",      "Errno::EAGAIN"},
-  {"IO::EINPROGRESSWaitReadable", "Errno::EINPROGRESS"},
-  {"IO::EINPROGRESSWaitWritable", "Errno::EINPROGRESS"},
+  {SPL("IO::EAGAINWaitReadable"),      SPL("Errno::EAGAIN")},
+  {SPL("IO::EAGAINWaitWritable"),      SPL("Errno::EAGAIN")},
+  {SPL("IO::EINPROGRESSWaitReadable"), SPL("Errno::EINPROGRESS")},
+  {SPL("IO::EINPROGRESSWaitWritable"), SPL("Errno::EINPROGRESS")},
   {NULL, NULL}
 };
 
@@ -1042,6 +1045,27 @@ const char *sp_exc_parent_of_name(const char *cls) {
      prefix rule rather than a table row, and `rescue SystemCallError` catches
      the whole family. */
   if (!strncmp(cls, "Errno::", 7)) return SPL("SystemCallError");
+  return NULL;
+}
+/* Class#subclasses of the builtin exception class `parent`: the name of its
+   next direct child in SP_EXC_HIER from row *at on, newest first as CRuby
+   lists them, or NULL past the last. A library's class is left out unless
+   libs has the library's bit (SP_EXC_LIB_*: the program requires it), as
+   CRuby has the class only once the library is loaded. SystemCallError's
+   Errno classes are a prefix rule, not rows, and are not listed. */
+const char *sp_exc_subclass_next(const char *parent, int *at, unsigned libs) {
+  if (!parent || !at || *at < 0) return NULL;
+  for (int i = *at; SP_EXC_HIER[i][0]; i++) {
+    const char *n = SP_EXC_HIER[i][0];
+    if (strcmp(SP_EXC_HIER[i][1], parent) != 0) continue;
+    unsigned lib = !strncmp(n, "JSON::", 6) ? SP_EXC_LIB_JSON
+                 : !strcmp(n, "SocketError") || !strncmp(n, "Socket::", 8) ? SP_EXC_LIB_SOCKET
+                 : !strncmp(n, "StringScanner::", 15) ? SP_EXC_LIB_STRSCAN : 0;
+    if (lib && !(libs & lib)) continue;
+    *at = i + 1;
+    return n;
+  }
+  *at = -1;
   return NULL;
 }
 /* Does the exception's class have the class-gated accessor `acc` at all?

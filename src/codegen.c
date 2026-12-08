@@ -14691,6 +14691,39 @@ void emit_subclass_push(Compiler *c, int k, const char *arr, const char *when, B
   buf_printf(b, " sp_PolyArray_push(%s, sp_box_class(((sp_Class){%d, NULL})));", arr, k);
 }
 
+/* May program class ci be a direct subclass of a builtin exception class
+   (its superclass then read by superclass_builtin_exc_name)? A class with
+   no parent entry, or whose parent entry is the program's reopening of a
+   builtin (`class StandardError ... end; class E < StandardError`). */
+static int builtin_exc_child_candidate(const Compiler *c, const ClassInfo *ci) {
+  if (ci->is_struct || ci->is_singleton_of || is_builtin_reopen(ci->name)) return 0;
+  return ci->parent < 0 || is_builtin_reopen(c->classes[ci->parent].name);
+}
+
+/* Class#subclasses of builtin exception class `exc` onto PolyArray arr:
+   the program's classes whose superclass it is, newest first, then the
+   builtin classes under it the runtime's hierarchy has, in CRuby's order
+   (sp_exc_subclass_next); a library's class where the program requires the
+   library. own 0 leaves the program's classes to the caller. */
+void emit_builtin_exc_subclasses(Compiler *c, const char *exc, const char *arr, int own, Buf *b) {
+  for (int k = c->nclasses - 1; own && k >= 0; k--) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!builtin_exc_child_candidate(c, ci)) continue;
+    int sc = class_def_super(c->nt, ci->def_node);
+    const char *sn = sc >= 0 ? superclass_builtin_exc_name(c, c->nt, sc) : NULL;
+    if (!sn || strcmp(errno_canonical_name(sn), exc) != 0) continue;
+    emit_subclass_push(c, k, arr, NULL, b);
+  }
+  unsigned libs = (sp_feature_required("json") ? 1u : 0u) | (sp_feature_required("socket") ? 2u : 0u) |
+                  (sp_feature_required("strscan") ? 4u : 0u);
+  int at = ++g_tmp, nm = ++g_tmp;
+  buf_printf(b, " { int _t%d = 0; const char *_t%d;"
+                " while ((_t%d = sp_exc_subclass_next(SPL(\"%s\"), &_t%d, %uu)))"
+                " sp_PolyArray_push(%s, sp_box_class(", at, nm, nm, exc, at, libs, arr);
+  emit_cv_canon(c, b, "((sp_Class){sp_builtin_class_id_of(_t%d), _t%d})", nm, nm);
+  buf_puts(b, ")); }");
+}
+
 /* See codegen_internal.h. */
 int cls_record_obj_fallback(Compiler *c, int id, const char *name) {
   int obj = comp_core_class(c, CORE_OBJECT);
@@ -14740,7 +14773,7 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
     if (is_builtin_reopen(c->classes[i].name)) continue;
     buf_printf(b, "    case %d:", i);
-    for (int k = 0; k < c->nclasses; k++) {
+    for (int k = c->nclasses - 1; k >= 0; k--) {
       if (c->classes[k].parent != i || is_builtin_reopen(c->classes[k].name)) continue;
       if (c->classes[k].is_singleton_of) continue;   /* a singleton class is not listed */
       emit_subclass_push(c, k, "a", NULL, b);
@@ -14759,7 +14792,30 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
     if (!pn || !sp_streq(pn, "Integer")) continue;
     buf_printf(b, "      sp_PolyArray_push(a, sp_box_class(((sp_Class){%d})));\n", i);
   }
-  buf_puts(b, "      return a;\n    }\n  }\n"
+  buf_puts(b, "      return a;\n    }\n");
+  /* a builtin exception class: the program's classes under it, then the
+     builtin ones (emit_builtin_exc_subclasses); any other builtin class
+     raises NoMethodError, as before */
+  buf_puts(b, "    if (sp_exc_parent_of_name(n) || !strcmp(n, \"Exception\")) {\n");
+  for (int k = c->nclasses - 1; k >= 0; k--) {
+    ClassInfo *ci = &c->classes[k];
+    if (!builtin_exc_child_candidate(c, ci)) continue;
+    int sc = class_def_super(c->nt, ci->def_node);
+    const char *sn = sc >= 0 ? superclass_builtin_exc_name(c, c->nt, sc) : NULL;
+    if (!sn) continue;
+    buf_printf(b, "      if (!strcmp(n, \"%s\"))", errno_canonical_name(sn));
+    emit_subclass_push(c, k, "a", NULL, b);
+    buf_puts(b, "\n");
+  }
+  {
+    unsigned libs = (sp_feature_required("json") ? 1u : 0u) | (sp_feature_required("socket") ? 2u : 0u) |
+                    (sp_feature_required("strscan") ? 4u : 0u);
+    buf_printf(b, "      int at = 0; const char *cn;\n"
+                  "      while ((cn = sp_exc_subclass_next(n, &at, %uu))) sp_PolyArray_push(a, sp_box_class(", libs);
+    emit_cv_canon(c, b, "((sp_Class){sp_builtin_class_id_of(cn), cn})");
+    buf_puts(b, "));\n      return a;\n    }\n");
+  }
+  buf_puts(b, "  }\n"
               "  sp_raise_nomethod(sp_nomethod_msg(\"subclasses\", v));\n  return a;\n}\n");
   buf_puts(b, "static sp_RbVal sp_cls_allocate(sp_RbVal v) {\n"
               "  switch (sp_cls_answers_id(v)) {\n");
@@ -18605,7 +18661,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       if (cmethod_takes_self_cls(c, s)) buf_puts(b, cmethod_cls_token(c, s));
       else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
       buf_printf(b, "; sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
-      for (int k = 0; k < c->nclasses; k++) {
+      for (int k = c->nclasses - 1; k >= 0; k--) {   /* newest first, as CRuby lists them */
         int par = c->classes[k].parent;
         if (par < 0 || (par != s->class_id && !is_descendant(c, par, s->class_id))) continue;
         if (is_builtin_reopen(c->classes[k].name) || c->classes[k].is_singleton_of) continue;
