@@ -16226,6 +16226,9 @@ static int fwd_arity_pick(Compiler *c, NodeTable *nt, int ex, int id, int pair, 
 static int fwd_method_called_blockless(Compiler *c, Scope *ms) {
   const NodeTable *nt = c->nt;
   if (!ms || !ms->name) return 0;
+  /* (a method_missing runs for a call of another name, written with a
+     block or with none: bp_calls counts it as called both ways) */
+  if (!ms->is_cmethod && sp_streq(ms->name, "method_missing")) return 1;
   int init = !ms->is_cmethod && sp_streq(ms->name, "initialize");
   for (int sk = 0; init && sk < 2; sk++) {
     NT_FOREACH_KIND(nt, sk ? NK_ForwardingSuperNode : NK_SuperNode, u) {
