@@ -572,12 +572,14 @@ static sp_int fx_hook_to_int(int cls_id, void *p, int *ok) {
 
 /* to_str: the String that the method answers, boxed. *found says whether
    the class has a to_str; an answer that is no String is nil, as the
-   switch of a compiled program answers (sp_obj_to_str_sw). */
+   switch of a compiled program answers (sp_obj_to_str_sw). To the
+   question with no object, a class with a to_str answers true. */
 static sp_RbVal fx_hook_to_str_u(int cls_id, void *p, int *found) {
   sp_RbVal v = sp_box_obj(p, cls_id);
   FxMethod *m = fx_hook_method(v, "to_str");
   *found = m != NULL;
   if (!m) return sp_box_nil();
+  if (!p) return sp_box_bool(1);
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal s = fx_invoke(m, v, 0, NULL);
   return fx_is_string(s) ? s : sp_box_nil();
