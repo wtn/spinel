@@ -2291,7 +2291,7 @@ static ACName *attr_call_index(Compiler *c, const char *name) {
     int r = nt_ref(c->nt, k, "receiver");
     const ClsSet *s = r >= 0 ? cls_fact_node(c, r) : NULL;
     /* (a set of no member excludes no class, as in cls_fact_excludes) */
-    if (!s || s->all || (s->n == 0 && !s->bv && !s->os)) { ac_push(&e->any, &e->nany, &e->cany, -1, ord, k); continue; }
+    if (!s || s->all || (s->n == 0 && !s->bv && !s->os && !s->nl)) { ac_push(&e->any, &e->nany, &e->cany, -1, ord, k); continue; }
     for (int m = cls_set_next(s, -1); m >= 0 && m < c->cls_fact_ncls; m = cls_set_next(s, m)) {
       ac_push(&e->at, &e->nat, &e->cat, m, ord, k);
       for (int a = c->classes[m].parent; a >= 0; a = c->classes[a].parent) ac_push(&e->below, &e->nbelow, &e->cbelow, a, ord, k);

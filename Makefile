@@ -2303,6 +2303,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	grep -qE '^static [^(]*sp_PtrArray \* sp_build\(' "$$tmp/ftra.c" && grep -qE '^static [^(]*sp_float sp_total\(sp_PtrArray \*' "$$tmp/ftra.c" || { echo "infer-test: FAIL (float_table_row_alias_opassign: row = t[i] beside an op-assign through each's row grouped the table with its rows and boxed both)"; ok=0; }; \
 	$(SPINEL) test/int_table_row_alias_opassign.rb -c --no-line-map -o "$$tmp/itra.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (int_table_row_alias_opassign: -c)"; ok=0; }; \
 	grep -qE '^static [^(]*sp_int sp_widths\(sp_PtrArray \*' "$$tmp/itra.c" || { echo "infer-test: FAIL (int_table_row_alias_opassign: a top-level table read as the general Array decided the table's site kind and boxed it with its rows)"; ok=0; }; \
+	$(SPINEL) test/cls_fact_nil_only_excludes.rb -c --no-line-map -o "$$tmp/cfno.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (cls_fact_nil_only_excludes: -c)"; ok=0; }; \
+	grep -q 'sp_App_call(sp_App \*self, sp_Req \* lv_req, sp_Res \* lv_res)' "$$tmp/cfno.c" && grep -q 'sp_Server_dispatch(sp_Server \*self, sp_Req \* lv_req, sp_Res \* lv_res)' "$$tmp/cfno.c" || { echo "infer-test: FAIL (cls_fact_nil_only_excludes: a nil-only receiver widened an unrelated method with the same name and arity)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (2 of 2)"; else exit 1; fi
 
