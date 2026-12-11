@@ -2474,8 +2474,10 @@ is refused because the outer block can run with a different receiver.
 
 A registration with a resolved module, constant name, and file loads the
 file when that constant is first referenced. Spinel refuses receiverless
-calls when the receiver's lookup chain may shadow the builtin `autoload`. Definitions on unrelated classes
-and modules do not prevent registration. Constant-table queries such as
+calls when the receiver's lookup chain may shadow the builtin `autoload`.
+This includes an override inside a String passed to `send(:class_eval, source)`
+from another eval String. Definitions on unrelated classes and modules do
+not prevent registration. Constant-table queries such as
 `autoload?`, `const_defined?`, and `constants` are refused in programs
 with autoload registrations.
 

@@ -3806,7 +3806,7 @@ int elab_text_names(const NodeTable *t, void (*add)(void *ud, const char *name),
     if (is_send_family(nm) || (is_code_eval_name(nm) && nt_ref(t, n, "block") < 0)) {
       int sent_args = 0;
       const char *fn = call_sent_name(t, n, &sent_args);
-      if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) return 0;
+      if (fn && (is_method_naming_call(fn) || (is_code_eval_name(fn) && sent_args < ac))) return 0;
       if (fn && (is_undef_method_name(fn) || is_remove_method_name(fn) || visibility_of_name(fn) || class_method_vis_of_name(fn)))
         for (int i = sent_args; i < ac; i++) lr_text_loader_arg(t, av[i], add, ud);
       else if (fn) {
