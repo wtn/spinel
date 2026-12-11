@@ -484,6 +484,7 @@ for change in \
   'module Kernel; module_eval "def require_relative(*) = false"; end' \
   'class Object; class_eval "def load(*) = false"; end' \
   'class Object; class_eval "attr_reader :require"; end' \
+  'class Module; class_eval %q{send(:class_eval, "def autoload(*) = nil")}; end' \
   'class Module; class_eval "undef_method :autoload"; end' \
   'class Module; class_eval "private :autoload"; end' \
   'class Module; class_eval "undef autoload"; end' \
