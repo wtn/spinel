@@ -2602,6 +2602,7 @@ int value_may_be_range(Compiler *c, int node);
    with a Range beside other kinds, `[1..2, "s"][i]`, a local written one,
    or a rest whose calls pass one, which a splat spreads into the call).
    An index that may be a Range takes the slice. */
+int array_may_yield_range(Compiler *c, int recv);
 int index_may_be_range(Compiler *c, int node);
 int slot_set(Compiler *c, LocalVar *lv, TyKind merged, TyKind t, int node);
 /* A rule sets the slot to `t` and says why in its own words, with `node`
