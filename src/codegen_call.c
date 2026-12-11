@@ -39481,7 +39481,10 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     if (recv_is_tilde && argc == 0) {
       if (sp_streq(name, "pre_match"))  { buf_puts(b, "sp_re_pre_match()");  return; }
       if (sp_streq(name, "post_match")) { buf_puts(b, "sp_re_post_match()"); return; }
-      if (sp_streq(name, "to_s"))       { buf_puts(b, "sp_re_match_str");  return; }
+      if (sp_streq(name, "to_s")) {
+        buf_puts(b, nt_safe_nav(nt, id) ? "sp_re_match_str" : "(sp_re_match_str ? sp_re_match_str : sp_str_frozen_empty)");
+        return;
+      }
     }
   }
 
