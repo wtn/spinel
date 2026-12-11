@@ -20043,7 +20043,9 @@ static int lr_feat_bare(const char *nm) {
   static const char *const fn[] = { "puts", "p", "print", "pp", "warn", "raise", "fail", "format", "sprintf", "printf",
     "rand", "srand", "sleep", "loop", "lambda", "proc", "catch", "throw", "Integer", "Float", "String", "Array",
     "Hash", "Rational", "Complex", "abort", "exit", NULL };
-  static const char *const on_self[] = { "name", "to_s", "inspect", "instance_variables", "const_get", "const_defined?", "const_set", "constants",
+  static const char *const on_self[] = { "name", "to_s", "inspect", "instance_variables",
+    "instance_variable_get", "instance_variable_set", "instance_variable_defined?",
+    "const_get", "const_defined?", "const_set", "constants",
     "ancestors", "include?", "included_modules", "instance_methods", "public_instance_methods", "instance_method",
     "method_defined?", "public_method_defined?", "private_method_defined?", "respond_to?", "class", "object_id",
     "frozen?", "hash", "equal?", "is_a?", "kind_of?", "instance_of?", "nil?", NULL };
@@ -20103,7 +20105,7 @@ static int lr_feat_hist_own(void *ud, int cls, int sg) {
 /* Is `name` on class/module value `cls` (or a core class/module ancestor)
    guaranteed to resolve to builtin dispatch at `p` (neither overridden,
    undefined, nor visibility-changed)? */
-static int lr_feat_builtin_method(Compiler *c, int cls, const char *name, LoadPoint p) {
+int elab_class_builtin_method(Compiler *c, int cls, const char *name, LoadPoint p) {
   LoadRecord *r = c->lrec;
   if (!r || !name) return 0;
   const LrDef *d = NULL;
@@ -20133,10 +20135,7 @@ static int lr_feat_builtin_method(Compiler *c, int cls, const char *name, LoadPo
 static int lr_feat_ivar_call_overridden(Compiler *c, int node) {
   const char *cn = nt_str(c->nt, node, "name");
   if (!cn) return 1;
-  if (an_defines_for_class_value(c, cn)) return 1;
-  if (c->lrec && (lr_defines(c->lrec, cn) || !lr_feat_builtin_method(c, c->lrec->feat.mod, cn, c->lrec->feat.p)))
-    return 1;
-  return 0;
+  return !c->lrec || !elab_class_builtin_method(c, c->lrec->feat.mod, cn, c->lrec->feat.p);
 }
 /* Is node `defined?(@x)` or builtin `instance_variable_defined?(:@x)` on self? *iv: the ivar */
 static int lr_feat_blk_guard(Compiler *c, int node, const char **iv) {
@@ -20447,7 +20446,7 @@ static int lr_feat_blk_call_ok(Compiler *c, int node, const char *param, int *li
     if (k < 0) return 0;
     rcls = k;
   }
-  if (rcls < -1 || !lr_feat_builtin_method(c, rcls, cn, c->lrec->feat.p)) return 0;
+  if (rcls < -1 || !elab_class_builtin_method(c, rcls, cn, c->lrec->feat.p)) return 0;
   return lr_feat_blk(c, iv, lit) == 1;
 }
 /* The branch of a condition on such an ivar's being set that runs, where
@@ -20557,9 +20556,6 @@ static int lr_feat_jump_in(Compiler *c, int node, const char *param, int ret, in
     int known = 0, live = lr_feat_blk_live(c, node, &known);
     if (known) return lr_feat_jump_in(c, live, param, ret, own);
   }
-  /* (an overridden self `instance_variable_*` call is not rewritten as the builtin) */
-  if (!ret && !own && k == NK_CallNode && incl_self_ivar_call(nt, node) && lr_feat_ivar_call_overridden(c, node))
-    return 1;
   /* (a receiverless call where self is the module: one the walk places) */
   if (!ret && !own && k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && lr_feat_bare(nt_str(nt, node, "name")) < 0 &&
       !incl_self_ivar_call(nt, node) &&
