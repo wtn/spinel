@@ -7927,7 +7927,6 @@ int cplan_obj_responds(Compiler *c, int cid, const char *qm, int id) {
     if (at >= 0) return vis == SP_VIS_PUBLIC ? 2 : 1;
     return call_target(c, -1, cid, qm, CT_METHODS, NULL) >= 0 && vis == SP_VIS_PUBLIC ? 2 : 1;
   }
-  for (int u = 0; respond_universal[u]; u++) if (sp_streq(qm, respond_universal[u])) return 2;
   CplanPresence pr;
   /* (where the record proves none of the program's live at the call, the builtin tiers below answer) */
   PresenceKind pk = presence_at(c, id, cid, CT_REACH, qm, &pr);
@@ -7973,6 +7972,8 @@ int cplan_obj_responds(Compiler *c, int cid, const char *qm, int id) {
       if (rv >= 0 && at >= 0 && at != comp_core_class(c, CORE_OBJECT)) rv = dv;
     }
     if (rv >= 0) return rv == SP_VIS_PUBLIC ? 2 : 1;
+    for (int u = 0; respond_universal[u]; u++)
+      if (sp_streq(qm, respond_universal[u])) return pr.vis == SP_VIS_PUBLIC ? 2 : 1;
     /* an instance method of the builtin at the root of the chain other than Object, whose names the tiers above
        answer (Exception's message, Struct's each): CRuby's rows alone, not the program's words, private where
        the row or the class's visibility word makes it so */
@@ -25499,7 +25500,8 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       if (class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k]) &&
           call_target(c, -1, k, qm, 0, NULL) < 0 && !call_attr_target(c, -1, k, qm, CT_ATTR, NULL)) return rto;
   }
-  for (int u = 0; !resolved && uni[u]; u++) if (sp_streq(qm, uni[u])) { yes = resolved = 1; break; }
+  if (recv >= 0 && !ty_is_object(rt) && !ty_is_untyped(rt))
+    for (int u = 0; !resolved && uni[u]; u++) if (sp_streq(qm, uni[u])) { yes = resolved = 1; break; }
   if (!resolved && recv >= 0 && comp_ty_ary_root(c, rt) >= 0 &&
       comp_arysub_builtin_name(c, -1, ty_object_class(rt), qm) &&
       !(cplan_undefined(c, ty_object_class(rt), 0, qm) && (id < 0 || cplan_undef_at(c, id, ty_object_class(rt), qm) != 0)))

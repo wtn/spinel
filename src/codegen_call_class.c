@@ -1446,6 +1446,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             emit_presence_arms(c, &pl, key, b);
           }
           buf_puts(b, "(");
+          Buf hidden = {0};
           int first = 1, root_seen = 0, own[256], nown = 0, own_full = 0;
           for (int k = 0; k < c->nclasses; k++) {
             int arm = 0;
@@ -1502,6 +1503,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
               buf_puts(b, "))");
             }
             else if (nonpublic) {
+              buf_printf(&hidden, "_k%d != %d && ", tv, k);
               buf_printf(b, "%s(_k%d == %d && (", first ? "" : " || ", tv, k);
               if (ia_once) buf_printf(b, "_ia%d", tv);
               else buf_puts(b, argc >= 2 && iak == NK_TrueNode ? "1" : "0");
@@ -1549,10 +1551,13 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           /* a builtin member of the union cannot carry a user method, but it
              does have its own surface: Array really responds to :each. Ask
              the runtime rather than answering a flat false here (#3072). */
-          buf_printf(b, ") || sp_poly_responds_builtin(_t%d, ", tv);
+          buf_puts(b, ") || ");
+          if (hidden.p) buf_printf(b, "(%s", hidden.p);
+          buf_printf(b, "sp_poly_responds_builtin(_t%d, ", tv);
           buf_puts(b, "\"");
           emit_c_escaped(b, qm);
           buf_puts(b, "\")");
+          if (hidden.p) { buf_puts(b, ")"); free(hidden.p); }
           emit_io_reopen_responds(c, id, tv, qm, argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode, b);
           if (class_value_arms(c, id, qm, &cvl, &cv)) { class_value_responds(c, &cvl, tv, b); cplan_presence_list_free(&cvl); }
           buf_puts(b, "; })");
