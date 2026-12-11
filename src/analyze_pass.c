@@ -31144,6 +31144,12 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(clp_tab); clp_tab = NULL;
   clp_cap = clp_n = 0; clp_nt = NULL; clp_ver = clp_gen = clp_drops = 0; clp_count = clp_nscopes = 0;
 
+  if (cl_memo) {
+    for (int i = 0; i < CL_MEMO_SLOTS; i++) free(cl_memo[i].items);
+    free(cl_memo); cl_memo = NULL;
+  }
+  cl_walking = 0;
+
   free(mhob_cache.memo);
   mhob_cache.memo = NULL; mhob_cache.nscopes = mhob_cache.nclasses = -1;
   mhob_cache.gen = 0; mhob_cache.c = NULL;
