@@ -2481,12 +2481,57 @@ is refused because the outer block can run with a different receiver.
 
 #### `autoload`
 
-A registration with a resolved module, constant name, and file loads the
-file when that constant is first referenced. Spinel refuses receiverless
-calls when the receiver's lookup chain may shadow the builtin `autoload`. Definitions on unrelated classes
-and modules do not prevent registration. Constant-table queries such as
-`autoload?`, `const_defined?`, and `constants` are refused in programs
-with autoload registrations.
+CRuby's `autoload` defers a file until its constant is first referenced, so
+that code a program never touches costs no startup time. Spinel compiles
+every file into one binary and has no load time to save, so
+`autoload :X, path` is a `require` of `path` at the point the call runs. The
+call answers `nil`, and its receiver and its name are evaluated as written.
+This is a deliberate, AOT-specific choice; it differs from CRuby in these
+ways:
+
+- The file's top-level side effects (output, writes to globals, methods it
+  adds to other classes) run where the `autoload` call runs, not at the
+  constant's first reference, and they run even when the program never
+  references the constant.
+- The file runs before the statements that follow the `autoload` call. A
+  file that needs something the registering file defines later (a
+  superclass, a module it includes) raises NameError where the `autoload`
+  runs; in CRuby it loads at the first reference, after them. Put the
+  `autoload` after the definitions its file needs.
+- `autoload?` answers `nil` once the call has run, since the file is already
+  loaded.
+- When two `autoload` calls name one file and the file defines only one of
+  the constants, the other name is undefined (`defined?` is `nil`, a read
+  raises NameError) as soon as the file has loaded. CRuby reads it as
+  `"constant"` until it is first touched.
+- `autoload :X, path` when `X` is already defined loads the file. CRuby
+  loads nothing.
+
+Like a `require`, the path must name a file the compiler can read when it
+compiles. A path that names no file raises LoadError where the `autoload`
+call runs, even when the constant is never referenced. The load is
+Kernel's: a `require` the program redefines is not called for it.
+
+A program may define its own `autoload`. Spinel reads `def autoload` and
+`def self.autoload` from the source and decides each `autoload` call by
+where it stands:
+
+- A `def autoload` whose body calls `super` (the `ActiveSupport::Autoload`
+  shape) wraps the registration. A call it takes loads the file the call
+  names as its second argument; the method's own body does not run. A call
+  that names no path (`autoload :X`, where the method computes the path) is
+  refused.
+- A `def autoload` without `super` is an ordinary method. A call that
+  reaches it runs it and loads nothing.
+- A call that may reach either such a method or the builtin, and that the
+  source does not settle (a mixin under a condition, a class made at run
+  time, an `alias_method`, `define_method`, `undef` or `remove_method`
+  naming `autoload`), is refused.
+
+A method named `autoload` made by a form the source does not spell (a
+`define_method` of a computed name, code in a String given to `eval`,
+`class_eval` or `instance_eval`) is not looked for: the calls are taken as
+the builtin's.
 
 #### Flip-flop operator
 

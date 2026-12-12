@@ -609,6 +609,8 @@ static void sp_lower_rows_note(const pm_node_t *node, int id);   /* SPINEL_LOWER
 static int sp_load_call(const pm_call_node_t *n);
 static int sp_name_buf(const pm_parser_t *pp, pm_constant_id_t id, char *buf, size_t cap);
 static int sp_flatten_call_as(int id, pm_call_node_t *n);
+static int sp_flatten_autoload(int id, pm_call_node_t *n, int *lidp);
+static int sp_flatten_autoload_query(int id, pm_call_node_t *n);
 static int sp_graph_site_take(int id, const pm_node_t *call);   /* 1: its path is computed when it runs */
 /* --no-inline-rbs: the driver clears it, and comments are only comments */
 int sp_inline_rbs_enabled = 1;
@@ -3488,21 +3490,21 @@ static int sp_flatten_call_as(int id, pm_call_node_t *n) {
     emit_int(id, "program_guard", 1);
     return 1;
   }
-  if (!sp_load_call(n)) return 0;
-  if (sp_pm_name_is(g_parser, n->name, "autoload")) {
-    sp_graph_site_take(id, node);
-    return 0;   /* the registration belongs to the ordinary CallNode */
-  }
-  pm_node_t *arg = n->arguments->arguments.nodes[0];
-  nt_put_kind(out_nt, id, NK_LoadNode);
-  emit_const_name(id, "method", n->name);
-  emit_int(id, "line", pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line));
-  if (PM_NODE_TYPE(arg) == PM_STRING_NODE) emit_pm_string(id, "path", &((pm_string_node_t *)arg)->unescaped);
+  if (sp_pm_name_is(g_parser, n->name, "autoload?") && sp_flatten_autoload_query(id, n)) return 1;
+  int auto_load = sp_pm_name_is(g_parser, n->name, "autoload");
+  int lid = id;   /* the LoadNode */
+  if (auto_load ? !sp_flatten_autoload(id, n, &lid) : !sp_load_call(n)) return 0;
+  pm_node_t *arg = n->arguments->arguments.nodes[auto_load ? 1 : 0];
+  nt_put_kind(out_nt, lid, NK_LoadNode);
+  if (auto_load) { emit_str(lid, "method", "require"); emit_int(lid, "autoload", 1); }
+  else emit_const_name(lid, "method", n->name);
+  emit_int(lid, "line", pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line));
+  if (PM_NODE_TYPE(arg) == PM_STRING_NODE) emit_pm_string(lid, "path", &((pm_string_node_t *)arg)->unescaped);
   /* (for a class's own require, desugar_owned_require_loads: Kernel.require
      stays Kernel's, and a literal path keeps its frozen state) */
-  if (n->receiver) emit_int(id, "kernel_recv", 1);
-  if (PM_NODE_TYPE(arg) == PM_STRING_NODE) emit_int(id, "path_fzl", 1);
-  if (sp_graph_site_take(id, node)) emit_ref(id, "argument", arg);
+  if (n->receiver || auto_load) emit_int(lid, "kernel_recv", 1);   /* (an autoload's load is never the program's own require) */
+  if (PM_NODE_TYPE(arg) == PM_STRING_NODE) emit_int(lid, "path_fzl", 1);
+  if (sp_graph_site_take(lid, node)) emit_ref(lid, "argument", arg);
   return 1;
 }
 
@@ -4141,7 +4143,8 @@ typedef struct {
 
 /* a require of a file's tree: its edge, the call node it
    was found at, and how many LoadNodes flatten made of that call (one). */
-typedef struct { int edge; const pm_node_t *call; int taken; int deferred; unsigned char is_autoload; } SpGraphSite;   /* deferred: sp_req_always_runs says no */
+typedef struct { int kind; char *name; } SpAuSelf;   /* what self is where an autoload call stands (AU_SELF_*) */
+typedef struct { int edge; const pm_node_t *call; int taken; int deferred; unsigned char is_autoload; unsigned char au, au_bare, au_out; SpAuSelf au_self; } SpGraphSite;   /* deferred: sp_req_always_runs says no; is_autoload: the call stays a CallNode (au_out, sp_autoload_settle) */
 
 /* one file of the graph, read and parsed before any file
    is flattened, and its sites, in the order its tree has them. */
@@ -5772,7 +5775,7 @@ static char *sp_seed_dirs(const SpLoadGraph *g) {
    kept with its call node, which flatten's LoadNode looks it up by
    (sp_graph_site_take). `stack` holds the nodes above the one visited,
    from the file's root. */
-typedef struct { SpLoadGraph *g; int f, stmt; const pm_node_t *top; const pm_node_t **stack; int depth, cap; SpFileReturn ret; const SpPreFileCtx *pre; int in_pattern; int in_bo; } SpSiteWalk;
+typedef struct { SpLoadGraph *g; int f, stmt; const pm_node_t *top; const pm_node_t **stack; int depth, cap; SpFileReturn ret; const SpPreFileCtx *pre; int in_pattern; int in_bo; int builtin; } SpSiteWalk;
 
 /* The edge of a require whose path is no literal: the one file a known path
    names, as that literal does; the files a known set or the files beside
@@ -5963,6 +5966,384 @@ static int sp_req_pattern_names(const char *pre, const char *suf, const char *pa
   return 0;
 }
 
+/* ---- the program's own `autoload` ----
+ *
+ * `autoload :X, path` loads `path` where the call runs, as a require of it
+ * does: the call becomes a LoadNode. Which calls are Kernel's or Module's is
+ * read from the trees alone, before any file is placed: a `def autoload`
+ * (or `def self.autoload`) of the program takes the calls that reach it.
+ * One whose body calls `super` is a wrapper around the registration (the
+ * ActiveSupport::Autoload shape): a call it takes is a registration still,
+ * of the path the call names. One without is a method like any other, and
+ * a call that reaches it stays a call. A call the trees do not settle (it
+ * may run a plain method of the program or the builtin) is refused, as is
+ * a call to a wrapper that names no path.
+ *
+ * What is read: each def named autoload with the scope it stands in, each
+ * class and module header with its superclass, each `extend` / `include`
+ * whose receiver and arguments are constants, and the names constants are
+ * assigned. Names are compared by their last segment. */
+enum { AU_SELF_MAIN, AU_SELF_MOD, AU_SELF_INST, AU_SELF_ANY, AU_SELF_CONST };   /* CONST: the constant the call is written on */
+enum { AU_OUT_REG, AU_OUT_WRAP, AU_OUT_CALL, AU_OUT_KEEP, AU_OUT_AMBIG, AU_OUT_NOPATH };   /* (CALL: the program's own method; KEEP: a call the program layer reads; AMBIG and NOPATH: refused, prog_refuse_loads) */
+enum { AU_DEF_TOP, AU_DEF_INST, AU_DEF_SING, AU_DEF_META, AU_DEF_WILD };
+typedef struct { int file, owner; char *name; int in_module, wrapper; } SpAuDef;
+typedef struct { int file; char *name, *sup; int is_class, sup_open; } SpAuHeader;
+typedef struct { int file; char *name, *mod; } SpAuMixin;   /* name NULL: a mixin the scan does not place */
+typedef struct { int file; char *name, *alias; } SpAuConst;   /* alias: the constant it is assigned (`O = Object`) */
+typedef struct { int file; const pm_node_t *call; SpAuSelf self; int out; } SpAuCall;   /* a call of another shape than a registration's */
+static struct {
+  SpAuDef *def; int ndef, cdef;
+  SpAuHeader *hdr; int nhdr, chdr;
+  SpAuMixin *mix; int nmix, cmix;
+  SpAuConst *cw; int ncw, ccw;
+  SpAuCall *call; int ncall, ccall;
+  int query_named;   /* the program names a method `autoload?` */
+} g_au;
+
+static char *sp_au_dup(const char *s) {
+  char *d = s ? strdup(s) : NULL;
+  if (s && !d) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  return d;
+}
+static char *sp_au_leaf(const pm_node_t *n) {
+  if (n && PM_NODE_TYPE(n) == PM_CONSTANT_READ_NODE) return sp_au_dup(cstr(((const pm_constant_read_node_t *)n)->name));
+  if (n && PM_NODE_TYPE(n) == PM_CONSTANT_PATH_NODE) return sp_au_dup(cstr(((const pm_constant_path_node_t *)n)->name));
+  return NULL;
+}
+static int sp_au_is_const(const pm_node_t *n) {
+  return n && (PM_NODE_TYPE(n) == PM_CONSTANT_READ_NODE || PM_NODE_TYPE(n) == PM_CONSTANT_PATH_NODE);
+}
+/* Forget what file f gave (its sites are scanned again). */
+static void sp_au_forget(int f) {
+  int m = 0;
+  for (int i = 0; i < g_au.ndef; i++) { if (g_au.def[i].file == f) free(g_au.def[i].name); else g_au.def[m++] = g_au.def[i]; }
+  g_au.ndef = m; m = 0;
+  for (int i = 0; i < g_au.nhdr; i++) { if (g_au.hdr[i].file == f) { free(g_au.hdr[i].name); free(g_au.hdr[i].sup); } else g_au.hdr[m++] = g_au.hdr[i]; }
+  g_au.nhdr = m; m = 0;
+  for (int i = 0; i < g_au.nmix; i++) { if (g_au.mix[i].file == f) { free(g_au.mix[i].name); free(g_au.mix[i].mod); } else g_au.mix[m++] = g_au.mix[i]; }
+  g_au.nmix = m; m = 0;
+  for (int i = 0; i < g_au.ncw; i++) { if (g_au.cw[i].file == f) { free(g_au.cw[i].name); free(g_au.cw[i].alias); } else g_au.cw[m++] = g_au.cw[i]; }
+  g_au.ncw = m;
+}
+static void sp_au_reset(void) {
+  for (int i = 0; i < g_au.ndef; i++) free(g_au.def[i].name);
+  for (int i = 0; i < g_au.nhdr; i++) { free(g_au.hdr[i].name); free(g_au.hdr[i].sup); }
+  for (int i = 0; i < g_au.nmix; i++) { free(g_au.mix[i].name); free(g_au.mix[i].mod); }
+  for (int i = 0; i < g_au.ncw; i++) { free(g_au.cw[i].name); free(g_au.cw[i].alias); }
+  for (int i = 0; i < g_au.ncall; i++) free(g_au.call[i].self.name);
+  free(g_au.def); free(g_au.hdr); free(g_au.mix); free(g_au.cw); free(g_au.call);
+  memset(&g_au, 0, sizeof g_au);
+}
+static void sp_au_add_def(int f, int owner, char *name, int in_module, int wrapper) {
+  SP_VEC_ENSURE(g_au.def, g_au.cdef, g_au.ndef + 1, 8);
+  g_au.def[g_au.ndef++] = (SpAuDef){ f, owner, name, in_module, wrapper };
+}
+static void sp_au_add_mixin(int f, char *name, char *mod) {
+  SP_VEC_ENSURE(g_au.mix, g_au.cmix, g_au.nmix + 1, 8);
+  g_au.mix[g_au.nmix++] = (SpAuMixin){ f, name, mod };
+}
+static int sp_au_name_in(const char *s, const char *const *set) {
+  for (int i = 0; s && set[i]; i++) if (strcmp(s, set[i]) == 0) return 1;
+  return 0;
+}
+/* Does a block of a call of this name run with another self? */
+static int sp_au_block_rebinds(const pm_node_t *block, const pm_node_t *call) {
+  static const char *const names[] = { "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval", "module_exec",
+    "new", "define_method", "define_singleton_method", "refine", NULL };
+  if (!call || PM_NODE_TYPE(call) != PM_CALL_NODE || ((const pm_call_node_t *)call)->block != block) return 1;
+  return sp_au_name_in(cstr(((const pm_call_node_t *)call)->name), names);
+}
+/* The class or module whose body stack[0..depth) ends in (its innermost
+   scope), for a def with (sing) or without a `self.` receiver, or for a
+   statement of the body itself (stmt). */
+static SpAuSelf sp_au_scope(const pm_node_t *const *stack, int depth, int sing, int stmt) {
+  for (int i = depth - 1; i >= 0; i--) {
+    const pm_node_t *a = stack[i];
+    switch (PM_NODE_TYPE(a)) {
+      case PM_BLOCK_NODE:
+        if (sp_au_block_rebinds(a, i > 0 ? stack[i - 1] : NULL)) return (SpAuSelf){ AU_SELF_ANY, NULL };
+        break;
+      case PM_DEF_NODE: {
+        if (!stmt) return (SpAuSelf){ AU_SELF_ANY, NULL };   /* (a def in a def) */
+        const pm_def_node_t *d = (const pm_def_node_t *)a;
+        if (!d->receiver) return sp_au_scope(stack, i, 0, 0);
+        if (PM_NODE_TYPE(d->receiver) == PM_SELF_NODE) return sp_au_scope(stack, i, 1, 0);
+        if (sp_au_is_const(d->receiver)) return (SpAuSelf){ AU_SELF_MOD, sp_au_leaf(d->receiver) };
+        return (SpAuSelf){ AU_SELF_ANY, NULL };
+      }
+      case PM_CLASS_NODE: case PM_MODULE_NODE: {
+        const pm_node_t *cp = PM_NODE_TYPE(a) == PM_CLASS_NODE ? ((const pm_class_node_t *)a)->constant_path : ((const pm_module_node_t *)a)->constant_path;
+        char *leaf = sp_au_leaf(cp);
+        if (!leaf) return (SpAuSelf){ AU_SELF_ANY, NULL };
+        return (SpAuSelf){ stmt || sing ? AU_SELF_MOD : AU_SELF_INST, leaf };
+      }
+      case PM_SINGLETON_CLASS_NODE: {
+        /* a def in `class << self` is the class's own; a statement there runs on its singleton class */
+        if (stmt || sing || PM_NODE_TYPE(((const pm_singleton_class_node_t *)a)->expression) != PM_SELF_NODE) return (SpAuSelf){ AU_SELF_ANY, NULL };
+        return sp_au_scope(stack, i, 1, 0);
+      }
+      default: break;
+    }
+  }
+  if (stmt || sing) return (SpAuSelf){ AU_SELF_MAIN, NULL };
+  return (SpAuSelf){ AU_SELF_INST, sp_au_dup("Object") };   /* (a def of the top level is Object's) */
+}
+/* What self is at an autoload call, by its receiver and where it stands. */
+static SpAuSelf sp_au_call_self(const pm_node_t *const *stack, int depth, const pm_call_node_t *n) {
+  if (n->receiver && sp_au_is_const(n->receiver)) return (SpAuSelf){ AU_SELF_CONST, sp_au_leaf(n->receiver) };
+  if (n->receiver && PM_NODE_TYPE(n->receiver) != PM_SELF_NODE) return (SpAuSelf){ AU_SELF_ANY, NULL };
+  return sp_au_scope(stack, depth, 0, 1);
+}
+static bool sp_au_super_visit(const pm_node_t *node, void *data) {
+  pm_node_type_t t = PM_NODE_TYPE(node);
+  if (t == PM_SUPER_NODE || t == PM_FORWARDING_SUPER_NODE) *(int *)data = 1;
+  return t != PM_DEF_NODE && t != PM_CLASS_NODE && t != PM_MODULE_NODE && t != PM_SINGLETON_CLASS_NODE;
+}
+static int sp_au_lit_is(const pm_node_t *n, const char *word) {
+  const pm_string_t *u = NULL;
+  if (n && PM_NODE_TYPE(n) == PM_SYMBOL_NODE) u = &((const pm_symbol_node_t *)n)->unescaped;
+  else if (n && PM_NODE_TYPE(n) == PM_STRING_NODE) u = &((const pm_string_node_t *)n)->unescaped;
+  return u && pm_string_length(u) == strlen(word) && memcmp(pm_string_source(u), word, strlen(word)) == 0;
+}
+/* Note what `node` of file f tells about the program's autoload methods
+   (stack: its ancestors, innermost last). */
+static void sp_au_note(int f, const pm_node_t *const *stack, int depth, const pm_node_t *node) {
+  static const char *const object_names[] = { "Object", "Kernel", "BasicObject", NULL };
+  static const char *const meta_names[] = { "Module", "Class", NULL };
+  static const char *const definers[] = { "alias_method", "define_method", "define_singleton_method", "undef_method", "remove_method",
+    "attr", "attr_reader", "attr_writer", "attr_accessor", "send", "__send__", "public_send", "method", "instance_method", "module_function", NULL };
+  static const char *const mixers[] = { "extend", "include", "prepend", NULL };
+  switch (PM_NODE_TYPE(node)) {
+    case PM_DEF_NODE: {
+      const pm_def_node_t *d = (const pm_def_node_t *)node;
+      if (sp_pm_name_is(g_parser, d->name, "autoload?")) g_au.query_named = 1;
+      if (!sp_pm_name_is(g_parser, d->name, "autoload")) return;
+      int wrapper = 0;
+      if (d->body) pm_visit_node(d->body, sp_au_super_visit, &wrapper);
+      if (d->receiver && sp_au_is_const(d->receiver)) { sp_au_add_def(f, AU_DEF_SING, sp_au_leaf(d->receiver), 0, wrapper); return; }
+      if (d->receiver && PM_NODE_TYPE(d->receiver) != PM_SELF_NODE) { sp_au_add_def(f, AU_DEF_WILD, NULL, 0, wrapper); return; }
+      SpAuSelf o = sp_au_scope(stack, depth, d->receiver != NULL, 0);
+      if (o.kind == AU_SELF_ANY) sp_au_add_def(f, AU_DEF_WILD, NULL, 0, wrapper);
+      else if (o.kind == AU_SELF_MAIN || sp_au_name_in(o.name, object_names)) { free(o.name); sp_au_add_def(f, AU_DEF_TOP, NULL, 0, wrapper); }
+      else if (o.kind == AU_SELF_MOD) sp_au_add_def(f, AU_DEF_SING, o.name, 0, wrapper);
+      else if (sp_au_name_in(o.name, meta_names)) {   /* (in_module: Module's, which a module's own chain reaches too) */
+        int of_module = strcmp(o.name, "Module") == 0;
+        free(o.name);
+        sp_au_add_def(f, AU_DEF_META, NULL, of_module, wrapper);
+      }
+      else {
+        int in_module = 0;
+        for (int i = depth - 1; i >= 0 && !in_module; i--) {
+          if (PM_NODE_TYPE(stack[i]) == PM_CLASS_NODE) break;
+          in_module = PM_NODE_TYPE(stack[i]) == PM_MODULE_NODE;
+        }
+        sp_au_add_def(f, AU_DEF_INST, o.name, in_module, wrapper);
+      }
+      return;
+    }
+    case PM_ALIAS_METHOD_NODE: {
+      const pm_alias_method_node_t *a = (const pm_alias_method_node_t *)node;
+      if (sp_au_lit_is(a->new_name, "autoload") || sp_au_lit_is(a->old_name, "autoload")) sp_au_add_def(f, AU_DEF_WILD, NULL, 0, 0);
+      if (sp_au_lit_is(a->new_name, "autoload?") || sp_au_lit_is(a->old_name, "autoload?")) g_au.query_named = 1;
+      return;
+    }
+    case PM_UNDEF_NODE: {
+      const pm_undef_node_t *u = (const pm_undef_node_t *)node;
+      for (size_t i = 0; i < u->names.size; i++)
+        if (sp_au_lit_is(u->names.nodes[i], "autoload")) sp_au_add_def(f, AU_DEF_WILD, NULL, 0, 0);
+      return;
+    }
+    case PM_CLASS_NODE: case PM_MODULE_NODE: {
+      int is_class = PM_NODE_TYPE(node) == PM_CLASS_NODE;
+      const pm_node_t *cp = is_class ? ((const pm_class_node_t *)node)->constant_path : ((const pm_module_node_t *)node)->constant_path;
+      const pm_node_t *sup = is_class ? ((const pm_class_node_t *)node)->superclass : NULL;
+      char *leaf = sp_au_leaf(cp);
+      if (!leaf) return;
+      SP_VEC_ENSURE(g_au.hdr, g_au.chdr, g_au.nhdr + 1, 16);
+      g_au.hdr[g_au.nhdr++] = (SpAuHeader){ f, leaf, sp_au_leaf(sup), is_class, sup && !sp_au_is_const(sup) };
+      return;
+    }
+    case PM_CONSTANT_WRITE_NODE: case PM_CONSTANT_PATH_WRITE_NODE: case PM_CONSTANT_OR_WRITE_NODE:
+    case PM_CONSTANT_TARGET_NODE: case PM_CONSTANT_PATH_TARGET_NODE: case PM_CONSTANT_PATH_OR_WRITE_NODE: {
+      char *leaf = NULL;
+      switch (PM_NODE_TYPE(node)) {
+        case PM_CONSTANT_WRITE_NODE: leaf = sp_au_dup(cstr(((const pm_constant_write_node_t *)node)->name)); break;
+        case PM_CONSTANT_OR_WRITE_NODE: leaf = sp_au_dup(cstr(((const pm_constant_or_write_node_t *)node)->name)); break;
+        case PM_CONSTANT_TARGET_NODE: leaf = sp_au_dup(cstr(((const pm_constant_target_node_t *)node)->name)); break;
+        case PM_CONSTANT_PATH_WRITE_NODE: leaf = sp_au_leaf((const pm_node_t *)((const pm_constant_path_write_node_t *)node)->target); break;
+        case PM_CONSTANT_PATH_OR_WRITE_NODE: leaf = sp_au_leaf((const pm_node_t *)((const pm_constant_path_or_write_node_t *)node)->target); break;
+        default: leaf = sp_au_dup(cstr(((const pm_constant_path_target_node_t *)node)->name)); break;
+      }
+      if (!leaf) return;
+      const pm_node_t *val = PM_NODE_TYPE(node) == PM_CONSTANT_WRITE_NODE ? ((const pm_constant_write_node_t *)node)->value :
+                             PM_NODE_TYPE(node) == PM_CONSTANT_PATH_WRITE_NODE ? ((const pm_constant_path_write_node_t *)node)->value : NULL;
+      SP_VEC_ENSURE(g_au.cw, g_au.ccw, g_au.ncw + 1, 16);
+      g_au.cw[g_au.ncw++] = (SpAuConst){ f, leaf, sp_au_leaf(val) };
+      return;
+    }
+    case PM_CALL_NODE: {
+      const pm_call_node_t *n = (const pm_call_node_t *)node;
+      const char *name = cstr(n->name);
+      size_t argc = n->arguments ? n->arguments->arguments.size : 0;
+      const pm_node_t *const *argv = argc ? (const pm_node_t *const *)n->arguments->arguments.nodes : NULL;
+      if (sp_au_name_in(name, definers)) {   /* a method named autoload made, removed or reached by its name */
+        for (size_t i = 0; i < argc; i++) if (sp_au_lit_is(argv[i], "autoload?")) g_au.query_named = 1;
+        for (size_t i = 0; i < argc; i++)
+          if (sp_au_lit_is(argv[i], "autoload")) { sp_au_add_def(f, AU_DEF_WILD, NULL, 0, 0); break; }
+        return;
+      }
+      if (!sp_au_name_in(name, mixers)) return;
+      /* whose chain the mixin joins: X's own (`extend` in X's body, `X.extend`,
+         `include` in X's `class << self`), or X's instances' (`include` at
+         the top level joins Object's) */
+      char *to = NULL;
+      int own = strcmp(name, "extend") == 0;
+      if (n->receiver && sp_au_is_const(n->receiver)) { if (own) to = sp_au_leaf(n->receiver); else return; }
+      else if (n->receiver && PM_NODE_TYPE(n->receiver) != PM_SELF_NODE) { sp_au_add_mixin(f, NULL, NULL); return; }
+      else {
+        int i = depth - 1;
+        while (i >= 0 && (PM_NODE_TYPE(stack[i]) == PM_STATEMENTS_NODE || PM_NODE_TYPE(stack[i]) == PM_BEGIN_NODE ||
+                          PM_NODE_TYPE(stack[i]) == PM_ARGUMENTS_NODE || PM_NODE_TYPE(stack[i]) == PM_PROGRAM_NODE)) i--;
+        if (i < 0) to = sp_au_dup("Object");   /* (main: its own chain and Object's instances') */
+        else if (PM_NODE_TYPE(stack[i]) == PM_CLASS_NODE || PM_NODE_TYPE(stack[i]) == PM_MODULE_NODE) {
+          if (!own) return;   /* (an include reaches instances: every instance def counts for them) */
+          SpAuSelf o = sp_au_scope(stack, i + 1, 0, 1);
+          if (o.kind != AU_SELF_MOD) { free(o.name); sp_au_add_mixin(f, NULL, NULL); return; }
+          to = o.name;
+        }
+        else if (PM_NODE_TYPE(stack[i]) == PM_SINGLETON_CLASS_NODE && !own &&
+                 PM_NODE_TYPE(((const pm_singleton_class_node_t *)stack[i])->expression) == PM_SELF_NODE) {
+          SpAuSelf o = sp_au_scope(stack, i, 0, 1);
+          if (o.kind == AU_SELF_MAIN) to = sp_au_dup("Object");
+          else if (o.kind == AU_SELF_MOD) to = o.name;
+          else { free(o.name); sp_au_add_mixin(f, NULL, NULL); return; }
+        }
+        else { sp_au_add_mixin(f, NULL, NULL); return; }
+      }
+      for (size_t i = 0; i < argc; i++) {
+        if (PM_NODE_TYPE(argv[i]) == PM_SELF_NODE) sp_au_add_mixin(f, sp_au_dup(to), sp_au_dup(to));
+        else if (sp_au_is_const(argv[i])) sp_au_add_mixin(f, sp_au_dup(to), sp_au_leaf(argv[i]));
+        else sp_au_add_mixin(f, NULL, NULL);
+      }
+      free(to);
+      return;
+    }
+    default: return;
+  }
+}
+
+typedef struct { int n, wrap, plain, sure; } SpAuReach;
+static void sp_au_reach_add(SpAuReach *r, const SpAuDef *d) { r->n++; if (d->wrapper) r->wrap++; else r->plain++; }
+/* The defs of `owner` kind (and name, where one is given; modules only with in_module) */
+static int sp_au_reach_defs(SpAuReach *r, int owner, const char *name, int in_module) {
+  int n = 0;
+  for (int i = 0; i < g_au.ndef; i++) {
+    const SpAuDef *d = &g_au.def[i];
+    if (d->owner != owner || (name && (!d->name || strcmp(d->name, name) != 0)) || (in_module && !d->in_module)) continue;
+    sp_au_reach_add(r, d);
+    n++;
+  }
+  return n;
+}
+/* The instance defs of the modules joined to `name`'s own chain */
+static int sp_au_reach_mixins(SpAuReach *r, const char *name) {
+  int n = 0;
+  for (int i = 0; i < g_au.nmix; i++)
+    if (g_au.mix[i].name && strcmp(g_au.mix[i].name, name) == 0) n += sp_au_reach_defs(r, AU_DEF_INST, g_au.mix[i].mod, 0);
+  return n;
+}
+/* The outcome of an autoload call whose self is `self`: the defs of the
+   program it may run, and whether it surely runs one of them. */
+static int sp_au_outcome(const SpAuSelf *self0) {
+  SpAuSelf named = *self0;
+  const SpAuSelf *self = &named;
+  int kind = self->kind;
+  if (kind == AU_SELF_CONST) {
+    /* a constant the program assigns holds any value, a module or not: the
+       call stays one, which the program layer reads (a value no module can
+       be raises NoMethodError; any other is refused). One it only opens as
+       a class or module, or does not name (a builtin's), is a module, and
+       so is one assigned such a constant and nothing else (`O = Object`). */
+    const char *alias = NULL;
+    for (int i = 0; i < g_au.ncw; i++) {
+      if (strcmp(g_au.cw[i].name, self->name) != 0) continue;
+      if (!g_au.cw[i].alias || (alias && strcmp(alias, g_au.cw[i].alias) != 0)) return AU_OUT_KEEP;
+      alias = g_au.cw[i].alias;
+    }
+    for (int i = 0; alias && i < g_au.ncw; i++) if (strcmp(g_au.cw[i].name, alias) == 0) return AU_OUT_KEEP;
+    if (alias) named.name = (char *)alias;
+    kind = AU_SELF_MOD;
+  }
+  if (!g_au.ndef) return AU_OUT_REG;
+  SpAuReach r = { 0, 0, 0, 0 };
+  int loose = 0;
+  for (int i = 0; i < g_au.nmix; i++) loose |= !g_au.mix[i].name;
+  sp_au_reach_defs(&r, AU_DEF_WILD, NULL, 0);
+  if (kind == AU_SELF_ANY) {
+    for (int i = 0; i < g_au.ndef; i++) if (g_au.def[i].owner != AU_DEF_WILD) sp_au_reach_add(&r, &g_au.def[i]);
+  }
+  else if (kind == AU_SELF_MAIN) {
+    r.sure = sp_au_reach_defs(&r, AU_DEF_TOP, NULL, 0) > 0;
+    if (loose) sp_au_reach_defs(&r, AU_DEF_INST, NULL, 1);
+    else sp_au_reach_mixins(&r, "Object") , sp_au_reach_mixins(&r, "Kernel");
+  }
+  else if (kind == AU_SELF_INST) {
+    /* an instance of the class, of a subclass, or of a module's includer: any instance def, then Object's */
+    int own = sp_au_reach_defs(&r, AU_DEF_INST, self->name, 0);
+    for (int i = 0; i < g_au.ndef; i++) {
+      const SpAuDef *d = &g_au.def[i];
+      if (d->owner == AU_DEF_INST && (!d->name || strcmp(d->name, self->name) != 0)) sp_au_reach_add(&r, d);
+    }
+    int top = sp_au_reach_defs(&r, AU_DEF_TOP, NULL, 0);
+    r.sure = own > 0 || top > 0;
+    /* (a module's method runs on the module too, where it extends itself) */
+    int is_class = 0, is_module = strcmp(self->name, "Object") != 0;
+    for (int i = 0; i < g_au.nhdr; i++) if (strcmp(g_au.hdr[i].name, self->name) == 0 && g_au.hdr[i].is_class) is_class = 1;
+    if (is_module && !is_class) { if (sp_au_reach_defs(&r, AU_DEF_SING, NULL, 0) + sp_au_reach_defs(&r, AU_DEF_META, NULL, 0)) r.sure = 0; }
+  }
+  else {
+    /* a class or module X: its own singleton defs, the modules it extends,
+       then its superclasses' the same way, then Module's and Class's */
+    char *cur = sp_au_dup(self->name);
+    int open = 0, done = 0;
+    /* (one the program also assigns may be a class made at run time, of any superclass) */
+    for (int i = 0; i < g_au.ncw; i++) open |= strcmp(g_au.cw[i].name, self->name) == 0;
+    for (int hop = 0; cur && !done && !open && hop < 64; hop++) {
+      int here = sp_au_reach_defs(&r, AU_DEF_SING, cur, 0);
+      if (!here) here = sp_au_reach_mixins(&r, cur);
+      if (here) { r.sure = 1; done = 1; break; }
+      const char *sup = NULL;
+      int found = 0, has_sup = 0;
+      for (int i = 0; i < g_au.nhdr && !open; i++) {
+        const SpAuHeader *h = &g_au.hdr[i];
+        if (strcmp(h->name, cur) != 0) continue;
+        found = 1;
+        if (h->sup_open) open = 1;
+        else if (h->sup) { if (sup && strcmp(sup, h->sup) != 0) open = 1; sup = h->sup; has_sup = 1; }
+      }
+      if (open || !found || !has_sup) break;
+      char *next = sp_au_dup(sup);
+      free(cur);
+      cur = next;
+    }
+    free(cur);
+    if (!done) {
+      if (open) { sp_au_reach_defs(&r, AU_DEF_SING, NULL, 0); sp_au_reach_defs(&r, AU_DEF_INST, NULL, 1); }
+      else if (loose) sp_au_reach_defs(&r, AU_DEF_INST, NULL, 1);
+      /* (Class's methods are not a module's: one the program only opens with `module`) */
+      int is_class = 0, is_module = 0;
+      for (int i = 0; i < g_au.nhdr; i++)
+        if (strcmp(g_au.hdr[i].name, self->name) == 0) { if (g_au.hdr[i].is_class) is_class = 1; else is_module = 1; }
+      int meta = sp_au_reach_defs(&r, AU_DEF_META, NULL, is_module && !is_class);
+      r.sure = meta > 0 && r.n == meta;
+    }
+  }
+  if (!r.n) return AU_OUT_REG;
+  if (!r.plain) return AU_OUT_WRAP;
+  if (!r.wrap && r.sure) return AU_OUT_CALL;
+  return AU_OUT_AMBIG;
+}
+
 static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char *method, int line) {
   SpLoadGraph *g = w->g;
   char *dir = strdup(g->file[w->f]), *sl = dir ? strrchr(dir, '/') : NULL;
@@ -5979,11 +6360,11 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
     sp_req_beside(&x, arg, &kv);
   }
   free(dir);
-  /* an autoload's file runs only at its constant's first reference: one
-     that does not parse is no file of the graph, and the call makes no
-     registration (the program layer decides what it is) */
+  /* an autoload's file is read here, ahead of its edge: one that does not
+     parse is no file of the graph (the call may be the program's own
+     method, sp_autoload_settle, which loads none) */
   SpGraphFile *pre = NULL;
-  int nfile = 0, to[SP_REQ_MAX], rel = 0, bad = kv.open || (auto_load && !beside && kv.n == 1 && !sp_load_parses(g, w->f, kv.v[0], &pre));
+  int nfile = 0, to[SP_REQ_MAX], rel = 0, bad = kv.open || (auto_load && kv.unsure) || (auto_load && !beside && kv.n == 1 && !sp_load_parses(g, w->f, kv.v[0], &pre));   /* (unsure: a local the path reads may hold another value where the autoload runs) */
   int every = 1;   /* (each path names a file of the program) */
   const char *one = NULL;
   for (int i = 0; i < kv.n && !bad; i++) {
@@ -6015,11 +6396,6 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
     g->edge[e].per_word = !g->edge[e].open && !auto_load && kv.per_word && every;
   }
   if (auto_load) {
-    /* (a require's warning is the program's, which knows whether a rescue
-       catches the LoadError: prog_settle_files) */
-    if (g->edge[e].how == SP_LOAD_NONE)
-      fprintf(stderr, "warning: %s:%d: cannot load such file -- %s (the require raises LoadError when it runs)\n",
-              g->file[w->f], line, g->edge[e].name);
     SpPaths names = { { NULL }, 0, 0 };
     const pm_node_t *name = n->arguments->arguments.nodes[0];
     if (PM_NODE_TYPE(name) == PM_SYMBOL_NODE) {
@@ -6058,6 +6434,7 @@ static void sp_site_walk_push(SpSiteWalk *w, const pm_node_t *node) {
 
 static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
   SpSiteWalk *w = data;
+  if (!w->builtin) sp_au_note(w->f, w->stack, w->depth, node);
   if (PM_NODE_TYPE(node) == PM_CLASS_NODE) {
     const pm_class_node_t *n = (const pm_class_node_t *)node;
     sp_site_walk_push(w, node);
@@ -6079,6 +6456,17 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
     if (folded) sp_graph_rec(w->g, w->f)->had_pre_fold = 1;
     if (handled) return false;
   }
+  if (PM_NODE_TYPE(node) == PM_CALL_NODE && !w->builtin && sp_pm_name_is(g_parser, ((const pm_call_node_t *)node)->name, "autoload") &&
+      !sp_load_call((const pm_call_node_t *)node)) {
+    /* an autoload call of another shape than a registration's: one the program's wrapper takes names no path */
+    const pm_call_node_t *n = (const pm_call_node_t *)node;
+    int seen = 0;
+    for (int i = 0; i < g_au.ncall && !seen; i++) seen = g_au.call[i].call == node;
+    if (!seen && (!n->receiver || PM_NODE_TYPE(n->receiver) == PM_SELF_NODE || sp_au_is_const(n->receiver))) {
+      SP_VEC_ENSURE(g_au.call, g_au.ccall, g_au.ncall + 1, 8);
+      g_au.call[g_au.ncall++] = (SpAuCall){ w->f, node, sp_au_call_self(w->stack, w->depth, n), AU_OUT_REG };
+    }
+  }
   if (PM_NODE_TYPE(node) == PM_CALL_NODE && sp_load_call((const pm_call_node_t *)node)) {
     SpGraphFile *rf = sp_graph_rec(w->g, w->f);
     for (int si = 0; si < rf->nsite; si++)
@@ -6098,11 +6486,19 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
     }
     else e = sp_graph_computed(w, n, method, line);
     w->g->edge[e].stmt = w->stmt;
-    w->g->edge[e].top = !auto_load && node == w->top;
+    /* an autoload whose receiver or name runs code is a statement of its own around the load (sp_flatten_call_as) */
+    int au_bare = auto_load && node == w->top && (!n->receiver || PM_NODE_TYPE(n->receiver) == PM_SELF_NODE) &&
+                  (PM_NODE_TYPE(n->arguments->arguments.nodes[0]) == PM_SYMBOL_NODE || PM_NODE_TYPE(n->arguments->arguments.nodes[0]) == PM_STRING_NODE);
+    w->g->edge[e].top = node == w->top && (!auto_load || au_bare);
     w->g->edge[e].begin_block = PM_NODE_TYPE(w->top) == PM_PRE_EXECUTION_NODE;
     SpGraphFile *r = sp_graph_rec(w->g, w->f);
     SP_VEC_ENSURE(r->site, r->sitecap, r->nsite + 1, 8);
-    r->site[r->nsite++] = (SpGraphSite){ e, node, 0, !auto_load && !sp_req_always_runs(w->stack, w->depth, node, &w->ret), (unsigned char)auto_load };
+    r->site[r->nsite++] = (SpGraphSite){ e, node, 0, !sp_req_always_runs(w->stack, w->depth, node, &w->ret), 0 };
+    if (auto_load) {
+      r->site[r->nsite - 1].au = 1;
+      r->site[r->nsite - 1].au_bare = (unsigned char)au_bare;
+      r->site[r->nsite - 1].au_self = sp_au_call_self(w->stack, w->depth, n);
+    }
     free(method);
     free(path);
   }
@@ -6205,12 +6601,13 @@ static void sp_graph_scan_sites(SpLoadGraph *g, int f, const char *path, SpNames
   SpGraphFile *r = sp_graph_rec(g, f);
   r->had_pre_fold = 0;
   r->has_gvar_alias = 0;
+  sp_au_forget(f);
   sp_roots_set(g, r->dirs, r->ndirs);
   if (r->has_data_src) {
     g_parser = &r->data_src.parser;
     const pm_node_t *droot = r->data_src.root;
     const pm_statements_node_t *dst = PM_NODE_TYPE_P(droot, PM_PROGRAM_NODE) ? ((const pm_program_node_t *)droot)->statements : NULL;
-    SpSiteWalk dw = { g, f, 0, NULL, NULL, 0, 0, { NULL, 0 }, pre, 0, 0 };
+    SpSiteWalk dw = { g, f, 0, NULL, NULL, 0, 0, { NULL, 0 }, pre, 0, 0, (*sp_load_flags(g, f) & SP_FILE_BUILTIN) != 0 };
     if (dst) {
       dw.stack = malloc(sizeof *dw.stack * (size_t)(dw.cap = 8));
       if (!dw.stack) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
@@ -6226,7 +6623,7 @@ static void sp_graph_scan_sites(SpLoadGraph *g, int f, const char *path, SpNames
   g_parser = &r->src.parser;
   const pm_node_t *root = r->src.root;
   const pm_statements_node_t *st = PM_NODE_TYPE_P(root, PM_PROGRAM_NODE) ? ((const pm_program_node_t *)root)->statements : NULL;
-  SpSiteWalk w = { g, f, 0, NULL, NULL, 0, 0, { NULL, 0 }, pre, 0, 0 };
+  SpSiteWalk w = { g, f, 0, NULL, NULL, 0, 0, { NULL, 0 }, pre, 0, 0, (*sp_load_flags(g, f) & SP_FILE_BUILTIN) != 0 };
   if (st) {
     w.stack = malloc(sizeof *w.stack * (size_t)(w.cap = 32));
     if (!w.stack) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
@@ -6406,15 +6803,13 @@ static int sp_graph_site_take(int id, const pm_node_t *call) {
     g_flat_sites.next = k + 1;
     SpLoadEdge *e = &g_flat_sites.g->edge[r->site[k].edge];
     e->node = id;
-    for (int k = 0; k < e->nauto; k++)
-      nt_add_autoload(out_nt, id, e->auto_file[k], e->autoload[k], e->auto_path[k]);
-    if (sp_pm_name_is(g_parser, ((const pm_call_node_t *)call)->name, "autoload")) return 0;
+    int auto_load = sp_pm_name_is(g_parser, ((const pm_call_node_t *)call)->name, "autoload");
     if (r->site[k].deferred) emit_int(id, "req_deferred", 1);
     emit_str(id, "how", how_name[e->how]);
     if (e->to >= 0) emit_int(id, "target_file", e->to);
     /* the path a computed expression names, when it names one */
     if (e->how != SP_LOAD_SET &&
-        PM_NODE_TYPE(((const pm_call_node_t *)call)->arguments->arguments.nodes[0]) != PM_STRING_NODE)
+        PM_NODE_TYPE(((const pm_call_node_t *)call)->arguments->arguments.nodes[auto_load ? 1 : 0]) != PM_STRING_NODE)
       emit_str(id, "path", e->name);
     /* a set: the files it may name (prog_load_cand), or any (open) */
     if (e->how == SP_LOAD_SET && e->open && e->pat_pre) {
@@ -6961,6 +7356,119 @@ static void sp_load_order_export(const SpLoadGraph *g) {
    read and parsed first (sp_graph_read), then each flattened as a root of
    its own (sp_graph_flatten), each file's root in the table's file_roots,
    and the load order exported onto the roots (sp_load_order_export). */
+/* `autoload?(name)` on self or a constant, where the program names no
+   method autoload? of its own: every autoload has loaded its file where it
+   ran, so none is pending and the answer is nil, `(receiver; name; nil)`. */
+static int sp_flatten_autoload_query(int id, pm_call_node_t *n) {
+  static const char *const stamps[] = { "node_line", "node_file", "node_col", "node_src_file", "node_bi" };
+  size_t argc = n->arguments ? n->arguments->arguments.size : 0;
+  if (g_flat_builtin || !g_flat_sites.g || g_au.query_named || n->block || argc < 1 || argc > 2) return 0;
+  if (n->receiver && PM_NODE_TYPE(n->receiver) != PM_SELF_NODE && !sp_au_is_const(n->receiver)) return 0;
+  for (size_t i = 0; i < argc; i++) {
+    pm_node_type_t t = PM_NODE_TYPE(n->arguments->arguments.nodes[i]);
+    if (t == PM_SPLAT_NODE || t == PM_KEYWORD_HASH_NODE || t == PM_BLOCK_ARGUMENT_NODE) return 0;
+  }
+  int sid = node_counter++, nid, cnt = 0;
+  int *body = malloc(sizeof(int) * 4);
+  if (!body) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  if (n->receiver && PM_NODE_TYPE(n->receiver) != PM_SELF_NODE) body[cnt++] = flatten(n->receiver);
+  for (size_t i = 0; i < argc; i++) {
+    pm_node_type_t t = PM_NODE_TYPE(n->arguments->arguments.nodes[i]);
+    if (t != PM_SYMBOL_NODE && t != PM_STRING_NODE && t != PM_TRUE_NODE && t != PM_FALSE_NODE) body[cnt++] = flatten(n->arguments->arguments.nodes[i]);
+  }
+  body[cnt++] = nid = node_counter++;
+  nt_put_kind(out_nt, id, NK_ParenthesesNode);
+  nt_put_kind(out_nt, sid, NK_StatementsNode);
+  nt_put_kind(out_nt, nid, NK_NilNode);
+  for (size_t k = 0; k < sizeof stamps / sizeof *stamps; k++) {
+    long long v = nt_int(out_nt, id, stamps[k], -1);
+    if (v < 0) continue;
+    emit_int(sid, stamps[k], v); emit_int(nid, stamps[k], v);
+  }
+  nt_put_arr(out_nt, sid, "body", body, cnt);
+  nt_put_ref(out_nt, id, "body", sid);
+  return 1;
+}
+
+/* An autoload call flattened at `id`: 0 when it stays a CallNode, else 1
+   with *lid the node its LoadNode is to be. */
+static int sp_flatten_autoload(int id, pm_call_node_t *n, int *lidp) {
+  pm_node_t *node = (pm_node_t *)n;
+  int lid = id;
+  if (!sp_load_call(n)) {
+    for (int i = 0; i < g_au.ncall; i++)
+      if (g_au.call[i].call == node && g_au.call[i].out >= AU_OUT_AMBIG)
+        emit_int(id, "autoload_refuse", g_au.call[i].out == AU_OUT_AMBIG ? 1 : 2);
+    return 0;
+  }
+  {
+    /* a call of the program's own autoload stays a call, and one the trees
+       do not settle is refused (sp_autoload_settle); a registration is a
+       require of its path where it stands, which answers nil: with a
+       receiver or a name that runs code, `(receiver; name; require path;
+       nil)`, and at a file's top level, where no one reads its value, the
+       LoadNode alone */
+    SpGraphFile *r = g_flat_sites.r;
+    SpGraphSite *st = NULL;
+    for (int i = 0; r && i < r->nsite && !st; i++) if (r->site[i].call == node) st = &r->site[i];
+    if (!st) return 0;   /* (a text read with no graph: the call stays one) */
+    if (st->is_autoload) {
+      st->taken++;
+      g_flat_sites.g->edge[st->edge].node = id;
+      if (st->au_out >= AU_OUT_AMBIG) emit_int(id, "autoload_refuse", st->au_out == AU_OUT_AMBIG ? 1 : 2);
+      if (st->au_out == AU_OUT_CALL) emit_int(id, "autoload_own", 1);
+      return 0;
+    }
+    if (!st->au_bare) {
+      static const char *const stamps[] = { "node_line", "node_file", "node_col", "node_src_file", "node_bi" };
+      const pm_node_t *nm = n->arguments->arguments.nodes[0];
+      int sid = node_counter++, nid, cnt = 0;
+      int *body = malloc(sizeof(int) * 4);
+      if (!body) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+      if (n->receiver && PM_NODE_TYPE(n->receiver) != PM_SELF_NODE) body[cnt++] = flatten(n->receiver);
+      if (PM_NODE_TYPE(nm) != PM_SYMBOL_NODE && PM_NODE_TYPE(nm) != PM_STRING_NODE) body[cnt++] = flatten(nm);
+      body[cnt++] = lid = node_counter++;
+      body[cnt++] = nid = node_counter++;
+      nt_put_kind(out_nt, id, NK_ParenthesesNode);
+      nt_put_kind(out_nt, sid, NK_StatementsNode);
+      nt_put_kind(out_nt, nid, NK_NilNode);
+      for (size_t k = 0; k < sizeof stamps / sizeof *stamps; k++) {
+        long long v = nt_int(out_nt, id, stamps[k], -1);
+        if (v < 0) continue;
+        emit_int(sid, stamps[k], v); emit_int(lid, stamps[k], v); emit_int(nid, stamps[k], v);
+      }
+      nt_put_arr(out_nt, sid, "body", body, cnt);
+      nt_put_ref(out_nt, id, "body", sid);
+    }
+  }
+  *lidp = lid;
+  return 1;
+}
+
+/* Each autoload call's outcome, once every file is read: a registration
+   loads its file where it stands (its edge is a require's), a call of the
+   program's own method loads none. */
+static void sp_autoload_settle(SpLoadGraph *g) {
+  for (int f = 0; f < g->nfile; f++) {
+    SpGraphFile *r = g->gf[f];
+    for (int i = 0; r && i < r->nsite; i++) {
+      SpGraphSite *st = &r->site[i];
+      if (!st->au) continue;
+      SpLoadEdge *e = &g->edge[st->edge];
+      int out = sp_au_outcome(&st->au_self);
+      /* a wrapper computes the path it registers: the call's own is taken where it names one file */
+      if (out == AU_OUT_WRAP && (e->how == SP_LOAD_SET || e->how == SP_LOAD_NONE)) out = AU_OUT_NOPATH;
+      st->au_out = (unsigned char)out;
+      st->is_autoload = out >= AU_OUT_CALL;
+      if (st->is_autoload) e->top = 0;
+    }
+  }
+  for (int i = 0; i < g_au.ncall; i++) {
+    int out = sp_au_outcome(&g_au.call[i].self);
+    g_au.call[i].out = out == AU_OUT_WRAP ? AU_OUT_NOPATH : out;
+  }
+}
+
 static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   SpLoadGraph g;
   memset(&g, 0, sizeof g);
@@ -6970,6 +7478,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   sp_graph_builtin_names(g.lib_dir);
   out_nt = nt_new_table();
   node_counter = 0;
+  sp_au_reset();
   sp_load_file(&g, source_file);
   g.niroots = sp_feature_roots_n;
   g.iroots = malloc(sizeof *g.iroots * (size_t)(g.niroots + 1));
@@ -7002,6 +7511,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
     }
   }
   sp_names_free(&facts);
+  if (ok) sp_autoload_settle(&g);
   if (ok) sp_load_order_build(&g);
   /* inline RBS resolves a type name against every declaration of the
      program, as RBS does, whichever file declares it: each file's classes
@@ -7056,6 +7566,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
     if (g_dump_load_graph) { sp_load_graph_dump(&g); sp_load_order_dump(&g); }
   }
   sp_load_graph_free(&g);
+  sp_au_reset();
   return nt;
 }
 

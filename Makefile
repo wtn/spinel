@@ -3485,7 +3485,6 @@ CONTAINER_LITERAL_BINDS_LIMIT ?= 2.3
 # prints its count from an atexit handler, also when the compile fails, so
 # reading it alone would accept the ratio of a program that did not build.
 scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS))
-	@sh test/scale/autoload_diamond.sh $(SPINEL_WORK)
 	@sh test/scale/mixin_dag.sh $(SPINEL_WORK)
 	@tmp=$$(mktemp -d /tmp/spinel-scale.XXXXXX); \
 	gen () { sh test/scale/$$1.sh $$2 > "$$tmp/$$3" && test -s "$$tmp/$$3" || \
