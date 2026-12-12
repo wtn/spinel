@@ -1100,6 +1100,7 @@ sp_bool sp_exc_has_acc(sp_Exception *e, const char *acc) {
     {"status", "SystemExit"}, {"success?", "SystemExit"},
     {"signo", "SignalException"}, {"signm", "SignalException"},
     {"name", "NameError"}, {"errno", "SystemCallError"}, {"result", "StopIteration"},
+    {"local_variables", "NameError"},
     {"error_code", "Socket::ResolutionError"},
     {"line", "JSON::ParserError"}, {"column", "JSON::ParserError"},
   };
@@ -1110,6 +1111,12 @@ sp_bool sp_exc_has_acc(sp_Exception *e, const char *acc) {
 /* NameError#name (NoMethodError inherits it): the carried missing name.
    Any other exception class raises CRuby's NoMethodError -- the receiver
    type is class-erased at compile time, so the check is a runtime one. */
+/* NameError#local_variables: the local variables visible where the error was
+   raised. The runtime records none, so the list is empty. */
+sp_RbVal sp_exc_local_variables_acc(sp_Exception *e) {SP_GC_ROOT(e);
+  sp_exc_acc_gate(e, SP_BCLS_NAMEERROR, "NameError", "local_variables");
+  return sp_box_poly_array(sp_PolyArray_new());
+}
 sp_RbVal sp_exc_name_acc(sp_Exception *e) {SP_GC_ROOT(e);
   if (!e) return sp_box_nil();
   sp_exc_acc_gate(e, SP_BCLS_NAMEERROR, "NameError", "name");

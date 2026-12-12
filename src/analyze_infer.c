@@ -9669,6 +9669,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
       { "private_call?", 0, APR_AC_ANY, 0, TY_BOOL }, { "success?", 0, APR_AC_ANY, 0, TY_BOOL },
       { "status", 0, APR_AC_ANY, 0, TY_INT }, { "signo", 0, APR_AC_ANY, 0, TY_INT },
       { "signm", 0, APR_AC_ANY, 0, TY_STRING },
+      { "local_variables", 0, APR_AC_ANY, 0, TY_POLY },
       { NULL, 0, 0, 0, TY_UNKNOWN }
     };
     {
@@ -10953,6 +10954,7 @@ static int is_poly_exc_boxed_accessor(int id, const char *name) {
          sp_streq(name, "error_code") || sp_streq(name, "key") || sp_streq(name, "receiver") ||
          sp_streq(name, "args") || sp_streq(name, "private_call?") ||
          sp_streq(name, "signo") || sp_streq(name, "signm") ||
+         sp_streq(name, "local_variables") ||
          sp_streq(name, "line") || sp_streq(name, "column");
 }
 /* ...called with no argument, and #exception with or without a message:

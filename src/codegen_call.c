@@ -3481,7 +3481,8 @@ int exc_subclass_defines(Compiler *c, const char *name) {
    Thread#status, File#path, Module#name), whose own arms must keep it. */
 int exc_um_only_acc(const char *name) {
   static const char *const T[] = {
-    "path", "status", "success?", "reason", "exit_value", "tag", "value", "signo", "signm", "name", NULL };
+    "path", "status", "success?", "reason", "exit_value", "tag", "value", "signo", "signm", "name",
+    "local_variables", NULL };
   for (int i = 0; T[i]; i++) if (sp_streq(name, T[i])) return 1;
   return 0;
 }
@@ -6860,6 +6861,7 @@ const char *exc_gated_acc_fn(const char *name) {
     {"status", "sp_exc_status_acc"}, {"success?", "sp_exc_success_acc"},
     {"signo", "sp_exc_signo_acc"}, {"signm", "sp_exc_signm_acc"},
     {"errno", "sp_exc_errno_acc"}, {"name", "sp_exc_name_acc"},
+    {"local_variables", "sp_exc_local_variables_acc"},
     {"error_code", "sp_exc_error_code_acc"}, {"result", "sp_exc_result_acc"},
     {"line", "sp_exc_parse_line_acc"}, {"column", "sp_exc_parse_column_acc"},
     /* LoadError#path: the feature of a require that loaded nothing, and

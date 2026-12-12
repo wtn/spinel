@@ -317,6 +317,7 @@ static int exc_poly_acc_known(const char *m) {
   static const char *const T[] = {
     "message", "result", "errno", "error_code", "line", "column",
     "key", "receiver", "args", "private_call?", "signo", "signm",
+    "local_variables",
     "backtrace", "cause", "full_message", "detailed_message", NULL
   };
   if (!m) return 0;

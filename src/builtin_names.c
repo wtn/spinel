@@ -2423,6 +2423,7 @@ static const struct { const char *name; const char *owners[4]; } gated_exc_acc[]
   {"status", {"SystemExit"}}, {"success?", {"SystemExit"}},
   {"signo", {"SignalException"}}, {"signm", {"SignalException"}},
   {"name", {"NameError"}}, {"errno", {"SystemCallError"}},
+  {"local_variables", {"NameError"}},
   {"error_code", {"Socket::ResolutionError"}}, {"result", {"StopIteration"}},
   {"line", {"JSON::ParserError"}}, {"column", {"JSON::ParserError"}},
 };

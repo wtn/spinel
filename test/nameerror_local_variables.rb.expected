@@ -1,0 +1,17 @@
+true
+Array
+true
+true
+Array
+Array
+MyNameError
+Array
+:zz
+[NameError, Array]
+[NoMethodError, Array]
+ArgumentError: NoMethodError
+KeyError: NoMethodError
+[NameError, true]
+[ArgumentError, false]
+[StandardError, false]
+[MyNameError, true]
