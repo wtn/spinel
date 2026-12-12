@@ -3922,6 +3922,11 @@ sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) {
   { sp_RbVal _u; if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_is_user_obj(b) && sp_obj_to_ary_fn &&
                      sp_obj_to_ary_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = b.cls_id }).tag == SP_TAG_BOOL &&
                      sp_poly_user_cmp("==", b, a, &_u)) return sp_poly_truthy(_u); }
+  /* Hash#== with an operand that is no Hash asks whether the operand has
+     #to_hash, and then answers `operand == hash` (rb_hash_equal) */
+  { sp_RbVal _u; if (sp_poly_is_hash_kind(a.cls_id) && a.tag == SP_TAG_OBJ && sp_poly_is_user_obj(b) && b.v.p && sp_obj_conv_fn &&
+                     sp_obj_conv_fn((int)b.cls_id, b.v.p, 5, NULL) && sp_poly_user_cmp("==", b, a, &_u))
+      return sp_poly_truthy(_u); }
   /* String#== with an operand that is no String asks whether the operand
      has #to_str, and then answers `operand == string`; to_str is not called
      (ActiveModel::Name#==) */
@@ -5356,6 +5361,14 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) {
       a.cls_id == SP_BUILTIN_RANGE && b.cls_id == SP_BUILTIN_RANGE) {
     if (a.v.p == b.v.p) return TRUE;
     return a.v.p && b.v.p && sp_range_eql(*(sp_Range *)a.v.p, *(sp_Range *)b.v.p);
+  }
+  /* Hash#eql? with an operand that is no Hash: `operand.eql?(hash)` when the operand has #to_hash */
+  if (a.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(a.cls_id) && sp_poly_is_user_obj(b) && b.v.p && sp_obj_conv_fn &&
+      sp_user_eql_hook && sp_obj_conv_fn((int)b.cls_id, b.v.p, 5, NULL)) {
+    sp_bool h = FALSE;
+    SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+    sp_RbVal u = sp_user_eql_hook("eql?", b, a, &h);
+    if (h) return sp_poly_truthy(u);
   }
   /* an object of a program's class against a value of another class: its own eql? where the class has one,
      else Object's, identity; not its ==, which a class may define alone */
