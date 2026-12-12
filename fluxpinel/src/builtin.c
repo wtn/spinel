@@ -1215,6 +1215,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     return fx_kernel(name, (int)a->len, a->data, out);
   }
   if (fx_singleton_core(recv, name, argc, argv, blk, out)) return 1;
+  if (!blk && argc == 0 && !strcmp(name, "size") && fx_range_size_open(recv, out)) return 1;
   /* An instance of a subclass of String: to_s and to_str are a plain
      String of its bytes, as CRuby's String#to_s. The comparisons of the
      runtime read the class of the receiver, and take an instance for an
@@ -1319,6 +1320,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (!blk && fx_to_c(recv, name, argc, out)) return 1;
   if (!blk && fx_encoding_core(recv, name, argc, argv, out)) return 1;
   if (fx_iter(recv, name, argc, argv, blk, out)) return 1;
+  if (!blk && fx_blockless_enum(recv, name, argc, argv, out)) return 1;
   if (blk) {
     if (argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) return 0;
     if (fx_prelude_call(recv, name, argc, argv, blk, out)) return 1;

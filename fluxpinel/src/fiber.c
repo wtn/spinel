@@ -25,6 +25,7 @@ typedef struct {
   const char *meth;
   int kw;                /* to_enum: the last of args is the keywords of the call */
   FxProc *size;          /* to_enum: the block of the call, which Enumerator#size calls */
+  int sz;                /* to_enum with no block: 1 the size of the receiver, 2 Infinity, 0 nil */
 } FxFiberData;
 
 static void fx_fiber_data_scan(void *p) {
@@ -110,7 +111,8 @@ static void fx_fiber_body(sp_Fiber *f) {
          binder of a method of the program takes the Hash L.kwhash names,
          and a builtin leaves it, so it is cleared after the call */
       if (d->kw) L.kwhash = args->data[args->len - 1].v.p;
-      v = fx_send_b(d->recv, d->meth, (int)args->len, args->data, &cb);
+      if (!args->len && !strcmp(d->meth, "loop")) v = fx_loop(&cb);
+      else v = fx_send_b(d->recv, d->meth, (int)args->len, args->data, &cb);
       L.kwhash = NULL;
     } else {
       v = fx_yield(&d->proc->b, (int)args->len, args->data);
@@ -201,8 +203,58 @@ static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
   SP_GC_ROOT(args);
   for (sp_int i = 0; d->args && i < d->args->len; i++) sp_PolyArray_push(args, d->args->data[i]);
   if (d->kw) L.kwhash = args->data[args->len - 1].v.p;
-  *out = fx_send_b(d->recv, d->meth, (int)args->len, args->data, blk);
+  /* loop is a method of the walker, not of the runtime */
+  if (!args->len && !strcmp(d->meth, "loop")) *out = fx_loop(blk);
+  else *out = fx_send_b(d->recv, d->meth, (int)args->len, args->data, blk);
   L.kwhash = NULL;
+  return 1;
+}
+
+/* The block of C that with_index, each_with_index, with_object and each_with_object give to the method of an
+   Enumerator of to_enum: the yielded values are one value (several are an Array), which the block of the call
+   gets with the index or the memo, and its answer is the answer of the block that the method gets. */
+typedef struct {
+  const FxBlock *blk;
+  sp_int index;
+  sp_RbVal memo;
+  int object;
+} FxToenumWith;
+
+static sp_RbVal fx_toenum_with_step(void *ctx, int argc, sp_RbVal *argv) {
+  FxToenumWith *w = (FxToenumWith *)ctx;
+  sp_RbVal pair[2];
+  SP_GC_SAVE();
+  pair[0] = argc == 1 ? argv[0] : sp_box_nil();
+  SP_GC_ROOT_RBVAL(pair[0]);
+  if (argc > 1) {
+    sp_PolyArray *p = sp_PolyArray_new();
+    pair[0] = sp_box_poly_array(p);
+    for (int i = 0; i < argc; i++) sp_PolyArray_push(p, argv[i]);
+  }
+  pair[1] = w->object ? w->memo : sp_box_int(w->index++);
+  return fx_yield(w->blk, 2, pair);
+}
+
+/* with_index(offset = 0) { }, each_with_index { }, with_object(memo) { } and each_with_object(memo) { } of an
+   Enumerator of to_enum: the method of the receiver runs with the block above, and the answer is its answer (the
+   memo for the two with an object). */
+static int fx_toenum_with(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  int object = FX_IS("with_object") || FX_IS("each_with_object");
+  int index = FX_IS("with_index") || FX_IS("each_with_index");
+  if (!(object && argc == 1) && !(index && (FX_IS("with_index") ? argc <= 1 : argc == 0))) return 0;
+  if (index && argc == 1 && argv[0].tag != SP_TAG_INT && argv[0].tag != SP_TAG_NIL) return 0;
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (e->gen != fx_fiber_body || !e->gen_cap || ((FxFiberData *)e->gen_cap)->kind != FX_FIB_TOENUM) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  FxToenumWith w = { .blk = blk, .index = index && argc == 1 && argv[0].tag == SP_TAG_INT ? argv[0].v.i : 0,
+                     .memo = object ? argv[0] : sp_box_nil(), .object = object };
+  SP_GC_ROOT_RBVAL(w.memo);
+  FxBlock cb = { .cfn = fx_toenum_with_step, .ctx = &w };
+  sp_RbVal none = sp_box_nil();
+  if (!fx_toenum_each(r, &cb, &none)) return 0;
+  if (L.ctl == FX_CTL_BREAK_BLOCK && L.ctl_target == &cb) L.ctl = FX_CTL_NONE;
+  *out = object ? w.memo : none;
   return 1;
 }
 
@@ -213,6 +265,11 @@ static int fx_toenum_size(sp_RbVal r, sp_RbVal *out) {
   const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
   if (e->gen != fx_fiber_body || !e->gen_cap) return 0;
   FxFiberData *d = (FxFiberData *)e->gen_cap;
+  if (d->kind == FX_FIB_TOENUM && !d->size && d->sz) {
+    SP_GC_ROOT(d);
+    *out = d->sz == 2 ? sp_box_float(1.0 / 0.0) : fx_send(d->recv, "size", 0, NULL);
+    return 1;
+  }
   if (d->kind != FX_FIB_TOENUM || !d->size) return 0;
   SP_GC_ROOT(d);
   sp_PolyArray *args = sp_PolyArray_new();
@@ -270,6 +327,7 @@ static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBl
   d->meth = meth;
   d->kw = kw;
   d->size = NULL;
+  d->sz = 0;
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   for (int i = 1; i < argc; i++) sp_PolyArray_push(a, argv[i]);
@@ -295,6 +353,21 @@ static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBl
   SP_GC_ROOT(e);
   sp_enum_with_src(e, recv, label);
   return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+}
+
+/* The Enumerator of a call with no block that CRuby answers with one of a size: to_enum of the method and its
+   arguments, whose size is that of the receiver (sz 1) or Infinity (sz 2). The size is 0 where CRuby's is nil. */
+static sp_RbVal fx_to_enum_sized(sp_RbVal recv, const char *meth, int argc, sp_RbVal *argv, int sz) {
+  SP_GC_ROOT_RBVAL(recv);
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(meth)));
+  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+  sp_RbVal e = fx_to_enum_b(recv, (int)a->len, a->data, NULL);
+  SP_GC_ROOT_RBVAL(e);
+  const sp_Enumerator *en = (const sp_Enumerator *)e.v.p;
+  if (en && en->gen == fx_fiber_body && en->gen_cap) ((FxFiberData *)en->gen_cap)->sz = sz;
+  return e;
 }
 
 static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {

@@ -1634,11 +1634,42 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   return 1;
 }
 
+/* The methods that answer an Enumerator when called with no block, which Fluxpinel did not answer: to_enum of the
+   method, sized as CRuby sizes it (the size of the receiver, or nil for find and the methods that stop early) */
+static int fx_blockless_enum(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  static const char *const sized[] = { "map", "collect", "flat_map", "collect_concat", "select", "filter", "find_all",
+                                       "reject", "filter_map", "sort_by", "group_by", "partition", "min_by", "max_by",
+                                       "minmax_by", "each_entry", NULL };
+  static const char *const unsized[] = { "find", "detect", "find_index", "take_while", "drop_while", NULL };
+  int en = r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p;
+  int srange = r.tag == SP_TAG_OBJ && r.v.p && (r.cls_id == SP_BUILTIN_STR_RANGE || r.cls_id == SP_BUILTIN_OBJ_RANGE);
+  if (!fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r) && !srange && !en) return 0;
+  int sz = -1;
+  for (int i = 0; sized[i]; i++) if (FX_IS(sized[i])) sz = 1;
+  for (int i = 0; unsized[i]; i++) if (FX_IS(unsized[i])) sz = 0;
+  if (sz < 0 || (srange && FX_IS("each_entry"))) return 0;   /* (a String Range's each_entry is a row of the runtime) */
+  int max = FX_IS("min_by") || FX_IS("max_by") || FX_IS("find") || FX_IS("detect") ? 1 : 0;
+  if (argc > max) return 0;
+  *out = fx_to_enum_sized(r, name, argc, argv, sz);
+  return 1;
+}
+
+/* Range#size of a Range with no begin or no end, or an end of Infinity: the Range of the runtime has no size for
+   them */
+static int fx_range_size_open(sp_RbVal r, sp_RbVal *out) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_RANGE || !r.v.p) return 0;
+  const sp_Range *g = (const sp_Range *)r.v.p;
+  if (g->nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  if (g->noend || (g->fe && g->fend == HUGE_VAL)) { *out = sp_box_float(1.0 / 0.0); return 1; }
+  return 0;
+}
+
 /* The builtin methods that take a block, and inject with a Symbol. */
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
   /* each { } of an Enumerator of to_enum calls the method it names */
   if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
+  if (blk && fx_toenum_with(r, name, argc, argv, blk, out)) return 1;
   if (!blk && argc == 0 && FX_IS("size") && (fx_toenum_size(r, out) || fx_enum_derived_size(r, out))) return 1;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
