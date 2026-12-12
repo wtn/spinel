@@ -25574,9 +25574,12 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
 }
 
 /* The builtin classes a boxed receiver's count is checked for, and room for
-   the native classes after them. */
-#define POLY_ARITY_BUILTINS 10
-#define POLY_ARITY_MAX 16
+   a second Queue row (SizedQueue's) and the native classes after them. The
+   first POLY_ARITY_EVERY (String to TrueClass) and Object alone decide
+   whether every class refuses the count (poly_arity_rows). */
+#define POLY_ARITY_BUILTINS 20
+#define POLY_ARITY_EVERY 9
+#define POLY_ARITY_MAX (POLY_ARITY_BUILTINS + 7)
 static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int partial, const char **tests,
                            char exps[][32]);
 static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block, int argc, int kwh, int partial,
@@ -25977,7 +25980,9 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
                            const char **tests, char exps[][32]) {
   static const char *const CLS[POLY_ARITY_BUILTINS] = {
     "String", "Integer", "Float", "Symbol", "Array", "Hash", "Range",
-    "NilClass", "TrueClass", "Object" };
+    "NilClass", "TrueClass", "Time", "Rational", "Complex", "Regexp", "MatchData",
+    "Enumerator", "Method", "Proc", "Queue", "Mutex", "Object" };
+  /* (a test reads the receiver's temp up to three times: the callers pass it thrice) */
   static const char *const TST[POLY_ARITY_BUILTINS] = {
     "sp_rbval_is_string(_t%d)",
     "_t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_BIGINT",
@@ -25985,9 +25990,19 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
     "_t%d.tag == SP_TAG_SYM && _t%d.tag == SP_TAG_SYM",
     "_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)",
     "_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)",
-    "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE",
+    "_t%d.tag == SP_TAG_OBJ && sp_poly_is_range_kind(_t%d.cls_id)",
     "_t%d.tag == SP_TAG_NIL && _t%d.tag == SP_TAG_NIL",
     "_t%d.tag == SP_TAG_BOOL && _t%d.tag == SP_TAG_BOOL",
+    "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME",
+    "_t%d.tag == SP_TAG_OBJ && sp_poly_is_rat_kind(_t%d)",
+    "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_COMPLEX",
+    "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX",
+    "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA",
+    "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR",
+    "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD",
+    "_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_PROC || _t%d.cls_id == SP_BUILTIN_CURRY)",
+    "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE",
+    "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MUTEX",
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0" };
   if (reopened_owns(c, id, "Object", name) || reopened_owns(c, id, "Kernel", name) ||
       reopened_owns(c, id, "Comparable", name) || reopened_owns(c, id, "Enumerable", name) ||
@@ -26000,6 +26015,13 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
   int n = 0;
   for (int q = 0; q < POLY_ARITY_BUILTINS; q++) {
     int is_obj = (q == POLY_ARITY_BUILTINS - 1);
+    /* Where every class must refuse the count, the classes from Time on
+       have no say: that answer types the call TY_POLY (its raise), which
+       the dispatch's arms answer to. A Proc's `[]` takes any count, and
+       counted here it would leave `x[]` untyped, read as nil with the Class
+       value's arm gone. Beside a class that takes the count, they raise for
+       their own range. */
+    if (!partial && !is_obj && q >= POLY_ARITY_EVERY) continue;
     if (!is_obj && reopened_owns(c, id, CLS[q], name)) return 0;
     char exp[32]; exp[0] = 0;
     int row = !is_obj && builtin_arity_spec_row(CLS[q], name, 0, with_block, argc, exp, sizeof exp);
@@ -26021,9 +26043,31 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
       if (a < 0 || a == argc) { if (partial) continue; return 0; }
       snprintf(exp, sizeof exp, "%d", a);
     }
+    if (sp_streq(CLS[q], "Queue") && (sp_streq(name, "push") || sp_streq(name, "<<") || sp_streq(name, "enq"))) {
+      /* Queue's rows hold for SizedQueue too, one TyKind standing for both,
+         and these are SizedQueue's (obj, non_block): a plain Queue, max 0 at
+         run time, takes the object alone. The dispatch counts push for
+         either kind itself (sp_poly_queue_push_n), after the arguments as
+         CRuby does, so push is left to it. */
+      if (sp_streq(name, "push")) { if (partial) continue; return 0; }
+      if (kwh && obj_kwpos != 1 && builtin_kw_positional(CLS[q], name, 0) != 1) return 0;
+      if (!partial && (!exp[0] || argc == 1)) return 0;
+      if (exp[0]) { tests[n] = "sp_poly_queue_sized(_t%d)"; snprintf(exps[n], 32, "%s", exp); n++; }
+      if (argc != 1) {
+        tests[n] = "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE && !sp_poly_queue_sized(_t%d)";
+        snprintf(exps[n], 32, "1");
+        n++;
+      }
+      continue;
+    }
     if (!exp[0]) { if (partial) continue; return 0; }   /* this class takes the count */
     if (kwh && obj_kwpos != 1 && (is_obj || builtin_kw_positional(CLS[q], name, 0) != 1)) return 0;
     tests[n] = TST[q];
+    /* Range#last counts the arguments itself only between Integers
+       (rb_int_range_last), the row's range; any other Range is made an
+       Array first (TypeError from a Float), whose #last counts them */
+    if (sp_streq(CLS[q], "Range") && sp_streq(name, "last"))
+      tests[n] = "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE";
     snprintf(exps[n], 32, "%s", exp);
     n++;
   }
@@ -26065,7 +26109,7 @@ static void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int t
   int nr = rep >= 0 ? poly_arity_rows(c, -1, name, 0, rep, 0, 1, tests, exps) : 0;
   for (int q = 0; q < nr; q++) {
     buf_puts(b, q ? " else if (" : " if (");
-    buf_printf(b, tests[q], tv, tv);
+    buf_printf(b, tests[q], tv, tv, tv);
     buf_printf(b, ") sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %%lld, "
                   "expected %s)\", (long long)_sp_bi_argc));", exps[q]);
   }
@@ -26073,7 +26117,7 @@ static void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int t
 }
 
 /* The raise is only for the classes the plan names: a boxed value of any
-   other kind -- an exception answering its own `key` or `result`, a Time, a
+   other kind -- an exception answering its own `key` or `result`, a File, a
    native object, a class that takes the count (String#count's two arguments
    beside Hash#count's) -- takes the ordinary dispatch, re-entered below with
    the receiver already evaluated into the temp. A call an emitter re-enters
@@ -26103,7 +26147,7 @@ static int emit_poly_arity_guard(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent);
   for (int q = 0; q < n; q++) {
     buf_puts(g_pre, q ? "else if (" : "if (");
-    buf_printf(g_pre, tests[q], tv, tv);
+    buf_printf(g_pre, tests[q], tv, tv, tv);
     /* the arguments are not evaluated first, as CRuby does: rendered here,
        their own hoisted statements would run on the dispatch path too */
     buf_puts(g_pre, ") { ");
