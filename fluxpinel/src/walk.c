@@ -1611,6 +1611,13 @@ static int fx_refined_call(FxCallCache *cc, const pm_node_t *n, sp_RbVal recv, s
   return 0;
 }
 
+/* `self.private`, `self.public` and `self.protected` with no arguments in a
+   class body set the default visibility of the scope, as the bare call does */
+static int fx_self_vis_call(const pm_call_node_t *c, const FxFrame *f, const char *name, int argc) {
+  return argc == 0 && PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE) && f->self.tag == SP_TAG_CLASS &&
+         (!strcmp(name, "private") || !strcmp(name, "public") || !strcmp(name, "protected"));
+}
+
 static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
   SP_GC_SAVE();
   const sp_sym sym = fx_sym(c->name);
@@ -1659,7 +1666,7 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
     L.vcall = PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_VARIABLE_CALL);
     /* a receiver other than `self.` sees the public methods, and the
        protected ones of a class of self */
-    if (!c->receiver) v = fx_call_self(f, name, argc, argv, blk);
+    if (!c->receiver || fx_self_vis_call(c, f, name, argc)) v = fx_call_self(f, name, argc, argv, blk);
     else v = fx_send_v(recv, name, argc, argv, blk, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self);
   }
   L.kwhash = NULL;
