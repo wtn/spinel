@@ -154,6 +154,46 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     sp_exc_stage_key(argv[0]);
     sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[0])));
   }
+  /* fetch_values: fetch of each key; the block gets a missing key */
+  if (FX_IS("fetch_values")) {
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    for (int i = 0; i < argc; i++) {
+      if (sp_PolyPolyHash_has_key(h, argv[i])) sp_PolyArray_push(a, sp_PolyPolyHash_get(h, argv[i]));
+      else if (blk) {
+        y = fx_y1(blk, argv[i]);
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+        sp_PolyArray_push(a, y);
+      } else {
+        sp_exc_stage_recv(r);
+        sp_exc_stage_key(argv[i]);
+        sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[i])));
+      }
+    }
+    *out = sp_box_poly_array(a);
+    return 1;
+  }
+  /* compact!: nil when no value was nil. A typed Hash of the runtime
+     deletes through the runtime, from the keys of its poly copy. */
+  if (FX_IS("compact!")) {
+    if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+    sp_int n = h->len, gone = 0;
+    if (r.cls_id == SP_BUILTIN_POLY_POLY_HASH) {
+      sp_PolyPolyHash *m = fx_hash_mut(r, name);
+      for (sp_int i = 0; i < m->len;) {
+        sp_int k = m->order[i];
+        if (m->vals[k].tag == SP_TAG_NIL) sp_PolyPolyHash_delete(m, m->keys[k]);
+        else i++;
+      }
+      gone = n - m->len;
+    } else {
+      if (sp_gc_is_frozen(r.v.p)) sp_raise_frozen_hash_at(r.v.p, r.cls_id);
+      for (sp_int i = 0; i < n; i++)
+        if (h->vals[h->order[i]].tag == SP_TAG_NIL) { sp_poly_delete_key(r, h->keys[h->order[i]]); gone++; }
+    }
+    *out = gone ? r : sp_box_nil();
+    return 1;
+  }
   if (argc == 1 && FX_IS("delete")) {
     sp_PolyPolyHash *m = fx_hash_mut(r, name);
     if (sp_PolyPolyHash_has_key(m, argv[0])) {
