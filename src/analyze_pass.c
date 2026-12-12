@@ -11222,7 +11222,13 @@ static int lift_added_rows(Compiler *c, int lit, TyKind elem, int depth, int app
    those rows can (row_lifts). Returns 1 on a change. */
 static int lift_read_rows(Compiler *c, int v, int is_push, TyKind kt, TyKind vt) {
   const NodeTable *nt = c->nt;
+  /* (a copy of the row is built as the row: container_literals) */
   const char *nm = nt_str(nt, v, "name");
+  while (nm && nt_ref(nt, v, "receiver") >= 0 && nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") < 0 &&
+         (is_object_copy(nm) || sp_streq(nm, "freeze"))) {
+    v = nt_paren_single(nt, nt_ref(nt, v, "receiver"));
+    nm = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  }
   int r = nt_ref(nt, v, "receiver"), a = nt_ref(nt, v, "arguments"), an = 0, ch = 0;
   if (a >= 0) nt_arr(nt, a, "arguments", &an);
   /* (rows widen once the optimistic rounds have settled) */
@@ -23138,14 +23144,24 @@ int desugar_open_block_ensure(Compiler *c) {
     int base = nt->count;
     char hn[64]; snprintf(hn, sizeof hn, "__fo_%s", comp_node_tag(c, id));
     int pread = -1, first = -1;
-    if (rn >= 1 && nt_kind(nt, req[0]) == NK_RequiredParameterNode) {
-      if (fo_default_writes(nt, params, req[0])) continue;
+    /* the block's first parameter, written (`|f|`) or implicit (`_1`, `it`: the numbered parameter's slot) */
+    int named = rn >= 1 && nt_kind(nt, req[0]) == NK_RequiredParameterNode;
+    const char *implicit = bparams >= 0 && nt_kind(nt, bparams) == NK_NumberedParametersNode
+                             ? block_param_name(c, blk, 0) : NULL;
+    if (named || implicit) {
+      if (named && fo_default_writes(nt, params, req[0])) continue;
       Scope *es = comp_scope_of(c, id);
       if (!es) continue;
       /* the hidden local is a new declaration of the block's: a slot of the block's tag */
       const char *slot = nt_slot_name(nt, hn, comp_node_tag(c, blk));
       scope_local_intern(es, slot);
-      int src = nt_new_local_of(nt, "LocalVariableReadNode", req[0]);
+      int src = named ? nt_new_local_of(nt, "LocalVariableReadNode", req[0]) : nt_new_node(nt, "LocalVariableReadNode");
+      if (implicit && src >= 0) {
+        const char *wr = nt_slot_written(nt, implicit);
+        nt_node_set_str(nt, src, "name", wr ? wr : implicit);
+        nt_set_local_name(nt, src, implicit);
+        nt_node_set_int(nt, src, "decl", blk);
+      }
       int w = nt_new_node(nt, "LocalVariableWriteNode");
       pread = nt_new_node(nt, "LocalVariableReadNode");
       if (src < 0 || w < 0 || pread < 0) continue;

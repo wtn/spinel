@@ -380,6 +380,9 @@ TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational operand that converts through its own to_r or to_int (analyze_infer.c) */
+/* Can the value of `node` be a Hash literal (a local's, a parameter's, a
+   program method's, followed as a block argument's Symbols are)? */
+int psb_may_be_hash(Compiler *c, int node);
 int an_complex_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Complex operand that is no number (analyze_infer.c) */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Rational operand that is no number (analyze_infer.c) */
@@ -975,6 +978,9 @@ typedef struct {
 int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out);
 /* target: the class the guard asks (NULL: not known), so a mutator whose
    self cannot be it or a superclass of it is passed over */
+/* Does subtree n write local `name` (an assignment or a target of it, at
+   any depth), or call binding, through which a local may be written? */
+int lr_local_written(const NodeTable *nt, int n, const char *name);
 int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
                                 LoadPoint before_p, const char *target);
 int elab_point_repeats(Compiler *c, int node);
@@ -1765,4 +1771,19 @@ int proc_opt_count(Compiler *c, int create);
 int proc_post_count(Compiler *c, int create);
 int proc_has_rest(Compiler *c, int create);
 const char *proc_rest_name(Compiler *c, int create);
+/* shared by analyze_desugar.c and analyze_desugar_sce.c (a class body elaborated at compile time) */
+int sce_program_owns_class_eval(const Compiler *c, const NodeTable *nt);
+int cbs_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted);
+void bsc_mark_toplevel(NodeTable *nt, int n, char *top);
+int fw_enclosing_prefix(const NodeTable *nt, const int *par, int par_n, int id, char *buf, size_t cap);
+int fw_classify_exact_const(const NodeTable *nt, const int *par, int par_n, const char *cand, int depth);
+void xc_push(int **arr, int *n, int v);
+void sce_pending_add(int stmt, const char *name);
+void sce_pending_vis_add(int stmt);
+void sce_text_names_clear(void);
+void sce_text_names_note(const NodeTable *tmp, int stmt);
+void sce_text_names_fail(int stmt);
+int dmc_local_kind(NodeKind k);
+int cb_program_defines(const NodeTable *nt, const char *nm, const char *cname);
+extern int sce_names_only;
 #endif

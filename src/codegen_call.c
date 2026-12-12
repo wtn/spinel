@@ -1031,18 +1031,45 @@ static int brk_iter_returns_self(const char *name) {
 }
 
 /* A receiver safe to evaluate twice (once by the iterator's loop, once as the
-   break wrapper's no-break result): a read with no side effects. A CallNode or
-   anything else falls through, so a side-effecting receiver is not duplicated. */
+   break wrapper's no-break result): one that answers the very same object
+   with no effect when evaluated again -- self, an immediate, a constant
+   (whose parent is one too), or a Range of those. An Array or Hash literal builds a new object each time, so the
+   no-break result would miss what the block did to its elements
+   (`[[1]].each { |a| a[0] = 2; break if c }`), and a part with an effect
+   would run twice (`(p(1)..p(2)).each { break if c }`); the spill below
+   takes those. */
 static int brk_recv_is_pure(Compiler *c, int recv) {
   if (recv < 0) return 0;
+  const NodeTable *nt = c->nt;
+  switch (nt_kind(nt, recv)) {
+    case NK_SelfNode: case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode:
+    case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+    case NK_ConstantReadNode: return 1;
+    case NK_ConstantPathNode: {
+      int parent = nt_ref(nt, recv, "parent");
+      return parent < 0 || brk_recv_is_pure(c, parent);
+    }
+    case NK_RangeNode: {
+      int l = nt_ref(nt, recv, "left"), r = nt_ref(nt, recv, "right");
+      return (l < 0 || brk_recv_is_pure(c, l)) && (r < 0 || brk_recv_is_pure(c, r));
+    }
+    case NK_ParenthesesNode: {
+      int body = nt_ref(nt, recv, "body"), m = 0;
+      const int *el = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &m) : NULL;
+      return m == 1 && brk_recv_is_pure(c, el[0]);
+    }
+    default: return 0;
+  }
+}
+
+/* A variable read: reading it again has no effect, but the block can rebind
+   the variable (`x.each { x = y; break if c }`), so the no-break result is
+   the value read before the loop. The loop keeps reading the variable
+   itself, which the iteration emitters specialize on. */
+static int brk_recv_is_read(Compiler *c, int recv) {
   NodeKind k = nt_kind(c->nt, recv);
-  if (k == NK_NONE) return 0;
   return nt_is_lvar_or_ivar_read_kind(k) ||
-  k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode ||
-  nt_is_const_ref_kind(k) ||
-  k == NK_SelfNode || k == NK_ArrayNode || k == NK_HashNode ||
-  k == NK_RangeNode || k == NK_IntegerNode || k == NK_FloatNode ||
-  nt_is_str_or_sym_kind(k);
+         k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode;
 }
 
 /* Unify the value type of every break/next that leaves the spliced body
@@ -8356,6 +8383,16 @@ static void emit_poly_string_affix(Compiler *c, const char *name, int recv, cons
   buf_printf(b, ") : (sp_bool)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0); })", name, tv);
 }
 
+/* The index of a boxed pop(n), shift(n), delete_at(i) or insert(i, ...)
+   converts only once the receiver is known to take it: anything but a plain
+   Integer (nil, a Float, an object's #to_int) goes to the runtime boxed and
+   converts after the receiver's check (sp_poly_ary_index_recv_chk). */
+static int poly_index_converts(Compiler *c, int node) {
+  Repr r = repr_of(c, node);
+  if (nt_kind(c->nt, node) == NK_SplatNode) return 0;
+  return !(r.kind == RK_SCALAR && r.as_ty == TY_INT && !r.big && !r.may_nil);
+}
+
 static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -8723,8 +8760,10 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
                   /* a Method read out of a container wraps into a Proc, as the
                      typed receiver's #to_proc does (#3692) */
                   " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD"
-                  " ? sp_box_obj(sp_method_to_proc((sp_BoundMethod *)_t%d.v.p), SP_BUILTIN_PROC)",
-               tv, tv, tv, tv, tv, tv, tv);
+                  " ? sp_box_obj(sp_method_to_proc((sp_BoundMethod *)_t%d.v.p), SP_BUILTIN_PROC)"
+                  " : _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)"
+                  " ? sp_box_obj(sp_poly_hash_to_proc(_t%d), SP_BUILTIN_PROC)",
+               tv, tv, tv, tv, tv, tv, tv, tv, tv, tv);
     /* (a yielder of a Class value's Enumerator.new: a Proc of its yield) */
     if (c->has_value_enum_new)
       buf_printf(b, " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER ? sp_yielder_to_proc(_t%d)", tv, tv, tv);
@@ -8954,9 +8993,10 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if ((is_pop_shift(name)) && argc == 1) {
-    buf_printf(b, "sp_poly_pop_n(");
+    int conv = poly_index_converts(c, argv[0]);
+    buf_puts(b, conv ? "sp_poly_pop_n_any(" : "sp_poly_pop_n(");
     emit_expr(c, recv, b); buf_puts(b, ", ");
-    emit_int_expr(c, argv[0], b);
+    if (conv) emit_boxed(c, argv[0], b); else emit_int_expr(c, argv[0], b);
     buf_printf(b, ", %d)", sp_streq(name, "shift") ? 1 : 0);
     return 1;
   }
@@ -8991,11 +9031,12 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
       emit_recv_slot(c, recv, b);
       buf_puts(b, " = ");
     }
+    int conv = poly_index_converts(c, argv[0]);
     if (argc == 2) {
-      buf_puts(b, "sp_poly_insert(");
+      buf_puts(b, conv ? "sp_poly_insert_any(" : "sp_poly_insert(");
       emit_expr(c, recv, b);
       buf_puts(b, ", ");
-      emit_int_expr(c, argv[0], b);
+      if (conv) emit_boxed(c, argv[0], b); else emit_int_expr(c, argv[0], b);
       buf_puts(b, ", ");
       emit_boxed(c, argv[1], b);
       buf_puts(b, ")");
@@ -9005,15 +9046,15 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
          a rooted list, in source order after the receiver and the index */
       int tr = ++g_tmp, ti = ++g_tmp, ta = ++g_tmp;
       buf_puts(b, "({ "); tr = hold_operand(c, recv, TY_POLY, 0, tr, 1, " ", b);
-      buf_printf(b, "sp_int _t%d = ", ti);
-      emit_int_expr(c, argv[0], b);
-      buf_printf(b, "; sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+      if (conv) ti = hold_operand(c, argv[0], TY_POLY, 1, ti, 1, "", b);
+      else { buf_printf(b, "sp_int _t%d = ", ti); emit_int_expr(c, argv[0], b); buf_puts(b, ";"); }
+      buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
       for (int k = 1; k < argc; k++) {
         buf_printf(b, " sp_PolyArray_push(_t%d, ", ta);
         emit_boxed(c, argv[k], b);
         buf_puts(b, ");");
       }
-      buf_printf(b, " sp_poly_insert_n(_t%d, _t%d, _t%d); })", tr, ti, ta);
+      buf_printf(b, " sp_poly_insert_n%s(_t%d, _t%d, _t%d); })", conv ? "_any" : "", tr, ti, ta);
     }
     if ((rvti_k == NK_LocalVariableReadNode ||
                  rvti_k == NK_InstanceVariableReadNode))
@@ -9029,10 +9070,11 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
       tv = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _sv%d = ", tv);
     }
-    buf_puts(b, "sp_poly_delete_at(");
+    int conv = poly_index_converts(c, argv[0]);
+    buf_puts(b, conv ? "sp_poly_delete_at_any(" : "sp_poly_delete_at(");
     emit_expr(c, recv, b);
     buf_puts(b, ", ");
-    emit_int_expr(c, argv[0], b);
+    if (conv) emit_boxed(c, argv[0], b); else emit_int_expr(c, argv[0], b);
     buf_puts(b, ")");
     if (want == TY_STRING)
       buf_printf(b, "; _sv%d.tag == SP_TAG_NIL ? NULL : sp_poly_to_s(_sv%d); })", tv, tv);
@@ -14544,11 +14586,30 @@ char *ctor_self_text(Compiler *c, int cid, int initm, int t) {
   return s.p;
 }
 
+/* Is initialize `initm` a version entry no call reached (Scope.reachable)? It has no function of its own, and its C
+   name is a reachable entry's of another count (mc_number_entry numbers the reachable ones): the arm of a Class-value
+   `new` over every class of the program named it with its own arguments, and the C did not compile (`k.new(a, b)`
+   beside a 4-argument construction of a class whose initialize has versions). */
+static int ctor_entry_unreached(Compiler *c, int initm) {
+  return initm >= 0 && c->scopes[initm].entry != ENTRY_NONE && !c->scopes[initm].reachable;
+}
 /* The initialize half: runs initialize initm on the object in `_tN`
    (ctor_self_text), `args` each led by ", "; none for initm -1, a site
    the plan answers no initialize of the program's at (BasicObject's runs). */
 static void ctor_init_call(Compiler *c, int cid, int initm, int t, const char *args, Buf *b) {
   int is_val = comp_ty_value_obj(c, ty_object(cid));
+  /* (an entry no call reached: the arm raises NotImplementedError saying so, where CRuby's versions might take the
+     count, ctor_entry_unreached) */
+  if (ctor_entry_unreached(c, initm)) {
+    const char *cn = class_ruby_name(c, cid);
+    char msg[400];
+    snprintf(msg, sizeof msg, "new of %s, whose initialize has versions the run chooses among, with arguments no "
+             "construction of it was seen with", cn ? cn : c->classes[cid].name);
+    buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"");
+    emit_c_escaped(b, msg);
+    buf_puts(b, "\"); ");
+    return;
+  }
   char *self = ctor_self_text(c, cid, initm, t);
   if (initm >= 0) buf_printf(b, "%s(%s%s%s); ", mc_method(c, &c->scopes[initm]), is_val ? "&" : "", self, args);
   free(self);
@@ -22831,14 +22892,17 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
              tS, tS, tS, tS, tS, tS);
   /* An impure self-returning receiver is evaluated ONCE into a rooted temp,
      substituted for the receiver node below (g_argov), and reused as the
-     no-break result -- so `make_arr.each { break }` builds the array once. */
+     no-break result -- so `make_arr.each { break }` builds the array once.
+     A variable read is copied to the temp for the result only. */
   int spill = -1, spilled_argov = 0;
   if (self_ret && !brk_recv_is_pure(c, wrecv)) {
     /* The impure receiver feeds both the call and the no-break result, so it
        MUST be spilled to a temp -- evaluating it twice would double its side
        effects. If the override table is full we cannot substitute it; reject
-       loudly rather than emit a double-evaluating call. */
-    if (g_n_argov >= MAX_ARG_OVERRIDE)
+       loudly rather than emit a double-evaluating call. A variable read is
+       only copied for the result: the call reads the variable as before. */
+    int read_only = brk_recv_is_read(c, wrecv);
+    if (!read_only && g_n_argov >= MAX_ARG_OVERRIDE)
       unsupported(c, id, "break-wrapped iterator with impure receiver (override table full)");
     Buf rb; memset(&rb, 0, sizeof rb);
     emit_expr(c, wrecv, &rb);
@@ -22846,8 +22910,9 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     /* a receiver with no value of its own (a call that raises: a wrong
        count) runs for its effect into a nil temp; declared as its own
-       type, the temp was void and did not build */
-    if (!c_type_name(normal_ty))
+       type, the temp was void and did not build. An object (a Range
+       subclass) has no c_type_name but a type of its own. */
+    if (!c_type_name(normal_ty) && !ty_is_object(normal_ty))
       buf_printf(g_pre, "sp_RbVal _t%d = ((void)(%s), sp_box_nil());", spill, rb.p ? rb.p : "0");
     else {
       emit_ctype(c, normal_ty, g_pre);
@@ -22856,8 +22921,10 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     free(rb.p);
     if (needs_root(normal_ty)) { buf_puts(g_pre, " "); emit_gc_root_tmp(c, normal_ty, spill, g_pre); }
     buf_puts(g_pre, "\n");
-    view_bind_temp(wrecv, spill);
-    spilled_argov = 1;
+    if (!read_only) {
+      view_bind_temp(wrecv, spill);
+      spilled_argov = 1;
+    }
   }
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "int _t%d = sp_gc_nroots; (void)_t%d;\n", tG, tG);
@@ -25636,6 +25703,14 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
   int kind = recv < 0 && !recv_c;
   int has_splat = nt_argv_has_splat(nt, argv, argc);
   if (!has_splat) return 0;
+  /* a name the class binds none of is its Ruby method's (StringIO#printf,
+     a def on the native class), which takes the splat as any method does */
+  { int bound = 0;
+    for (int i = 0; i < c->n_native_methods && !bound; i++) {
+      const NativeMethod *m = &c->native_methods[i];
+      bound = m->class_id == cid && m->kind == kind && sp_streq(m->name, name);
+    }
+    if (!bound) return 0; }
   char why[160];
   snprintf(why, sizeof why, "%s%s%s with a splat argument (no binding takes the gathered arguments)",
            c->classes[cid].name, kind ? "." : "#", name);
