@@ -1,0 +1,14 @@
+A.append_features K
+A.included K
+C2.included K
+B.included K
+P.prepend_features K
+P.prepended K
+:a
+:b
+:c2
+[:p, :k]
+[P, K, B, C2, A]
+B.included Wrapper
+[:w, :b]
+[:b, :w]
