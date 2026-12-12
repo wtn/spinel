@@ -24590,31 +24590,57 @@ static void ple_mark_escaped(Compiler *c, int x) {
 }
 /* The proc literals among the value positions of a value, and how many
    positions there are */
-typedef struct { Compiler *c; int *lit; int nlit, cap, nleaf, ivars; } PleLeaves;
+typedef struct { Compiler *c; int *lit; int nlit, cap, nleaf, ivars; int *ref; int nref, rcap; } PleLeaves;
 static int ple_leaf(const VpLeaf *leaf, void *ud) {
   PleLeaves *p = ud;
   p->nleaf++;
-  /* (an ivar read among a tail's values: ple_mark_tail_literals) */
-  if (p->ivars && leaf->kind == VPK_EXPR && nt_kind(p->c->nt, leaf->node) == NK_InstanceVariableReadNode)
-    ple_mark_escaped(p->c, leaf->node);
-  if (leaf->kind != VPK_EXPR ||
-      !(nt_kind(p->c->nt, leaf->node) == NK_LambdaNode || is_proc_create(p->c, leaf->node))) return 0;
-  SP_VEC_ENSURE(p->lit, p->cap, p->nlit + 1, 4);
-  p->lit[p->nlit++] = leaf->node;
+  /* (an ivar, local or constant read among a tail's values: ple_mark_tail_literals) */
+  if (p->ivars && leaf->kind == VPK_EXPR) {
+    NodeKind lk = nt_kind(p->c->nt, leaf->node);
+    if (lk == NK_InstanceVariableReadNode || lk == NK_LocalVariableReadNode || nt_is_const_ref_kind(lk))
+      ple_mark_escaped(p->c, leaf->node);
+  }
+  if (leaf->kind != VPK_EXPR) return 0;
+  NodeKind lk = nt_kind(p->c->nt, leaf->node);
+  if (lk == NK_LambdaNode || is_proc_create(p->c, leaf->node)) {
+    SP_VEC_ENSURE(p->lit, p->cap, p->nlit + 1, 4);
+    p->lit[p->nlit++] = leaf->node;
+  } else if (!p->ivars && (lk == NK_LocalVariableReadNode || lk == NK_InstanceVariableReadNode || nt_is_const_ref_kind(lk))) {
+    SP_VEC_ENSURE(p->ref, p->rcap, p->nref + 1, 4);
+    p->ref[p->nref++] = leaf->node;
+  }
   return 0;
 }
 /* The proc literals among the value positions of `tail` (the value a method,
    a lambda or a block answers) escape: the caller has the type-erased proc.
-   So do the literals an ivar there holds: `def self.b = @b` hands out the
-   lambda the body wrote to @b, and its caller's `V.b.call(obj)` names no
-   literal, so the parameter kept the Integer default and read the object
-   as an Integer. */
+   So do the literals an ivar, local or constant there holds: `def self.b = @b`
+   hands out the lambda the body wrote to @b, and its caller's `V.b.call(obj)`
+   names no literal, so the parameter kept the Integer default and read the
+   object as an Integer. */
 static void ple_mark_tail_literals(Compiler *c, int tail) {
   if (tail < 0 || tail >= ple_ntc) return;
-  PleLeaves pl = { c, NULL, 0, 0, 0, 1 };
+  PleLeaves pl = { c, NULL, 0, 0, 0, 1, NULL, 0, 0 };
   for_each_value_position(c->nt, tail, VP_AND_LEFT | VPS_ALL, ple_leaf, &pl);
   for (int q = 0; q < pl.nlit; q++) ple_escaped[pl.lit[q]] = 1;
   free(pl.lit);
+  free(pl.ref);
+}
+static int ple_pw_has(int w, int lit) {
+  for (int i = 0; i < ple_npw; i++)
+    if (ple_pw[i * 4 + 2] == w && ple_pw[i * 4 + 3] == lit) return 1;
+  return 0;
+}
+static void ple_pw_push(int *cap, int kind, int idx, int w, int lit) {
+  if (ple_pw_has(w, lit)) return;
+  if (ple_npw >= *cap) {
+    *cap = *cap ? *cap * 2 : 64;
+    ple_pw = sp_xrealloc(ple_pw, sizeof(int) * 4 * (size_t)(*cap));
+  }
+  ple_pw[ple_npw * 4] = kind;
+  ple_pw[ple_npw * 4 + 1] = idx;
+  ple_pw[ple_npw * 4 + 2] = w;
+  ple_pw[ple_npw * 4 + 3] = lit;
+  ple_npw++;
 }
 static void ple_build(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -24623,11 +24649,14 @@ static void ple_build(Compiler *c) {
   ple_escaped = calloc((size_t)(n > 0 ? n : 1), 1);
   ple_nt = nt; ple_ntc = n;
   if (!ple_escaped) return;
-  /* Collect proc-literal local writes first: ple_mark_escaped consults this
-     instead of rescanning the table per marked argument. */
+  /* Collect proc-literal writes first (and transitive copy writes such as
+     `@handler = DEFAULT` where DEFAULT holds a lambda): ple_mark_escaped and
+     the attr_reader check consult ple_pw instead of rescanning the table per
+     marked argument. */
   free(ple_pw); ple_pw = NULL; ple_npw = 0;
   {
     int cap = 0;
+    int *copies = NULL, ncopies = 0, ccap = 0; /* triples: kind, w, nleaf; plus ref node */
     for (int w = 0; w < n; w++) {
       NodeKind wk = nt_kind(nt, w);
       int kind;   /* -1: a write nothing finds a literal through by name */
@@ -24638,28 +24667,74 @@ static void ple_build(Compiler *c) {
       else continue;
       int val = nt_ref(nt, w, "value");
       if (val < 0 || val >= n || nt_kind(nt, val) == NK_NONE) continue;
-      PleLeaves pl = { c, NULL, 0, 0, 0 };
+      PleLeaves pl = { c, NULL, 0, 0, 0, 0, NULL, 0, 0 };
       for_each_value_position(nt, val, VP_AND_LEFT | VPS_ALL, ple_leaf, &pl);
       Scope *sc = comp_scope_of(c, w);
+      int idx = kind == 0 ? (sc ? (int)(sc - c->scopes) : -1)
+              : kind == 2 ? (sc ? sc->class_id : -1) : -1;
       for (int q = 0; q < pl.nlit; q++) {
         /* one of several values of a join (`f && lambda { }`, `f ? lambda { } :
            nil`): the slot is shared with values this scan cannot see, and is
            called as a poly, as a `||=` fallback's is */
         if (pl.nleaf > 1) ple_escaped[pl.lit[q]] = 1;
         if (kind < 0 || (!sc && kind != 1)) continue;
-        if (ple_npw >= cap) {
-          cap = cap ? cap * 2 : 64;
-          ple_pw = sp_xrealloc(ple_pw, sizeof(int) * 4 * (size_t)cap);
+        ple_pw_push(&cap, kind, idx, w, pl.lit[q]);
+      }
+      for (int q = 0; q < pl.nref; q++) {
+        if (ncopies >= ccap) {
+          ccap = ccap ? ccap * 2 : 64;
+          copies = sp_xrealloc(copies, sizeof(int) * 4 * (size_t)ccap);
         }
-        ple_pw[ple_npw * 4] = kind;
-        ple_pw[ple_npw * 4 + 1] = kind == 0 ? (int)(sc - c->scopes)
-                                : kind == 2 ? (sc ? sc->class_id : -1) : -1;
-        ple_pw[ple_npw * 4 + 2] = w;
-        ple_pw[ple_npw * 4 + 3] = pl.lit[q];
-        ple_npw++;
+        copies[ncopies * 4] = kind;
+        copies[ncopies * 4 + 1] = idx;
+        copies[ncopies * 4 + 2] = w;
+        copies[ncopies * 4 + 3] = pl.ref[q] | (pl.nleaf > 1 ? (1 << 30) : 0);
+        ncopies++;
       }
       free(pl.lit);
+      free(pl.ref);
     }
+    /* Propagate proc-literal bindings across copy writes (`DEFAULT = ->{};
+       @handler = DEFAULT`, `g = f`, `B = A`, `$g = DEFAULT`). */
+    for (int round = 0; round < 8 && ple_npw > 0 && ncopies > 0; round++) {
+      int prev_npw = ple_npw;
+      for (int ci = 0; ci < ncopies; ci++) {
+        int dst_kind = copies[ci * 4];
+        int dst_idx = copies[ci * 4 + 1];
+        int dst_w = copies[ci * 4 + 2];
+        int raw = copies[ci * 4 + 3];
+        int multi = (raw & (1 << 30)) != 0;
+        int ref = raw & ~(1 << 30);
+        NodeKind rk = nt_kind(nt, ref);
+        int src_kind, src_idx = -1;
+        if (rk == NK_LocalVariableReadNode) {
+          Scope *rsc = comp_scope_of(c, ref);
+          if (!rsc) continue;
+          src_kind = 0; src_idx = (int)(rsc - c->scopes);
+        } else if (nt_is_const_ref_kind(rk)) {
+          src_kind = 1;
+        } else if (rk == NK_InstanceVariableReadNode) {
+          Scope *rsc = comp_scope_of(c, ref);
+          src_kind = 2; src_idx = rsc ? rsc->class_id : -1;
+        } else continue;
+        const char *rn = key_name(c, ref);
+        if (!rn) continue;
+        int cur_npw = ple_npw;
+        for (int i = 0; i < cur_npw; i++) {
+          if (ple_pw[i * 4] != src_kind) continue;
+          if (src_kind != 1 && ple_pw[i * 4 + 1] != src_idx &&
+              !(src_kind == 2 && ivar_same_holder(c, ple_pw[i * 4 + 2], ref))) continue;
+          const char *wn = nt_str(nt, ple_pw[i * 4 + 2], "name");
+          if (!wn || !sp_streq(wn, rn)) continue;
+          int lit = ple_pw[i * 4 + 3];
+          if (multi || dst_kind < 0) ple_escaped[lit] = 1;
+          if (dst_kind >= 0 && (dst_kind == 1 || dst_idx >= 0 || dst_kind == 2))
+            ple_pw_push(&cap, dst_kind, dst_idx, dst_w, lit);
+        }
+      }
+      if (ple_npw == prev_npw) break;
+    }
+    free(copies);
   }
   /* An attr_reader answers its ivar as a method's tail does (`class << self;
      attr_reader :b; end` for a body's `@b = ->(c) { }`, or an instance's
