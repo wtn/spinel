@@ -1789,25 +1789,59 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
     *out = fx_io_select(argc, argv);
     return 1;
   }
-  /* warn(*msgs): each message on a line, as puts lays them out, in one
-     write to $stderr; nothing when $VERBOSE is nil. uplevel: nil and
-     category: are taken; an uplevel is a gap, as Fluxpinel keeps no
-     locations of the calls */
+  /* warn(*msgs, uplevel: nil, category: nil): each message on a line, as
+     puts lays them out, in one call of Warning.warn; nothing when $VERBOSE
+     is nil. An uplevel puts "path:line: warning: " before the text, the
+     location of the frame uplevel levels out from the caller; a category
+     that is off in Warning[] writes nothing. */
   if (!strcmp(name, "warn")) {
+    sp_RbVal up = sp_box_nil(), cat = sp_box_nil();
+    SP_GC_ROOT_RBVAL(cat);
     if (argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) {
       sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
-      sp_RbVal up = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("uplevel")));
-      if (up.tag != SP_TAG_NIL) fx_gap("warn with uplevel:");
+      for (sp_int i = 0; i < h->len; i++) {
+        sp_RbVal key = h->keys[h->order[i]];
+        const char *kn = key.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)key.v.i) : "";
+        if (!strcmp(kn, "uplevel")) up = h->vals[h->order[i]];
+        else if (!strcmp(kn, "category")) cat = h->vals[h->order[i]];
+        else sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(key)));
+      }
       argc--;
     }
     *out = sp_box_nil();
     if (argc == 0 || fx_gvar_get("$VERBOSE").tag == SP_TAG_NIL) return 1;
+    const char *prefix = "";
+    SP_GC_ROOT_STR(prefix);
+    if (up.tag != SP_TAG_NIL) {
+      sp_int lev = sp_poly_arg_int_chk(up);
+      if (lev < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative level (%d)", (int)lev));
+      /* the frame of Kernel#warn is in the backtrace of a call that has one */
+      FxFrameStack *fs = fx_fs();
+      sp_StrArray *top = fx_bt_build(fs, fs->depth, 0);
+      int own = top->len > 0 && strstr(sp_String_cstr(top->data[0]), "in 'Kernel#warn'") != NULL;
+      sp_StrArray *bt = fx_bt_build(fs, fs->depth, (int)lev + own);
+      if (bt->len > 0) {
+        const char *line = sp_String_cstr(bt->data[0]), *in = strstr(line, ":in ");
+        prefix = sp_sprintf("%.*s: warning: ", (int)(in ? (size_t)(in - line) : strlen(line)), line);
+      } else {
+        prefix = "warning: ";
+      }
+    }
+    if (cat.tag != SP_TAG_NIL) {
+      if (fx_is_string(cat)) cat = sp_box_sym(sp_sym_intern(sp_poly_recv_s(cat, name)));
+      if (cat.tag != SP_TAG_SYM)
+        sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Symbol", sp_poly_class_name(cat)));
+      sp_RbVal warning;
+      if (!fx_const_lookup(L.object, sp_sym_intern("Warning"), &warning)) return 1;
+      SP_GC_ROOT_RBVAL(warning);
+      if (!sp_poly_truthy(fx_send(warning, "[]", 1, &cat))) return 1;
+    }
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
     sp_PolyArray *flat = sp_PolyArray_flatten(a);
     SP_GC_ROOT(flat);
-    sp_String *text = sp_String_new("");
+    sp_String *text = sp_String_new(prefix);
     SP_GC_ROOT(text);
     for (sp_int i = 0; i < flat->len; i++) {
       const char *s = sp_poly_to_s(flat->data[i]);
@@ -1817,9 +1851,28 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
       /* a C literal has no String header, which sp_String_append_n reads */
       if (!n || s[n - 1] != '\n') sp_String_append(text, "\n");
     }
-    sp_RbVal msg = sp_box_str_new(sp_String_cstr(text));
-    SP_GC_ROOT_RBVAL(msg);
-    fx_send(fx_gvar_get("$stderr"), "write", 1, &msg);
+    sp_RbVal msg[2];
+    msg[0] = sp_box_str_new(sp_String_cstr(text));
+    SP_GC_ROOT_RBVAL(msg[0]);
+    msg[1] = sp_box_nil();
+    SP_GC_ROOT_RBVAL(msg[1]);
+    sp_RbVal warning;
+    if (!fx_const_lookup(L.object, sp_sym_intern("Warning"), &warning)) return 1;
+    SP_GC_ROOT_RBVAL(warning);
+    int n = 1;
+    /* a Warning.warn of one parameter takes no category, as in CRuby */
+    sp_RbVal wsym = sp_box_sym(sp_sym_intern("warn")), wm = fx_send(warning, "method", 1, &wsym);
+    SP_GC_ROOT_RBVAL(wm);
+    sp_RbVal arity = fx_send(wm, "arity", 0, NULL);
+    if (cat.tag != SP_TAG_NIL && !(arity.tag == SP_TAG_INT && arity.v.i == 1)) {
+      sp_PolyPolyHash *kw = sp_PolyPolyHash_new();
+      sp_PolyPolyHash_set(kw, sp_box_sym(sp_sym_intern("category")), cat);
+      msg[1] = sp_box_obj(kw, SP_BUILTIN_POLY_POLY_HASH);
+      L.kwhash = kw;
+      n = 2;
+    }
+    fx_send(warning, "warn", n, msg);
+    L.kwhash = NULL;
     return 1;
   }
   /* Integer(v), Integer(s, base) and exception: false */
