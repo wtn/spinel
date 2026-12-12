@@ -1825,6 +1825,25 @@ static const char *fx_default_to_s(int cls_id, void *p) {
   return sp_sprintf("#<%s:0x%016llx>", fx_hook_class_name(cls_id), (unsigned long long)(uintptr_t)p);
 }
 
+/* The Array that instance_variables_to_inspect returns, or NULL for nil or
+   when the object has no such method */
+static sp_PolyArray *fx_ivars_to_inspect(sp_RbVal obj) {
+  FxMethod *m = fx_find_method(fx_lookup_class(obj), sp_sym_intern("instance_variables_to_inspect"));
+  if (!m) return NULL;
+  sp_RbVal v = fx_invoke(m, obj, 0, NULL);
+  if (v.tag == SP_TAG_NIL) return NULL;
+  if (v.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(v.cls_id))
+    sp_raise_cls("TypeError", sp_sprintf("Expected #instance_variables_to_inspect to return an Array or nil, but it returned %s",
+                                         sp_poly_class_name(v)));
+  return sp_poly_to_poly_array(v);
+}
+
+static int fx_names_has(const sp_PolyArray *a, sp_sym s) {
+  for (sp_int j = 0; j < a->len; j++)
+    if (a->data[j].tag == SP_TAG_SYM && a->data[j].v.i == (sp_int)s) return 1;
+  return 0;
+}
+
 static const char *fx_default_inspect(int cls_id, void *p) {
   if (p == L.main.v.p) return SPL("main");
   FxClass *c = fx_class_by_id(cls_id);
@@ -1837,8 +1856,11 @@ static const char *fx_default_inspect(int cls_id, void *p) {
   sp_String *out = sp_String_new(sp_sprintf("#<%s:0x%016llx", c->name, (unsigned long long)(uintptr_t)p));
   SP_GC_ROOT(out);
   int first = 1;
+  sp_PolyArray *only = fx_ivars_to_inspect(sp_box_obj(p, cls_id));
+  SP_GC_ROOT(only);
   for (int i = 0; o->iv && i < c->nivars && i < o->iv->len; i++) {
     if (fx_ivar_gone(o->iv->data[i])) continue;
+    if (only && !fx_names_has(only, c->ivars[i])) continue;
     sp_String_append(out, first ? " " : ", ");
     sp_String_append(out, sp_sym_to_s(c->ivars[i]));
     sp_String_append(out, "=");
