@@ -1,0 +1,53 @@
+af Send1
+inc Send1
+afN Send2
+incN Send2
+af Send2
+inc Send2
+afN Plain2
+incN Plain2
+af Plain2
+inc Plain2
+af Usend
+inc Usend
+af Cesend
+inc Cesend
+af Ceblk
+inc Ceblk
+af Ceblk2
+inc Ceblk2
+afN Ceblk2
+incN Ceblk2
+af CeIn
+inc CeIn
+af Meblk
+inc Meblk
+af Xmod
+inc Xmod
+pf Pre
+pre Pre
+pf PreBlk
+pre PreBlk
+eo Ext1
+ext Ext1
+eoN Ext2
+extN Ext2
+eo Ext2
+ext Ext2
+eo ExtBlk
+ext ExtBlk
+Send1 [Send1, M, Object, Kernel] false
+Send2 [Send2, M, N, Object] false
+Plain2 [Plain2, M, N, Object] false
+Usend [Usend, M, Object, Kernel] false
+Cesend [Cesend, M, Object, Kernel] false
+Ceblk [Ceblk, M, Object, Kernel] false
+Ceblk2 [Ceblk2, N, M, Object] false
+CeIn [CeIn, M, Object, Kernel] false
+Meblk [Meblk, M, Object, Kernel] false
+Xmod [Xmod, M] false
+Pre [M, Pre, Object, Kernel] false
+PreBlk [M, PreBlk, Object, Kernel] false
+Ext1 [Ext1, Object, Kernel, BasicObject] true
+Ext2 [Ext2, Object, Kernel, BasicObject] true
+ExtBlk [ExtBlk, Object, Kernel, BasicObject] true

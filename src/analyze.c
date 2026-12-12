@@ -45355,6 +45355,154 @@ int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(nt, id, "receiver", -1);   /* (the body's own self: `private` and its kin take no receiver) */
   return 1;
 }
+/* A mixin statement that fires hooks the load record folds one module at a time: `include A, B`, `send(:include, A, B)`
+   and `K.class_eval { include M; extend N }` (a block holding mixins only) become one mixin call per module, last
+   module first as CRuby runs them (`include A, B` calls B's hooks, then A's), on the receiver the statement had.
+   Taken only in a program that defines a mixin hook (append_features, prepend_features, extend_object, included,
+   prepended, extended), as a statement of a body, on self or a constant. */
+static int mixin_hook_defined(const NodeTable *nt) {
+  static const char *const hooks[] = { "append_features", "prepend_features", "extend_object", "included", "prepended", "extended", NULL };
+  for (int i = 0; hooks[i]; i++) if (ct_method_defined(nt, hooks[i])) return 1;
+  return 0;
+}
+/* Does a module of the program the constant names define a hook of mixin `mname` (the feature hook or the plain one),
+   as `def self.hook` or in its `class << self`? Matched by the constant's last name. */
+static NtWalkAction mixin_hook_def_cb(const NodeTable *nt, int id, int parent, void *ud) {
+  (void)parent;
+  if (nt_kind(nt, id) != NK_DefNode) return NT_WALK_CONTINUE;
+  const char *dn = nt_str(nt, id, "name");
+  const char *const *hk = ud;
+  for (int i = 0; hk[i]; i++) if (dn && sp_streq(dn, hk[i])) return NT_WALK_STOP;
+  return NT_WALK_CONTINUE;
+}
+static int mixin_mod_hooked(const NodeTable *nt, int cnode, const char *mname) {
+  const char *last = nt_str(nt, cnode, "name");
+  if (!last) return 0;
+  const char *hk_inc[] = { "append_features", "included", NULL }, *hk_pre[] = { "prepend_features", "prepended", NULL },
+             *hk_ext[] = { "extend_object", "extended", NULL };
+  const char *const *hk = sp_streq(mname, "include") ? hk_inc : sp_streq(mname, "prepend") ? hk_pre : hk_ext;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    const char *mn = class_def_name(nt, m);
+    if (!mn || !sp_streq(mn, last)) continue;
+    if (nt_walk_preorder(nt, m, mixin_hook_def_cb, (void *)hk)) return 1;
+  }
+  return 0;
+}
+/* the mixin call at id: its name (include, prepend, extend), the receiver (-1, a self or a constant), and the module
+   constants; 0 when the call is another shape */
+static int mixin_stmt_parts(const NodeTable *nt, int id, const char **mname, int *recv, const int **mods, int *nmods) {
+  if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm) return 0;
+  int used = 0, an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (is_send_family(nm)) {
+    nm = call_sent_name(nt, id, &used);
+    if (!nm || used > an) return 0;
+    av += used; an -= used;
+  }
+  if (!is_mixin_call(nm) || an < 1 || an > 16) return 0;
+  for (int i = 0; i < an; i++) if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) return 0;
+  int rv = nt_ref(nt, id, "receiver");
+  if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, rv))) return 0;
+  *mname = nm; *recv = rv; *mods = av; *nmods = an;
+  return 1;
+}
+/* the calls the shape at id stands for, in the order run; n of them, 0 for another shape. A class_eval block that
+   holds a mixin beside other statements is *refuse's */
+typedef struct { const char *name; int mod, recv; } MixinPart;
+static int mixin_split_parts(Compiler *c, LowerCtx *lc, int id, MixinPart *out, int cap, int *refuse) {
+  const NodeTable *nt = c->nt;
+  const int *par = lower_parents(c, lc);
+  int pr = par ? par[id] : -1;
+  if (pr < 0 || nt_kind(nt, pr) != NK_StatementsNode) return 0;
+  const char *mn; int rv, nm; const int *mods;
+  if (mixin_stmt_parts(nt, id, &mn, &rv, &mods, &nm)) {
+    /* (a lone module is the load record's own, `send(:include, M)` too) */
+    if (nm < 2 || nm > cap) return 0;
+    int hooked = 0;
+    for (int i = 0; i < nm; i++) hooked |= mixin_mod_hooked(nt, mods[i], mn);
+    if (!hooked) return 0;
+    for (int i = 0; i < nm; i++) out[i] = (MixinPart){ mn, mods[nm - 1 - i], rv };
+    return nm;
+  }
+  if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || !nt_str(nt, id, "name") || !is_class_eval_text_name(nt_str(nt, id, "name"))) return 0;
+  int blk = nt_ref(nt, id, "block"), an = 0;
+  nt_call_args(nt, id, &an);
+  rv = nt_ref(nt, id, "receiver");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0 || an) return 0;
+  if (rv >= 0 && !nt_is_const_ref_kind(nt_kind(nt, rv))) return 0;
+  if (rv < 0) {   /* (the body's own self: a class or module body holds the statement) */
+    int gp = par[pr];
+    if (gp < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, gp))) return 0;
+  }
+  int body = nt_ref(nt, blk, "body"), bn = 0;
+  const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (!bs || bn < 1) return 0;
+  int n = 0, all = 1, any = 0;
+  for (int i = 0; i < bn; i++) {
+    const char *bm; int br, bk; const int *bmods;
+    if (mixin_stmt_parts(nt, bs[i], &bm, &br, &bmods, &bk) && (br < 0 || nt_kind(nt, br) == NK_SelfNode)) {
+      for (int k = 0; k < bk; k++) any |= mixin_mod_hooked(nt, bmods[k], bm);
+    }
+    else all = 0;
+  }
+  if (!all) { if (any) *refuse = 1; return 0; }
+  if (!any) return 0;
+  for (int i = 0; i < bn; i++) {
+    const char *bm; int br, bk; const int *bmods;
+    mixin_stmt_parts(nt, bs[i], &bm, &br, &bmods, &bk);
+    for (int k = 0; k < bk; k++) {
+      if (n >= cap) return 0;
+      out[n++] = (MixinPart){ bm, bmods[bk - 1 - k], rv };
+    }
+  }
+  return n;
+}
+int desugar_mixin_split_gate(Compiler *c, LowerCtx *lc) { (void)lc; return mixin_hook_defined(c->nt); }
+int desugar_mixin_split_left(Compiler *c, LowerCtx *lc, int id) {
+  MixinPart parts[64]; int refuse = 0;
+  return mixin_split_parts(c, lc, id, parts, 64, &refuse) > 0;
+}
+int desugar_mixin_split_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  MixinPart parts[64]; int refuse = 0;
+  int n = mixin_split_parts(c, lc, id, parts, 64, &refuse);
+  if (refuse) {
+    unsupported_feature(c, id, "a mixin in a class_eval block beside other statements does not run the module's mixin hook here; write the include in the class body");
+    return 0;
+  }
+  if (n < 1) return 0;
+  int pr = lower_parents(c, lc)[id], bn = 0;
+  const int *bs = nt_arr(nt, pr, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + n));
+  int w = 0;
+  for (int i = 0; i < bn; i++) {
+    if (bs[i] != id) { nb[w++] = bs[i]; continue; }
+    for (int k = 0; k < n; k++) {
+      int call = nt_new_node(nt, "CallNode");
+      int mod = nt_clone_subtree(nt, parts[k].mod);
+      int rcv = parts[k].recv >= 0 && nt_kind(nt, parts[k].recv) != NK_SelfNode ? nt_clone_subtree(nt, parts[k].recv) : -1;
+      int an = nt_new_node(nt, "ArgumentsNode");
+      comp_grow_node_arrays(c);
+      nt_node_set_arr(nt, an, "arguments", &mod, 1);
+      nt_node_set_str(nt, call, "name", parts[k].name);
+      if (rcv >= 0) nt_node_set_ref(nt, call, "receiver", rcv);
+      nt_node_set_ref(nt, call, "arguments", an);
+      long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+      int cs[3] = { call, an, mod };
+      for (int q = 0; q < 3; q++) {
+        if (line && !nt_int(nt, cs[q], "node_line", 0)) nt_node_set_int(nt, cs[q], "node_line", line);
+        if (file && !nt_int(nt, cs[q], "node_file", 0)) nt_node_set_int(nt, cs[q], "node_file", file);
+        c->nscope[cs[q]] = c->nscope[id];
+      }
+      nb[w++] = call;
+    }
+  }
+  nt_node_set_arr(nt, pr, "body", nb, w);
+  free(nb);
+  return 1;
+}
 /* `LIST.each { |m| include m }` as a statement of a class or module body (also extend and prepend, on self): the modules a
    constant Array literal the program writes once, or an Array literal, holds are mixed in one call at a time, in order.
    The mixin is resolved at compile time by its constant, so another list is refused where the block mixes in its
@@ -45802,6 +45950,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_CLASS_VALUE_RECORD_BUILDERS);   /* v.define(:a) -> v.equal?(Data) ? Data.define(:a) : v.define(:a) */
   lower_run(c, &lc, LW_BODY_MIXIN_EACH);           /* LIST.each { |m| include m } in a class body -> include A; include B */
   lower_run(c, &lc, LW_BODY_SEND_DECL);            /* send(:attr_accessor, :v) in a class body -> attr_accessor :v */
+  lower_run(c, &lc, LW_MIXIN_SPLIT);               /* include A, B / class_eval { include M } -> one mixin call per module, where the program defines a mixin hook */
   lower_run(c, &lc, LW_BODY_CLASS_EXEC_ARGS);      /* class_exec(7) { |n| .. } in a class body -> class_eval do n = 7; .. end */
   /* class X < DelegateClass(C) -> class DelegateClass_C < ::Delegator (C's delegating methods); class X < it */
   host_begin(&hs, &lc);

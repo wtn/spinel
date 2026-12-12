@@ -22110,6 +22110,15 @@ static void lr_hook_inner_refuse(Compiler *c, int node) {
 static void lr_hook_refuse(Compiler *c, int node) {
   unsupported_feature(c, node, "a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)");
 }
+/* The modules a mixin statement names: its arguments, past the sent name of `send(:include, M)` */
+static const int *lr_mixin_args(const NodeTable *nt, int node, int *n) {
+  const char *nm = nt_str(nt, node, "name");
+  int sent_args = 0;
+  const char *sent = nm && is_send_family(nm) ? call_sent_name(nt, node, &sent_args) : NULL;
+  const int *av = nt_call_args(nt, node, n);
+  if (sent && sent_args <= *n) { *n -= sent_args; return av + sent_args; }
+  return av;
+}
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
@@ -22192,7 +22201,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   int wrap_splice = wrap_cand && (acts == 1 || feat);
   int target_cls = main_inc ? comp_core_class(c, CORE_OBJECT) : v->cls;
   if (feat) {
-    int mn0; nt_call_args(nt, node, &mn0);
+    int mn0; lr_mixin_args(nt, node, &mn0);
     /* (a feature hook's body stands for the mixin, so only a lookup that
        is sure names it: one a conditional remove_method may undo, or a
        program's own method of the mixin's name, which the copy of the
@@ -22249,7 +22258,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
      the last module's first, before the walk records any: a guard of one may
      ask after another's include, so only a lone module's hook is folded;
      before the parameter's reads become the class's name) */
-  int mn; const int *mv = nt_call_args(nt, node, &mn);
+  int mn; const int *mv = lr_mixin_args(nt, node, &mn);
   /* (the guards of a hook that follows a feature hook's body ask of a class
      that body has changed since p: left as conditions) */
   if (!feat && !r->feat.spliced && target_cls >= 0 && mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode)
