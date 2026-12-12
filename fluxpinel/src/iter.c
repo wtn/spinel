@@ -1941,6 +1941,12 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
 /* Whether v can be the receiver of a method of k (UnboundMethod#bind):
    any value for Kernel, Object and BasicObject, else an instance of k. */
 static int fx_method_value_bindable(sp_RbVal v, const FxClass *k) {
+  if (k->attached) {
+    /* the class of the singleton class, or a subclass at any depth */
+    for (const FxClass *c = v.tag == SP_TAG_CLASS ? fx_class_value(v) : NULL; c; c = c->super)
+      if (c == k->attached) return 1;
+    return 0;
+  }
   if (k == L.object || k->is_module || !strcmp(k->name, "BasicObject")) return 1;
   return fx_is_a(v, k);
 }
@@ -2289,8 +2295,10 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     /* bind(obj) and bind_call(obj, *args): the Method of obj */
     if (argc >= 1 && (FX_IS("bind") || FX_IS("bind_call"))) {
       const FxClass *k = fx_method_value_owner(mv);
-      if (!fx_method_value_bindable(argv[0], k))
+      if (!fx_method_value_bindable(argv[0], k)) {
+        if (k->attached) sp_raise_cls("TypeError", "singleton method called for a different object");
         sp_raise_cls("TypeError", sp_sprintf("bind argument must be an instance of %s", k->name));
+      }
       SP_GC_ROOT_RBVAL(r);
       sp_RbVal bound = fx_method_value_make(argv[0], mv->m, mv->name, mv->klass, 0);
       if (FX_IS("bind") && argc == 1) { *out = bound; return 1; }

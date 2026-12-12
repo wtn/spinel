@@ -2925,6 +2925,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
      name, and lists the smethods of its class; any other call through it
      is a singleton definition in that class */
   int meta = k->attached != NULL, meta_include = 0;
+  FxClass *ik = k;   /* instance_method looks in the singleton class itself */
   /* the constants are the receiver's own: a singleton class has a table
      of constants of its own, as in CRuby (kc), and the rest of a call
      through it goes to its class (k) */
@@ -3447,14 +3448,23 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     /* through a singleton class: a class method of its class, along the
        entries of the singleton class */
     const FxMethod *m = meta ? fx_find_smethod(k, s) : fx_find_method(k, s);
-    const char *what = k->is_module ? "module" : "class";
+    const char *what = ik->is_module ? "module" : "class";
+    /* the builtin methods of Class or Module answer for a singleton class of
+       a class or module */
+    if (meta && !m) {
+      FxClass *bk = fx_builtin(k->is_module ? "Module" : "Class");
+      if (fx_rs_defined(bk, mn, 1) == 1) {
+        *out = fx_method_value_make(sp_box_nil(), NULL, s, bk, 1);
+        return 1;
+      }
+    }
     if (m && name[0] == 'p' && m->vis != FX_VIS_PUBLIC)
-      sp_raise_cls("NameError", sp_sprintf("method '%s' for %s '%s' is %s", mn, what, k->name,
+      sp_raise_cls("NameError", sp_sprintf("method '%s' for %s '%s' is %s", mn, what, ik->name,
                                            m->vis == FX_VIS_PRIVATE ? "private" : "protected"));
-    int kernel = k == L.object || !strcmp(k->name, "Kernel");
-    if (!m && fx_rs_defined(k, mn, 1) != 1 && !(kernel && name[0] != 'p' && fx_kernel_private(mn)))
-      sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", mn, what, k->name));
-    *out = fx_method_value_make(sp_box_nil(), m, s, k, 1);
+    int kernel = !meta && (k == L.object || !strcmp(k->name, "Kernel"));
+    if (!m && (meta || fx_rs_defined(k, mn, 1) != 1) && !(kernel && name[0] != 'p' && fx_kernel_private(mn)))
+      sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", mn, what, ik->name));
+    *out = fx_method_value_make(sp_box_nil(), m, s, ik, 1);
     return 1;
   }
   if (argc == 2 && !strcmp(name, "autoload")) {
