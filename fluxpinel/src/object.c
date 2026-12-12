@@ -1224,8 +1224,8 @@ static int fx_const_path(const FxClass *scope, sp_sym name, sp_RbVal *out) {
 
 /* The own constant of scope for const_get(name, false): a constant of the
    program, or a builtin class of Object or of a builtin class. */
-static int fx_const_own_read(const FxClass *scope, sp_sym name, sp_RbVal *out) {
-  FxConst *k = fx_const_find(scope, name, 1);
+static int fx_const_own_read(const FxClass *scope, sp_sym name, sp_RbVal *out, int load) {
+  FxConst *k = fx_const_find(scope, name, load);
   if (k) { *out = k->value; return 1; }
   FxClass *b = NULL;
   if (scope == L.object) b = fx_builtin(sp_sym_to_s(name));
@@ -1240,12 +1240,14 @@ static __attribute__((noreturn)) void fx_const_wrong_name(const char *s) {
   sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", s));
 }
 
-/* Module#const_get: each segment of a path is read in the module the
-   segment before it names. The first segment reads the ancestors of the
-   receiver and Object (inherit), the later ones the ancestors of their
-   module but not Object, as for A::B. */
-static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is_sym, int inherit) {
+/* Module#const_get and const_defined?: each segment of a path is read in
+   the module the segment before it names. The first segment reads the
+   ancestors of the receiver and Object (inherit), the later ones the
+   ancestors of their module but not Object, as for A::B. With defined, a
+   missing constant is 0 and an autoload constant is not loaded. */
+static int fx_const_walk(const FxClass *scope, const char *path, int is_sym, int inherit, int defined, sp_RbVal *out) {
   const char *p = path;
+  int load = !defined;
   if (!is_sym && p[0] == ':' && p[1] == ':') { scope = L.object; p += 2; }
   int first = 1;
   for (;;) {
@@ -1257,15 +1259,35 @@ static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is
     if (!isupper((unsigned char)seg[0])) fx_const_wrong_name(seg);
     sp_sym s = sp_sym_intern(seg);
     sp_RbVal v;
-    int ok = !inherit ? fx_const_own_read(scope, s, &v) : first ? fx_const_scoped(scope, s, &v) : fx_const_path(scope, s, &v);
-    if (!ok) fx_const_missing(scope, s);
-    if (!*e) return v;
+    int ok = !inherit ? fx_const_own_read(scope, s, &v, load)
+                      : fx_const_in(scope, s, &v, first || scope == L.object, load);
+    if (!ok) {
+      if (defined) return 0;
+      fx_const_missing(scope, s);
+    }
+    if (!*e) { *out = v; return 1; }
     const FxClass *next = fx_class_value(v);
     if (!next) sp_raise_cls("TypeError", sp_sprintf("%s does not refer to class/module", path));
     scope = next;
     p = e + 2;
     first = 0;
   }
+}
+
+static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is_sym, int inherit) {
+  sp_RbVal v = sp_box_nil();
+  fx_const_walk(scope, path, is_sym, inherit, 0, &v);
+  return v;
+}
+
+/* The name argument of const_get, const_defined? and const_set: a Symbol or
+   a String, else CRuby's TypeError. */
+static const char *fx_const_name_arg(sp_RbVal v, int for_set) {
+  if (v.tag == SP_TAG_SYM) return sp_sym_to_s((sp_sym)v.v.i);
+  if (fx_is_string(v)) return sp_poly_recv_s(v, "const_get");
+  if (for_set) sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(v)));
+  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
+               v.tag == SP_TAG_NIL ? "nil" : v.tag == SP_TAG_BOOL ? (v.v.b ? "true" : "false") : sp_poly_class_name(v)));
 }
 
 /* A constant as a bare name reads it: the lexical scopes from cref out
@@ -3002,13 +3024,13 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   /* const_get(name, inherit = true): a String name may be a path (A::B,
      or ::A::B from Object); a Symbol is one constant name */
   if ((argc == 1 || argc == 2) && !strcmp(name, "const_get")) {
-    const char *cn = fx_name_arg(argv[0]);
+    const char *cn = fx_const_name_arg(argv[0], 0);
     *out = fx_const_get_path(kc, cn, argv[0].tag == SP_TAG_SYM, argc == 1 || sp_poly_truthy(argv[1]));
     return 1;
   }
   /* const_set(name, value): a constant name starts with a capital */
   if (argc == 2 && !strcmp(name, "const_set")) {
-    const char *cn = fx_name_arg(argv[0]);
+    const char *cn = fx_const_name_arg(argv[0], 1);
     if (!isupper((unsigned char)cn[0])) sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", cn));
     fx_const_set(kc, sp_sym_intern(cn), argv[1]);
     *out = argv[1];
@@ -3017,12 +3039,10 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   /* const_defined?(name, inherit = true): without inherit, the own
      constants of k; an autoload constant counts, and its file stays unread */
   if ((argc == 1 || argc == 2) && !strcmp(name, "const_defined?")) {
-    const char *cn = fx_name_arg(argv[0]);
-    if (!isupper((unsigned char)cn[0])) sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", cn));
-    sp_sym s = sp_sym_intern(cn);
+    const char *cn = fx_const_name_arg(argv[0], 0);
     sp_RbVal v;
     int inherit = argc == 1 || sp_poly_truthy(argv[1]);
-    *out = sp_box_bool(inherit ? fx_const_scoped_peek(kc, s, &v) : fx_const_find(kc, s, 0) != NULL);
+    *out = sp_box_bool(fx_const_walk(kc, cn, argv[0].tag == SP_TAG_SYM, inherit, 1, &v));
     return 1;
   }
   /* const_source_location(name, inherit = true): the file and the line
