@@ -20246,9 +20246,15 @@ static int oa_boxed_class_of(Compiler *c, int node) {
   if (!s || s->all || s->os) return -1;
   int builtin = s->bv || cls_bk_any(s);
   if (s->n == 0) return builtin ? -2 : -1;
-  if (builtin) return -1;
+  /* Several classes of the program, or a Class object, can never be the
+     one class of a pointer array, whatever builtin the value may also be:
+     left neutral, a box that may be a builtin as well as an Ok or an Ng
+     let a push of Skip narrow the array to Skip, and the Ok and the Ng
+     pushed into it were read as Skips. */
   int k = cls_set_next(s, -1);
-  return s->n == 1 && k < c->nclasses ? k : -2;
+  if (s->n != 1 || k >= c->nclasses) return -2;
+  if (builtin) return -1;
+  return k;
 }
 /* the single user-object class of a node's value, a nested scalar-array
    sentinel, or -1 if neither a lone object nor a lone scalar array. */
