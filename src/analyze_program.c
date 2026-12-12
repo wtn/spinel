@@ -887,7 +887,9 @@ void prog_refuse_loads(Compiler *c) {
   }
   /* An autoload's load stands where the call stood: in a singleton class
      body whose emitter runs no statement of its own, it would not run. */
-  NT_FOREACH_KIND(nt, NK_LoadNode, id)
+  /* (the load, or where its file loads later the note that the call ran) */
+  NodeKind auk[] = { NK_LoadNode, NK_GlobalVariableWriteNode };
+  for (int ki = 0; ki < 2; ki++) NT_FOREACH_KIND(nt, auk[ki], id)
     if (nt_int(nt, id, "autoload", 0) && prog_autoload_load_dropped(c, id))
       unsupported_feature(c, id, "load model: an autoload in a singleton class body the compiler does not run (one with a rescue or ensure clause, or of a value that is no class of the program)");
   if (c->nautoloads) {

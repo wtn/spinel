@@ -1,5 +1,5 @@
-# An autoload loads its file where the call runs, as a require of the path
-# does, and answers nil; its receiver and its name are evaluated as written.
+# An autoload loads its file as a require of the path does, by the time the
+# constant is used, and answers nil; its receiver and its name are evaluated as written.
 # The constant is then one like any other: the constant table answers for
 # it, a class header opens a scope the file defined, and a mixin reads a
 # module that is there.

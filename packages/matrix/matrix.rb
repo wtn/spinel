@@ -61,6 +61,8 @@ end
 class Matrix
   include Enumerable
   include ExceptionForMatrix
+  autoload :EigenvalueDecomposition, "matrix/eigenvalue_decomposition"
+  autoload :LUPDecomposition, "matrix/lup_decomposition"
 
   # instance creations
   private_class_method :new
@@ -2519,11 +2521,4 @@ class Vector
   def inspect
     "Vector" + @elements.inspect
   end
-end
-
-# (Spinel: an autoload loads its file where it runs, so these stand after
-# the definitions the two files need, Matrix::ConversionHelper among them.)
-class Matrix
-  autoload :EigenvalueDecomposition, "matrix/eigenvalue_decomposition"
-  autoload :LUPDecomposition, "matrix/lup_decomposition"
 end

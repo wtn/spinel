@@ -1,7 +1,8 @@
 # Code the load record has not seen (--dump-load-record,
 # record_autoload_recv_main.rb.load-record): an autoload with a receiver
-# loads its file where it runs, as a require of the path does, so the
-# record sees every file.
+# under a condition notes that it ran, and its file loads at the end of
+# the file's body when it did, as a require of the path does, so the record
+# sees every file.
 class Box
   def get = 1
   def get = 2

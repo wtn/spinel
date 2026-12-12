@@ -15,7 +15,9 @@
 # --debug build reports a required file's frames as CRuby does
 # (`<top (required)>`, `Kernel#require_relative`). What graph mode does not
 # compile yet it refuses by name: a load of the entry file. An autoload
-# loads its file where it runs; a call the trees do not settle between the
+# at file level loads its file before the first statement after it that
+# reaches its constant (the others where they run); a call the trees do not
+# settle between the
 # program's own autoload and the builtin is refused by name.
 # A required file that only defines things costs no C. A require whose path is computed when it
 # runs names a set of files, or any file of the program, and loads the one
@@ -436,9 +438,28 @@ prints() {
     fail "$1 did not compile"; sed -n 1,3p "$tmp/$1/out"; sed -n 1,8p "$tmp/$1/main.rb"
   fi
 }
-# An autoload loads its file where it runs, as a require of the path does.
+# An autoload at file level loads its file before the first statement after
+# it that reaches the constant, as a require of the path there does: by its
+# name, or through a method it calls; at the end of the file when none does.
 printf 'puts "loaded"\nmodule Lib; def hi = 1; class Box; end; end\n' > "$tmp/autoload/lib.rb"
 printf 'autoload :Lib, File.join(__dir__, "lib")\nputs "main"\np Lib\n' > "$tmp/autoload/main.rb"
+prints autoload 'main|loaded|Lib|'
+printf 'autoload :Lib, File.join(__dir__, "lib")\ndef inner = Lib\ndef outer = inner\nputs "main"\np outer\nputs "end"\n' > "$tmp/autoload/main.rb"
+prints autoload 'main|loaded|Lib|end|'
+printf 'autoload :Lib, File.join(__dir__, "lib")\nputs "main"\n' > "$tmp/autoload/main.rb"
+prints autoload 'main|loaded|'
+# a class body runs where it stands, and the load stands in it
+printf 'module Outer\n  autoload :Lib, File.join(__dir__, "lib")\n  puts "body"\n  class Base; include Lib; end\n  puts "end"\nend\n' > "$tmp/autoload/main.rb"
+prints autoload 'body|loaded|end|'
+# under a condition, only when the call ran
+printf 'autoload :Lib, File.join(__dir__, "lib") if ARGV.empty?\nputs "main"\np Lib\n' > "$tmp/autoload/main.rb"
+prints autoload 'main|loaded|Lib|'
+printf 'autoload :Lib, File.join(__dir__, "lib") unless ARGV.empty?\nputs "main"\np defined?(Lib)\n' > "$tmp/autoload/main.rb"
+prints autoload 'main|nil|'
+# in a method body or a block, where the call runs
+printf 'def reg = autoload(:Lib, File.join(__dir__, "lib"))\nputs "main"\nreg\nputs "end"\np Lib\n' > "$tmp/autoload/main.rb"
+prints autoload 'main|loaded|end|Lib|'
+printf '[1].each { autoload :Lib, File.join(__dir__, "lib") }\nputs "main"\np Lib\n' > "$tmp/autoload/main.rb"
 prints autoload 'loaded|main|Lib|'
 # A method of the program named autoload that does not call super takes the
 # calls that reach it: they load nothing.
@@ -565,7 +586,7 @@ done
 printf 'autoload :Lib, File.join(__dir__, "lib")\nbegin\n  String::Lib\nrescue NameError\n  puts "ne"\nend\n' > "$tmp/autoload/main.rb"
 prints autoload 'loaded|ne|'
 printf 'autoload :Lib, File.join(__dir__, "lib")\np Object.autoload?(:Lib)\n' > "$tmp/autoload/main.rb"
-prints autoload 'loaded|nil|'
+prints autoload 'nil|loaded|'
 printf 'autoload :Lib, File.join(__dir__, "lib")\nmodule M; def m = 2; end\nclass Lib::Box; include M; end\np Lib::Box.new.m\n' > "$tmp/autoload/main.rb"
 prints autoload 'loaded|2|'
 printf 'autoload :Lib, File.join(__dir__, "lib")\nmodule M; def m = 2; end\nLib::Box.include(M)\np Lib::Box.new.m\n' > "$tmp/autoload/main.rb"
@@ -573,7 +594,7 @@ prints autoload 'loaded|2|'
 # ...and so is a registration in a class body with a rescue or an ensure clause
 for body in 'class Holder' 'module Holder'; do
   printf '%s\n  autoload :Lib, File.join(__dir__, "lib")\nensure\n  puts "clause"\nend\n' "$body" > "$tmp/autoload/main.rb"
-  prints autoload 'loaded|clause|'
+  prints autoload 'clause|loaded|'
 done
 # (a singleton class body with one runs no statement of its own: refused)
 for clause in rescue ensure; do

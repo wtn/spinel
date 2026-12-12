@@ -2484,26 +2484,49 @@ is refused because the outer block can run with a different receiver.
 CRuby's `autoload` defers a file until its constant is first referenced, so
 that code a program never touches costs no startup time. Spinel compiles
 every file into one binary and has no load time to save, so
-`autoload :X, path` is a `require` of `path` at the point the call runs. The
-call answers `nil`, and its receiver and its name are evaluated as written.
+`autoload :X, path` is a `require` of `path`. The call answers `nil`, and
+its receiver and its name are evaluated as written. Where the `require`
+runs is decided when the program is compiled:
+
+- An `autoload` at file level (a statement of the file, or of a class or
+  module body of the file) loads its file just before the first statement
+  after it that reaches `X`, or at the end of the file's body when none
+  does. So a file that registers its autoloads first and defines below
+  them what the autoloaded files build on (a superclass, a module they
+  include) works as in CRuby, and so does a script that uses the constant
+  right after registering it.
+- A statement reaches `X` when it names `X` outside a method body (a class
+  body runs where it stands, so `class Base; include X; end` does), or
+  calls a method whose body names `X`, followed through the calls of the
+  program's own methods. Calls are followed by name: a method of any class
+  with that name counts. A call the compiler cannot follow (a `send` of a
+  computed name, an `eval` of a String, `const_get`) counts as reaching
+  `X`, so the file loads earlier rather than later.
+- A file-level `autoload` under a condition (`autoload :X, path if cond`)
+  loads at the same place, and only when the call ran.
+- An `autoload` in a method body, a block, a lambda or a loop, one whose
+  name is not a literal, one in a file with a top-level `return`, and one
+  whose path does not name one file the compiler reads, loads where the
+  call runs.
+
 This is a deliberate, AOT-specific choice; it differs from CRuby in these
 ways:
 
 - The file's top-level side effects (output, writes to globals, methods it
-  adds to other classes) run where the `autoload` call runs, not at the
-  constant's first reference, and they run even when the program never
-  references the constant.
-- The file runs before the statements that follow the `autoload` call. A
-  file that needs something the registering file defines later (a
-  superclass, a module it includes) raises NameError where the `autoload`
-  runs; in CRuby it loads at the first reference, after them. Put the
-  `autoload` after the definitions its file needs.
-- `autoload?` answers `nil` once the call has run, since the file is already
-  loaded.
+  adds to other classes) run at the place above, not at the constant's
+  first reference inside a statement, and they run even when the program
+  never references the constant.
+- A file that the registering file requires, and that uses `X` at its own
+  top level before the registering file reaches the load, finds `X`
+  undefined (NameError); in CRuby the reference loads it. Require such a
+  file after a statement that names `X`, or name `X` before the `require`.
+  The same holds for a use of `X` the compiler does not see behind a call
+  it follows by name only to a builtin method.
+- `autoload?` answers `nil`, before the load as after it.
 - When two `autoload` calls name one file and the file defines only one of
   the constants, the other name is undefined (`defined?` is `nil`, a read
-  raises NameError) as soon as the file has loaded. CRuby reads it as
-  `"constant"` until it is first touched.
+  raises NameError). CRuby reads it as `"constant"` until it is first
+  touched.
 - `autoload :X, path` when `X` is already defined loads the file. CRuby
   loads nothing.
 
