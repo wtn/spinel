@@ -1684,6 +1684,15 @@ TyKind block_next_value_ntype(const Compiler *c, int node);
 TyKind block_value_join_ty(Compiler *c, int body, TyKind tail);
 int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
+/* A reduce block binds the accumulator and the element, or the accumulator
+   and an indexed element (one pair or its two leaves). */
+typedef struct {
+  LocalVar *slot[3];
+  TyKind type[3], saved[3];
+  int changed;
+} FoldBinding;
+FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
+TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail);
 int fold_seed_slot_has_no_nil(TyKind t);
 int fold_block_may_answer_nil(Compiler *c, int blk);
 TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKind elem, unsigned *num);
