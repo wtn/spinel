@@ -287,6 +287,13 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if (argc == 1 && (FX_IS("==") || FX_IS("eql?"))) {
+    /* an object of the program with to_hash: the answer of other == self
+       (other.eql?(self) for eql?), as CRuby's rb_hash_equal */
+    if (!fx_is_hash(argv[0]) && fx_is_fx_object(argv[0]) &&
+        fx_find_method(fx_lookup_class(argv[0]), sp_sym_intern("to_hash"))) {
+      *out = sp_box_bool(sp_poly_truthy(fx_send(argv[0], name, 1, &r)));
+      return 1;
+    }
     *out = sp_poly_eq_value(r, argv[0], 0);
     return 1;
   }
