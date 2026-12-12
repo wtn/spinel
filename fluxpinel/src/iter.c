@@ -1946,9 +1946,52 @@ static const FxBlock *fx_method_value_block(sp_RbVal v) {
   return &mv->proc->b;
 }
 
+/* The arity and the parameters of a builtin method of the receiver of mv,
+   from the table of CRuby (responds.c): the builtin class of a value, or
+   the builtin classes and modules that a class of the program inherits,
+   includes or extends. 0 when the table has no row. */
+static FX_ANC_FN int fx_builtin_arity(const FxMethodValue *mv, int *arity, const char **params) {
+  const char *mn = sp_sym_to_s(mv->name);
+  const FxClass *anc[128];
+  if (mv->bm.unbound) {
+    const FxClass *k = mv->klass;
+    if (!k) return 0;
+    int n = fx_ancestors(k, anc, 128);
+    for (int i = 0; i < n; i++)
+      if (anc[i]->cls_id < 0 && fx_rs_arity(anc[i]->name, mn, 0, arity, params)) return 1;
+    return 0;
+  }
+  if (mv->recv.tag == SP_TAG_CLASS) {
+    const FxClass *k = fx_class_value(mv->recv);
+    if (!k) return 0;
+    /* the singleton methods of a builtin class or of its builtin superclass */
+    for (const FxClass *c = k; c; c = c->super)
+      if (c->cls_id < 0 && fx_rs_arity(c->name, mn, 1, arity, params)) return 1;
+    /* a module that k extends (E.extend(Enumerable)) */
+    for (const FxClass *c = k; c; c = c->super)
+      for (int i = 0; i < c->nextends; i++) {
+        int n = fx_ancestors(c->extends[i], anc, 128);
+        for (int j = 0; j < n; j++)
+          if (anc[j]->cls_id < 0 && fx_rs_arity(anc[j]->name, mn, 0, arity, params)) return 1;
+      }
+    return fx_rs_arity(k->is_module ? "Module" : "Class", mn, 0, arity, params);
+  }
+  if (fx_is_fx_object(mv->recv)) {
+    int n = fx_ancestors(fx_class_of(mv->recv), anc, 128);
+    for (int i = 0; i < n; i++)
+      if (anc[i]->cls_id < 0 && fx_rs_arity(anc[i]->name, mn, 0, arity, params)) return 1;
+    return 0;
+  }
+  return fx_rs_arity(sp_poly_class_name(mv->recv), mn, 0, arity, params);
+}
+
 static int fx_method_value_arity(const FxMethodValue *mv) {
   const FxMethod *m = mv->m;
-  if (!m) return -1;
+  if (!m) {
+    int a;
+    const char *ps;
+    return fx_builtin_arity(mv, &a, &ps) ? a : -1;
+  }
   switch (m->kind) {
   case FX_M_DEF: return fx_params_arity(m->def->parameters, 1);
   case FX_M_READER: return 0;
@@ -2124,6 +2167,22 @@ static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
   if (m && m->kind == FX_M_PROC) return fx_block_params(&((FxProc *)m->proc)->b);
   a = sp_PolyArray_new();
   SP_GC_ROOT(a);
+  if (!m) {
+    int ar;
+    const char *ps;
+    if (fx_builtin_arity(mv, &ar, &ps)) {
+      /* "req opt:n rest": the kind, and a name after a colon */
+      for (const char *p = ps; *p;) {
+        const char *e = p + strcspn(p, " ");
+        char *tok = sp_sprintf("%.*s", (int)(e - p), p);
+        char *colon = strchr(tok, ':');
+        if (colon) *colon = 0;
+        fx_param_push(a, tok, 0, colon ? colon + 1 : NULL);
+        p = *e ? e + 1 : e;
+      }
+      return sp_box_poly_array(a);
+    }
+  }
   if (m && m->kind == FX_M_READER) return sp_box_poly_array(a);
   fx_param_push(a, m && m->kind == FX_M_WRITER ? "req" : "rest", 0, NULL);
   return sp_box_poly_array(a);
