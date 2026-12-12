@@ -1913,6 +1913,11 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
      the receiver does not replace */
   const char *mn = sp_sym_to_s(mv->name);
   if (fx_kernel_private(mn) && (fx_is_fx_object(mv->recv) || fx_rs_lacks(mv->recv, mn))) return fx_builtin("Kernel");
+  /* a method of a builtin module that the class or a superclass extends */
+  if (mv->recv.tag == SP_TAG_CLASS && fx_class_value(mv->recv)) {
+    const FxClass *mod = fx_rs_meta_module(fx_class_value(mv->recv), mn);
+    if (mod) return mod;
+  }
   return fx_class_of(mv->recv);
 }
 

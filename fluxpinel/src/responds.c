@@ -158,12 +158,30 @@ static FX_ANC_FN int fx_rs_defined(const FxClass *k, const char *mn, int inherit
   return fx_rs_row(b->name) ? fx_rs_instance(b->name, mn) : -1;
 }
 
+/* The builtin module, extended into k or a superclass, whose public
+   method mn a call on the class k finds; NULL when there is none. */
+static FX_ANC_FN const FxClass *fx_rs_meta_module(const FxClass *k, const char *mn) {
+  if (!fx_has_meta_chain(k)) return NULL;
+  const FxClass *meta = NULL;
+  for (const FxClass *c = k; c; c = c->super)
+    if (c->meta) { meta = c->meta; break; }
+  if (!meta) return NULL;
+  const FxClass *anc[128];
+  int n = fx_ancestors(meta, anc, 128);
+  for (int i = 0; i < n; i++) {
+    if (!anc[i]->attached && !anc[i]->is_module) break;
+    if (anc[i]->cls_id < FX_CLS_BASE && anc[i]->is_module && fx_rs_instance(anc[i]->name, mn)) return anc[i];
+  }
+  return NULL;
+}
+
 /* Whether r has the public method mn as a builtin method of CRuby. A
    method of the program is not here: fx_respond_to looks it up first. */
 static FX_ANC_FN int fx_rs_responds(sp_RbVal r, const char *mn) {
   if (r.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(r);
     if (!k) return 0;
+    if (fx_rs_meta_module(k, mn)) return 1;
     if (k->is_module && k->cls_id >= FX_CLS_BASE) return fx_rs_instance("Module", mn);
     const FxClass *b = fx_rs_builtin_of(k);
     return b ? fx_rs_singleton(b->name, mn) : fx_rs_instance("Class", mn);
@@ -189,14 +207,13 @@ static void fx_rs_errno_names_push(sp_PolyArray *a) {
   for (int i = 0; fx_rs_errno_names[i]; i++) fx_names_push(a, sp_sym_intern(fx_rs_errno_names[i]));
 }
 
-/* Whether the table tells that CRuby gives r no public method mn. It cannot
-   tell for a class with no row, and for a value or a class that an extend
-   or a singleton class can give more methods. */
+/* Returns 1 when r lacks a public builtin method mn in CRuby, and 0 when
+   the class is absent from the table or r has an object singleton class. */
 static int fx_rs_lacks(sp_RbVal r, const char *mn) {
   const FxClass *b;
   if (r.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(r);
-    if (!k || k->nextends) return 0;
+    if (!k) return 0;
     b = k->is_module && k->cls_id >= FX_CLS_BASE ? NULL : fx_rs_builtin_of(k);
   } else if (fx_is_fx_object(r)) {
     b = fx_rs_builtin_of(fx_class_of(r));
