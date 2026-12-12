@@ -677,6 +677,19 @@ def section_select(checks, root, _prefix, _sources)
   out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/big.rb", dir: dir)
   checks << ["select: --dry-run on a program that spinel compiles with the Integer of the interpreter",
              st.success? && out == alone && err.empty?, out + err]
+  # a C compiler that fails, first on the PATH: each run of spinel of
+  # --dry-run stops at the C source
+  Dir.mktmpdir do |fake|
+    File.write(File.join(fake, "cc"), "#!/bin/sh\nexit 1\n")
+    File.chmod(0o755, File.join(fake, "cc"))
+    env = ENV_OF_RUN.merge("PATH" => "#{fake}:#{ENV.fetch('PATH')}")
+    told = %w[lib/words.rb bin/big.rb].map do |file|
+      Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", file, chdir: dir)
+    end
+    checks << ["select: --dry-run does not run the C compiler",
+               told.all? { |_, e, s| s.success? && e.empty? } && told[0][0].end_with?("no interpreter\n") && told[1][0] == alone,
+               told.flatten.join]
+  end
   checks << ["select: --dry-run makes no file in the directory of the user", Dir.children(dir).sort == entries, Dir.children(dir).sort.inspect]
   _, err, st = run(XPIN, "compile", "--select", "--rewritten", "kept", "bin/plug.rb", "-o", "plug", dir: dir)
   places = [12, 13, 17].map { |n| "xpin: bin/plug.rb:#{n}: the interpreter runs the load\n" }.join +

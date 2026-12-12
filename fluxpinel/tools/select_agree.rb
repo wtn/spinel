@@ -50,6 +50,7 @@
 
 require "etc"
 require "fileutils"
+require "open3"
 require "optparse"
 require_relative "run_limited"
 
@@ -79,6 +80,12 @@ UNSTABLE = File.readlines(File.join(__dir__, "reject_unstable.tsv"), chomp: true
 
 names = Dir.glob("*.rb", base: File.join(SPINEL_DIR, DIR)).map { |f| f.delete_suffix(".rb") }.sort - UNSTABLE
 abort "select_agree: no program to run in #{File.join(SPINEL_DIR, DIR)}" if names.empty?
+
+# The commit of spinel, for the head of the list. The tool asks for it
+# before the builds: a list with no commit does not tell what it counts.
+rev, status = Open3.capture2("git", "-C", SPINEL_DIR, "rev-parse", "HEAD", err: File::NULL)
+abort "select_agree: git tells no commit of #{SPINEL_DIR}" unless status.success? && !rev.strip.empty?
+REV = rev.strip
 
 # the environment of each run: one time zone on each machine
 ENV_OF_RUN = { "TZ" => "UTC" }.freeze
@@ -187,10 +194,9 @@ puts "select_agree: the reasons for the form all, with the most programs:"
 reasons.first(10).each { |why, n| puts format("  %4d  %s", n, why[0, 150]) }
 
 same = by_class[:same] || []
-rev = `git -C #{SPINEL_DIR} rev-parse HEAD`.strip
 head = "# The programs of #{DIR} of spinel that xpin compile --select builds with the\n" \
        "# interpreter for some places, and that answer as CRuby does. Each line has\n" \
        "# the name and the count of the places. make select-agree writes this file.\n" \
-       "# spinel: #{rev[0, 12]}\n"
+       "# spinel: #{REV[0, 12]}\n"
 File.write(opts[:list], head + same.map { |r| "#{r.name}\t#{r.places}\n" }.join)
 puts "select_agree: wrote #{same.size} names to #{opts[:list]}"

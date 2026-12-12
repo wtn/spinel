@@ -25,7 +25,8 @@
 #
 # --dry-run tells the choice and makes no binary: the places that the
 # interpreter runs, or the reason for no choice. Its lines are on stdout.
-# The C compiler takes most of the time of a build, and it does not run.
+# The C compiler takes most of the time of a build, and it does not run:
+# each run of spinel stops at the C source (-c).
 #
 # --with-irb puts IRB in the binary with the interpreter (irb_libs.rb).
 # The binary runs the program as it does with no IRB. With --irb as its
@@ -66,6 +67,8 @@ module Fluxpinel
       # of spinel with no option
       OVERFLOW = "--int-overflow"
       SPINEL_OVERFLOW = "raise"
+      # the option of spinel that stops it at the C source
+      C_ONLY = "-c"
 
       def initialize(prog, kit, root)
         @prog = prog
@@ -75,6 +78,7 @@ module Fluxpinel
 
       def run(args)
         file, out, irb, select, rewritten, dry = arguments(args)
+        @dry = dry
         @to = dry ? $stdout : $stderr
         raise Failure, "#{file} is not a file" unless File.file?(at(file))
         out ||= File.basename(file, ".rb")
@@ -91,7 +95,7 @@ module Fluxpinel
         Dir.mktmpdir("xpin-compile") do |work|
           @work = work
           @log = File.join(work, "build.log")
-          # with IRB or --dry-run, the binary of spinel alone is not the
+          # with IRB or --dry-run, the output of spinel alone is not the
           # result: it stays in the directory of the work
           said = libs || dry ? native(file, File.join(work, "native"), show: false) : native(file, out)
           if said.nil?
@@ -201,10 +205,12 @@ module Fluxpinel
         true
       end
 
-      # one run of spinel on the program, for a binary of spinel alone
+      # One run of spinel on the program, for a binary of spinel alone.
+      # With --dry-run, spinel writes the C source only: it refuses the
+      # same places, and the C compiler does not run.
       def alone(file, out, *options)
         text = File.join(@work, "spinel.out")
-        line = [@kit.spinel, *options, file, "-o", out].shelljoin
+        line = [@kit.spinel, *(@dry ? [C_ONLY] : []), *options, file, "-o", out].shelljoin
         ok = system("cd #{@root.shellescape} && #{line} > #{text.shellescape} 2>&1")
         Select::Refusals.new(ok, File.readlines(text, chomp: true))
       end
