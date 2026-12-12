@@ -91,9 +91,52 @@ static sp_RbVal fx_str_to_i(const char *s, sp_int base) {
 #endif
 }
 
-static int fx_all_strings(int argc, sp_RbVal *argv) {
-  for (int i = 0; i < argc; i++)
-    if (!fx_is_string(argv[i])) return 0;
+/* String/Symbol#start_with? and #end_with?(*candidates): returns false for
+   0 arguments, checks candidates left to right, coerces objects via #to_str
+   lazily (short-circuiting on first match, as CRuby does), and accepts Regexp
+   candidates for start_with? (updating $~ via sp_re_start_with). */
+static int fx_str_affix(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  int start = FX_IS("start_with?");
+  if (!start && !FX_IS("end_with?")) return 0;
+  if (argc == 0) { *out = sp_box_bool(0); return 1; }
+  L.kwhash = NULL;
+  SP_GC_ROOT_RBVAL(r);
+  sp_PolyArray *saved_argv = NULL;
+  SP_GC_ROOT(saved_argv);
+  for (int i = 0; i < argc; i++) {
+    if (fx_is_fx_object(argv[i])) {
+      saved_argv = sp_PolyArray_new();
+      for (int j = 0; j < argc; j++) sp_PolyArray_push(saved_argv, argv[j]);
+      break;
+    }
+  }
+  sp_RbVal pat = sp_box_nil();
+  SP_GC_ROOT_RBVAL(pat);
+  for (int i = 0; i < argc; i++) {
+    pat = saved_argv ? saved_argv->data[i] : argv[i];
+    if (fx_is_fx_object(pat)) pat = fx_to_str_arg(pat);
+    if (start && fx_is_regexp(pat)) {
+      const char *s = r.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)r.v.i) : sp_poly_recv_s(r, name);
+      if (sp_re_start_with((mrb_regexp_pattern *)pat.v.p, s)) {
+        *out = sp_box_bool(1);
+        return 1;
+      }
+    } else {
+      if (!fx_is_string(pat)) {
+        const char *tn = pat.tag == SP_TAG_NIL ? "nil"
+                       : pat.tag == SP_TAG_BOOL ? (pat.v.b ? "true" : "false")
+                       : fx_class_of(pat)->name;
+        sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", tn));
+      }
+      const char *s = r.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)r.v.i) : sp_poly_recv_s(r, name);
+      const char *x = sp_poly_recv_s(pat, name);
+      if (start ? sp_str_start_with(s, x) : sp_str_end_with(s, x)) {
+        *out = sp_box_bool(1);
+        return 1;
+      }
+    }
+  }
+  *out = sp_box_bool(0);
   return 1;
 }
 
@@ -224,6 +267,7 @@ static int fx_str_case_opts(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
 static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) return blk ? 0 : fx_string_class(r, name, argc, argv, out);
+  if ((fx_is_string(r) || r.tag == SP_TAG_SYM) && fx_str_affix(r, name, argc, argv, out)) return 1;
   if (blk || !fx_is_string(r)) return 0;
   SP_GC_ROOT_RBVAL(r);
   if (fx_str_bang(r, name, argc, argv, out)) return 1;
@@ -507,18 +551,6 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("count")) { *out = sp_poly_str_setop_n(r, 0, argc, argv); return 1; }
     if (FX_IS("delete")) { *out = sp_poly_str_setop_n(r, 1, argc, argv); return 1; }
     if (FX_IS("squeeze")) { *out = sp_poly_str_setop_n(r, 2, argc, argv); return 1; }
-  }
-  if (argc >= 1 && fx_all_strings(argc, argv)) {
-    if (FX_IS("start_with?") || FX_IS("end_with?")) {
-      const char *s = sp_poly_recv_s(r, name);
-      int hit = 0;
-      for (int i = 0; i < argc && !hit; i++) {
-        const char *x = sp_poly_recv_s(argv[i], name);
-        hit = name[0] == 's' ? sp_str_start_with(s, x) : sp_str_end_with(s, x);
-      }
-      *out = sp_box_bool(hit);
-      return 1;
-    }
   }
   /* append_as_bytes(*parts): the runtime checks the parts (a String gives
      its bytes, an Integer its low byte, any other value is a TypeError) and

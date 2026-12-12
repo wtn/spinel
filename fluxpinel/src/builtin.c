@@ -1086,7 +1086,7 @@ static int fx_fast_eqq(sp_RbVal v, sp_RbVal s, sp_RbVal *out) {
 static int fx_str_takes_to_str(const char *name) {
   static const char *const names[] = {
     "+", "<<", "concat", "prepend", "replace", "insert", "sub", "sub!", "gsub", "gsub!", "split", "scan",
-    "start_with?", "end_with?", "partition", "rpartition", "index", "rindex", "byteindex", "byterindex",
+    "partition", "rpartition", "index", "rindex", "byteindex", "byterindex",
     "include?", "delete", "delete!", "count", "squeeze", "squeeze!", "tr", "tr!", "tr_s", "tr_s!", "center",
     "ljust", "rjust", "casecmp", "casecmp?", "chomp", "chomp!", "delete_prefix", "delete_prefix!",
     "delete_suffix", "delete_suffix!", "unpack", "unpack1", NULL };
