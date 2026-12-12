@@ -10686,7 +10686,7 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
     for (int i = 0; cn && elem_iters[i] && !hit; i++) hit = sp_streq(cn, elem_iters[i]);
     if (!hit || r < 0) return;
     out->typed = 1;
-    if (!ty_is_array(infer_type(c, r)) || (!lowered && cplan_user_fresh(c, call).mi >= 0)) return;
+    if (!(ty_is_array(infer_type(c, r)) || infer_type(c, r) == TY_POLY) || (!lowered && cplan_user_fresh(c, call).mi >= 0)) return;
     container_elem_literals(c, r, out, depth + 1);
     return;
   }
@@ -10945,6 +10945,41 @@ static void cl_slot_step(Compiler *c, ContainerLiterals *out, int depth, const v
   ClWrites w = { out, depth };
   slot_writes_each(c, x->fam, x->key, x->cls, container_write_literals, &w);
 }
+/* The literals a zero-argument call `n` (named `nm`, receiver `r`) of a getter or an attr_reader reads:
+   those its ivar is written with (getter_ivar_targets) */
+static void container_getter_literals(Compiler *c, int n, const char *nm, int r, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  int gcid = -1, cside = 0;
+  if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode) {
+    gcid = const_node_class_index(c, r);
+    cside = 1;
+  }
+  else if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {
+    TyKind rt = infer_type(c, r);
+    gcid = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  }
+  else {
+    Scope *cs = comp_scope_of(c, n);
+    gcid = cs ? cs->class_id : -1;
+    cside = cs ? cs->is_cmethod : 0;
+  }
+  int cands[32], ncand = 0;
+  if (gcid >= 0 && gcid < c->nclasses) cands[ncand++] = gcid;
+  else if (!cside && r >= 0 && ty_is_untyped(infer_type(c, r))) {
+    /* a receiver of several classes: each that has the getter */
+    int nc = 0;
+    const PolyCand *pc = comp_poly_candidates_at(c, n, nm, &nc);
+    for (int i = 0; i < nc && ncand < 32; i++) if (pc[i].cls >= 0 && pc[i].cls < c->nclasses) cands[ncand++] = pc[i].cls;
+  }
+  for (int q = 0; q < ncand; q++) {
+    int tcls[16]; const char *tiv[16];
+    int nv = getter_ivar_targets(c, n, cands[q], cside, nm, tcls, tiv, 16);
+    for (int i = 0; i < nv; i++) {
+      ClSlot x = { NS_IVAR, tiv[i], tcls[i] };
+      container_kept(c, vo_key_slot(VOK_IVAR, tcls[i], tiv[i]), out, depth, cl_slot_step, &x);
+    }
+  }
+}
 static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
   n = value_node_or_self(nt, n);   /* `(a; [1])` is the literal */
@@ -11026,6 +11061,11 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
         container_call_answers(c, n, targets, ntg, out, depth);
         return;
       }
+    }
+    /* an attr_reader's or getter's call: the writes of the ivar it reads (`w.box[:a][0] = v`) */
+    if (out->builders && an == 0 && nt_ref(nt, n, "block") < 0 && !elem_read) {
+      container_getter_literals(c, n, nm, r, out, depth);
+      return;
     }
     if (r < 0 || !elem_read || nt_ref(nt, n, "block") >= 0) return;
     container_elem_literals(c, r, out, depth);
