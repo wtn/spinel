@@ -87,8 +87,6 @@ typedef struct FxClass {
   int nincludes, includes_cap;
   struct FxClass **prepends;      /* in prepend order */
   int nprepends, prepends_cap;
-  struct FxClass **extends;       /* modules extended into the singleton */
-  int nextends, extends_cap;
   FxConst *consts;
   int nconsts, consts_cap;
   FxConst *cvars;                   /* the class variables (@@x) of this class */
@@ -218,6 +216,7 @@ typedef struct FxFrame {
   FxClass *definee;         /* the def target when it is not cref: the class of
                                  class_eval or instance_eval; NULL for cref */
   const FxMethod *method;   /* the running method, for super; NULL outside one */
+  int method_occ;             /* 1-based ancestor occurrence of method->owner, or 0 */
   int singleton_defs;         /* 1: inside class << self; 2: after module_function;
                                  3: instance_eval of an object, whose singleton
                                  methods Fluxpinel does not model; 4: instance_eval
@@ -705,6 +704,7 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel);
 
 /* responds.c */
 static int fx_rs_responds(sp_RbVal r, const char *mn);
+static const FxClass *fx_rs_meta_module(const FxClass *k, const char *mn);
 static int fx_rs_known(sp_RbVal r, const char *mn);
 static int fx_rs_lacks(sp_RbVal r, const char *mn);
 static int fx_rs_errno_name(const char *name);
@@ -788,9 +788,11 @@ static FxClass *fx_class_value(sp_RbVal v);
 static sp_RbVal fx_class_box(const FxClass *c);
 static FxMethod *fx_find_method(const FxClass *c, sp_sym name);
 static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name);
-static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m);
+static int fx_has_meta_chain(const FxClass *c);
+static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, int from_occ, int *next_occ);
 static sp_RbVal fx_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv);
 static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk);
+static sp_RbVal fx_invoke_at(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk, int occ);
 static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
                            const FxBlock *blk, sp_RbVal *out);
