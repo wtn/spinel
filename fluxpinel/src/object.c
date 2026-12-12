@@ -1051,6 +1051,20 @@ static FX_ANC_FN FxMethod *fx_find_smethod_slow(const FxClass *c, sp_sym name) {
   return NULL;
 }
 
+/* An instance method of the singleton class of a class or module: the
+   smethods of the class and of its superclasses, the extended modules, then
+   the methods of Class or Module and of Object. */
+static FxMethod *fx_find_meta_method(const FxClass *meta, sp_sym name) {
+  const FxClass *anc[128];
+  int n = fx_ancestors(meta, anc, 128);
+  for (int i = 0; i < n; i++) {
+    const FxMethodTable *t = anc[i]->attached ? &anc[i]->attached->smethods : &anc[i]->methods;
+    FxMethod *m = fx_table_get(t, name);
+    if (m) return m->kind == FX_M_UNDEF ? NULL : m;
+  }
+  return NULL;
+}
+
 static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
   if (!fx_has_meta_chain(c)) {
     for (const FxClass *k = c; k; k = k->super) {
@@ -2697,6 +2711,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
      name, and lists the smethods of its class; any other call through it
      is a singleton definition in that class */
   int meta = k->attached != NULL;
+  FxClass *ik = k;   /* instance_method looks in the singleton class itself */
   /* the constants are the receiver's own: a singleton class has a table
      of constants of its own, as in CRuby (kc), and the rest of a call
      through it goes to its class (k) */
@@ -3215,15 +3230,24 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if (argc == 1 && (!strcmp(name, "instance_method") || !strcmp(name, "public_instance_method"))) {
     const char *mn = fx_name_arg(argv[0]);
     sp_sym s = sp_sym_intern(mn);
-    const FxMethod *m = fx_find_method(k, s);
-    const char *what = k->is_module ? "module" : "class";
+    const FxMethod *m = ik->attached ? fx_find_meta_method(ik, s) : fx_find_method(ik, s);
+    const char *what = ik->is_module ? "module" : "class";
+    /* the builtin methods of Class or Module answer for a singleton class of
+       a class or module */
+    if (ik->attached && !m) {
+      FxClass *bk = fx_builtin(ik->attached->is_module ? "Module" : "Class");
+      if (fx_rs_defined(bk, mn, 1) == 1) {
+        *out = fx_method_value_make(sp_box_nil(), NULL, s, bk, 1);
+        return 1;
+      }
+    }
     if (m && name[0] == 'p' && m->vis != FX_VIS_PUBLIC)
-      sp_raise_cls("NameError", sp_sprintf("method '%s' for %s '%s' is %s", mn, what, k->name,
+      sp_raise_cls("NameError", sp_sprintf("method '%s' for %s '%s' is %s", mn, what, ik->name,
                                            m->vis == FX_VIS_PRIVATE ? "private" : "protected"));
-    int kernel = k == L.object || !strcmp(k->name, "Kernel");
-    if (!m && fx_rs_defined(k, mn, 1) != 1 && !(kernel && name[0] != 'p' && fx_kernel_private(mn)))
-      sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", mn, what, k->name));
-    *out = fx_method_value_make(sp_box_nil(), m, s, k, 1);
+    int kernel = ik == L.object || !strcmp(ik->name, "Kernel");
+    if (!m && fx_rs_defined(ik, mn, 1) != 1 && !(kernel && name[0] != 'p' && fx_kernel_private(mn)))
+      sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", mn, what, ik->name));
+    *out = fx_method_value_make(sp_box_nil(), m, s, ik, 1);
     return 1;
   }
   if (argc == 2 && !strcmp(name, "autoload")) {

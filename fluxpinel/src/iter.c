@@ -1907,6 +1907,9 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
 /* The class or module that owns the method: of the program, else the one
    that gave an UnboundMethod, else the class of the receiver. */
 static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
+  /* a class method belongs to the singleton class of its class */
+  if (mv->m && !mv->m->owner->singleton && fx_table_get(&mv->m->owner->smethods, mv->m->name) == mv->m)
+    return fx_meta_of(mv->m->owner);
   if (mv->m) return mv->m->owner;
   if (mv->klass) return mv->klass;
   /* a private method of Kernel (puts, format, require) that the class of
@@ -1924,6 +1927,7 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
 /* Whether v can be the receiver of a method of k (UnboundMethod#bind):
    any value for Kernel, Object and BasicObject, else an instance of k. */
 static int fx_method_value_bindable(sp_RbVal v, const FxClass *k) {
+  if (k->attached) return v.tag == SP_TAG_CLASS && fx_class_value(v) && fx_class_inherits(fx_class_value(v), k->attached);
   if (k == L.object || !strcmp(k->name, "Kernel") || !strcmp(k->name, "BasicObject")) return 1;
   return fx_is_a(v, k);
 }
@@ -2176,8 +2180,10 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     /* bind(obj) and bind_call(obj, *args): the Method of obj */
     if (argc >= 1 && (FX_IS("bind") || FX_IS("bind_call"))) {
       const FxClass *k = fx_method_value_owner(mv);
-      if (!fx_method_value_bindable(argv[0], k))
+      if (!fx_method_value_bindable(argv[0], k)) {
+        if (k->attached) sp_raise_cls("TypeError", "singleton method called for a different object");
         sp_raise_cls("TypeError", sp_sprintf("bind argument must be an instance of %s", k->name));
+      }
       SP_GC_ROOT_RBVAL(r);
       sp_RbVal bound = fx_method_value_make(argv[0], mv->m, mv->name, mv->klass, 0);
       if (FX_IS("bind") && argc == 1) { *out = bound; return 1; }
