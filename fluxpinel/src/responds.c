@@ -17,6 +17,10 @@ typedef struct {
   const char *const *feat_inst;     /* the instance methods a feature of the runtime adds */
   const char *const *feat_sing;     /* the singleton methods a feature adds */
   const char *const *anc;           /* the ancestors after the class */
+  const int *inst_arity;            /* Method#arity of each name of inst, in its order */
+  const char *const *inst_params;   /* its Method#parameters: "req opt:n rest" */
+  const int *sing_arity;
+  const char *const *sing_params;
 } FxRespondRow;
 
 #include "responds.inc"
@@ -110,6 +114,52 @@ static const char *fx_rs_sing_owner(const char *cls, const char *mn) {
   for (const FxRespondRow *row = fx_rs_row(cls); row; row = row->super ? fx_rs_row(row->super) : NULL)
     if (fx_rs_has(row->sing, row->feat_sing, mn)) return row->name;
   return cls;
+}
+
+/* The index of mn in a sorted list, or -1. */
+static int fx_rs_index(const char *const *list, const char *mn) {
+  int n = 0;
+  while (list[n]) n++;
+  int lo = 0, hi = n - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2, c = strcmp(mn, list[mid]);
+    if (!c) return mid;
+    if (c < 0) hi = mid - 1;
+    else lo = mid + 1;
+  }
+  return -1;
+}
+
+/* Method#arity and the parameters of the builtin method mn that an
+   instance of the builtin class cls has (singleton 0), or that the class
+   or module cls itself has (singleton 1): from the row of cls, else the
+   first row of an ancestor (a superclass for a singleton method) that has
+   the method. 0 for no row. */
+static int fx_rs_arity(const char *cls, const char *mn, int singleton, int *arity, const char **params) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  if (!row) return 0;
+  const FxRespondRow *rows[132];
+  int n = 0;
+  rows[n++] = row;
+  if (singleton) {
+    for (const FxRespondRow *r = row->super ? fx_rs_row(row->super) : NULL; r && n < 130;
+         r = r->super ? fx_rs_row(r->super) : NULL)
+      rows[n++] = r;
+    rows[n++] = fx_rs_row(row->is_module ? "Module" : "Class");
+  } else {
+    for (int i = 0; row->anc[i] && n < 130; i++) rows[n++] = fx_rs_row(row->anc[i]);
+  }
+  for (int i = 0; i < n; i++) {
+    const FxRespondRow *r = rows[i];
+    if (!r) continue;
+    int at = fx_rs_index(singleton && i < n - 1 ? r->sing : r->inst, mn);
+    if (at < 0) continue;
+    int own_sing = singleton && i < n - 1;
+    *arity = (own_sing ? r->sing_arity : r->inst_arity)[at];
+    *params = (own_sing ? r->sing_params : r->inst_params)[at];
+    return 1;
+  }
+  return 0;
 }
 
 /* The same, for the builtin class of r. */
