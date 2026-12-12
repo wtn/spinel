@@ -26994,8 +26994,38 @@ int emit_late_mixin_limit(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* A call that a `private :name` word of an Object or Kernel reopening closed (cplan_root_word_closed): CRuby's
+   NoMethodError, 'private method 'name' called for' the receiver, after the receiver and the arguments have run. */
+static int emit_root_word_refusal(Compiler *c, int id, Buf *b) {
+  if (!cplan_root_word_closed(c, id)) return 0;
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  const int *argv = call_args(nt, id, &argc);
+  int blk = nt_ref(nt, id, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  int tv = ++g_tmp, ta = ++g_tmp, plain = 1;
+  const char *bcn;
+  /* (the arguments NoMethodError#args lists, where each is one value) */
+  for (int k = 0; k < argc; k++) {
+    NodeKind ak = nt_kind(nt, argv[k]);
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) plain = 0;
+  }
+  buf_printf(b, "(({ sp_RbVal _t%d = ", tv);
+  emit_boxed(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", tv, ta, plain ? "sp_PolyArray_new()" : "NULL", ta);
+  for (int k = 0; k < argc; k++) {
+    if (plain) { buf_printf(b, "sp_PolyArray_push(_t%d, ", ta); emit_boxed(c, argv[k], b); buf_puts(b, "); "); }
+    else if (!order_operand_inert(c, id, argv[k], 0)) emit_missing_operand(c, argv[k], 0, b);
+  }
+  /* (a block operand that is no proc raises its TypeError first) */
+  if (fe >= 0 && (!order_operand_inert(c, id, fe, 0) || cplan_block_arg(c, id, &bcn) != CB_BINDS)) emit_block_arg_operand(c, id, fe, b);
+  buf_printf(b, "sp_raise_private_call(\"%s\", _t%d, _t%d); })", nt_str(nt, id, "name"), tv, ta);
+  emit_raise_placeholder(c, id, b);
+  return 1;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
   if (emit_late_mixin_limit(c, id, b)) return;
+  if (emit_root_word_refusal(c, id, b)) return;
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {
       Repr r = repr_of(c, id);
