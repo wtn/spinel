@@ -1,0 +1,17 @@
+Row#== called
+true
+Row#== called
+false
+Row#eql? called
+true
+Row#== called
+false
+false
+false
+false
+Hash Hash: true true
+Row#== called
+Row#eql? called
+Hash Row: true true
+Hash Plain: false false
+Hash Integer: false false
