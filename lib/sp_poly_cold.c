@@ -15884,7 +15884,9 @@ sp_PolyArray *sp_PolyArray_slice_bang(sp_PolyArray *a, sp_int from, sp_int n) {S
   if (from < 0) from += a->len;
   if (from < 0 || from > a->len) return NULL;
   if (n < 0) return NULL;   /* slice!(start, -1) is nil, not an empty slice */
-  if (from + n > a->len) n = a->len - from;
+  /* start + length past the sp_int range is ArgumentError, as in CRuby */
+  if (n > INT64_MAX - from) sp_raise_cls("ArgumentError", "array size too big");
+  if (n > a->len - from) n = a->len - from;
   sp_PolyArray *r = sp_PolyArray_new_cap(n);
   if (n > 0) {
     memcpy(r->data, a->data + from, (size_t)n * sizeof(sp_RbVal));
