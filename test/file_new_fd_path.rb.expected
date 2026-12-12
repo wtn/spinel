@@ -3,3 +3,8 @@ File
 #<File:dir/>
 "hi"
 "named"
+"kept"
+3
+"abc"
+IOError
+false

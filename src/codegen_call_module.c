@@ -750,13 +750,15 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       if (sp_streq(name, "new") && block < 0 && argc >= 1 && repr_as_ty(c, argv[0]) == TY_INT) {
         int kwh = nt_argv_kwh(nt, argv, argc);
         int pk = kwh >= 0 ? kwh_lookup(nt, kwh, "path") : -1, ak = kwh >= 0 ? kwh_lookup(nt, kwh, "autoclose") : -1;
+        int mk = kwh >= 0 ? kwh_lookup(nt, kwh, "mode") : -1;
         buf_puts(b, "sp_File_for_fd_path(");
         emit_int_expr(c, argv[0], b);
         buf_puts(b, ", ");
         if (argc >= 2 && argv[1] != kwh) emit_str_expr(c, argv[1], b);
+        else if (mk >= 0) emit_str_expr(c, mk, b);
         else buf_puts(b, "\"\"");
         buf_puts(b, ", ");
-        if (ak >= 0) { buf_puts(b, "("); emit_expr(c, ak, b); buf_puts(b, ")"); }
+        if (ak >= 0) emit_kw_flag(c, ak, b);
         else buf_puts(b, "1");
         buf_puts(b, ", ");
         if (pk >= 0) emit_str_expr(c, pk, b);

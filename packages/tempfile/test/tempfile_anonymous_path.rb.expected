@@ -2,7 +2,7 @@ true
 false
 false
 "data"
-["x", "/tmp/"]
+["x", true]
 "data"
 false
 true

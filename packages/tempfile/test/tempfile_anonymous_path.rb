@@ -6,7 +6,7 @@ t = Tempfile.create(anonymous: true)
 p t.path == "#{Dir.tmpdir}/", File.file?(t.path), t.closed?
 t.write("data"); t.rewind; p t.read
 t.close
-r = Tempfile.create(anonymous: true) { |f| f.write("x"); f.rewind; [f.read, f.path] }
+r = Tempfile.create(anonymous: true) { |f| f.write("x"); f.rewind; [f.read, f.path == "#{Dir.tmpdir}/"] }
 p r
 t = Tempfile.create(anonymous: true, binmode: true)
 200.times { "x" * 1000 }

@@ -9082,7 +9082,7 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
   if (!autoclose) {
     int d = dup((int)fd);
     if (d < 0) sp_raise_cls("SystemCallError", sp_sprintf("dup(2) failed for fd %d", (int)fd));
-    sp_File *f = sp_io_fdopen_ex(d, mode && *mode ? mode : SPL("r"), 0);
+    sp_File *f = sp_io_fdopen_ex(d, mode && *mode ? mode : SPL("r"), 1);  /* (the dup is ours: closed if fdopen fails) */
     if (f) { f->no_autoclose = 1; f->fno_plus1 = (int)fd + 1; sp_io_take_own_buf(f); }
     return f;
   }
@@ -9096,9 +9096,10 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
    descriptor answers -- Tempfile.create(anonymous: true) names its unlinked
    file "#{tmpdir}/" this way. */
 sp_File *sp_File_for_fd_path(sp_int fd, const char *mode, sp_bool autoclose, const char *path) {
+  if (path) path = sp_str_keep(path);   /* (a copy of a live payload, as File.open's) */
   SP_GC_ROOT_STR(path);
   sp_File *f = sp_io_for_fd(fd, mode, autoclose);
-  if (f) f->path = path;
+  if (f && path) { f->path = path; f->is_file = 1; }
   return f;
 }
 
