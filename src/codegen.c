@@ -17529,6 +17529,11 @@ static int inspect_ivars_pick_scope(Compiler *c, int i, int *def) {
   *def = comp_class_is_module(c, &c->classes[ml.def_class]) ? i : ml.def_class;
   return mi;
 }
+/* Does class i's default inspect call its instance_variables_to_inspect? */
+int class_inspect_ivars_picked(Compiler *c, int i) {
+  int def;
+  return inspect_ivars_pick_scope(c, i, &def) >= 0;
+}
 /* The rows class i's inspect shows, as a ranked class's order function
    lists them: those its instance_variables_to_inspect names, in the
    object's own order (all of them for nil; TypeError for anything but an

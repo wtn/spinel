@@ -14046,6 +14046,16 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
     int cid2 = ty_object_class(rt), want_ins = is_inspect_name(name);
     ClassInfo *ci2 = &c->classes[cid2];
     if (cplan_builtin_call(c, id)) { emit_obj_builtin_text(c, id, recv, cid2, want_ins, b); return 1; }
+    /* a class with an instance_variables_to_inspect: the generated walk,
+       which asks it, over the address of a stack temp */
+    if (ci2->is_value_type && want_ins && class_inspect_ivars_picked(c, cid2)) {
+      int tv3 = ++g_tmp;
+      char pn3[24]; snprintf(pn3, sizeof pn3, "&_t%d", tv3);
+      buf_printf(b, "({ sp_%s _t%d = ", ci2->c_name, tv3); emit_expr(c, recv, b); buf_puts(b, "; ");
+      emit_obj_default_inspect(c, cid2, pn3, b);
+      buf_puts(b, "; })");
+      return 1;
+    }
     if (ci2->is_value_type) {
       char rn2[512], rarg2[96];
       obj_default_name(c, cid2, NULL, rn2, sizeof rn2, rarg2, sizeof rarg2);
