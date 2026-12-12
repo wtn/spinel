@@ -1611,11 +1611,30 @@ static int fx_refined_call(FxCallCache *cc, const pm_node_t *n, sp_RbVal recv, s
   return 0;
 }
 
+/* send(:private), send(:public), send(:protected) and send(:module_function) of the class or module
+   that is self, with no names: the default of the scope of the frame f that calls it, as the
+   call without send sets it. Answers 1 when it ran the call; with no out, only whether it would. */
+static int fx_send_vis_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (argc != 1 || (strcmp(name, "send") && strcmp(name, "__send__"))) return 0;
+  sp_RbVal self = f->self;
+  if (fx_is_fx_object(self) && self.v.p == L.main.v.p) self = fx_class_box(L.object);
+  if (self.tag != SP_TAG_CLASS || (argv[0].tag != SP_TAG_SYM && !fx_is_string(argv[0]))) return 0;
+  const char *vn = fx_name_arg(argv[0]);
+  if (strcmp(vn, "private") && strcmp(vn, "public") && strcmp(vn, "protected") && strcmp(vn, "module_function"))
+    return 0;
+  FxClass *k = fx_class_value(self);
+  if (!k || fx_find_smethod(k, fx_name_sym(name)) || fx_find_smethod(k, fx_name_sym(vn))) return 0;
+  return !out || fx_class_core(f, self, vn, 0, NULL, NULL, out);
+}
+
 /* `self.private`, `self.public` and `self.protected` with no arguments in a
-   class body set the default visibility of the scope, as the bare call does */
-static int fx_self_vis_call(const pm_call_node_t *c, const FxFrame *f, const char *name, int argc) {
-  return argc == 0 && PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE) && f->self.tag == SP_TAG_CLASS &&
-         (!strcmp(name, "private") || !strcmp(name, "public") || !strcmp(name, "protected"));
+   class body set the default visibility of the scope, as the bare call does;
+   so does `self.send(:private)`, which fx_call_self answers through
+   fx_send_vis_self */
+static int fx_self_vis_call(const pm_call_node_t *c, const FxFrame *f, const char *name, int argc, sp_RbVal *argv) {
+  if (!PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE) || f->self.tag != SP_TAG_CLASS) return 0;
+  if (argc == 0) return !strcmp(name, "private") || !strcmp(name, "public") || !strcmp(name, "protected");
+  return fx_send_vis_self((FxFrame *)f, name, argc, argv, NULL);
 }
 
 static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
@@ -1666,7 +1685,7 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
     L.vcall = PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_VARIABLE_CALL);
     /* a receiver other than `self.` sees the public methods, and the
        protected ones of a class of self */
-    if (!c->receiver || fx_self_vis_call(c, f, name, argc)) v = fx_call_self(f, name, argc, argv, blk);
+    if (!c->receiver || fx_self_vis_call(c, f, name, argc, argv)) v = fx_call_self(f, name, argc, argv, blk);
     else v = fx_send_v(recv, name, argc, argv, blk, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self);
   }
   L.kwhash = NULL;
@@ -1927,6 +1946,7 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
 /* A call with no receiver: a method of self, then Kernel, then a builtin
    method of self. In a class body or a class method, self is the class. */
 static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  { sp_RbVal vo; if (!blk && fx_send_vis_self(f, name, argc, argv, &vo)) { L.vcall = 0; return vo; } }
   /* fx_call marks a call with no arguments and no parentheses */
   int why = L.vcall ? FX_MISS_VCALL : FX_MISS_METHOD;
   L.vcall = 0;
@@ -3179,6 +3199,7 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
     }
   }
   if (!body) return sp_box_nil();
+  k->pending_vis = 0;
   FX_FRAME(cf, locals, fx_class_box(k), k);
   cf.body = body;
   fx_frame_tag(&cf, k->is_module ? FX_TR_MODULE : FX_TR_CLASS, NULL, k->name, body, 0, 0);

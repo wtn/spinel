@@ -79,6 +79,9 @@ typedef struct FxClass {
                                        class; an alias >= FX_CLS_BASE for Object */
   const char *name;                 /* "A::B" */
   int is_module;
+  int pending_vis;                  /* 1 + the visibility that a method set by calling private,
+                                       public or protected with no names: the default of the
+                                       class body that is running; 0 for none */
   struct FxClass *super;          /* NULL for BasicObject and for a module */
   struct FxClass *lexical;        /* the enclosing class or module, for constants */
   FxMethodTable methods;          /* instance methods */

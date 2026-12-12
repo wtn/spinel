@@ -1588,6 +1588,10 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
       int singleton = 0;
       const char *cls = caller ? fx_bt_builtin_cls(recv, name, &singleton) : NULL;
       int d __attribute__((cleanup(fx_bt_builtin_exit))) = cls ? fx_bt_builtin_enter(cls, name, singleton) : -1;
+      /* private, public, protected and (of a module) module_function are private methods of Module */
+      if (check && k && (!strcmp(name, "private") || !strcmp(name, "public") || !strcmp(name, "protected") ||
+                         (k->is_module && !strcmp(name, "module_function"))))
+        return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
       if (fx_class_core(NULL, recv, name, argc, argv, blk, &out)) return out;
     }
   } else if (fx_is_kernel_object(recv)) {
