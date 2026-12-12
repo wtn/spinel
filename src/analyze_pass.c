@@ -10963,6 +10963,15 @@ static void container_getter_literals(Compiler *c, int n, const char *nm, int r,
     gcid = cs ? cs->class_id : -1;
     cside = cs ? cs->is_cmethod : 0;
   }
+  /* a `class << self` reader of the class: the class's own ivar of its name */
+  char slot[256];
+  if (cside && gcid >= 0 && gcid < c->nclasses && cplan_sg_accessor(c, n, gcid, nm, slot, sizeof slot) == CP_SG_SLOT) {
+    char key[300];
+    snprintf(key, sizeof key, "@%s", slot);
+    ClSlot x = { NS_IVAR, key, gcid };
+    container_kept(c, vo_key_slot(VOK_IVAR, gcid, key), out, depth, cl_slot_step, &x);
+    return;
+  }
   int cands[32], ncand = 0;
   if (gcid >= 0 && gcid < c->nclasses) cands[ncand++] = gcid;
   else if (!cside && r >= 0 && ty_is_untyped(infer_type(c, r))) {
