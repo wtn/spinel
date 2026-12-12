@@ -2857,10 +2857,21 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (argc == 0) { f->singleton_defs = 2; *out = sp_box_nil(); return 1; }
     /* a public copy for the module, and the instance method turns private */
     for (int i = 0; i < argc; i++) {
-      FxMethod *m = fx_table_get(&k->methods, sp_sym_intern(fx_name_arg(argv[i])));
-      if (!m) continue;
+      sp_sym s = sp_sym_intern(fx_name_arg(argv[i]));
+      FxMethod *m = fx_find_method(k, s);
+      if (!m || m->kind == FX_M_UNDEF) {
+        /* a method of a builtin module (Kernel) is no entry of the table */
+        const FxClass *anc[128];
+        int n = fx_ancestors(k, anc, 128), builtin = 0;
+        for (int j = 1; j < n; j++) builtin |= anc[j]->cls_id < 0 && anc[j]->is_module;
+        if (builtin) continue;
+        sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for module '%s'", sp_sym_to_s(s), k->name));
+      }
       fx_define_method(k, fx_method_copy(m, FX_VIS_PUBLIC), 1);
-      m->vis = FX_VIS_PRIVATE;
+      /* the instance method turns private; an inherited one that is not
+         private yet gets a private entry in the module */
+      if (m->owner == k) m->vis = FX_VIS_PRIVATE;
+      else if (m->vis != FX_VIS_PRIVATE) fx_define_method(k, fx_method_copy(m, FX_VIS_PRIVATE), 0);
     }
     *out = fx_vis_answer(argc, argv);
     return 1;
