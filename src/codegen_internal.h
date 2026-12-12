@@ -4224,4 +4224,19 @@ int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, u
 int proc_literal_is_symbol(const NodeTable *nt, int lit);   /* a Symbol's to_proc literal (codegen_call_method.c) */
 int proc_literal_line(const NodeTable *nt, int lit);   /* a Proc literal's #source_location line (codegen_call_method.c) */
 void emit_node_file_as_source(Compiler *c, int node, Buf *b);   /* a Proc literal's #source_location path, as __FILE__ is (codegen_call_method.c) */
+/* shared by codegen_call.c and codegen_call_ctor.c (the emission of `.new`) */
+void emit_native_ctor_head(Compiler *c, const char *csym, int ci, Buf *b);
+int ctor_default_reads_self(Compiler *c, Scope *m, int node, int depth);
+void emit_ctor_block_value(Compiler *c, int id, Buf *b);
+int block_arg_typed_nil(Compiler *c, int id);
+int ctor_block_fresh(Compiler *c, int id);
+int np_check_ahead_ok(Compiler *c, int id, int fe);
+int kwh_elem_named(Compiler *c, int kwn, const int *kwels, const char *pn);
+void emit_fiber_pass_value(Compiler *c, int argc, const int *argv, Buf *b);
+void emit_fiber_pass_spread(Compiler *c, int argc, const int *argv, int ta, Buf *b);
+void emit_sysexit_alloc(Compiler *c, int ci, const char **dim, Buf *b);
+int exc_attrs_family_name(const char *cn);
+void emit_exc_new_runtime_args(Compiler *c, int id, int ci, const char *builtin, int argc, const int *argv, Buf *b);
+int emit_syserr_family_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b);
+void emit_raise_placeholder(Compiler *c, int id, Buf *b);
 #endif
