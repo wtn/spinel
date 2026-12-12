@@ -23988,7 +23988,7 @@ static int an_recv_may_reach_class(Compiler *c, int recv, int ci, int cm) {
   if (recv < 0 || ci < 0 || ci >= c->nclasses || cls_fact_unbounded(c, recv)) return 1;
   const ClsSet *f = cm ? cls_fact_node(c, recv) : NULL;
   /* (a receiver no value reaches excludes nothing, as cls_fact_excludes says) */
-  if (cm && (!f || (f->n == 0 && !f->bv && !f->os))) return 1;
+  if (cm && (!f || (f->n == 0 && !f->bv && !f->os && !f->nl))) return 1;
   /* ci, then its descendants (comp_descendants, less the unreferenced ones
      is_descendant leaves out), not every class with its parent chain: this
      runs for each slot of the name at each dynamic call */

@@ -264,10 +264,11 @@ static unsigned cf_set_hash(const ClsSet *s) {
     h = (h ^ (unsigned)(s->bk[i] >> 32)) * 16777619u;
   }
   if (s->ec) h = (h ^ 0x9e3779b9u) * 16777619u;
+  if (s->nl) h = (h ^ 0x85ebca6bu) * 16777619u;
   return h;
 }
 static int cf_set_eq(const ClsSet *a, const ClsSet *b) {
-  if (a->all != b->all || a->n != b->n || a->bv != b->bv || a->os != b->os || a->pr != b->pr || a->bc != b->bc || a->ec != b->ec || a->nw != b->nw) return 0;
+  if (a->all != b->all || a->n != b->n || a->bv != b->bv || a->os != b->os || a->pr != b->pr || a->bc != b->bc || a->ec != b->ec || a->nl != b->nl || a->nw != b->nw) return 0;
   if (memcmp(a->bk, b->bk, sizeof a->bk)) return 0;
   return !a->nw || (!memcmp(a->wi, b->wi, sizeof *a->wi * (size_t)a->nw) && !memcmp(a->w, b->w, sizeof *a->w * (size_t)a->nw));
 }
@@ -313,7 +314,7 @@ static int cf_pool(CF *f, ClsSet *s) {
   int n = 0;
   for (int i = 0; i < s->nw; i++) n += __builtin_popcountll(s->w[i]);
   s->n = n;
-  if (n == 0 && !s->bv && !s->os && !cls_bk_any(s)) return CF_EMPTY;
+  if (n == 0 && !s->bv && !s->os && !s->nl && !cls_bk_any(s)) return CF_EMPTY;
   /* The unified walk keeps its old bound: a set past CF_UNIFIED_MAX is
      every class. It is the coarse second bound the facts meet with, whose
      classes join whole equivalence classes; unbounded, a program's every
@@ -395,8 +396,8 @@ static int cf_union_set(CF *f, int a, int b) {
   const ClsSet *x = &f->pool[a], *y = &f->pool[b];
   /* the merge, noting whether it is one of the two (as it is along most
      edges once a set has grown: no lookup then) */
-  int x_has_y = (x->bv | !y->bv) & (x->os | !y->os) & (x->pr | !y->pr) & (x->bc | !y->bc) & (x->ec | !y->ec),
-      y_has_x = (y->bv | !x->bv) & (y->os | !x->os) & (y->pr | !x->pr) & (y->bc | !x->bc) & (y->ec | !x->ec);
+  int x_has_y = (x->bv | !y->bv) & (x->os | !y->os) & (x->pr | !y->pr) & (x->bc | !y->bc) & (x->ec | !y->ec) & (x->nl | !y->nl),
+      y_has_x = (y->bv | !x->bv) & (y->os | !x->os) & (y->pr | !x->pr) & (y->bc | !x->bc) & (y->ec | !x->ec) & (y->nl | !x->nl);
   ClsSet s; memset(&s, 0, sizeof s);
   for (int q = 0; q < CLS_BK_WORDS; q++) {
     s.bk[q] = x->bk[q] | y->bk[q];
@@ -422,6 +423,7 @@ static int cf_union_set(CF *f, int a, int b) {
   if (y_has_x) return b;
   s.bv = (unsigned char)(x->bv | y->bv); s.os = (unsigned char)(x->os | y->os); s.pr = (unsigned char)(x->pr | y->pr);
   s.bc = (unsigned char)(x->bc | y->bc); s.ec = (unsigned char)(x->ec | y->ec);
+  s.nl = (unsigned char)(x->nl | y->nl);
   s.nw = n; s.w = f->sw; s.wi = f->swi;
   return cf_pool(f, &s);
 }
@@ -458,6 +460,15 @@ static int cf_bk_any(CF *f) { return cf_bset(f, 0, 0, 0, CF_BK_ANY); }
    CF_BK_NONE). A `new` on a receiver whose builtin part is only this does
    not reach the builtin classes. */
 static int cf_bv_nil_set(CF *f, int core) { return cf_bset(f, 1, 0, 0, core); }
+/* the set of an explicit nil literal: carries no user or builtin class,
+   and stays distinct from CF_EMPTY (unreachable code, #9514) so a nil-only
+   receiver excludes bounded user classes rather than widening every method
+   of the same name */
+static int cf_nil_set(CF *f) {
+  ClsSet s; memset(&s, 0, sizeof s);
+  s.nl = 1;
+  return cf_pool(f, &s);
+}
 /* the builtin part an element read adds: the nil past the end, no Class
    object, where the receiver's contents are the walk's own (a literal, a
    modeled answer: a builtin part with bc 0); any builtin value where a
@@ -5478,9 +5489,10 @@ static int cf_bk_own(CF *f, NodeKind k) {
     cf_bk_bit(bk, CORE_TRUECLASS); cf_bk_bit(bk, CORE_FALSECLASS);
     return cf_bset_mask(f, 0, 0, 0, bk);
   }
-  /* nil, or a node that has no value of its own, or one that seeds itself in
+  case NK_NilNode: return cf_nil_set(f);
+  /* a node that has no value of its own, or one that seeds itself in
      its arm (a container, a Range, a Proc) or passes values on */
-  case NK_NilNode: case NK_NONE: case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_RangeNode:
+  case NK_NONE: case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_RangeNode:
   case NK_LambdaNode: case NK_SelfNode: case NK_OptionalParameterNode: case NK_OptionalKeywordParameterNode:
   case NK_AssocNode: case NK_AssocSplatNode: case NK_SplatNode: case NK_BlockArgumentNode: case NK_ParenthesesNode:
   case NK_StatementsNode: case NK_ElseNode: case NK_BeginNode: case NK_RescueNode: case NK_IfNode: case NK_UnlessNode:
@@ -7461,7 +7473,7 @@ static void cf_meet(Compiler *c, const int *df, const ClsSet *dp, int dn, int **
       const ClsSet *o = u == CF_ALL ? ds : us;
       m.nw = o->nw;
       memcpy(mw, o->w, sizeof *mw * (size_t)o->nw); memcpy(mwi, o->wi, sizeof *mwi * (size_t)o->nw);
-      m.bv = o->bv; m.os = o->os; m.pr = o->pr; m.bc = o->bc; m.ec = o->ec;
+      m.bv = o->bv; m.os = o->os; m.pr = o->pr; m.bc = o->bc; m.ec = o->ec; m.nl = o->nl;
       memcpy(m.bk, o->bk, sizeof m.bk);
     }
     else {
@@ -7476,10 +7488,11 @@ static void cf_meet(Compiler *c, const int *df, const ClsSet *dp, int dn, int **
       m.bc = (unsigned char)(us->bc && ds->bc);
       /* (a set of any builtin's Class object holds Enumerator's too) */
       m.ec = (unsigned char)((us->ec || cls_set_any_builtin_class(us)) && (ds->ec || cls_set_any_builtin_class(ds)));
+      m.nl = (unsigned char)(us->nl && ds->nl);
       for (int i = 0; i < CLS_BK_WORDS; i++) m.bk[i] = us->bk[i] & ds->bk[i];
     }
     for (int i = 0; i < m.nw; i++) m.n += __builtin_popcountll(mw[i]);
-    if (m.n == 0 && !m.bv && !m.os && !cls_bk_any(&m)) { fact[v] = CF_EMPTY; continue; }
+    if (m.n == 0 && !m.bv && !m.os && !m.nl && !cls_bk_any(&m)) { fact[v] = CF_EMPTY; continue; }
     unsigned h = cf_set_hash(&m) & (unsigned)(hcap - 1);
     while (ht[h] >= 0 && !cf_set_eq(&pool[ht[h]], &m)) h = (h + 1) & (unsigned)(hcap - 1);
     if (ht[h] >= 0) { fact[v] = ht[h]; continue; }
@@ -7573,7 +7586,7 @@ int cls_fact_may_hold_builtin(Compiler *c, int node, int core) {
   if (!s || core == CORE_NILCLASS) return 1;
   /* a node no value reaches (code nothing runs, or a flow the pass lacks)
      rules nothing out, as cls_fact_excludes does */
-  if (s->n == 0 && !s->bv && !s->os && !cls_bk_any(s)) return 1;
+  if (s->n == 0 && !s->bv && !s->os && !s->nl && !cls_bk_any(s)) return 1;
   /* a builtin class the core table lacks may be anything below Object */
   if (cls_bk_has(s, CLS_BK_OTHER) || s->os) return 1;
   /* a member that is a builtin class the program reopens stands for that class and its builtin subclasses
@@ -7646,7 +7659,7 @@ int cls_fact_excludes(Compiler *c, int recv, int k) {
      while the facts were every class. Left unbound, such a method's
      parameters are untyped, and an untyped argument it hands on widens a
      live method's parameter to a box (#9514). */
-  if (s->n == 0 && !s->bv && !s->os) return 0;
+  if (s->n == 0 && !s->bv && !s->os && !s->nl) return 0;
   /* (a class registered after the facts are solved is in no set, and its
      number is a Class object's member there: cls_fact_ncls) */
   if (k >= c->cls_fact_ncls || cls_set_has(s, k)) return 0;
@@ -7665,7 +7678,7 @@ int cls_fact_excludes_class_value(Compiler *c, int recv, int k) {
   /* (a receiver no value reaches excludes none, as in cls_fact_excludes;
      nor one a builtin's answer may be a Class object in, bc, where a Class
      object of the program's handed to the runtime comes back, #10303) */
-  if ((s->n == 0 && !s->bv && !s->os) || s->bc) return 0;
+  if ((s->n == 0 && !s->bv && !s->os && !s->nl) || s->bc) return 0;
   /* (a Class object's member is counted from the class table the pass
      saw: a class made since, the top level's ivar holder, shifts
      c->nclasses past it; one made since is in no set) */
