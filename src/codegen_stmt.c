@@ -25523,7 +25523,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
        prelude, ahead of any statement the index or the value puts there (a
        block's, a rescue's). An index that converts is held too: it converts
        after the receiver's frozen check (emit_index_after_frozen). */
-    int hold = store_recv_needs_root(c, id, recv, argv, 2, 1) || array_index_converts(c, argv[0]);
+    int hold = store_recv_needs_root(c, id, recv, argv, 2, 1) || poly_index_converts(c, argv[0]);
     int th = hold ? ++g_tmp : 0;
     if (hold) {
       emit_indent(g_pre, g_indent);

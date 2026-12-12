@@ -8386,8 +8386,10 @@ static void emit_poly_string_affix(Compiler *c, const char *name, int recv, cons
 /* The index of a boxed pop(n), shift(n), delete_at(i) or insert(i, ...)
    converts only once the receiver is known to take it: anything but a plain
    Integer (nil, a Float, an object's #to_int) goes to the runtime boxed and
-   converts after the receiver's check (sp_poly_ary_index_recv_chk). */
-static int poly_index_converts(Compiler *c, int node) {
+   converts after the receiver's check (sp_poly_ary_index_recv_chk). A typed
+   Array's mutator converts it after its frozen check the same way
+   (emit_index_after_frozen). */
+int poly_index_converts(Compiler *c, int node) {
   Repr r = repr_of(c, node);
   if (nt_kind(c->nt, node) == NK_SplatNode) return 0;
   return !(r.kind == RK_SCALAR && r.as_ty == TY_INT && !r.big && !r.may_nil);

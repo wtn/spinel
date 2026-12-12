@@ -2442,9 +2442,9 @@ const char *array_frozen_cls(TyKind rt);
    converts as before; `always` checks the receiver after it too, for a
    count whose own checks (a negative count's) come after CRuby's. */
 void emit_index_after_frozen(Compiler *c, int arg, int t, TyKind rt, int always, Buf *b);
-/* Is arg an index emit_index_after_frozen converts after the check: anything
-   but a plain Integer */
-int array_index_converts(Compiler *c, int arg);
+/* Is arg an index that converts, and so may raise or run a #to_int: anything
+   but a plain Integer (codegen_call.c) */
+int poly_index_converts(Compiler *c, int node);
 const char *array_to_poly_fn(TyKind t);
 void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b);
 int call_unanswered_boxed(Compiler *c, int id);
