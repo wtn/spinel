@@ -777,13 +777,27 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
 }
 
 static sp_RbVal fx_yield_in(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
-                              FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk);
+                              FxClass *definee, int sdefs, const FxMethod *m, int mocc, unsigned mgen,
+                              const FxBlock *mblk);
 
 static sp_RbVal fx_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv) {
-  return fx_invoke_b(m, self, argc, argv, NULL);
+  return fx_invoke_at(m, self, argc, argv, NULL, 0);
 }
 
 static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  return fx_invoke_at(m, self, argc, argv, blk, 0);
+}
+
+static sp_RbVal fx_invoke_at(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk, int occ) {
+  /* the mixin generation of the lookup: fx_poll below can run a trap of
+     the program */
+  return fx_invoke_gen(m, self, argc, argv, blk, occ, fx_mixin_gen);
+}
+
+/* gen is the mixin generation of the lookup that found m: a super of m
+   passes the mixins that came later. */
+static sp_RbVal fx_invoke_gen(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk, int occ,
+                               unsigned gen) {
   /* an accessor keeps the slot of its ivar in the method, which is heap
      memory that the callers see as const */
   if (m->kind == FX_M_READER) {
@@ -821,7 +835,7 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
     /* the body is a lambda: a strict arity, and a return ends the method */
     FxBlock b = ((FxProc *)m->proc)->b;
     b.lambda = 1;
-    return fx_yield_in(&b, argc, argv, 1, &me, NULL, 0, m, blk);
+    return fx_yield_in(&b, argc, argv, 1, &me, NULL, 0, m, occ, gen, blk);
   }
   const pm_def_node_t *def = m->def;
   /* $~ is local to the method: the caller's registers come back on exit */
@@ -830,6 +844,8 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
   FX_FRAME(f, &def->locals, me, m->lexical ? m->lexical : m->owner);
   f.nest = m->nest;
   f.method = m;
+  f.method_occ = occ;
+  f.mixin_gen = gen;
   f.block = blk;
   fx_frame_tag(&f, FX_TR_METHOD, m, NULL, (const pm_node_t *)def, me.tag == SP_TAG_CLASS, 0);
   fx_bind_params(&f, def->parameters, argc, argv);
@@ -869,7 +885,8 @@ static void fx_block_parts(const pm_node_t *n, const pm_constant_id_list_t **loc
    block takes it (nil when there is none), and a yield in the body still
    goes to the block of the home. */
 static sp_RbVal fx_yield_in(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
-                              FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk) {
+                              FxClass *definee, int sdefs, const FxMethod *m, int mocc, unsigned mgen,
+                              const FxBlock *mblk) {
   if (b->cfn) return b->cfn(b->ctx, argc, argv);
   if (!b->node) {
     if (self) fx_gap("a Symbol block as a class body");
@@ -893,6 +910,8 @@ static sp_RbVal fx_yield_in(const FxBlock *b, int argc, sp_RbVal *argv, int stri
   bf.definee = definee ? definee : h->definee;
   bf.singleton_defs = definee ? sdefs : h->singleton_defs;
   bf.method = m ? m : h->method;
+  bf.method_occ = m ? mocc : h->method_occ;
+  bf.mixin_gen = m ? mgen : h->mixin_gen;
   bf.vis_scope = definee || m;
   bf.parent = h;
   bf.block = m ? mblk : h->block;
@@ -938,12 +957,12 @@ static sp_RbVal fx_yield_in(const FxBlock *b, int argc, sp_RbVal *argv, int stri
 }
 
 static sp_RbVal fx_yield_x(const FxBlock *b, int argc, sp_RbVal *argv, int strict) {
-  return fx_yield_in(b, argc, argv, strict, NULL, NULL, 0, NULL, NULL);
+  return fx_yield_in(b, argc, argv, strict, NULL, NULL, 0, NULL, 0, 0, NULL);
 }
 
 /* Proc#call with a block: blk goes to the block parameter of b. */
 static sp_RbVal fx_yield_xb(const FxBlock *b, int argc, sp_RbVal *argv, const FxBlock *blk) {
-  return fx_yield_in(b, argc, argv, 1, NULL, NULL, 0, NULL, blk);
+  return fx_yield_in(b, argc, argv, 1, NULL, NULL, 0, NULL, 0, 0, blk);
 }
 
 static sp_RbVal fx_yield(const FxBlock *b, int argc, sp_RbVal *argv) {
@@ -954,7 +973,7 @@ static sp_RbVal fx_yield(const FxBlock *b, int argc, sp_RbVal *argv) {
    method of k. */
 static sp_RbVal fx_yield_under(const FxBlock *b, sp_RbVal self, FxClass *k, int argc, sp_RbVal *argv) {
   SP_GC_ROOT_RBVAL(self);
-  return fx_yield_in(b, argc, argv, 0, &self, k, 0, NULL, NULL);
+  return fx_yield_in(b, argc, argv, 0, &self, k, 0, NULL, 0, 0, NULL);
 }
 
 /* instance_eval, class_eval and module_eval of a String: the code runs
@@ -1079,7 +1098,7 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     definee = k->attached;
     sdefs = 1;
   }
-  *out = fx_yield_in(blk, exec ? argc : 1, exec ? argv : &self, 0, &self, definee, sdefs, NULL, NULL);
+  *out = fx_yield_in(blk, exec ? argc : 1, exec ? argv : &self, 0, &self, definee, sdefs, NULL, 0, 0, NULL);
   return 1;
 }
 
@@ -2039,6 +2058,20 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
   return h;
 }
 
+/* Whether name is a hook that self has from Class or Module and that
+   does nothing by default. inherited is a method of Class: a module has
+   no such method. */
+static int fx_default_hook(sp_RbVal self, const char *name) {
+  if (self.tag != SP_TAG_CLASS) return 0;
+  if (!strcmp(name, "inherited")) {
+    const FxClass *k = fx_class_value(self);
+    return !(k && k->is_module);
+  }
+  return !strcmp(name, "included") || !strcmp(name, "extended") ||
+         !strcmp(name, "prepended") || !strcmp(name, "method_added") || !strcmp(name, "singleton_method_added") ||
+         !strcmp(name, "const_added");
+}
+
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
                                 const pm_node_t *bnode, FxBlock *lit, sp_RbVal *holder);
 
@@ -2077,14 +2110,18 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   L.kwhash = kw;
   const FxMethod *m = f->method;
   FxMethod *s = NULL;
-  int found = 0;
+  int found = 0, next_occ = 0, undef = 0;
   /* a class method, or a method of a module that the class extends: the
      singleton path of the class */
   if (f->self.tag == SP_TAG_CLASS && fx_class_value(f->self))
-    s = fx_find_ssuper(fx_class_value(f->self), m, &found);
-  if (!found) s = fx_find_super(fx_lookup_class(f->self), m);
-  if (s) return fx_invoke_b(s, f->self, argc, argv, blk);
-  const char *name = sp_sym_to_s(m->name);
+    s = fx_find_ssuper(fx_class_value(f->self), m, f->method_occ, f->mixin_gen, &found, &next_occ, &undef);
+  if (!found) s = fx_find_super(fx_lookup_class(f->self), m, f->method_occ, f->mixin_gen, &next_occ, &undef);
+  if (s) return fx_invoke_at(s, f->self, argc, argv, blk, next_occ);
+  /* the name of the method that an alias copies, for a builtin method
+     and for the error, as in CRuby */
+  const char *name = sp_sym_to_s(m->orig ? m->orig : m->name);
+  /* an undef entry stops super, as it stops a call */
+  if (undef) fx_no_super(f->self, name, argc, argv);
   sp_RbVal out;
   /* the builtin method_missing: the error of the method that was missing;
      the builtin respond_to_missing?: false */
@@ -2127,13 +2164,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     return f->self;
   /* the hooks of Class and Module do nothing by default: a super from the
      hook of the program answers nil */
-  if (f->self.tag == SP_TAG_CLASS && argc == 1 &&
-      (!strcmp(name, "inherited") || !strcmp(name, "included") || !strcmp(name, "extended") ||
-       !strcmp(name, "prepended") || !strcmp(name, "method_added") || !strcmp(name, "singleton_method_added") ||
-       !strcmp(name, "const_added")))
-    return sp_box_nil();
+  if (argc == 1 && fx_default_hook(f->self, name)) return sp_box_nil();
   fx_trace_missing("super#", name, argc);
-  sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s'", name));
+  fx_no_super(f->self, name, argc, argv);
 }
 
 /* ---- control flow ---- */
@@ -4113,10 +4146,20 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     return f->block ? "yield" : NULL;
   case PM_SUPER_NODE:
   case PM_FORWARDING_SUPER_NODE: {
-    const FxMethod *m = fx_frame_method(f);
-    if (!m) return NULL;
-    if (fx_find_super(fx_class_of(f->self), m)) return "super";
-    return fx_builtin_responds(f->self, sp_sym_to_s(m->name)) ? "super" : NULL;
+    const FxFrame *mf = f;
+    while (mf && !mf->method) mf = mf->parent;
+    if (!mf) return NULL;
+    const FxMethod *m = mf->method;
+    int found = 0, undef = 0;
+    if (f->self.tag == SP_TAG_CLASS && fx_class_value(f->self) &&
+        fx_find_ssuper(fx_class_value(f->self), m, mf->method_occ, mf->mixin_gen, &found, NULL, &undef))
+      return "super";
+    if (!found && fx_find_super(fx_lookup_class(f->self), m, mf->method_occ, mf->mixin_gen, NULL, &undef))
+      return "super";
+    if (undef) return NULL;
+    const char *sn = sp_sym_to_s(m->orig ? m->orig : m->name);
+    if (fx_default_hook(f->self, sn)) return "super";
+    return fx_builtin_responds(f->self, sn) ? "super" : NULL;
   }
   case PM_LOCAL_VARIABLE_WRITE_NODE:
   case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE:

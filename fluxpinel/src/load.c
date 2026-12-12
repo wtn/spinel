@@ -446,6 +446,8 @@ static void fx_frame_context(FxFrame *top, const FxFrame *ctx) {
   top->vis = ctx->vis;
   top->vis_scope = ctx->vis_scope;   /* a scope of its own (a String of instance_eval), or the caller's */
   top->method = ctx->method;
+  top->method_occ = ctx->method_occ;
+  top->mixin_gen = ctx->mixin_gen;
   top->block = ctx->block;
 }
 
