@@ -6442,6 +6442,7 @@ static int ct_front_layer(Compiler *c, int id, int rcls, int mi, unsigned flags,
   return c->ver_entries[ix].scope;
 }
 static int presence_reader_name(const char *n);
+static int class_chain_has_cm_rm_undef(Compiler *c, int ci);
 static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi, MethodLookup *ml) {
   /* (a presence reader's own ask, respond_to? or method_defined?, reads the visibility cells of the face entry an
      enforcing call there takes: presence_cells) */
@@ -6530,6 +6531,9 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
   else if (m.win == ELAB_YES) {
     n = m.n;
     for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= late && (!ds[k] || ds[k]->kind == LR_UNDEF || ds[k]->kind == LR_REMOVE);
+    /* (a class method undef'd or removed at load, in a window whose one version is none: the body runs once it has
+       taken effect, as a call at the top does) */
+    if (sg && n == 1 && !ds[0] && !late && !m.w.never && class_chain_has_cm_rm_undef(c, rcls)) none = 1;
     /* (a method body's version may not be made yet; nor one the window opens
        on behind a part the record cannot place, elab_span_may_lack) */
     if (n == ELAB_SPAN_ANY) none |= body || (late && elab_span_may_lack(c, rcls, name, sg, &w));
@@ -15001,6 +15005,25 @@ static int cplan_recv_own_member(Compiler *c, int id, const char *name) {
   return ty_is_object(rt) && (call_answers(c, -1, ty_object_class(rt), name, 0, NULL));
 }
 
+/* Does call id (`ancestors` or `superclass`, or a send of one) reach a
+   reader or method of name `name` of the object's own class: its receiver
+   an object of a class of the program's, or no receiver (or self) in an
+   instance method, whose self is one? An attr_reader is such a method,
+   which the plan does not bind as one, so the call is no Module's. */
+static int anon_reflect_own_reader(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, id, "receiver"), k = -1;
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {
+    TyKind rt = comp_ntype(c, r);
+    if (ty_is_object(rt)) k = ty_object_class(rt);
+  }
+  else {
+    Scope *s = comp_scope_of(c, id);
+    if (s && s->name && !s->is_cmethod && s->class_id >= 0) k = s->class_id;
+  }
+  return k >= 0 && k < c->nclasses && !comp_class_is_module(c, &c->classes[k]) && call_answers(c, id, k, name, 0, NULL);
+}
+
 /* Does presence query id (is_method_presence_query, kind 1) ask about a
    named entry whose name answers before a version ran, of a history
    holding a version marked cond_lone (a lone def under an `if` the
@@ -15163,7 +15186,7 @@ static int body_extend_const_ref_ready(Compiler *c, int ref, int depth) {
   LocalVar *lv = comp_const_at(c, ref);
   if (lv && lv->const_early && !const_has_flag(lv)) {
     ConstReadEffect ce = an_const_read_effect(c, ref);
-    if (!ce.class_presence && !ce.autoload) return 0;
+    if (!ce.class_presence) return 0;
   }
   return 1;
 }
@@ -15243,7 +15266,7 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
      a user method is that method's, not Class#superclass (RDoc's
      ClassModule#superclass beside `class Rule < Struct.new(:weight)`). */
   int anon_reflect = (int)nt_int(nt, id, "anon_reflect", 0);
-  if (anon_reflect && cplan_reachable(c, id)) {
+  if (anon_reflect && cplan_reachable(c, id) && !anon_reflect_own_reader(c, id, anon_reflect == 1 ? "superclass" : "ancestors")) {
     *lx = LX_BINDING;
     snprintf(buf, cap, "unsupported `%s` that can reach a class whose superclass is an anonymous "
              "class (Class.new, Struct.new or Data.define as the superclass): spinel has no class "
