@@ -2271,6 +2271,27 @@ static int fx_scope_vis(FxFrame *f) {
   return vf->vis;
 }
 
+/* private, public, protected and module_function with no names, run in the body of a method (not a block of
+   it): the warning of CRuby, which goes to Warning.warn with the place of the call. $VERBOSE nil leaves it out. */
+static void fx_warn_scope_in_method(FxFrame *f, const char *name) {
+  if (!f || fx_vis_frame(f) != f || !f->method) return;
+  if (fx_gvar_get("$VERBOSE").tag == SP_TAG_NIL) return;
+  sp_RbVal warning = sp_box_nil();
+  SP_GC_ROOT_RBVAL(warning);
+  if (!fx_const_lookup(L.object, sp_sym_intern("Warning"), &warning)) return;
+  const FxFrameStack *fs = fx_fs();
+  const FxTrace *t = fs->depth ? &fs->tr[fs->depth - 1] : NULL;
+  const pm_node_t *n = t ? (t->at ? t->at : t->body) : NULL;
+  const char *where = n ? sp_sprintf("%s:%d", fx_source_of(n)->path, fx_line(n)) : L.path;
+  SP_GC_ROOT_STR(where);
+  const char *text = sp_sprintf("%s: warning: calling %s without arguments inside a method may not have the intended effect\n",
+                                where, name);
+  SP_GC_ROOT_STR(text);
+  sp_RbVal msg = fx_new_string((const uint8_t *)text, strlen(text));
+  SP_GC_ROOT_RBVAL(msg);
+  fx_send_v(warning, "warn", 1, &msg, NULL, 0, NULL);
+}
+
 static void fx_define_vis(FxClass *k, FxMethod *m, int singleton, int vis) {
   m->vis = vis;
   fx_define_method(k, m, singleton);
@@ -2863,7 +2884,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     return 1;
   }
   if (!strcmp(name, "module_function") && f && k->is_module) {
-    if (argc == 0) { f->singleton_defs = 2; *out = sp_box_nil(); return 1; }
+    if (argc == 0) { fx_warn_scope_in_method(f, name); f->singleton_defs = 2; *out = sp_box_nil(); return 1; }
     /* a public copy for the module, and the instance method turns private */
     for (int i = 0; i < argc; i++) {
       FxMethod *m = fx_table_get(&k->methods, sp_sym_intern(fx_name_arg(argv[i])));
@@ -2881,6 +2902,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     int vis = name[1] == 'u' ? FX_VIS_PUBLIC : name[2] == 'i' ? FX_VIS_PRIVATE : FX_VIS_PROTECTED;
     int cm = strchr(name, '_') != NULL;
     if (argc == 0 && !cm && f) {
+      fx_warn_scope_in_method(f, name);
       FxFrame *vf = fx_vis_frame(f);
       if (vf->method && vf->cref == k) k->pending_vis = vis + 1;
       else { vf->vis = vis; k->pending_vis = 0; }
