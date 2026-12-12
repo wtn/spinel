@@ -25549,19 +25549,20 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
    the native classes after them. */
 #define POLY_ARITY_BUILTINS 10
 #define POLY_ARITY_MAX 16
-static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, const char **tests, char exps[][32]);
+static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int partial, const char **tests,
+                           char exps[][32]);
 static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block, int argc, int kwh, int partial,
                            const char **tests, char exps[][32]);
 int builtin_arity_violation(Compiler *c, int id, int non_nil) {
   char exp[32]; int eval_recv, given;
   if (arity_violation(c, id, non_nil, exp, sizeof exp, &eval_recv, &given)) return 1;
   const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32];
-  return poly_arity_plan(c, id, non_nil, 0, tests, exps) > 0 ? 2 : 0;
+  return poly_arity_plan(c, id, non_nil, 0, 0, tests, exps) > 0 ? 2 : 0;
 }
 /* See codegen_internal.h. */
 int builtin_count_refused_boxed(Compiler *c, int id) {
   const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32];
-  return poly_arity_plan(c, id, 0, 1, tests, exps) > 0;
+  return poly_arity_plan(c, id, 0, 1, 0, tests, exps) > 0;
 }
 
 /* The operands of the raise for a count a method refuses, for their
@@ -25910,8 +25911,12 @@ int emit_native_count_mismatch(Compiler *c, int id, int cid, const char *name, i
    class's range where it has the method, NoMethodError where it has not.
    Fills the classes' runtime tests and ranges; answers how many. */
 /* mm_aside: the builtins' counts alone, whatever a method_missing of the
-   program answers (the call's type: builtin_count_refused_boxed) */
-static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, const char **tests, char exps[][32]) {
+   program answers (the call's type: builtin_count_refused_boxed). partial:
+   the classes that refuse the count, beside others that take it (the guard,
+   which leaves those to the dispatch), where the call's type asks that
+   every class refuse it. */
+static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int partial, const char **tests,
+                           char exps[][32]) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
@@ -25932,7 +25937,7 @@ static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, const
   if (comp_any_class_accessor(c, name)) return 0;
   for (int k = 0; nmm < 0 && k < c->nclasses; k++)
     if (call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) return 0;
-  return poly_arity_rows(c, id, name, with_block, argc, kwh, 0, tests, exps);
+  return poly_arity_rows(c, id, name, with_block, argc, kwh, partial, tests, exps);
 }
 
 /* The builtin and native classes a boxed receiver of `name` can be, each
@@ -26041,13 +26046,25 @@ static void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int t
 
 /* The raise is only for the classes the plan names: a boxed value of any
    other kind -- an exception answering its own `key` or `result`, a Time, a
-   native object -- takes the ordinary dispatch, re-entered below with the
-   receiver already evaluated into the temp. */
+   native object, a class that takes the count (String#count's two arguments
+   beside Hash#count's) -- takes the ordinary dispatch, re-entered below with
+   the receiver already evaluated into the temp. A call an emitter re-enters
+   under another name (a boxed slice's String, Symbol and Array side, as `[]`)
+   raises only where every class refuses the count, as before: the emitter
+   counted the name the program called, kept the classes that take it, and
+   holds the receiver in a temp of its own statement, which this guard, run
+   ahead in g_pre, would read before it is set. */
+static int call_renamed(const NodeTable *nt, int id) {
+  if (nt->str_swap_overflow > 0) return 1;
+  for (int i = 0; i < nt->nstr_swaps; i++)
+    if (nt->str_swaps[i].id == id && sp_streq(nt->str_swaps[i].key, "name")) return 1;
+  return 0;
+}
 static int g_poly_arity_node = -1;
 static int emit_poly_arity_guard(Compiler *c, int id, Buf *b) {
   if (g_poly_arity_node == id || g_n_argov >= MAX_ARG_OVERRIDE) return 0;
   const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32];
-  int n = poly_arity_plan(c, id, 0, 0, tests, exps);
+  int n = poly_arity_plan(c, id, 0, 0, !call_renamed(c->nt, id), tests, exps);
   if (n == 0) return 0;
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
