@@ -10623,6 +10623,53 @@ static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int
 /* The container literals an element of the container `r` can be: the
    container literals among the elements of each literal r can be, and
    the rows a block builds (`Array.new(2) { [0, 0] }`) */
+/* The rows the element stores of the container literal `lit` add to it (`h[:k] = [1]`, `h[:k] ||= [1]`,
+   `a << [1]`, `a.push(r, s)`): the literals the stored values can be */
+/* (a literal with no elements takes its element kind from the stores into it) */
+static void container_stored_literals(Compiler *c, int v, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  ContainerLiterals got = cl_sub_open(out, 1, 0);
+  container_literals(c, v, &got, depth + 1);
+  for (int q = 0; q < got.count; q++) {
+    int en = 0;
+    nt_arr(nt, got.items[q], "elements", &en);
+    /* (one not typed yet is left to a later round, as its widening has no way back) */
+    if (en > 0 && infer_type(c, got.items[q]) != TY_UNKNOWN) add_container_literal(out, got.items[q], nt->count);
+  }
+  out->typed |= got.typed;
+  free_container_literals(&got);
+}
+static void container_stored_rows(Compiler *c, int lit, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  static const char *const names[] = { "[]=", "<<", "push", "append", NULL };
+  if (depth > 4) return;
+  for (int ni = 0; names[ni] ; ni++)
+    for (int call = an_calls_named_first(c, names[ni]); call >= 0; call = an_calls_named_next(call)) {
+      int rc = nt_paren_single(nt, nt_ref(nt, call, "receiver")), an = 0;
+      if (rc < 0 || nt_ref(nt, call, "block") >= 0 || nt_is_const_ref_kind(nt_kind(nt, rc))) continue;
+      const int *av = nt_call_args(nt, call, &an);
+      if (an < 1 || (ni == 0 && (an != 2 || nt_kind(nt, av[0]) == NK_RangeNode || infer_type(c, av[0]) == TY_RANGE))) continue;
+      ContainerLiterals held = cl_sub_open(out, 1, 0);
+      container_literals(c, rc, &held, depth + 1);
+      int hit = 0;
+      for (int q = 0; q < held.count && !hit; q++) hit = held.items[q] == lit;
+      free_container_literals(&held);
+      if (!hit) continue;
+      if (ni == 0) container_stored_literals(c, av[1], out, depth);
+      else for (int a = 0; a < an; a++) if (nt_kind(nt, av[a]) != NK_SplatNode) container_stored_literals(c, av[a], out, depth);
+    }
+  for (int w = comp_kind_first(c, NK_IndexOrWriteNode); w >= 0; w = comp_kind_next(c, w)) {
+    int rc = nt_paren_single(nt, nt_ref(nt, w, "receiver"));
+    if (rc < 0) continue;
+    ContainerLiterals held = cl_sub_open(out, 1, 0);
+    container_literals(c, rc, &held, depth + 1);
+    int hit = 0;
+    for (int q = 0; q < held.count && !hit; q++) hit = held.items[q] == lit;
+    free_container_literals(&held);
+    if (hit) container_stored_literals(c, nt_ref(nt, w, "value"), out, depth);
+  }
+}
+static void container_stored_rows(Compiler *c, int lit, ContainerLiterals *out, int depth);
 static void container_elem_literals(Compiler *c, int r, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
   ContainerLiterals outer = cl_sub_open(out, 1, 0);
@@ -10630,6 +10677,7 @@ static void container_elem_literals(Compiler *c, int r, ContainerLiterals *out, 
   /* (the literals r can be are the walk's steps, not its answer) */
   cl_join(out, NULL, 0, outer.typed, nt->count);
   for (int q = 0; q < outer.count; q++) {
+    if (out->calls && nt_kind(nt, outer.items[q]) != NK_CallNode) container_stored_rows(c, outer.items[q], out, depth);
     if (nt_kind(nt, outer.items[q]) == NK_CallNode) {
       container_block_rows(c, outer.items[q], out, depth);
       continue;
@@ -10945,6 +10993,38 @@ static void cl_slot_step(Compiler *c, ContainerLiterals *out, int depth, const v
   ClWrites w = { out, depth };
   slot_writes_each(c, x->fam, x->key, x->cls, container_write_literals, &w);
 }
+/* The literals the attr_writer calls of ivar `iv` (`@tbl`) of class `cls` hand it (`c.tbl = {...}`, `||=`) */
+static int container_writer_arg(Compiler *c, int w, void *ctx) {
+  ClWrites *x = ctx;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, w);
+  int v = -1;
+  if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode) v = nt_ref(nt, w, "value");
+  else if (k == NK_CallNode) {
+    int an = 0; const int *av = nt_call_args(nt, w, &an);
+    if (an == 1 && nt_kind(nt, av[0]) != NK_SplatNode) v = av[0];
+  }
+  if (v >= 0) container_hand_on(c, v, NULL, NULL, x->out, x->depth);
+  return 0;
+}
+static void container_writer_literals(Compiler *c, int cls, const char *iv, ContainerLiterals *out, int depth) {
+  if (!iv || iv[0] != '@' || iv[1] == '@' || cls < 0 || cls >= c->nclasses) return;
+  ClWrites w = { out, depth };
+  attr_writer_calls(c, cls, iv, container_writer_arg, &w);
+  /* (`o.tbl ||= v` left as written) */
+  attr_op_writes(c, cls, iv + 1, container_writer_arg, &w);
+  /* a class's own writer (`Cell.tbl = v`, `class << self; attr_accessor`) */
+  char wn[200];
+  if (strlen(iv) > sizeof wn - 2) return;
+  snprintf(wn, sizeof wn, "%s=", iv + 1);
+  for (int call = an_calls_named_first(c, wn); call >= 0; call = an_calls_named_next(call)) {
+    int r = nt_ref(c->nt, call, "receiver");
+    if (r < 0 || nt_kind(c->nt, r) != NK_ConstantReadNode) continue;
+    int rc = const_node_class_index(c, r);
+    if (rc == cls || (rc >= 0 && is_descendant(c, rc, cls))) container_writer_arg(c, call, &w);
+  }
+}
+
 /* The literals a zero-argument call `n` (named `nm`, receiver `r`) of a getter or an attr_reader reads:
    those its ivar is written with (getter_ivar_targets) */
 static void container_getter_literals(Compiler *c, int n, const char *nm, int r, ContainerLiterals *out, int depth) {
@@ -10970,6 +11050,7 @@ static void container_getter_literals(Compiler *c, int n, const char *nm, int r,
     snprintf(key, sizeof key, "@%s", slot);
     ClSlot x = { NS_IVAR, key, gcid };
     container_kept(c, vo_key_slot(VOK_IVAR, gcid, key), out, depth, cl_slot_step, &x);
+    container_writer_literals(c, gcid, key, out, depth);
     return;
   }
   int cands[32], ncand = 0;
@@ -10986,6 +11067,7 @@ static void container_getter_literals(Compiler *c, int n, const char *nm, int r,
     for (int i = 0; i < nv; i++) {
       ClSlot x = { NS_IVAR, tiv[i], tcls[i] };
       container_kept(c, vo_key_slot(VOK_IVAR, tcls[i], tiv[i]), out, depth, cl_slot_step, &x);
+      container_writer_literals(c, tcls[i], tiv[i], out, depth);
     }
   }
 }
