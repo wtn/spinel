@@ -22119,6 +22119,39 @@ static const int *lr_mixin_args(const NodeTable *nt, int node, int *n) {
   if (sent && sent_args <= *n) { *n -= sent_args; return av + sent_args; }
   return av;
 }
+typedef struct { Compiler *c; const char *names[8]; int n; int hit; } LrBlockMixScan;
+static NtWalkAction lr_blk_mix_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  LrBlockMixScan *m = ud;
+  if (nt_kind(nt, id) != NK_CallNode) return NT_WALK_CONTINUE;
+  const char *nm = nt_str(nt, id, "name");
+  int ac; const int *av = nt_call_args(nt, id, &ac);
+  if (nm && is_send_family(nm)) {
+    int used = 0;
+    nm = call_sent_name(nt, id, &used);
+    if (used > ac) return NT_WALK_CONTINUE;
+    av += used; ac -= used;
+  }
+  if (!nm || !(sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) return NT_WALK_CONTINUE;
+  if (ac < 1 || nt_kind(nt, av[0]) != NK_LocalVariableReadNode) return NT_WALK_CONTINUE;
+  const char *an = nt_str(nt, av[0], "name");
+  for (int i = 0; an && i < m->n; i++) if (sp_streq(an, m->names[i])) { m->hit = id; return NT_WALK_STOP; }
+  return NT_WALK_CONTINUE;
+}
+static NtWalkAction lr_blk_scan_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  LrBlockMixScan *m = ud;
+  if (m->hit >= 0 || nt_kind(nt, id) != NK_BlockNode) return NT_WALK_CONTINUE;
+  LrBlockMixScan in = { m->c, {0}, 0, -1 };
+  for (int i = 0; i < 8; i++) {
+    const char *pn = block_param_name(m->c, id, i);
+    if (!pn) break;
+    in.names[in.n++] = pn;
+  }
+  if (in.n) nt_walk_preorder(nt, id, lr_blk_mix_cb, &in);
+  if (in.hit >= 0) m->hit = in.hit;
+  return NT_WALK_CONTINUE;
+}
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
@@ -22253,7 +22286,16 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   }
   int clone = nt_clone_subtree(nt, hb);
   if (clone < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  /* (a hook of included, prepended or extended that mixes its module in again fires without end as the feature hook does) */
+  if (nt_int(nt, node, "hook_gen", 0) >= LR_HOOK_DEPTH_MAX) lr_hook_refuse(c, node);
   lr_hook_gen_mark(nt, clone, nt_int(nt, node, "hook_gen", 0) + 1, v->mod);
+  /* (a hook that mixes in the modules of a list one by one, `LIST.each { |d| base.include(d) }`, names them only at run time) */
+  if (!feat) {
+    LrBlockMixScan bs = { c, {0}, 0, -1 };
+    nt_walk_preorder(nt, clone, lr_blk_scan_cb, &bs);
+    if (bs.hit >= 0)
+      unsupported_feature(c, bs.hit, "a mixin of a module a block parameter holds, inside a mixin hook, is not supported (the mixin is resolved at compile time)");
+  }
   /* (a statement that mixes in several modules fires their hooks in turn,
      the last module's first, before the walk records any: a guard of one may
      ask after another's include, so only a lone module's hook is folded;
