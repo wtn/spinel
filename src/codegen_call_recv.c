@@ -12720,8 +12720,24 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     /* Data#with takes keyword arguments only; a positional argument (the only
        arg, or one alongside the keyword hash) is an ArgumentError in CRuby. */
     if (wkwh < 0 || wargc > 1) {
-      unsupported(c, id, "Data#with with a positional argument (keywords only)");
-      { *out = 0; return 1; }
+      int npos = wkwh >= 0 ? wargc - 1 : wargc, splat = 0;
+      for (int a = 0; a < npos; a++) if (nt_kind(nt, wargv[a]) == NK_SplatNode) splat = 1;
+      if (splat) {
+        unsupported(c, id, "Data#with with a splatted positional argument (keywords only)");
+        { *out = 0; return 1; }
+      }
+      /* the receiver and the arguments run, then the count is CRuby's ArgumentError */
+      buf_puts(b, "({ (void)(");
+      emit_expr_for_effect(c, recv, b);
+      buf_puts(b, ");");
+      for (int a = 0; a < wargc; a++) {
+        buf_puts(b, " (void)(");
+        emit_expr_for_effect(c, wargv[a], b);
+        buf_puts(b, ");");
+      }
+      buf_printf(b, " sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0)\"); (sp_%s *)NULL; })",
+                 npos, sc->c_name);
+      { *out = 1; return 1; }
     }
     int scid = (int)(sc - c->classes);
     int wimi = cplan_hook_target(c, -1, scid, "initialize", NULL);

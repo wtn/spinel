@@ -2359,12 +2359,6 @@ void sp_poly_hash_merge_into(sp_RbVal dst, sp_RbVal src)
   }
 }
 
-/* A Data's keyword key: a Symbol, a String, or an object whose to_str returns the name (rb_check_id) */
-static const char *sp_kw_key_name_data(sp_RbVal k) {
-  const char *n = sp_kw_key_name(k);
-  return n ? n : sp_poly_check_str(k);
-}
-
 sp_RbVal sp_kw_splat_check(sp_RbVal h, const char *const *mem, int n, const unsigned char *lit, int is_data)
 {
   SP_GC_ROOT_RBVAL(h);

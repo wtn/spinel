@@ -10939,6 +10939,12 @@ static const char *sp_kw_key_name(sp_RbVal k) {
       (k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_STRBUF)) return sp_poly_to_s(k);
   return NULL;
 }
+/* A Data's keyword key: a Symbol, a String, or an object whose to_str returns the name (rb_check_id) */
+static const char *sp_kw_key_name_data(sp_RbVal k) {
+  const char *n = sp_kw_key_name(k);
+  return n ? n : sp_poly_check_str(k);
+}
+
 /* Does a keyword key's name `kn` (sp_kw_key_name's, with its byte length)
    name the member `name`, byte for byte? A C-string compare would take
    "x\0y" for the member x, which CRuby does not. */
@@ -11020,7 +11026,7 @@ static sp_RbVal sp_poly_with_member(sp_RbVal h, const char *name, sp_bool *found
   for (sp_int j = 0; j < nk; j++) {
     sp_RbVal k, v;
     sp_poly_hash_pair(h, j, &k, &v);
-    if (!sp_kw_key_names(sp_kw_key_name(k), name)) continue;
+    if (!sp_kw_key_names(sp_kw_key_name_data(k), name)) continue;
     if (str && k.tag == SP_TAG_SYM) continue;
     str = k.tag != SP_TAG_SYM;
     r = v; *found = TRUE;

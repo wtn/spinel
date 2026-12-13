@@ -1,0 +1,33 @@
+18: #<data P x=1, y=3>
+19: #<data P x=1, y=3>
+20: #<data P x=1, y=3>
+21: #<data P x=1, y=3>
+22: #<data P x=9, y=2>
+23: #<data P x=9, y=2>
+24: #<data P x=1, y=2>
+25: true
+26: ArgumentError: wrong number of arguments (given 1, expected 0)
+27: ArgumentError: wrong number of arguments (given 2, expected 0)
+28: ArgumentError: wrong number of arguments (given 1, expected 0)
+29: ArgumentError: unknown keyword: :z
+30: ArgumentError: unknown keyword: :z
+31: #<data P x=7, y=8>
+32: TypeError: #<N:0xX> is not a symbol nor a string
+33: TypeError: 1 is not a symbol nor a string
+34: true
+35: false
+36: #<data P x=1, y=2>
+37: #<data Q a=8, b=5>
+38: #<data Q a=4, b=9>
+39: #<data Q a=2, b=5>
+40: [1, 2]
+41: [1]
+42: ArgumentError: unknown keyword: :c
+43: ArgumentError: wrong number of arguments (given 1, expected 0)
+44: ArgumentError: wrong number of arguments (given 1, expected 0)
+45: ArgumentError: wrong number of arguments (given 2, expected 0)
+46: ArgumentError: wrong number of arguments (given 1, expected 0)
+47: #<data P x=1, y=2>
+48: true
+50: ArgumentError: wrong number of arguments (given 1, expected 0)
+51: [1]
