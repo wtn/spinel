@@ -28336,7 +28336,30 @@ static int emit_proc_binding_receiver(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
+static int g_bhook_mute_id = -1;
+void emit_call(Compiler *c, int id, Buf *b);
+/* A call that reaches a builtin operator through an alias of it, on a receiver that may be a Time or a Range, asks no
+   reopening of the operator: the reopened method holds the alias (`alias_method :plus_without, :+`). */
+static int emit_call_bhook_muted(Compiler *c, int id, Buf *b) {
+  const char *nm = nt_str(c->nt, id, "name");
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (id == g_bhook_mute_id || recv < 0 || !nm || !cplan_builtin_call(c, id)) return 0;
+  const char *op = sp_streq(nm, "!=") ? "==" : nm;
+  if (!(sp_streq(op, "+") || sp_streq(op, "-") || sp_streq(op, "%") || sp_streq(op, "=="))) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (rt != TY_TIME && rt != TY_RANGE && rt != TY_POLY) return 0;
+  int sv = g_bhook_mute_id, t = ++g_tmp;
+  g_bhook_mute_id = id;
+  Buf ib; memset(&ib, 0, sizeof ib);
+  emit_call(c, id, &ib);
+  g_bhook_mute_id = sv;
+  buf_printf(b, "({ int _bm%d = sp_bhook_mute(\"%s\"); __typeof__(%s) _br%d = %s; sp_poly_recur_pop(_bm%d); _br%d; })",
+             t, op, ib.p, t, ib.p, t, t);
+  free(ib.p);
+  return 1;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
+  if (emit_call_bhook_muted(c, id, b)) return;
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {
       Repr r = repr_of(c, id);

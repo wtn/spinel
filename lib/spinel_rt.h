@@ -3228,6 +3228,13 @@ static SP_UNUSED int sp_poly_bsub_binop(const char *op, sp_RbVal a, sp_RbVal b, 
    back here (SP_POLY_RECUR_BHOOK), as sp_poly_binop_bad and sp_poly_cmp do
    for the operators the builtin has no arm for. 0 when no reopening
    defines op. */
+/* A call that reaches the builtin operator through an alias of it (NT_PF_BUILTIN_ONLY) runs inside this mark: the
+   boxed paths below then do not ask the reopening of Time or Range for the operator (sp_poly_bhook_op). */
+static SP_UNUSED int sp_bhook_mute(const char *op) {
+  int m = sp_poly_recur_push(SP_POLY_RECUR_BHOOK, sp_bhook_cls_key(SP_BUILTIN_TIME), sp_bhook_op_key(op));
+  sp_poly_recur_push(SP_POLY_RECUR_BHOOK, sp_bhook_cls_key(SP_BUILTIN_RANGE), sp_bhook_op_key(op));
+  return m;
+}
 static SP_UNUSED int sp_poly_bhook_op(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) {
   if (SP_LIKELY(!sp_user_binop_hook) || a.tag != SP_TAG_OBJ || (a.cls_id != SP_BUILTIN_TIME && a.cls_id != SP_BUILTIN_RANGE)) return 0;
   if (sp_poly_recur_seen(SP_POLY_RECUR_BHOOK, sp_bhook_cls_key(a.cls_id), sp_bhook_op_key(op))) return 0;
