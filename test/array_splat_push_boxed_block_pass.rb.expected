@@ -1,0 +1,8 @@
+[1, 2, 3]
+[1, 2]
+[1, 4, 5, 6, 7, 8]
+"no implicit conversion of Integer into Proc"
+[2, 3, 4, 5, 6, 1]
+[1]
+"no implicit conversion of String into Proc"
+["a", "b", "c", "d", "e", "f"]
