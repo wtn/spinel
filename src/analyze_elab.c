@@ -22435,6 +22435,14 @@ void elab_tag_mixin_hook_frame(NodeTable *nt, int id, int frame) {
 }
 
 enum { LR_HOOK_DEPTH_MAX = 64 };
+/* A feature hook (append_features, extend_object, prepend_features) that acts on its parameter, which the record cannot
+   place at the mixin because the program may define any name (a text eval it cannot read), is a hook the mixin does
+   not run: a block it runs as the class's, a module it extends it with, would be lost. The program is refused. */
+static void lr_feat_refuse_unprovable(Compiler *c, int node, int hb, const char *param) {
+  LoadRecord *r = c->lrec;
+  if (hb < 0 || !param || !(r->names_any || r->names_def_any) || !incl_hook_acts_on_param(c->nt, hb, param)) return;
+  unsupported_feature(c, node, "a mixin hook that acts on its class (append_features, extend_object, prepend_features) in a program that may define any method name: the hook cannot be shown to run the way CRuby runs it, so its effects on the class would be lost");
+}
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
@@ -22545,6 +22553,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
          (self_hook || sclass_hook ? lr_hook_super_live(c, v->mod, v->name, p) : lr_feat_ext_super_live(c, v->mod, v->name, dn, p))) ||
         !lr_feat_list_ok(c, hb, param)) {
       if (hb >= 0 && param && target_cls >= 0) lr_feat_scan_unproven_deps(r, nt, hb, target_cls, node, param);
+      lr_feat_refuse_unprovable(c, node, hb, param);
       return 0;
     }
   }
