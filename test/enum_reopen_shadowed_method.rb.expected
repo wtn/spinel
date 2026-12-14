@@ -1,0 +1,6 @@
+[:array]
+[[[:a, 1], :enum]]
+[:range]
+[[0, 1]]
+[:hash]
+[:range_indexed]
