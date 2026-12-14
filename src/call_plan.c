@@ -21204,7 +21204,8 @@ static int cplan_nil_runs_other(Compiler *c, int call, TyKind rt, const char *na
         : ty_is_array(rt) ? comp_core_class(c, CORE_ARRAY)
         : ty_is_hash(rt) ? comp_core_class(c, CORE_HASH)
         : ty_is_object(rt) ? ty_object_class(rt) : -1;
-  if (k < 0) return 0;
+  /* (a String, Array or Hash class the program never reopens has no method of its own to run: nil's is the other) */
+  if (k < 0) return ty_is_object(rt) || !(rt == TY_STRING || ty_is_array(rt) || ty_is_hash(rt)) ? 0 : nmi >= 0 && nilcls;
   int own = call_target(c, call, k, name, 0, NULL);
   /* (a receiver whose class has none runs Object's through its fallback,
      with the value boxed, which answers for nil as nil's own) */
@@ -21269,7 +21270,10 @@ static int cplan_nil_ivar_tested(Compiler *c, int id, int r, TyKind rt, const ch
     return ncid >= 0 && call_target(c, id, ncid, nm, 0, NULL) >= 0 && s && s->class_id >= 0 && ivn &&
            ivar_any_write_may_nil(c, s->class_id, ivn);
   }
-  return (ty_is_array(rt) || ty_is_obj_array(rt) || (rt == TY_STRING && an_str_mutator_name(nm))) &&
+  /* (a method the program gives NilClass runs for the nil slot of a Hash or String too) */
+  int ncid = comp_core_class(c, CORE_NILCLASS);
+  int nil_has = (ty_is_hash(rt) || rt == TY_STRING) && ncid >= 0 && call_target(c, id, ncid, nm, 0, NULL) >= 0;
+  return (ty_is_array(rt) || ty_is_obj_array(rt) || (rt == TY_STRING && an_str_mutator_name(nm)) || nil_has) &&
          nil_fact_why(c, r) == NFW_IVAR;
 }
 
