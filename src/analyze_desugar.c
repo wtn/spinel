@@ -25773,6 +25773,16 @@ static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g
    as the program wrote it: the lowering of an earlier group renames its arms and adds a dispatcher def of the
    name, so a def of the name stays another def of it either way. An `alias_method` in an earlier group's arm is
    read before the lowering renames its target, which matters only for a call refused at that site */
+/* Is def d under a condition inside its own class body, between the def and the class node? */
+static int cdef_cond_in_body(Compiler *c, const NodeTable *nt, int d) {
+  const int *par = comp_parent_map(c);
+  for (int a = par[d]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_IfNode || k == NK_UnlessNode) return 1;
+    if (nt_is_class_or_mod_kind(k)) return 0;
+  }
+  return 0;
+}
 static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
   struct CondGroups *cg = sp_xmalloc(sizeof *cg);
   *cg = (struct CondGroups){ v, n, NULL, NULL, NULL, 0 };
@@ -25788,6 +25798,10 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
     used += r->ng;
     const CondDef *g0 = &cg->g[r->off];
     r->left = g0->cls == -2 || (r->ng == 1 && !g0->here);
+    /* (a lone def of a conversion's name, its class's statement under the condition: the object may have no such method,
+       which the conversion's entry answers with none made, VF_IMPLIED, where the dispatcher's else arm would raise
+       NoMethodError. One whose condition is inside the class body keeps the dispatcher) */
+    if (!r->left && r->ng == 1 && !g0->cm && nt_implied_conversion(r->base) && !cdef_cond_in_body(c, nt, g0->def)) r->left = 3;
     if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, r->base, r->d0)) r->left = 2;
     if (r->ng == 1 && g0->here && (g0->cls == -2 || r->left == 2)) nt_node_set_int(nt, r->d0, "cond_lone", 1);
   }
@@ -25841,6 +25855,34 @@ int desugar_conditional_defs(Compiler *c) {
        to the load record: the open history's entry runs what answers when
        the branch did not run (ver_named_else). Such a lone def under an
        `if` of its body is marked cond_lone (cdef_form_groups) */
+    /* a lone conversion def left to the record (left 3): the run-time hook the builtins convert through, which no
+       plan site binds, tests a flag its branch sets, as the dispatcher's arms do (emit_obj_to_ary_dispatch) */
+    if (r->left == 3 && ng == 1 && g[0].here) {
+      char fsel[64];
+      snprintf(fsel, sizeof fsel, "$__cond_conv%d", ++groups);
+      int wk = fwd_new_node_like(nt, g[0].def, "GlobalVariableWriteNode");
+      nt_node_set_str(nt, wk, "name", fsel);
+      nt_node_set_int(nt, wk, "disp_made", 1);
+      nt_node_set_ref(nt, wk, "value", nt_new_int(nt, 1));
+      int rd = fwd_new_node_like(nt, g[0].def, "GlobalVariableReadNode");
+      nt_node_set_str(nt, rd, "name", fsel);
+      nt_node_set_int(nt, rd, "disp_made", 1);
+      cdef_insert_after(nt, g[0].st, g[0].def, wk);
+      cdef_insert_after(nt, g[0].st, wk, rd);
+      nt_node_set_int(nt, g[0].def, "cond_conv_read", rd);
+      /* (the class's other statement outside a condition: its objects exist where the branch did not run) */
+      int dc = g[0].cls >= 0 ? class_def_path(nt, g[0].cls) : -1;
+      const char *dn = dc >= 0 ? nt_str(nt, dc, "name") : NULL;
+      const int *par = comp_parent_map(c);
+      NT_FOREACH_KIND(nt, NK_ClassNode, kc) {
+        int kp = class_def_path(nt, kc);
+        const char *kn = kp >= 0 ? nt_str(nt, kp, "name") : NULL;
+        if (!dn || !kn || !sp_streq(dn, kn) || kc == g[0].cls) continue;
+        int under = 0;
+        for (int a = par[kc]; a >= 0 && !under; a = par[a]) under = nt_is_cond_kind(nt_kind(nt, a));
+        if (!under) nt_node_set_int(nt, g[0].def, "cond_conv_shared", 1);
+      }
+    }
     if (r->left) continue;
     if (bad || (ng >= 2 && same)) continue;
     if (ng == 1) {
