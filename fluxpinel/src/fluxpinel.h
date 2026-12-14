@@ -57,7 +57,7 @@ typedef struct {
                                  the constants of the body; NULL for owner */
   const FxNest *nest;       /* FX_M_DEF: the lexical scopes where the def is
                                  written; NULL for those of lexical (fx_frame_nest) */
-  int matches;                /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
+  int matches;                /* whether the body can set $~: 0 not known yet, 1 no, 2 yes, 3 when an argument is a Regexp */
   struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
   int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c) */
   int argc;                   /* FX_M_EXTM: the arity of the row of the table */
@@ -218,6 +218,7 @@ typedef struct FxBlock {
   const struct FxBlock *site;   /* the call that break leaves; NULL for none */
   sp_sym sym;                     /* &:sym */
   int lambda;
+  uint64_t re_home;               /* sp_re_home() where the block was written ($~) */
   void *proc;                     /* the FxProc that carries the block, or NULL */
   /* a block of C: a yield calls cfn(ctx, argc, argv). It stops the call
      that it was given to with fx_cblock_stop. */
@@ -649,7 +650,7 @@ static FxConst *fx_gvar_slot(sp_sym s);
 static sp_RbVal fx_re_nth(int n);
 static sp_RbVal fx_re_backref(const char *g);
 static sp_RbVal fx_re_match_write(FxFrame *f, const pm_match_write_node_t *w);
-static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf);
+static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf, int argc, const sp_RbVal *argv);
 static int fx_re_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
 
