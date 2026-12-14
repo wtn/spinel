@@ -17190,6 +17190,15 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       masgn_conv_param(c, id, vp, vt, vt_h, val, b);
       buf_puts(b, ");\n");
     }
+    else if (rt == TY_ENV && argc == 1) {
+      /* ENV[key] = v: the store a plain `ENV[k] = v` makes, its key held ahead */
+      emit_indent(b, indent);
+      buf_puts(b, "(void)sp_env_aset(");
+      if (key_tmp >= 0) buf_printf(b, "_t%d", key_tmp); else emit_boxed(c, argv[0], b);
+      buf_puts(b, ", ");
+      masgn_conv_h(c, id, TY_POLY, 0, vt, vt_h, val, b);
+      buf_puts(b, ", 1);\n");
+    }
     else unsupported(c, id, "multiple assignment index target non-array/hash");
     return 1;
   }
@@ -18543,6 +18552,8 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
     int k2 = index ? masgn_target_key2(nt, flat[i]) : -1;
     if (k2 >= 0) obj_ix = 0;   /* a user `[]=` takes one key here */
     int arr_ix = index && (ty_is_array(rt) || ty_is_obj_array(rt));
+    int env_ix = index && rt == TY_ENV && k >= 0 && k2 < 0;
+    if (env_ix) { mt->key[i] = masgn_hoist_part(c, k, TY_POLY, hb); continue; }
     if (index && (k < 0 || !(poly_r || obj_ix || arr_ix || (ty_is_hash(rt) && ty_hash_cname(rt))))) continue;
     /* an attribute's receiver is an object or a boxed value, whose store
        dispatches on its class */
@@ -19167,6 +19178,13 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
           else buf_printf(b, "_t%d", tmps[i]);
         }
         buf_puts(b, ");\n");
+      }
+      else if (recv_t == TY_ENV && idx_argc == 1) {
+        buf_puts(b, "(void)sp_env_aset(");
+        if (ttk[i] >= 0) buf_printf(b, "_t%d", ttk[i]); else emit_boxed(c, idx_argv[0], b);
+        buf_puts(b, ", ");
+        emit_boxed_tmp_h(c, tmpts ? tmpts[i] : repr_as_ty(c, els[i]), tmpts_h ? tmpts_h[i] : 0, tmps[i], b);
+        buf_puts(b, ", 1);\n");
       }
       else { unsupported(c, id, "multiple assignment index target non-array/hash"); }
     }
