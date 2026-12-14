@@ -157,6 +157,7 @@ typedef struct FxClass {
   struct FxClass *attached;       /* the singleton class of a class M (fx_meta_of): M,
                                        whose smethods are the methods of this class */
   struct FxClass *meta;           /* the singleton class of this class, once asked */
+  struct FxClass *wrapof;         /* the singleton class of the self of a wrapped load: its wrap module */
 } FxClass;
 
 #define FX_REC_STRUCT 1
@@ -886,6 +887,8 @@ static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from);
 static sp_RbVal fx_bsub_new(FxClass *k);
 static sp_RbVal fx_bsub_like(sp_RbVal v);
 static FxClass *fx_singleton_of(sp_RbVal v, int create);
+static FxClass *fx_wrap_of(sp_RbVal self);
+static int fx_main_like(sp_RbVal self);
 static FxClass *fx_meta_scope(FxClass *k, FxClass *around);
 static int fx_kw_exception(sp_RbVal kw);
 static FxClass *fx_lookup_class(sp_RbVal v);
