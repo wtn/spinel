@@ -2084,7 +2084,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       }
       /* a builtin class or module the receiver's chain does not hold is the top-level one
          (`Model.const_get(:String)`), as Object's constants are looked up last */
-      if (cg_inherit && !(cg_rk >= 0 && class_below_object(c, cg_rk)) &&
+      if (cg_inherit && (!(cg_rk >= 0 && class_below_object(c, cg_rk)) || sp_streq(cg_qm, "BasicObject")) &&
           (is_builtin_class_name(cg_qm) || is_builtin_module_name(cg_qm))) {
         Buf vb = {0};
         emit_builtin_class_value(c, cg_qm, &vb);
