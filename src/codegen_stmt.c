@@ -23903,6 +23903,17 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
       emit_unresolved_coerced_text(c, id, g_result_ty, tb.p ? tb.p : "", b);
       free(tb.p);
     }
+    /* a Hash or Array subclass value built in place (Sub[a: 1] is its replace's receiver, typed as the
+       builtin) is cast to the slot's class */
+    else if (g_result_var && !g_result_poly && g_result_ty != TY_UNKNOWN && ty_is_object(g_result_ty) &&
+             ty_object_class(g_result_ty) >= 0 &&
+             (comp_ary_is_hash(c, ty_object_class(g_result_ty)) || c->classes[ty_object_class(g_result_ty)].ary_root > 0)) {
+      Buf tb; memset(&tb, 0, sizeof tb);
+      emit_tail_value(c, id, &tb);
+      if (tb.p && !strncmp(tb.p, "({", 2)) buf_printf(b, "(sp_%s *)", c->classes[ty_object_class(g_result_ty)].c_name);
+      buf_puts(b, tb.p ? tb.p : "");
+      free(tb.p);
+    }
     else emit_tail_value(c, id, b);
   }
   buf_puts(b, ";\n");
