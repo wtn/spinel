@@ -1879,8 +1879,10 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
   const char *mn = fx_name_arg(name);
   sp_sym s = sp_sym_intern(mn);
   const FxMethod *m = r.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(r), s) : NULL;
+  /* an instance of a subclass of a builtin class (class MyH < Hash) has the
+     defs, prepends and includes of the program ahead of the builtin row */
   if (!m && (fx_is_fx_object(r) || fx_is_kernel_object(r) || r.tag == SP_TAG_CLASS || fx_reopened_builtins ||
-             fx_is_exc(r))) {
+             fx_is_exc(r) || fx_bsub_tail(r))) {
     m = fx_find_method(fx_lookup_class(r), s);
     /* a top-level def does not hide a builtin method of the value */
     if (m && m->owner == L.object && !fx_is_fx_object(r) && fx_builtin_responds(r, mn)) m = NULL;
