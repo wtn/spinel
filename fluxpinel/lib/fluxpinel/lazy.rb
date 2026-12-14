@@ -64,6 +64,11 @@ class Enumerator
         yield buf unless buf.empty?
         self
       end
+
+      def size
+        s = @lazy.size
+        s.is_a?(Integer) ? (s + @n - 1) / @n : s
+      end
     end
 
     # The windows of each_cons(n) as a source.
@@ -81,6 +86,11 @@ class Enumerator
           yield buf.dup if buf.size == @n
         end
         self
+      end
+
+      def size
+        s = @lazy.size
+        s.is_a?(Integer) ? [s - @n + 1, 0].max : s
       end
     end
 
@@ -430,6 +440,7 @@ class Enumerator
 
     def size
       return @__fx_size if @__fx_sized
+      return @__fx_source.size if @__fx_source.is_a?(Slices) || @__fx_source.is_a?(Windows)
       return @__fx_makers.empty? ? __fx_source_size : nil unless @__fx_parent
       return nil if @__fx_size.nil?
       s = @__fx_parent.size

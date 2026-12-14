@@ -224,6 +224,36 @@ static int fx_toenum_size(sp_RbVal r, sp_RbVal *out) {
   return 1;
 }
 
+/* Enumerator#size of an Enumerator that pairs or regroups another one (with_index, each_with_index, with_object,
+   each_with_object, each_slice(n), each_cons(n)) whose own size is unknown here: the size of the Enumerator it
+   derives from, as the size block of a to_enum gives it, and for each_slice and each_cons the count of groups. */
+static int fx_enum_derived_size(sp_RbVal r, sp_RbVal *out) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (e->source.tag != SP_TAG_OBJ || e->source.cls_id != SP_BUILTIN_ENUMERATOR || !e->source.v.p || !e->meth) return 0;
+  long long n = 0;
+  int pair = !strncmp(e->meth, "with_index", 10) || !strcmp(e->meth, "each_with_index") ||
+             !strcmp(e->meth, "each_with_object") || !strcmp(e->meth, "with_object");
+  int slice = sscanf(e->meth, "each_slice(%lld)", &n) == 1;
+  int cons = !slice && sscanf(e->meth, "each_cons(%lld)", &n) == 1;
+  if (!pair && !slice && !cons) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  if (sp_Enumerator_size((sp_Enumerator *)e).tag != SP_TAG_NIL) return 0;
+  sp_RbVal z = fx_send(e->source, "size", 0, NULL);
+  /* the Enumerator over an endless Range, or a Range ending at Float::INFINITY, counts Infinity */
+  const sp_Enumerator *src = (const sp_Enumerator *)e->source.v.p;
+  if (fx_is_range(src->source)) {
+    sp_RbVal en = fx_send(src->source, "end", 0, NULL);
+    if (en.tag == SP_TAG_NIL || (en.tag == SP_TAG_FLT && isinf(en.v.f)))
+      z = sp_box_float(1.0 / 0.0);
+  }
+  if (pair) { *out = z; return 1; }
+  if (z.tag == SP_TAG_INT && n > 0)
+    *out = sp_box_int(cons ? (z.v.i >= n ? z.v.i - n + 1 : 0) : z.v.i / n + (z.v.i % n != 0));
+  else *out = z;
+  return 1;
+}
+
 static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk) {
   SP_GC_ROOT_RBVAL(recv);
   /* a String of the heap: the scan of d marks it */

@@ -308,6 +308,15 @@ static sp_RbVal fx_collect_done(int k, sp_PolyArray *acc) {
   return sorted;
 }
 
+/* A pairing Enumerator the runtime builds over a generator has the source of the Enumerator it pairs for its
+   source: the Enumerator it pairs is its source, which its inspect nests and its size reads (fx_enum_derived_size) */
+static void fx_enum_link(sp_Enumerator *pe, sp_RbVal src, const char *meth) {
+  if (!pe) return;
+  sp_gc_wb(pe);
+  pe->source = src;
+  pe->meth = meth;
+}
+
 static int fx_enum_include(sp_RbVal r, sp_RbVal x, sp_RbVal *out);
 
 /* A collector with no block: an Enumerator over the elements that
@@ -317,7 +326,17 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   /* Enumerator#with_index(offset) with no block: the pairs [element, index] */
   if (FX_IS("with_index") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p &&
       (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT))) {
-    *out = sp_box_obj(sp_Enumerator_with_index((sp_Enumerator *)r.v.p, argc ? argv[0].v.i : 0), SP_BUILTIN_ENUMERATOR);
+    sp_Enumerator *pe = sp_Enumerator_with_index((sp_Enumerator *)r.v.p, argc ? argv[0].v.i : 0);
+    SP_GC_ROOT(pe);
+    fx_enum_link(pe, r, argc && argv[0].v.i ? sp_sprintf("with_index(%lld)", (long long)argv[0].v.i) : "with_index");
+    *out = sp_box_obj(pe, SP_BUILTIN_ENUMERATOR);
+    return 1;
+  }
+  /* Enumerator#with_object(memo) and each_with_object(memo) with no block: the pairs [element, memo] */
+  if ((FX_IS("with_object") || FX_IS("each_with_object")) && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR &&
+      r.v.p && argc == 1) {
+    SP_GC_ROOT_RBVAL(r);
+    *out = sp_box_obj(sp_Enumerator_with_object_enum((sp_Enumerator *)r.v.p, argv[0]), SP_BUILTIN_ENUMERATOR);
     return 1;
   }
   /* Enumerator#include? and member?: each of it, stopped at the hit, so
@@ -343,7 +362,10 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   }
   /* Enumerator#each_with_index with no block: the pairs */
   if (FX_IS("each_with_index") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && argc == 0) {
-    *out = sp_box_obj(sp_Enumerator_ewi((sp_Enumerator *)r.v.p), SP_BUILTIN_ENUMERATOR);
+    sp_Enumerator *pe = sp_Enumerator_ewi((sp_Enumerator *)r.v.p);
+    SP_GC_ROOT(pe);
+    fx_enum_link(pe, r, "each_with_index");
+    *out = sp_box_obj(pe, SP_BUILTIN_ENUMERATOR);
     return 1;
   }
   /* to_set: Set.new(self), Set autoloaded */
@@ -1617,7 +1639,7 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
   if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
   /* each { } of an Enumerator of to_enum calls the method it names */
   if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
-  if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
+  if (!blk && argc == 0 && FX_IS("size") && (fx_toenum_size(r, out) || fx_enum_derived_size(r, out))) return 1;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
     SP_GC_ROOT_RBVAL(r);
