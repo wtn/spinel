@@ -8476,6 +8476,7 @@ static int lr_written_in(Compiler *c, int node, int f) {
   return 0;
 }
 static int lr_sg_chain_find(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **out, int *found);
+static int lr_in_kept_block(Compiler *c, int node, int cls, LoadPoint p);
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
   const char *nm = nt_str(nt, node, "name");
@@ -8516,6 +8517,8 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
     return;
   }
   if (!nested && nm && (bvis || is_method_naming_call(nm) || mix)) lr_form_runs(x, node, cls, sg, may);
+  /* a mixin in the block of a call that only stores it runs as the includer's, not as the body's class's */
+  if (mix && !x->unplaced && cls >= LR_MAIN && !sg && lr_in_kept_block(x->c, node, cls, elab_point_of(x->c, node))) return;
   if (bvis && !ac && self) {
     /* the frame's visibility from here on: kept by the frame's node, so
        also in a body whose class the record does not know */
