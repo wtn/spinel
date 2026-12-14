@@ -9483,6 +9483,45 @@ int dedit_site_pending(Compiler *c, int id) {
          (DEDIT_HAS(DEDIT_VIS) || DEDIT_HAS(DEDIT_ALIAS)) && id < g_de.nread && dedit_site_call(c, id) &&
          dedit_cell(c, nt_str(nt, id, "name")) >= 0;
 }
+/* Does node n hold a call that is a guarded site itself (dedit_site_pending)? */
+static int dedit_has_site(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || depth > 64) return 0;
+  if (nt_kind(nt, n) == NK_CallNode && dedit_site_pending(c, n)) return 1;
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) if (dedit_has_site(c, nt_ref_at(nt, n, i), depth + 1)) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0;
+    const int *v = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) if (dedit_has_site(c, v[j], depth + 1)) return 1;
+  }
+  return 0;
+}
+/* The arguments of call id held in temps into b, in order, where the call is emitted twice (an opened form and its
+   own) and an argument holds a guarded site, which each emission would emit again, twice more for each such site
+   inside it: 1 where any was held, 0 where none needed it or one cannot be (a splat, a keyword or a block
+   argument, an operand no temp takes), which leaves the bindings as they were */
+static int dedit_hold_args(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  int nest = 0;
+  for (int i = 0; i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode) return 0;
+    nest |= dedit_has_site(c, av[i], 0);
+  }
+  if (!nest) return 0;
+  int sv = g_n_argov, any = 0;
+  Buf ab; memset(&ab, 0, sizeof ab);
+  for (int i = 0; i < an; i++) {
+    int r = dedit_hold(c, av[i], &ab);
+    if (r == -2) { view_unbind(sv); free(ab.p); return 0; }
+    any |= r >= 0;
+  }
+  if (any && ab.p) buf_puts(b, ab.p);
+  free(ab.p);
+  return any;
+}
 int emit_dedit_site(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (!dedit_site_pending(c, id)) return 0;
@@ -9502,11 +9541,16 @@ int emit_dedit_site(Compiler *c, int id, Buf *b) {
   dedit_caller(c, id, caller, sizeof caller);
   /* (a receiver read plainly is read again; another is held in a temp: the statement's prelude where there is
      one, as the call's own operands may be written there and read it, else a statement expression) */
-  int plain = dedit_plain(c, recv), sv = g_n_argov, pre = !plain && g_pre && b != g_pre;
+  int plain = dedit_plain(c, recv), sv = g_n_argov;
   Buf db; memset(&db, 0, sizeof db);
   if (!plain && dedit_hold(c, recv, &db) < 0) { view_unbind(sv); free(db.p); return 0; }
+  int open = DEDIT_HAS(DEDIT_VIS) && dedit_vis_name_closed(c, nm) && !dedit_has_block(c, id, 0);
+  /* (with an opened form, arguments that hold guarded sites are held too, after the receiver, so each form reads
+     them once) */
+  int held = !plain | (open && dedit_hold_args(c, id, &db));
+  int pre = held && g_pre && b != g_pre;
   if (pre) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s\n", db.p); }
-  else if (!plain) buf_printf(b, "({ %s", db.p);
+  else if (held) buf_printf(b, "({ %s", db.p);
   free(db.p);
   /* (the receiver boxed, as its temp or its plain read: a program object's pointer by its class id) */
   Buf rb, vb; memset(&rb, 0, sizeof rb); memset(&vb, 0, sizeof vb);
@@ -9518,16 +9562,16 @@ int emit_dedit_site(Compiler *c, int id, Buf *b) {
   if (obj) buf_printf(&vb, "sp_box_obj((%s), (%s)->cls_id)", rv, rv);
   else emit_boxed(c, recv, &vb);
   int safe = nt_safe_nav(nt, id) ? 1 : 0;
-  buf_printf(b, "%s(SP_UNLIKELY(sp_dedit_c[%d]) && %s ? sp_dedit_vis_check(%s, \"", plain || pre ? "(" : "", cell,
+  buf_printf(b, "%s(SP_UNLIKELY(sp_dedit_c[%d]) && %s ? sp_dedit_vis_check(%s, \"", !held || pre ? "(" : "", cell,
              gb.p, vb.p + vbx);
   emit_c_escaped(b, nm);
-  buf_printf(b, "\", %s, %d) : (void)0)%s ", caller, safe, plain || pre ? "," : ";");
+  buf_printf(b, "\", %s, %d) : (void)0)%s ", caller, safe, !held || pre ? "," : ";");
   int svs = g_dedit_site;
   g_dedit_site = id;
   /* (a method declared private or protected that an edit may open: the call as a public one's, where the log
      opened it; once more in its own form, which refuses it. Not a call whose arguments or block hold a block, which
      each emission would define again) */
-  if (DEDIT_HAS(DEDIT_VIS) && dedit_vis_name_closed(c, nm) && !dedit_has_block(c, id, 0)) {
+  if (open) {
     buf_printf(b, "(SP_UNLIKELY(sp_dedit_c[%d]) && %s ? sp_dedit_vis_open(%s, \"", cell, gb.p, vb.p + vbx);
     emit_c_escaped(b, nm);
     buf_printf(b, "\", %s) : 0) ? ", caller);
@@ -9544,7 +9588,7 @@ int emit_dedit_site(Compiler *c, int id, Buf *b) {
   emit_call(c, id, b);
   g_dedit_site = svs;
   view_unbind(sv);
-  buf_puts(b, plain || pre ? ")" : "; })");
+  buf_puts(b, !held || pre ? ")" : "; })");
   free(rb.p); free(vb.p); free(gb.p);
   g_de.read[id] = 1;
   return 1;
