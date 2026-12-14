@@ -248,6 +248,7 @@ typedef struct {
   sp_sym name;
   const FxClass *klass;   /* unbound: the class or module that gave it */
   FxProc *proc;           /* the Proc of to_proc and of `&m`, made at the first */
+  unsigned gen;           /* fx_methods_gen where the method was found: a super of it passes the entries since */
 } FxMethodValue;
 
 /* The local variables and the context of one scope: the program, a class

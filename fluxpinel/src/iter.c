@@ -1903,6 +1903,7 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->m = m;
   mv->name = name;
   mv->klass = k;
+  mv->gen = fx_methods_gen;
   return sp_box_obj(mv, SP_BUILTIN_METHOD);
 }
 
@@ -1916,6 +1917,11 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
      the receiver does not replace */
   const char *mn = sp_sym_to_s(mv->name);
   if (fx_kernel_private(mn) && (fx_is_fx_object(mv->recv) || fx_rs_lacks(mv->recv, mn))) return fx_builtin("Kernel");
+  /* a method of a builtin module that the class or a superclass extends */
+  if (mv->recv.tag == SP_TAG_CLASS && fx_class_value(mv->recv)) {
+    const FxClass *mod = fx_rs_meta_module(fx_class_value(mv->recv), mn);
+    if (mod) return mod;
+  }
   return fx_class_of(mv->recv);
 }
 
@@ -1927,7 +1933,10 @@ static int fx_method_value_bindable(sp_RbVal v, const FxClass *k) {
 }
 
 static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal *argv, const FxBlock *blk) {
-  if (mv->m) return fx_invoke_b(mv->m, mv->recv, argc, argv, blk);
+  if (mv->m) {
+    fx_invoke_gen_hint = mv->gen;
+    return fx_invoke_b(mv->m, mv->recv, argc, argv, blk);
+  }
   return fx_send_b(mv->recv, sp_sym_to_s(mv->name), argc, argv, blk);
 }
 

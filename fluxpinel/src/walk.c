@@ -782,6 +782,9 @@ static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int stri
 static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxBlock *blk);
 
+static int fx_default_hook(sp_RbVal self, const char *name);
+static unsigned fx_invoke_gen_hint;
+
 static sp_RbVal fx_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv) {
   return fx_invoke_at(m, NULL, self, argc, argv, NULL);
 }
@@ -795,6 +798,9 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
    (fx_find_super). */
 static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxBlock *blk) {
+  /* the generation of a Method that was found earlier (fx_method_value_call) */
+  unsigned hint = fx_invoke_gen_hint;
+  fx_invoke_gen_hint = 0;
   /* an accessor keeps the slot of its ivar in the method, which is heap
      memory that the callers see as const */
   if (m->kind == FX_M_READER) {
@@ -826,7 +832,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   }
   /* the generation of the lookup that found m: fx_poll can run another
      thread, whose include or prepend is after that lookup */
-  unsigned gen = fx_methods_gen;
+  unsigned gen = hint ? hint : fx_methods_gen;
   SP_GC_SAVE();
   fx_poll();
   sp_RbVal me = self;
@@ -2112,7 +2118,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (at) {
     const char *undef = sp_sym_to_s(m->orig ? m->orig : m->name);
     fx_trace_missing("super#", undef, argc);
-    sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s'", undef));
+    fx_no_super(f->self, undef, argc, argv);
   }
   /* the builtin method of the name the method was written with, as the
      search above: an alias goes on to its first name */
@@ -2159,13 +2165,22 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     return f->self;
   /* the hooks of Class and Module do nothing by default: a super from the
      hook of the program answers nil */
-  if (f->self.tag == SP_TAG_CLASS && argc == 1 &&
-      (!strcmp(name, "inherited") || !strcmp(name, "included") || !strcmp(name, "extended") ||
-       !strcmp(name, "prepended") || !strcmp(name, "method_added") || !strcmp(name, "singleton_method_added") ||
-       !strcmp(name, "const_added")))
-    return sp_box_nil();
+  if (argc == 1 && fx_default_hook(f->self, name)) return sp_box_nil();
   fx_trace_missing("super#", name, argc);
-  sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s'", name));
+  fx_no_super(f->self, name, argc, argv);
+}
+
+/* Whether name is a hook that self has from Class or Module and that does
+   nothing by default. inherited is a method of Class: a module has no such
+   method. */
+static int fx_default_hook(sp_RbVal self, const char *name) {
+  if (self.tag != SP_TAG_CLASS) return 0;
+  if (!strcmp(name, "inherited")) {
+    const FxClass *k = fx_class_value(self);
+    return !(k && k->is_module);
+  }
+  return !strcmp(name, "included") || !strcmp(name, "extended") || !strcmp(name, "prepended") ||
+         !strcmp(name, "method_added") || !strcmp(name, "singleton_method_added") || !strcmp(name, "const_added");
 }
 
 /* ---- control flow ---- */
@@ -4154,6 +4169,7 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     if (fx_find_super(sk ? fx_meta_of(sk) : fx_class_of(f->self), m, mf->entry, mf->gen, &at)) return "super";
     if (at) return NULL;   /* an undef */
     /* the builtin method of the first name of an alias, as the super does */
+    if (fx_default_hook(f->self, sp_sym_to_s(m->orig ? m->orig : m->name))) return "super";
     return fx_builtin_responds(f->self, sp_sym_to_s(m->orig ? m->orig : m->name)) ? "super" : NULL;
   }
   case PM_LOCAL_VARIABLE_WRITE_NODE:
