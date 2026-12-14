@@ -22726,7 +22726,114 @@ void elab_tag_feature_parent(NodeTable *nt, int id, int parent) {
     if (ch != skip) elab_tag_feature_parent(nt, ch, parent);
 }
 
+/* Does def d write local nm anywhere, or does the program define nil? */
+static int lr_param_changed(const NodeTable *nt, int d, const char *nm) {
+  int n = 0, *ids = nt_subtree_ids((NodeTable *)nt, &d, 1, &n), w = 0;
+  for (int i = 0; !w && i < n; i++) {
+    NodeKind k = nt_kind(nt, ids[i]);
+    if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
+         k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableTargetNode) && sp_streq(nt_str(nt, ids[i], "name"), nm))
+      w = 1;
+  }
+  free(ids);
+  NT_FOREACH_KIND(nt, NK_DefNode, x) if (!w && sp_streq(nt_str(nt, x, "name"), "nil?")) w = 1;
+  return w;
+}
+/* Is `x` in the else of `if p.nil?` in def d, p an optional parameter that defaults to nil and that d never writes (a
+   call of no arguments takes the then branch)? */
+static int lr_super_dead(const NodeTable *nt, const int *par, int x, int d) {
+  int ps = nt_ref(nt, d, "parameters");
+  for (int q = x; q >= 0 && par[q] >= 0 && q != d; q = par[q]) {
+    int u = par[q];
+    if (nt_kind(nt, u) != NK_IfNode || nt_ref(nt, u, "subsequent") != q) continue;
+    int pr = nt_ref(nt, u, "predicate"), rv = pr >= 0 && nt_kind(nt, pr) == NK_CallNode ? nt_ref(nt, pr, "receiver") : -1;
+    if (rv < 0 || nt_kind(nt, rv) != NK_LocalVariableReadNode || !nt_str(nt, pr, "name") || !sp_streq(nt_str(nt, pr, "name"), "nil?") ||
+        nt_ref(nt, pr, "arguments") >= 0 || ps < 0)
+      continue;
+    int on = 0;
+    const int *os = nt_arr(nt, ps, "optionals", &on);
+    for (int i = 0; i < on; i++) {
+      int dv = nt_ref(nt, os[i], "value");
+      if (nt_str(nt, os[i], "name") && sp_streq(nt_str(nt, os[i], "name"), nt_str(nt, rv, "name")) && dv >= 0 && nt_kind(nt, dv) == NK_NilNode)
+        return !lr_param_changed(nt, d, nt_str(nt, rv, "name"));
+    }
+  }
+  return 0;
+}
+static int lr_program_defines(const NodeTable *nt, const char *nm) {
+  if (!nm) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, x) if (sp_streq(nt_str(nt, x, "name"), nm)) return 1;
+  return 0;
+}
+/* Does def `d` only store its block (`@blk = block`, `block.source_location`), never running or handing it on? A
+   def that reads the ivar it stores to, calls a method the program defines (which may run the ivar), or has a super
+   that is not dead (lr_super_dead) may run the block. */
+static int lr_def_stores_block(Compiler *c, int d) {
+  const NodeTable *nt = c->nt;
+  int ps = nt_ref(nt, d, "parameters"), bp = ps >= 0 ? nt_ref(nt, ps, "block") : -1;
+  const char *bn = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
+  if (!bn) return 0;
+  const int *par = comp_parent_map(c);
+  int n = 0, *ids = nt_subtree_ids((NodeTable *)nt, &d, 1, &n), ok = 1, stores = 0;
+  const char *iv = NULL;
+  for (int i = 0; ok && i < n; i++) {
+    int x = ids[i];
+    NodeKind k = nt_kind(nt, x);
+    if (k == NK_YieldNode || k == NK_ForwardingArgumentsNode || k == NK_BlockArgumentNode || k == NK_LambdaNode || k == NK_DefNode && x != d)
+      ok = 0;
+    else if (k == NK_ForwardingSuperNode || k == NK_SuperNode) { if (!lr_super_dead(nt, par, x, d)) ok = 0; }
+    else if (k == NK_CallNode && lr_program_defines(nt, nt_str(nt, x, "name"))) ok = 0;
+    else if (k == NK_LocalVariableReadNode && nt_str(nt, x, "name") && sp_streq(nt_str(nt, x, "name"), bn)) {
+      int q = par[x];
+      if (q >= 0 && nt_kind(nt, q) == NK_InstanceVariableWriteNode && nt_ref(nt, q, "value") == x) {
+        stores = 1;
+        iv = nt_str(nt, q, "name");
+      }
+      else if (q >= 0 && nt_kind(nt, q) == NK_CallNode && nt_ref(nt, q, "receiver") == x && nt_str(nt, q, "name") &&
+               sp_streq(nt_str(nt, q, "name"), "source_location")) ;
+      else ok = 0;
+    }
+    else if (k == NK_LocalVariableWriteNode && nt_str(nt, x, "name") && sp_streq(nt_str(nt, x, "name"), bn)) ok = 0;
+  }
+  for (int i = 0; ok && iv && i < n; i++)
+    if (nt_kind(nt, ids[i]) == NK_InstanceVariableReadNode && sp_streq(nt_str(nt, ids[i], "name"), iv)) ok = 0;
+  free(ids);
+  return ok && stores;
+}
+/* Is `node` a statement of the block of a receiverless call in a class or module body, to a method of the body's
+   singleton chain that only keeps its block (lr_def_block: `included do ... end` of a Concern, which stores the block
+   to run it as the includer's)? The statement then does not run on the body's class where the block stands. */
+static int lr_in_kept_block(Compiler *c, int node, int cls, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int blk = -1;
+  for (int q = node; q >= 0 && par[q] >= 0; q = par[q]) {
+    NodeKind k = nt_kind(nt, par[q]);
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_LambdaNode) return 0;
+    if (k == NK_BlockNode) { blk = par[q]; break; }
+  }
+  int call = blk >= 0 ? par[blk] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk || nt_ref(nt, call, "receiver") >= 0 ||
+      nt_ref(nt, call, "arguments") >= 0 || !nt_str(nt, call, "name"))
+    return 0;
+  for (int q = par[call]; q >= 0; q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_ModuleNode || k == NK_ClassNode) break;
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode) return 0;
+  }
+  const LrDef *own = NULL;
+  int oc = cls;
+  /* (a def of the name in the block may replace the method the call ran, which the lookup at node's point misses) */
+  int bn = 0, *bids = nt_subtree_ids((NodeTable *)nt, &blk, 1, &bn), rd = 0;
+  for (int i = 0; !rd && i < bn; i++)
+    rd = nt_kind(nt, bids[i]) == NK_DefNode && sp_streq(nt_str(nt, bids[i], "name"), nt_str(nt, call, "name"));
+  free(bids);
+  if (rd) return 0;
+  if (lr_sg_chain_find(c, cls, nt_str(nt, call, "name"), p, &own, &oc) != ELAB_YES || !own || own->kind != LR_DEF) return 0;
+  return lr_def_stores_block(c, own->node);
+}
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
+  if (v->cls >= 0 && lr_in_kept_block(c, node, v->cls, p)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
   const LrDef *d = NULL;
