@@ -73,3 +73,9 @@ class Q
   [:qb].each { |n| define_method(n) { defined?(n) } }
 end
 p Q.new.qa, Q.new.qb
+
+# the same of a Hash literal's pairs, unrolled in the class body
+class QH
+  { e: 1, f: "s" }.each { |k, v| define_method(k) { [defined?(k), defined?(v), k, v, defined?(v.to_s), defined?(k).frozen?] } }
+end
+p QH.new.e, QH.new.f
