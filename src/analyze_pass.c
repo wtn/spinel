@@ -22093,6 +22093,20 @@ static int block_kept_by_builtin(const char *name) {
    is 0 for the scope whose sites the caller visited already; `seen` stops a
    recursive forward. */
 typedef int (*BlockSiteVisit)(Compiler *c, int site, const int *argv, int argc, void *ctx);
+/* A node whose value is the self of the scope block_reach visits, or -1:
+   the receiver of the call that handed the block on, or for a call with no
+   receiver or one on `self` in the caller's own body, the caller's
+   (block_param_values starts it at the receiver of the block's call) */
+static int g_br_self = -1;
+static int node_in_method_body(Compiler *c, int v, const Scope *sc);
+/* the self of method t, entered with the block by call f from scope si
+   whose self is self0, where t's own yields bind it */
+static int br_callee_self(Compiler *c, int f, int si, int t, int y, int self0) {
+  int recv = nt_ref(c->nt, f, "receiver");
+  if (y != t) return -1;
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return recv;
+  return self0 >= 0 && node_in_method_body(c, f, &c->scopes[si]) ? self0 : -1;
+}
 static int block_reach(Compiler *c, int si, char *seen, int fold, int depth, BlockSiteVisit visit, void *ctx) {
   const NodeTable *nt = c->nt;
   if (si < 1 || si >= c->nscopes || seen[si] || depth > HAND_ON_LEVELS) return 0;
@@ -22108,9 +22122,14 @@ static int block_reach(Compiler *c, int si, char *seen, int fold, int depth, Blo
     }
   }
   if (!bsi_fstart || si >= bsi_ns) return 0;
+  int self0 = g_br_self;
   if (bsi_super && bsi_super[si] && c->scopes[si].class_id >= 0) {
-    int y = cplan_forwarded_yield_target(c, cplan_super_target(c, -1, &c->scopes[si], NULL));
-    if (y >= 0 && block_reach(c, y, seen, 1, depth + 1, visit, ctx)) return 1;
+    int st = cplan_super_target(c, -1, &c->scopes[si], NULL);
+    int y = cplan_forwarded_yield_target(c, st);
+    g_br_self = -1;
+    int kept = y >= 0 && block_reach(c, y, seen, 1, depth + 1, visit, ctx);
+    g_br_self = self0;
+    if (kept) return 1;
   }
   for (int k = 0; k < bsi_flen[si]; k++) {
     int f = bsi_fnode[bsi_fstart[si] + k];
@@ -22134,7 +22153,10 @@ static int block_reach(Compiler *c, int si, char *seen, int fold, int depth, Blo
     }
     if (t >= 0) {
       int y = cplan_forwarded_yield_target(c, t);
-      if (y >= 0 && block_reach(c, y, seen, 1, depth + 1, visit, ctx)) return 1;
+      g_br_self = br_callee_self(c, f, si, t, y, self0);
+      int kept = y >= 0 && block_reach(c, y, seen, 1, depth + 1, visit, ctx);
+      g_br_self = self0;
+      if (kept) return 1;
       continue;
     }
     int found = 0;
@@ -22147,7 +22169,10 @@ static int block_reach(Compiler *c, int si, char *seen, int fold, int depth, Blo
       int y = cplan_forwarded_yield_target(c, u);
       if (y < 0) continue;
       found = 1;
-      if (block_reach(c, y, seen, 1, depth + 1, visit, ctx)) return 1;
+      g_br_self = br_callee_self(c, f, si, u, y, self0);
+      int kept = block_reach(c, y, seen, 1, depth + 1, visit, ctx);
+      g_br_self = self0;
+      if (kept) return 1;
     }
     if (!found && block_kept_by_builtin(fn)) return 1;
   }
@@ -26187,11 +26212,71 @@ static int block_bind_plan(Compiler *c, int id, int block, int mi, int ym, int y
    literal's at the calls that run it (proc_call_sites). Sites out of
    sight (a kept block, a Proc handed where no call shows) bind what they
    bind unseen. Answers the OR of what fn answers. */
-typedef struct { BlockSig s; int at, rix, ch; BlockValueVisit fn; void *ctx; } BpvCtx;
+typedef struct {
+  BlockSig s; int at, rix, ch; BlockValueVisit fn; void *ctx;
+  /* the receiver of the call whose block the scopes ys yield to, which
+     their own `self` is (-1: none known) */
+  int recv, ny, ys[VER_MAX_ARMS + 1], reach;
+} BpvCtx;
+/* Is node v in method scope sc's own body, in no block, lambda, def or
+   class body of its own, where self is the method's? */
+static int node_in_method_body(Compiler *c, int v, const Scope *sc) {
+  const NodeTable *nt = c->nt;
+  if (!sc || sc->def_node < 0 || v < 0) return 0;
+  /* (searched down from the def, which the parent map, keeping a holder a
+     rewrite left behind, cannot be trusted to show; the last answers kept
+     per node until the table changes) */
+  static struct { const NodeTable *nt; unsigned ver; int v, def, ans; } memo[64];
+  int slot = v & 63;
+  if (memo[slot].nt == nt && memo[slot].ver == nt->version && memo[slot].v == v && memo[slot].def == sc->def_node)
+    return memo[slot].ans;
+  int cap = 64, n = 0, found = 0, *st = sp_xmalloc(sizeof(int) * (size_t)cap), ch;
+  for (NtChildIter it = nt_children(nt, sc->def_node); nt_child_next(nt, &it, &ch); ) {
+    if (n == cap) st = sp_xrealloc(st, sizeof(int) * (size_t)(cap *= 2));
+    st[n++] = ch;
+  }
+  while (n > 0 && !found) {
+    int u = st[--n];
+    if (u == v) { found = 1; break; }
+    NodeKind k = nt_kind(nt, u);
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode ||
+        k == NK_ModuleNode || k == NK_SingletonClassNode)
+      continue;
+    for (NtChildIter it = nt_children(nt, u); nt_child_next(nt, &it, &ch); ) {
+      if (n == cap) st = sp_xrealloc(st, sizeof(int) * (size_t)(cap *= 2));
+      st[n++] = ch;
+    }
+  }
+  free(st);
+  memo[slot].nt = nt; memo[slot].ver = nt->version; memo[slot].v = v; memo[slot].def = sc->def_node; memo[slot].ans = found;
+  return found;
+}
 static int bpv_site(Compiler *c, int site, const int *argv, int argc, void *ctx) {
-  (void)site;
   BpvCtx *x = ctx;
-  x->ch |= block_site_values(c, &x->s, argv, argc, x->at, x->rix, x->fn, x->ctx);
+  int own = -1, self = x->reach ? g_br_self : x->recv;
+  if (self >= 0 && site >= 0 && argc > 0) {
+    const Scope *ss = comp_scope_of(c, site);
+    int si = ss ? (int)(ss - c->scopes) : -1, in = x->reach;
+    for (int j = 0; j < x->ny && !in; j++) in = x->ys[j] == si;
+    if (in && si >= 0 && !c->scopes[si].is_proc_form && !c->scopes[si].is_cmethod) own = si;
+  }
+  /* a `self` a method yields from its own body is the receiver of the
+     call it yields to the block of (`h.try { |x| x[:k] = 1 }`): that
+     call's receiver, where the walk would take every receiver of the
+     method's name */
+  int buf[16], *av = NULL;
+  for (int k = 0; own >= 0 && k < argc; k++) {
+    if (nt_kind(c->nt, argv[k]) != NK_SelfNode || comp_scope_of(c, argv[k]) != &c->scopes[own] ||
+        !node_in_method_body(c, argv[k], &c->scopes[own]))
+      continue;
+    if (!av) {
+      av = argc <= 16 ? buf : sp_xmalloc(sizeof(int) * (size_t)argc);
+      memcpy(av, argv, sizeof(int) * (size_t)argc);
+    }
+    av[k] = self;
+  }
+  x->ch |= block_site_values(c, &x->s, av ? av : argv, argc, x->at, x->rix, x->fn, x->ctx);
+  if (av && av != buf) free(av);
   return 0;
 }
 static void bpv_proc_sites(Compiler *c, int lit, BpvCtx *x) {
@@ -26218,7 +26303,7 @@ static void bpv_proc_sites(Compiler *c, int lit, BpvCtx *x) {
 }
 int block_param_values(Compiler *c, int holder, int at, int rix, BlockValueVisit fn, void *ctx) {
   const NodeTable *nt = c->nt;
-  BpvCtx x = { .at = at, .rix = rix, .fn = fn, .ctx = ctx };
+  BpvCtx x = { .at = at, .rix = rix, .fn = fn, .ctx = ctx, .recv = -1 };
   if (is_proc_create(c, holder)) {
     block_sig(c, a_proc_params_node(c, holder), is_lambda_create(c, holder), &x.s);
     bpv_proc_sites(c, holder, &x);
@@ -26236,8 +26321,18 @@ int block_param_values(Compiler *c, int holder, int at, int rix, BlockValueVisit
     for (int j = 0; j < na; j++) {
       int y = cplan_forwarded_yield_target(c, arms[j]);
       if (y < 0 || seen[y]) continue;
+      x.recv = -1;
+      if (y == arms[j] && !c->scopes[y].is_proc_form && nt_kind(nt, holder) == NK_CallNode) {
+        x.recv = nt_ref(nt, holder, "receiver");
+        x.ny = c->scopes[y].entry ? ver_entry_targets(c, y, x.ys, NULL) : (x.ys[0] = y, 1);
+      }
       block_own_sites(c, holder, arms[j], y, 0, bpv_site, &x);
+      int self0 = g_br_self;
+      g_br_self = x.recv;
+      x.reach = 1;
       block_reach(c, y, seen, 0, 0, bpv_site, &x);
+      x.reach = 0;
+      g_br_self = self0;
     }
   }
   free(seen);
