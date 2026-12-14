@@ -11227,6 +11227,45 @@ static void cl_slot_step(Compiler *c, ContainerLiterals *out, int depth, const v
   ClWrites w = { out, depth };
   slot_writes_each(c, x->fam, x->key, x->cls, container_write_literals, &w);
 }
+/* The literals a Struct's or Data's member `iv` is given: the argument at its place (or under its
+   keyword) of a `new` of the class or one below it, and the argument of its writer's call. The class's own
+   initialize takes them its own way and is not followed. */
+static void container_struct_member_literals(Compiler *c, int cls, const char *iv, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  int mi = comp_member_index(&c->classes[cls], iv);
+  if (mi < 0 || depth > 4) return;
+  out->typed = 1;
+  for (int k = an_calls_named_first(c, "new"); k >= 0; k = an_calls_named_next(k)) {
+    int r = nt_ref(nt, k, "receiver");
+    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
+    int rc = const_node_class_index(c, r);
+    if (rc < 0 || (rc != cls && !is_descendant(c, rc, cls))) continue;
+    if (cplan_hook_target(c, k, rc, "initialize", NULL) >= 0) continue;
+    int an = 0; const int *av = nt_call_args(nt, k, &an);
+    if (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) {
+      int kn = 0; const int *ke = nt_arr(nt, av[0], "elements", &kn);
+      for (int e = 0; e < kn; e++) {
+        int key = nt_kind(nt, ke[e]) == NK_AssocNode ? nt_ref(nt, ke[e], "key") : -1;
+        const char *kv = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+        if (kv && sp_streq(kv, iv + 1)) container_literals(c, nt_ref(nt, ke[e], "value"), out, depth + 1);
+      }
+      continue;
+    }
+    int splat = 0;
+    for (int a = 0; a <= mi && a < an; a++) splat |= nt_kind(nt, av[a]) == NK_SplatNode;
+    if (!splat && mi < an) container_literals(c, av[mi], out, depth + 1);
+  }
+  char wn[300];
+  snprintf(wn, sizeof wn, "%s=", iv + 1);
+  for (int k = an_calls_named_first(c, wn); k >= 0; k = an_calls_named_next(k)) {
+    int r = nt_ref(nt, k, "receiver");
+    TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+    int rc = ty_is_object(rt) ? ty_object_class(rt) : -1;
+    if (rc < 0 || (rc != cls && !is_descendant(c, rc, cls))) continue;
+    int an = 0; const int *av = nt_call_args(nt, k, &an);
+    if (an == 1 && nt_kind(nt, av[0]) != NK_SplatNode) container_literals(c, av[0], out, depth + 1);
+  }
+}
 /* The literals a zero-argument call `n` (named `nm`, receiver `r`) of a getter or an attr_reader reads:
    those its ivar is written with (getter_ivar_targets) */
 static void container_getter_literals(Compiler *c, int n, const char *nm, int r, ContainerLiterals *out, int depth) {
@@ -11259,6 +11298,7 @@ static void container_getter_literals(Compiler *c, int n, const char *nm, int r,
     for (int i = 0; i < nv; i++) {
       ClSlot x = { NS_IVAR, tiv[i], tcls[i] };
       container_kept(c, vo_key_slot(VOK_IVAR, tcls[i], tiv[i]), out, depth, cl_slot_step, &x);
+      if (c->classes[tcls[i]].is_struct) container_struct_member_literals(c, tcls[i], tiv[i], out, depth);
     }
   }
   free(cands);
