@@ -10991,6 +10991,37 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
    and a Method alone and raised NoMethodError for the Symbol (#12823). */
 static void proc_param_syms_intern(Compiler *c, int id);
 static int psb_may_be_symbol(Compiler *c, int node);
+static int an_program_symbol_in_value(Compiler *c);
+/* Does local read ex hold an element of an options Hash, `opt = @options[:k]` or `opt = options[:k]` of a reader
+   or method of the program? Its value may be a Symbol where the program puts one in a Hash value, as a direct
+   `@options[:k].to_proc` (desugar_poly_symbol_to_proc, which leaves a local to this split) */
+static int stp_local_reads_option(Compiler *c, int ex) {
+  const NodeTable *nt = c->nt;
+  const char *vn = nt_str(nt, ex, "name");
+  /* (not a local of the compiler's: a defined? operand's `__dfm_` is read as written) */
+  if (!vn || (vn[0] == '_' && vn[1] == '_') || !an_program_symbol_in_value(c)) return 0;
+  for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, vn) || c->nscope[w] != c->nscope[ex]) continue;
+    int v = nt_ref(nt, w, "value");
+    if (v < 0 || nt_kind(nt, v) != NK_CallNode || !sp_streq(nt_str(nt, v, "name"), "[]")) continue;
+    int an = 0;
+    (void)nt_call_args(nt, v, &an);
+    int h = nt_ref(nt, v, "receiver");
+    if (an != 1 || h < 0) continue;
+    if (nt_kind(nt, h) == NK_InstanceVariableReadNode) return 1;
+    if (nt_kind(nt, h) == NK_CallNode && nt_ref(nt, h, "arguments") < 0 && nt_ref(nt, h, "block") < 0) {
+      int hr = nt_ref(nt, h, "receiver");
+      int tg[CPT_MAX];
+      int k = c->nscope[ex] >= 0 ? c->scopes[c->nscope[ex]].class_id : -1;
+      const char *hn = nt_str(nt, h, "name");
+      if ((hr < 0 || nt_kind(nt, hr) == NK_SelfNode) &&
+          (cplan_targets(c, h, tg, CPT_MAX) > 0 || (k >= 0 && hn && call_attr_target(c, h, k, hn, CT_ATTR, NULL))))
+        return 1;
+    }
+  }
+  return 0;
+}
 static void sv_block_local(NodeTable *nt, const int *parent, int id, const char *vn);
 static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -11002,7 +11033,7 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
     if (nt_ref(nt, ba, "expression") == id) return 0;   /* (`&expr.to_proc`: the block argument's) */
   /* (only a value a Symbol can reach: a Yielder's or a Method's to_proc is
      its own, and a send of no name the program knows is refused) */
-  if (!psb_may_be_symbol(c, ex)) return 0;
+  if (!psb_may_be_symbol(c, ex) && !(ek == NK_LocalVariableReadNode && stp_local_reads_option(c, ex))) return 0;
   Scope *sc = comp_scope_of(c, id);
   if (!sc) return 0;
   char vn[48];
