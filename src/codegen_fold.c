@@ -13662,6 +13662,9 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
     buf_puts(call, ")");
     return;
   }
+  /* (a proc-form clone of an ancestor's def, which a subclass's version
+     entry runs: comp_scope_pf_clone; its self is the ancestor's) */
+  if (s->is_proc_form && s->class_id >= 0 && s->class_id != kd && is_descendant(c, kd, s->class_id)) kd = s->class_id;
   const char *cn = c->classes[kd].c_name;
   char arm_self[160];
   snprintf(arm_self, sizeof arm_self, "((sp_%s *)%s)", cn, selfptr);
