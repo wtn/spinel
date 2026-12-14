@@ -16715,6 +16715,50 @@ static int cplan_reachable(Compiler *c, int id) {
   return sc >= 0 && sc < c->nscopes && comp_scope_may_run(c, sc);
 }
 
+/* Is the name that send `id` is given (a parameter of the method around it) a visibility word, as the parameter's
+   default or an argument a call of the method passes? A visibility the run picks is applied only where the run's
+   edit log traces its words (dedit_edit_call): a parameter's value is not traced, and the send would raise
+   NoMethodError for the word at run time. */
+static int send_param_is_visibility(Compiler *c, int id, int a0) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, a0) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, a0, "name");
+  int sc = c->nscope[id];
+  if (!vn || sc < 0 || sc >= c->nscopes) return 0;
+  int def = c->scopes[sc].def_node;
+  if (def < 0 || nt_kind(nt, def) != NK_DefNode) return 0;
+  int ps = nt_ref(nt, def, "parameters");
+  if (ps < 0) return 0;
+  int nr = 0, no = 0, pos = -1;
+  const int *rq = nt_arr(nt, ps, "requireds", &nr);
+  const int *op = nt_arr(nt, ps, "optionals", &no);
+  for (int i = 0; i < nr; i++) {
+    const char *pn = nt_str(nt, rq[i], "name");
+    if (pn && sp_streq(pn, vn)) pos = i;
+  }
+  for (int i = 0; i < no; i++) {
+    const char *pn = nt_str(nt, op[i], "name");
+    if (!pn || !sp_streq(pn, vn)) continue;
+    pos = nr + i;
+    int v = nt_ref(nt, op[i], "value");
+    if (v >= 0 && nt_is_str_or_sym_kind(nt_kind(nt, v)) &&
+        visibility_of_name(nt_str(nt, v, nt_kind(nt, v) == NK_SymbolNode ? "value" : "content")) > BVIS_MODULE_FUNCTION)
+      return 1;
+  }
+  const char *mn = c->scopes[sc].name;
+  if (pos < 0 || !mn) return 0;
+  int an = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, cn) {
+    const char *nm = nt_str(nt, cn, "name");
+    if (!nm || !sp_streq(nm, mn) || cn == id) continue;
+    const int *av = nt_call_args(nt, cn, &an);
+    if (!av || pos >= an || !nt_is_str_or_sym_kind(nt_kind(nt, av[pos]))) continue;
+    NodeKind ak = nt_kind(nt, av[pos]);
+    if (visibility_of_name(nt_str(nt, av[pos], ak == NK_SymbolNode ? "value" : "content")) > BVIS_MODULE_FUNCTION) return 1;
+  }
+  return 0;
+}
+
 int g_dedit_send_refusal = -1;
 static const char *cplan_runtime_send_what(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -16736,6 +16780,10 @@ static const char *cplan_runtime_send_what(Compiler *c, int id) {
   /* a literal name should have been rewritten already; only a runtime name
      (a variable, a method result, an interpolated string, ...) reaches here */
   if (nt_is_str_or_sym_kind(a0_k)) return NULL;
+  if (send_param_is_visibility(c, id, av[0]) && cplan_reachable(c, id) &&
+      !cplan_user_names(c, "send") && !cplan_user_names(c, "__send__") && !cplan_user_names(c, "public_send"))
+    return "send of a visibility word (private, protected, public) that a parameter gives is not supported "
+           "(AOT needs a compile-time-known name; write the word as a literal)";
   /* lowered to a static name-dispatch (desugar_dynamic_send) over the
      program's literals AND the methods it defines: a computed name (an
      interpolated `"#{name}="`, a concatenation) resolves there too, and a

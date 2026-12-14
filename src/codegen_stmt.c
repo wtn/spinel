@@ -1833,7 +1833,7 @@ void strbuf_new_of_text(Compiler *c, int v, const char *t, Buf *b) {
   const char *s = t ? t : "";
   if (text_diverges(s) || call_never_returns(c, v) ||
       (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && call_never_returns(c, nt_ref(c->nt, v, "receiver"))) ||
-      strbuf_text_is_box_nil(s))
+      strbuf_text_is_box_nil(s) || strncmp(past_open_parens(s), "SP_UNLIKELY(sp_dedit_c[", 23) == 0 && strstr(s, " : (void)0), sp_raise_nomethod("))
     buf_printf(b, "((void)(%s), (sp_String *)NULL)", s);
   else buf_printf(b, "sp_strface_h_bytes(%s)", s);
 }
