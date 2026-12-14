@@ -44049,7 +44049,27 @@ static void lower_builtin_supers(Compiler *c) {
     int prep_init = path == BSP_PREPENDED && is_initialize_name(mname) && builtin_init_mutable(rname);
     if (path == BSP_PREPENDED && is_initialize_name(mname) && !prep_init) continue;
     if (kfn && ((sh & (SAS_SPLAT | SAS_KW)) || cplan_def_forwards(c, s))) continue;
-    if (!prep_init && (sh & SAS_KW) && bare && !builtin_method_hands_keywords(sp.bowner, mname)) {
+    /* (a bare super from `(*rest, **kw)`, with no other parameter, is the `super(*, **)` the program could write: an
+       empty rest passes nothing, and the splat goes to a builtin that takes any count (Array#push) or whose
+       counts the plan gathers (String#gsub!). Any other shape, or a builtin neither, stays refused) */
+    int lone_rest_kw = 0;
+    if (path == BSP_ARRAY && st->def_node >= 0) {
+      int pn = nt_ref(nt, st->def_node, "parameters"), nreq = 0, nopt = 0, npost = 0, nkw = 0;
+      if (pn >= 0) {
+        nt_arr(nt, pn, "requireds", &nreq); nt_arr(nt, pn, "optionals", &nopt);
+        nt_arr(nt, pn, "posts", &npost); nt_arr(nt, pn, "keywords", &nkw);
+        int rest = nt_ref(nt, pn, "rest"), kwr = nt_ref(nt, pn, "keyword_rest");
+        int req = 0, restp = 0, glo, ghi;
+        lone_rest_kw = !nreq && !nopt && !npost && !nkw && rest >= 0 && nt_kind(nt, rest) == NK_RestParameterNode &&
+                       kwr >= 0 && nt_kind(nt, kwr) == NK_KeywordRestParameterNode &&
+                       ((sp.bowner && sp_streq(sp.bowner, "Array") && builtin_method_plain_params(sp.bowner, mname, &req, &restp) &&
+                         restp && !req) ||
+                        (sp.bowner && sp_streq(sp.bowner, "String") && !builtin_method_takes_keywords(sp.bowner, mname) &&
+                         (sh & SAS_SPLAT) && cplan_super_gathered(c, id, &glo, &ghi)));
+      }
+    }
+    if (!prep_init && (sh & SAS_KW) && bare && !builtin_method_hands_keywords(sp.bowner, mname) &&
+        (path != BSP_ARRAY || !lone_rest_kw)) {
       assert(path != BSP_OBJECT);
       if (path == BSP_ARRAY)
         unsupported_feature(c, id, "a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword "
