@@ -12258,7 +12258,18 @@ static int dsend_self_kernel_guard(Compiler *c, int id, int recv, const char *na
     nt_node_set_ref(nt, or, "right", test);
     guard = or;
   }
-  return guard;
+  /* (and a self whose class answers the name publicly, a builtin's own select among them: an Array or a Hash runs its own) */
+  int sy = ast_sym(nt, name);
+  nt_node_set_str(nt, sy, "unescaped", name);
+  int rt = fwd_new_call(nt, recv, "respond_to?", sy);
+  if (rt < 0) return -1;
+  nt_mark_builtin_call(nt, rt);
+  if (guard < 0) return rt;
+  int or = nt_new_node(nt, "OrNode");
+  if (or < 0) return -1;
+  nt_node_set_ref(nt, or, "left", rt);
+  nt_node_set_ref(nt, or, "right", guard);
+  return or;
 }
 /* An arm of a send on another receiver than self for Kernel function name, given fewer arguments than the function
    takes (kernel_fn_too_few): the object's own method where its class has one, `recv.respond_to?(:name) ||
@@ -13245,6 +13256,18 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       int kbare = !kpriv && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name &&
                   (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) &&
                   !dsend_self_may_define(c, id, use[k]);
+      /* (a send in a method of Object or Kernel, whose self may be a builtin: a name some builtin class answers itself,
+         select on an Array or puts on an IO, is not Kernel's on every self, so the arm chooses by self's class,
+         dsend_self_kernel_guard) */
+      int kg_pre = -1;
+      Scope *kg_sc = kbare ? comp_scope_of(c, id) : NULL;
+      const char *kg_cn = kg_sc && kg_sc->class_id >= 0 && kg_sc->class_id < c->nclasses && !kg_sc->is_cmethod ?
+                          c->classes[kg_sc->class_id].name : NULL;
+      if (kbare && kg_cn && (sp_streq(kg_cn, "Object") || sp_streq(kg_cn, "Kernel")) &&
+          builtin_some_class_answers_ahead_of(use[k], "Object")) {
+        kg_pre = dsend_self_kernel_guard(c, id, recv, use[k]);
+        if (kg_pre >= 0) kbare = 0;
+      }
       nt_node_set_ref(nt, call, "receiver", kbare ? -1 : recv);
       if (kpriv) nt_node_set_int(nt, call, "dsend_kernel_priv", 1);
       /* (the self a receiverless send was given is the arm's too: the bare call it stands for, whose self's
@@ -13255,7 +13278,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          Kernel's bare function on the others, dsend_self_kernel_guard) */
       else if (recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name && !sp_streq(nm, "public_send") &&
                (is_kernel_module_function(use[k]) || kernel_private_method(use[k]))) {
-        int kg = dsend_self_kernel_guard(c, id, recv, use[k]);
+        int kg = kg_pre >= 0 ? kg_pre : dsend_self_kernel_guard(c, id, recv, use[k]);
         int kc = kg >= 0 ? nt_new_node(nt, "CallNode") : -1;
         if (kc >= 0) {
           nt_node_set_ref(nt, kc, "receiver", -1);
@@ -17859,6 +17882,11 @@ static void fwd_move_call(Compiler *c, int id, int call, const char *kind) {
   if (nt_str(nt, call, "dyn_name")) {
     nt_node_set_int(nt, id, "dyn_arm", 1);
     nt_node_set_str(nt, id, "dyn_name", nt_str(nt, call, "dyn_name"));
+    /* (an arm on self that only subclasses answer keeps its pick of the def or Kernel's function) */
+    if (nt_ref(nt, call, "dsend_kernel_guard") >= 0 && nt_ref(nt, call, "dsend_kernel_else") >= 0) {
+      nt_node_set_ref(nt, id, "dsend_kernel_guard", nt_ref(nt, call, "dsend_kernel_guard"));
+      nt_node_set_ref(nt, id, "dsend_kernel_else", nt_ref(nt, call, "dsend_kernel_else"));
+    }
   }
   if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
   if (col >= 0) nt_node_set_int(nt, id, "node_col", col);

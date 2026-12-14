@@ -22459,6 +22459,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (g_emit_sym_rt) {
     buf_puts(b, "  sp_json_sym_intern_fn = sp_sym_intern;\n");
     buf_puts(b, "  sp_sym_intern_n_fn = sp_sym_intern_n;\n");
+    buf_puts(b, "  sp_sym_lookup_n_fn = sp_sym_lookup_n;\n");
   }
   if (g_emit_obj_dispatch) {
     buf_puts(b, "  sp_obj_inspect_fn = sp_obj_inspect_sw;\n");
@@ -28426,6 +28427,13 @@ static void emit_sym_rt(Compiler *c, Buf *b) {
                     "if((uint32_t)sp_ndyn+1u>((uint32_t)sp_dsym_ix[0]+1u)/2u)sp_dsym_ix_grow();"
                     "char *_d=sp_str_alloc_nogc(n);if(n)memcpy(_d,s,n);"
                     "int _id=sp_ndyn++;sp_dyn_syms[_id]=_d;sp_dsym_ix_put(_id,h);return (sp_sym)(%d+_id);}\n", ns);
+    buf_puts(b, "static int sp_sym_lookup_n(const char *s,size_t n){uint32_t h=sp_sym_hash_n(s,n);");
+    if (ns > 0)
+      buf_puts(b, "{uint32_t i=h&SP_SYM_HMASK;uint64_t e;"
+                  "while((e=sp_sym_htab[i])!=0){if((uint32_t)(e>>32)==h){int id=(int)(uint32_t)e-1;const char*_c=sp_sym_names[id];"
+                  "if(sp_str_byte_len(_c)==n&&memcmp(_c,s,n)==0)return id;}"
+                  "i=(i+1)&SP_SYM_HMASK;}}");
+    buf_printf(b, "int _f=sp_dsym_find(s,n,h);return _f>=0?%d+_f:-1;}\n", ns);
     buf_printf(b, "%ssp_sym sp_sym_intern(const char *s){return sp_sym_intern_n(s,s?strlen(s):0);}\n\n",
                g_ext_init_name ? "" : "static ");
   }

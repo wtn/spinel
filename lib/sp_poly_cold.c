@@ -3564,7 +3564,32 @@ sp_RbVal sp_exc_enc_char_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 4); }
 sp_RbVal sp_exc_enc_bytes_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 5); }
 sp_RbVal sp_exc_enc_readagain_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 6); }
 sp_RbVal sp_exc_enc_incomplete_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 7); }
+static sp_bool sp_poly_responds_builtin_uncached(sp_RbVal v, const char *m, int has_console);
+/* A program object's answer depends on its class and the name only: a small table keeps the answers by class id
+   and the name's Symbol, one 64-bit word per slot (the Symbol in the high 31 bits, the class id below it, the answer
+   in bit 0), so a hit is an exact match */
 sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) {
+  /* (a program object's answer is its class's; so is an Array's or a Hash's that is no subclass's box, and a Range's) */
+  int by_cls = v.tag == SP_TAG_OBJ &&
+               (v.cls_id >= 0 ? !sp_poly_is_array_kind(v.cls_id) && !sp_poly_is_hash_kind(v.cls_id)
+                              : ((sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id)) &&
+                                 !(sp_bsub_cls_fn && sp_bsub_cls_fn(v) >= 0)) ||
+                                v.cls_id == SP_BUILTIN_RANGE);
+  if (!m || !sp_sym_lookup_n_fn || !by_cls)
+    return sp_poly_responds_builtin_uncached(v, m, has_console);
+  /* a name with no Symbol is no method of the program (define_method makes one), and is answered without the table */
+  int sid = sp_sym_lookup_n_fn(m, strlen(m));
+  if (sid < 0 || sid >= 0x7FFFFFFF) return sp_poly_responds_builtin_uncached(v, m, has_console);
+  sp_sym sy = (sp_sym)sid;
+  uint64_t key = ((uint64_t)(uint32_t)sy << 33) | ((uint64_t)(uint32_t)v.cls_id << 1);
+  unsigned slot = (unsigned)((((uint32_t)sy * 2654435761u) ^ ((uint32_t)v.cls_id * 40503u)) >> 8) & 255;
+  uint64_t w = sp_responds_memo[slot];
+  if (w && (w & ~(uint64_t)1) == key) return (sp_bool)(w & 1);
+  sp_bool r = sp_poly_responds_builtin_uncached(v, m, has_console);
+  sp_responds_memo[slot] = key | (r ? 1 : 0);
+  return r;
+}
+static sp_bool sp_poly_responds_builtin_uncached(sp_RbVal v, const char *m, int has_console) {
   const char *cn;
   if (!m) return 0;
   if (sp_str_in_list(m, sp_gen_responds_object)) {
