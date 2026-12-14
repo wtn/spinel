@@ -28016,7 +28016,11 @@ CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, -1, cid, "to_ary", CT_METHODS | CT_SHARED, &ml);
   if (mi < 0 || cplan_undefined(c, cid, 0, "to_ary")) return none;
-  if (ml.def_class >= 0 && cplan_conv_zero_enters(c, mi) && scope_has_callable_symbol(c, mi))
+  /* (a to_ary that yields is spliced where a call gives it a block: the conversion runs its proc form, which
+     emission writes where proc_form_live says so) */
+  int pfi = scope_proc_form_of(c, mi);
+  if (pfi >= 0 && proc_form_live(c, pfi) && !scope_is_shadowed(c, mi)) mi = pfi;
+  if (ml.def_class >= 0 && cplan_conv_zero_enters(c, mi) && (c->scopes[mi].is_proc_form || scope_has_callable_symbol(c, mi)))
     return (CplanClassHook){ mi, ml.def_class };
   if (err_msg && err_cap && !c->scopes[mi].is_cmethod)
     call_static_arity_error(c, &c->scopes[mi], 0, NULL, err_msg, err_cap);
