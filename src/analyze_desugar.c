@@ -30167,6 +30167,8 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     }
     int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));
     if (!na) { free(chained); free(in_default); free(defcls); return changed; }
+    /* (self as the lowered super's receiver is the one the copy of Enumerable's method takes boxed: enum_super_self) */
+    if (nt_int(nt, generic, "enum_super", 0) && nt_kind(nt, recv_read) == NK_SelfNode) nt_node_set_int(nt, recv_read, "enum_super_self", 1);
     na[0] = recv_read; for (int j = 0; j < an; j++) na[j + 1] = av[j];
     /* a fresh arguments node: the old one may be shared with a call the
        Enumerator each rule rewrote onto it (an orphan keeps a reference) */

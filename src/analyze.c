@@ -43361,23 +43361,11 @@ static void super_spread_by_length(Compiler *c, int id, const int *range) {
     if (kn && sp_streq(kn, nm)) nt_node_set_int(nt, k, "stands_written", 1);
   }
 }
-/* A reopened Array, Hash or Range, whose Enumerable is the builtin's own: a super in its method reaches a method the program adds to Enumerable.
-   Not where a program subclass of it defines the name too: the method is then called with the subclass's object as self,
-   which the copy of Enumerable's method does not take unboxed (the super stays, as it was) */
-static int super_site_enum_builtin(Compiler *c, int cid, int id, const char *mname) {
+/* A reopened Array, Hash or Range, whose Enumerable is the builtin's own: a super in its method reaches a method the program adds to Enumerable */
+static int super_site_enum_builtin(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses) return 0;
   const char *n = c->classes[cid].name;
-  if (!n || !is_builtin_reopen(n) || !(sp_streq(n, "Array") || sp_streq(n, "Hash") || sp_streq(n, "Range"))) return 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    int hops = 0;
-    for (int a = c->classes[k].parent; k != cid && a >= 0 && a < c->nclasses && hops < c->nclasses; a = c->classes[a].parent, hops++) {
-      if (a != cid) { if (a == c->classes[a].parent) break; continue; }
-      { int t = call_target(c, id, k, mname, CT_METHODS, NULL);
-        if (t >= 0 && c->scopes[t].class_id == k) return 0; }
-      break;
-    }
-  }
-  return 1;
+  return n && is_builtin_reopen(n) && (sp_streq(n, "Array") || sp_streq(n, "Hash") || sp_streq(n, "Range"));
 }
 /* Each `super` the call plan finds no method of the program's for, whose
    builtin owner has a call path from a program object's self
@@ -43416,7 +43404,7 @@ static void lower_builtin_supers(Compiler *c) {
     const char *mname = comp_scope_user_name(st);
     /* (Enumerable's method, which no builtin owner carries: the site's copy desugar_builtins made answers it) */
     int ecopy = (int)nt_int(nt, id, "enum_copy", -1);
-    int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && (comp_enum_reaches(c, st->class_id) || super_site_enum_builtin(c, st->class_id, id, mname)) &&
+    int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && (comp_enum_reaches(c, st->class_id) || super_site_enum_builtin(c, st->class_id)) &&
                      (ecopy >= 0 || core_method_vis("Enumerable", mname, 0, NULL) == 1);   /* (not is_array_enum_method's Array-only extras: join) */
     if (path == BSP_NONE && !enum_super) continue;
     int blk = nt_ref(nt, id, "block");

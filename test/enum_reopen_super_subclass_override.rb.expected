@@ -1,0 +1,5 @@
+[:mya, [:arr, [:enum, 1]]]
+[:arr, [:enum, 2]]
+[:walk, [[:a, 1]]]
+[:myb, [:arr, [:enum, 2]]]
+[:myh, [:h, [:enum, 1]]]
