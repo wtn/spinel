@@ -23117,6 +23117,53 @@ static int fwd_new_node_like(NodeTable *nt, int like, const char *ty) {
   nt_copy_loc(nt, id, like);
   return id;
 }
+/* `def new(*a, &b) = b ? old(*a, &b) : old(*a)` for an alias of a builtin Enumerable method written in a
+   `module Enumerable` body, at the alias node's place: the module has no def of the old name to copy, and a
+   nil `&b` handed on would count as a block (`fold(:+)`, `slices(2)`) */
+static int enum_alias_fwd_def(NodeTable *nt, int at, const char *newname, const char *oldname) {
+  int def = fwd_new_node_like(nt, at, "DefNode"), pn = fwd_new_node_like(nt, at, "ParametersNode");
+  int rp = fwd_new_node_like(nt, at, "RestParameterNode"), bp = fwd_new_node_like(nt, at, "BlockParameterNode");
+  int sp[2], ba = fwd_new_node_like(nt, at, "BlockArgumentNode");
+  int rr[2], br[2];
+  for (int k = 0; k < 2; k++) {
+    rr[k] = fwd_new_node_like(nt, at, "LocalVariableReadNode");
+    br[k] = fwd_new_node_like(nt, at, "LocalVariableReadNode");
+    sp[k] = fwd_new_node_like(nt, at, "SplatNode");
+    if (rr[k] < 0 || br[k] < 0 || sp[k] < 0) return -1;
+    nt_node_set_str(nt, rr[k], "name", "ea_rest");
+    nt_node_set_str(nt, br[k], "name", "ea_blk");
+    nt_node_set_ref(nt, sp[k], "expression", rr[k]);
+  }
+  if (def < 0 || pn < 0 || rp < 0 || bp < 0 || ba < 0) return -1;
+  nt_node_set_str(nt, rp, "name", "ea_rest");
+  nt_node_set_str(nt, bp, "name", "ea_blk");
+  nt_node_set_ref(nt, pn, "rest", rp);
+  nt_node_set_ref(nt, pn, "block", bp);
+  nt_node_set_ref(nt, ba, "expression", br[0]);
+  int with = fwd_new_call(nt, -1, oldname, sp[0]), without = fwd_new_call(nt, -1, oldname, sp[1]);
+  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
+  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode"), body = nt_new_node(nt, "StatementsNode");
+  if (with < 0 || without < 0 || ys < 0 || ns < 0 || el < 0 || ifn < 0 || body < 0) return -1;
+  nt_copy_loc(nt, with, at);
+  nt_copy_loc(nt, without, at);
+  nt_node_set_ref(nt, with, "block", ba);
+  nt_node_set_arr(nt, ys, "body", &with, 1);
+  nt_node_set_arr(nt, ns, "body", &without, 1);
+  nt_node_set_ref(nt, el, "statements", ns);
+  nt_node_set_ref(nt, ifn, "predicate", br[1]);
+  nt_node_set_ref(nt, ifn, "statements", ys);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  nt_node_set_arr(nt, body, "body", &ifn, 1);
+  nt_node_set_str(nt, def, "name", newname);
+  nt_node_set_str(nt, def, "locals", "ea_rest,ea_blk");
+  nt_node_set_int(nt, def, "enum_alias_fwd", 1);
+  nt_node_set_ref(nt, def, "receiver", -1);
+  nt_node_set_ref(nt, def, "parameters", pn);
+  nt_node_set_ref(nt, def, "body", body);
+  { int decl[] = { rp, bp, rr[0], rr[1], br[0], br[1] };
+    for (size_t d = 0; d < sizeof decl / sizeof decl[0]; d++) nt_node_set_int(nt, decl[d], "decl", def); }
+  return def;
+}
 /* is there a def of `name` at all? def_shape_by_name answers -1 both for
    none and for a `...` forwarder's own def (which takes its target's
    shape), and only the first is a callee no def describes */
@@ -26970,6 +27017,49 @@ static void bi_flag_calls(NodeTable *nt, int id) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) bi_flag_calls(nt, _ch); }
 }
 
+/* The copy of an alias's forwarding def (enum_alias_fwd_def) made for call site: with a literal block it keeps the arm
+   that hands the block on, with none the other, so each arm has the type of its own call (a `&b` keeps both); and a
+   site of n plain arguments takes them as n required parameters in place of the rest, so the builtin it forwards to
+   is called with the arity the site has. */
+static void enum_alias_pick_arm(NodeTable *nt, int copy, int site) {
+  int site_block = nt_ref(nt, site, "block");
+  if (site_block >= 0 && nt_kind(nt, site_block) != NK_BlockNode) return;
+  int body = nt_ref(nt, copy, "body");
+  int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (bn != 1 || nt_kind(nt, bb[0]) != NK_IfNode) return;
+  int arm = site_block >= 0 ? nt_ref(nt, bb[0], "statements") : nt_ref(nt, nt_ref(nt, bb[0], "subsequent"), "statements");
+  if (arm < 0) return;
+  nt_node_set_ref(nt, copy, "body", arm);
+  int ac = 0; const int *av = nt_call_args(nt, site, &ac);
+  for (int k = 0; k < ac; k++)
+    if (nt_kind(nt, av[k]) == NK_SplatNode || nt_kind(nt, av[k]) == NK_KeywordHashNode || nt_kind(nt, av[k]) == NK_ForwardingArgumentsNode) return;
+  int an = 0; const int *ab = nt_arr(nt, arm, "body", &an);
+  int call = an == 1 ? ab[0] : -1, args = call >= 0 ? nt_ref(nt, call, "arguments") : -1;
+  int pn = nt_ref(nt, copy, "parameters"), rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1;
+  if (args < 0 || rest < 0) return;
+  int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
+  int *np = sp_xmalloc(sizeof(int) * (size_t)(rn + ac + 1)), *reads = sp_xmalloc(sizeof(int) * (size_t)(ac + 1));
+  memcpy(np, reqs, sizeof(int) * (size_t)rn);
+  char locals[256] = "";
+  for (int k = 0; k < ac; k++) {
+    char nm[24]; snprintf(nm, sizeof nm, "ea_%d", k);
+    int rp = nt_new_node(nt, "RequiredParameterNode"), rd = nt_new_node(nt, "LocalVariableReadNode");
+    if (rp < 0 || rd < 0) { free(np); free(reads); return; }
+    nt_node_set_str(nt, rp, "name", nm); nt_node_set_str(nt, rd, "name", nm);
+    nt_node_set_int(nt, rp, "decl", copy); nt_node_set_int(nt, rd, "decl", copy);
+    nt_copy_loc(nt, rp, rest); nt_copy_loc(nt, rd, rest);
+    np[rn + k] = rp; reads[k] = rd;
+    strcat(locals, nm); strcat(locals, ",");
+  }
+  strcat(locals, "ea_blk");
+  /* the arm's call: its splat of the rest becomes the reads, ahead of the block it hands on */
+  nt_node_set_arr(nt, args, "arguments", reads, ac);
+  nt_node_set_arr(nt, pn, "requireds", np, rn + ac);
+  nt_node_set_ref(nt, pn, "rest", -1);
+  nt_node_set_str(nt, copy, "locals", locals);
+  free(np); free(reads);
+}
+
 /* The calls in the `else` of the copy `copy`'s closing `if block_given?`,
    flagged enum_dead_arm: the copy serves a call with a literal block and
    no definition in enumerable.rb calls itself, so that arm never runs. */
@@ -27175,7 +27265,8 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
         nt_node_set_str(nt, j, "enum_label", elab);
     }
     { int sb = nt_ref(nt, id, "block");
-      if (bi < x->nbuiltin && sb >= 0 && nt_kind(nt, sb) == NK_BlockNode) bi_flag_dead_else(nt, copy); }
+      if (bi < x->nbuiltin && sb >= 0 && nt_kind(nt, sb) == NK_BlockNode) bi_flag_dead_else(nt, copy);
+      if (nt_int(nt, copy, "enum_alias_fwd", 0)) enum_alias_pick_arm(nt, copy, id); }
     if (nbn >= cap) { cap *= 2; int *g = (int *)realloc(nb, sizeof(int) * (size_t)cap); if (!g) RET(0); nb = g; }
     nb[nbn++] = copy;
     /* the builtins/ definition the reopening replaced, for a receiver whose
@@ -27302,10 +27393,11 @@ int desugar_builtins(Compiler *c) {
         /* (an alias of an earlier alias copies that alias's copy) */
         for (int j = naliased - 1; od < 0 && j >= 0; j--)
           if (sp_streq(nt_str(nt, aliased[j], "name"), ov)) od = aliased[j];
-        if (od < 0) { enum_alias_bare_add(nv); continue; }
-        int cl = nt_clone_subtree(nt, od);
+        int cl;
+        if (od < 0 && (builtin_enum_name_index(ov) >= 0 || bi_enum_receivers_answer(ov))) cl = enum_alias_fwd_def(nt, bb[k], nv, ov);
+        else if (od < 0) { enum_alias_bare_add(nv); continue; }
+        else { cl = nt_clone_subtree(nt, od); if (cl >= 0) nt_node_set_str(nt, cl, "name", nv); }
         if (cl < 0) continue;
-        nt_node_set_str(nt, cl, "name", nv);
         aliased = sp_xrealloc(aliased, sizeof(int) * (size_t)(naliased + 1));
         apos = sp_xrealloc(apos, sizeof(int) * (size_t)(naliased + 1));
         apos[naliased] = k;
