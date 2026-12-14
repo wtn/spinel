@@ -19673,10 +19673,37 @@ int desugar_value_callable_forwards(Compiler *c) {
        a boxed receiver answers the Enumerator where the forward answered an Array of nils */
     if (ex >= 0 && (nt_kind(nt, ex) == NK_LocalVariableReadNode ||
                     nt_kind(nt, ex) == NK_NilNode) &&
-        infer_type(c, ex) == TY_NIL && nt_ref(nt, id, "receiver") >= 0) {
-      nt_node_set_ref(nt, id, "block", -1);
-      changed = 1;
-      continue;
+        infer_type(c, ex) == TY_NIL) {
+      const char *bn = nt_str(nt, id, "name");
+      int brecv = nt_ref(nt, id, "receiver");
+      /* `tap` with no block raises LocalJumpError, where the receiver is a literal or a variable (it reads
+         nothing the raise would skip) */
+      if (brecv >= 0 && bn && sp_streq(bn, "tap") && nt_ref(nt, id, "arguments") < 0 &&
+          !an_user_defines_or_reads(c, "tap") && !cplan_object_method_named(c, "tap") &&
+          (nt_kind(nt, brecv) == NK_IntegerNode || nt_kind(nt, brecv) == NK_FloatNode ||
+           nt_kind(nt, brecv) == NK_StringNode || nt_kind(nt, brecv) == NK_SymbolNode ||
+           nt_kind(nt, brecv) == NK_NilNode || nt_kind(nt, brecv) == NK_TrueNode ||
+           nt_kind(nt, brecv) == NK_FalseNode || nt_kind(nt, brecv) == NK_LocalVariableReadNode)) {
+        int ecn = ast_const_read(nt, "LocalJumpError");
+        int emn = ast_str(nt, "no block given (yield)");
+        int ea[2] = { ecn, emn };
+        int eargs = ast_args(nt, ea, 2);
+        nt_node_set_str(nt, id, "name", "raise");
+        nt_node_set_ref(nt, id, "receiver", -1);
+        nt_node_set_ref(nt, id, "arguments", eargs);
+        nt_node_set_ref(nt, id, "block", -1);
+        nt_node_set_int(nt, id, "lje_noreason", 1);
+        comp_grow_node_arrays(c);
+        c->nscope[ecn] = c->nscope[emn] = c->nscope[eargs] = c->nscope[id];
+        changed = 1;
+        continue;
+      }
+      /* (a receiverless `loop`, whose blockless call is an Enumerator) */
+      if (brecv >= 0 || (bn && sp_streq(bn, "loop") && nt_ref(nt, id, "arguments") < 0)) {
+        nt_node_set_ref(nt, id, "block", -1);
+        changed = 1;
+        continue;
+      }
     }
     /* An anonymous `&` (`def each(&) = @items.each(&)`) forwards the method's
        own block, which the inline path splices at every caller: the method
