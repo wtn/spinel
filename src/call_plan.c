@@ -23660,7 +23660,9 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
                : (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
                                                     : disp_forward_call(nt, name, w->ar, w->blk);
     if (rec_aref) nt_node_set_int(nt, call, "index_ctor", w->cls + 1);
-    if (str_reader) nt_mark_builtin_call(nt, call);
+    /* (the builtin's own method on self: an alias of its name to the class's own method, `alias_method :+, :plus_with`,
+       is not the call's) */
+    if (str_reader || own) nt_mark_builtin_call(nt, call);
     /* (a builtin's own singleton method, which a program's def of the name runs after: Kernel's module function bare, as
        desugar_kernel_recv leaves `Kernel.puts x`, any other builtin's the call on its constant, which its emitter lowers) */
     BuiltinSingletonAt own_sg = sg && w->ar >= 0 ? ver_builtin_cside(c, cls, name, w->ar) : (BuiltinSingletonAt){ BSA_UNKNOWN, 0 };
