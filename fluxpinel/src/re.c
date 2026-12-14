@@ -233,8 +233,9 @@ static sp_RbVal fx_re_match_write(FxFrame *f, const pm_match_write_node_t *w) {
   return v;
 }
 
-/* Whether a method body can set the registers: a Regexp literal, or a call
-   of a method of the match family. A nested def has its own frame. The
+/* Whether a method body can set or read the registers: a Regexp literal, a
+   read of $~, $1 or Regexp.last_match, or a call of a method of the match
+   family. A nested def has its own frame. The
    calls that match only with a Regexp argument (index, slice, [] and their
    kin) count for sure when an argument can be a Regexp that the body does
    not hold in a literal (a constant, a call), and count when the call of the
@@ -312,11 +313,17 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
   case PM_REGULAR_EXPRESSION_NODE:
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
   case PM_MATCH_WRITE_NODE:
+  case PM_NUMBERED_REFERENCE_READ_NODE:
+  case PM_BACK_REFERENCE_READ_NODE:
     *hit = 2;
     return false;
+  case PM_GLOBAL_VARIABLE_READ_NODE:
+    if (!strcmp(sp_sym_to_s(fx_sym(((const pm_global_variable_read_node_t *)n)->name)), "$~")) { *hit = 2; return false; }
+    return true;
   case PM_CALL_NODE: {
     const pm_call_node_t *c = (const pm_call_node_t *)n;
     const char *s = sp_sym_to_s(fx_sym(c->name));
+    if (!strcmp(s, "last_match") && c->receiver) { *hit = 2; return false; }
     for (int i = 0; names[i]; i++)
       if (!strcmp(s, names[i])) { *hit = 2; return false; }
     int is_arg = 0, is_eqq = !strcmp(s, "===");
@@ -359,7 +366,8 @@ static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf, int argc, const
     for (int i = 0; i < argc && !any; i++) any = fx_is_regexp(argv[i]);
     if (!any) return 0;
   }
-  sp_re_frame_push(rf);
+  /* a method starts with $~ nil, as in CRuby */
+  sp_re_frame_push_fresh(rf);
   return 1;
 }
 
