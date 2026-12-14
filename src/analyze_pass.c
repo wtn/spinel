@@ -24376,6 +24376,9 @@ int desugar_dir_surface(Compiler *c) {
 }
 
 
+/* The curry chain being walked applies a block, which the run-time curry takes no part of (curry_chain) */
+static int g_curry_blk;
+
 /* Resolve a forwarded callable reference (`&inline_lambda` / `&proc_var` /
    `&method(:m)`) to the body statements and parameters of its definition.
    Returns 1 with *out_body / *out_pn set, else 0. Mirrors fwd_callable_arity's
@@ -24388,6 +24391,9 @@ static int fwd_callable_def(Compiler *c, int ref, int *out_body, int *out_pn) {
       sp_streq(nt_str(nt, ref, "name"), "method")) {
     int mi = method_obj_target_mi(c, ref);
     if (mi < 0) return 0;
+    /* (a wrapper of a builtin receiver's method, `[1].method(:m)`: its first parameter is the receiver, so its
+       parameters are no count of the method's) */
+    if (c->scopes[mi].name && strncmp(c->scopes[mi].name, "__bam_", 6) == 0 && !g_curry_blk) return 0;
     int dn = c->scopes[mi].def_node;
     *out_body = c->scopes[mi].body;
     *out_pn = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
@@ -24812,6 +24818,7 @@ static int curry_chain(Compiler *c, int node, int *applied, int *arity, TyKind *
       return 1;
     }
     if (is_proc_invoke(nm)) {
+      if (nt_ref(nt, node, "block") >= 0) g_curry_blk = 1;
       if (!curry_chain(c, recv, applied, arity, ret, depth + 1)) return 0;
       /* one application per argument: curry[a, b] applies two */
       int a2 = nt_ref(nt, node, "arguments");
@@ -24841,7 +24848,10 @@ static int curry_chain(Compiler *c, int node, int *applied, int *arity, TyKind *
    `node` is a recognized curry chain. */
 int curry_apply_info(Compiler *c, int node, int *out_complete, TyKind *out_ret) {
   int applied = 0, arity = 0; TyKind ret = TY_UNKNOWN;
-  if (!curry_chain(c, node, &applied, &arity, &ret, 0)) return 0;
+  g_curry_blk = 0;
+  int walked = curry_chain(c, node, &applied, &arity, &ret, 0);
+  g_curry_blk = 0;
+  if (!walked) return 0;
   /* A zero-arity base realizes on its first application, which carries no
      argument at all (`->() { 5 }.curry.call`) -- #3654 */
   *out_complete = (arity > 0 ? applied >= arity : applied >= 0);

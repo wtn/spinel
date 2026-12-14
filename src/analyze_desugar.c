@@ -11974,7 +11974,7 @@ void enum_send_copy_take_own(NodeTable *nt, int call) {
   if (nt_int(nt, call, "enum_copy", -1) >= 0) return;
   int bi = builtin_enum_name_index(nt_str(nt, call, "name"));
   if (bi < 0 || bi >= g_enum_send_copy_n || g_enum_send_copy[bi] < 0) return;
-  if (!nt_int(nt, g_enum_send_copy[bi], "enum_own_def", 0)) return;
+  if (!nt_int(nt, g_enum_send_copy[bi], "enum_own_def", 0) && !nt_pass_flag(nt, g_enum_send_copy[bi], NT_PF_ENUM_PROG_DEF)) return;
   enum_send_copy_take(nt, call);
 }
 
@@ -28019,6 +28019,14 @@ static int enum_class_owns(const char *cls, const char *nm, int blk) {
     return sp_streq(nm, "each_with_index") || sp_streq(nm, "each_with_object") ||
            sp_streq(nm, "with_index") || sp_streq(nm, "with_object");
   if (!builtin_method_known(cls, nm)) return 0;
+  /* (the facts hold the inherited public methods too: a Range's own are these, and the others, sum among them, are
+     Enumerable's, which a program's reopening of the module replaces) */
+  if (sp_streq(cls, "Range")) {
+    static const char *const range_own[] = { "%", "==", "===", "begin", "bsearch", "count", "cover?", "each", "end", "entries",
+      "eql?", "exclude_end?", "first", "hash", "include?", "inspect", "last", "max", "member?", "min", "minmax", "overlap?",
+      "reverse_each", "size", "step", "to_a", "to_s", "to_set", NULL };
+    if (!str_in(nm, range_own)) return 0;
+  }
   if (blk && sp_streq(cls, "Array") && sp_streq(nm, "minmax")) return 0;
   if (blk && sp_streq(cls, "Range") &&
       (sp_streq(nm, "count") || sp_streq(nm, "min") || sp_streq(nm, "max") || sp_streq(nm, "minmax"))) return 0;
@@ -29652,7 +29660,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     /* (a program's Enumerable method of a name Range has none of, sum,
        answers the Range) */
     if (range_own && nt_ref(nt, id, "block") < 0 &&
-        !(an_enum_prog_method(c, name) && !builtin_method_known("Range", name))) continue;
+        !(an_enum_prog_method(c, name) && !enum_class_owns("Range", name, 0))) continue;
     /* the Range arm of a boxed receiver's minmax (range_arm below), and the
        OpenStruct arm (os_arm), and the Module arm (cls_arm): the poly
        dispatch answers them, off the endpoints, with the member or by the
@@ -29859,7 +29867,8 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        definition's copy, which is the builtin's form; a reopening's method
        is no builtin's, and the call keeps its route */
     int bi_marked = cplan_builtin_call(c, id) && !nt_int(nt, id, "enum_super", 0);
-    if (bi_marked && (nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF) || nt_int(nt, copy, "enum_own_def", 0))) continue;
+    if (bi_marked && !(nt_int(nt, id, "bam_enum_call", 0) && nt_int(nt, id, "enum_copy_own", -1) < 0) &&
+        (nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF) || nt_int(nt, copy, "enum_own_def", 0))) continue;
     /* a program's `module Enumerable` method is behind the receiver's class:
        an Array's own find_index or take_while, a Hash's own any?, a Range's
        own minmax answer first, as CRuby looks the class up before the
@@ -29874,7 +29883,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     /* a receiver known only at run time: the classes among them that have
        their own method of the name take the builtins/ definition's copy, by
        an is_a? test ahead of the reopening's (own_arm) */
-    int own_copy = -1, own_arm = 0;
+    int own_copy = -1, own_arm = 0, own_asis = 0;
     if (rt == TY_POLY && nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF)) {
       own_copy = (int)nt_int(nt, id, "enum_copy_own", -1);
       const char *oq = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name;
@@ -29883,8 +29892,15 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       if (own_arm && call_target(c, id, -1, nt_str(nt, own_copy, "name"), CT_TOP, NULL) < 0) own_arm = 0;
       /* a name builtins/ has no definition of that a builtin receiver
          answers itself (map, uniq, entries) has no copy for the classes
-         that own it: the call keeps its typed dispatch */
-      if ((own_copy < 0 || own_copy >= nt->count) && bi_enum_receivers_answer(oq)) continue;
+         that own it: the call keeps its typed dispatch, as the owners' arm
+         where one of them owns the name (sum: an Array's) and a bound
+         Method's call (bam_enum_call) is the other classes' reopening */
+      if ((own_copy < 0 || own_copy >= nt->count) && bi_enum_receivers_answer(oq)) {
+        if (!nt_int(nt, id, "bam_enum_call", 0)) continue;
+        for (int k = 0; enum_owner_classes[k]; k++)
+          if (enum_class_owns(enum_owner_classes[k], oq, nt_ref(nt, id, "block") >= 0)) own_arm = own_asis = 1;
+        if (!own_asis) continue;
+      }
     }
     const char *gn = nt_str(nt, copy, "name");
     if (!gn || call_target(c, id, -1, gn, CT_TOP, NULL) < 0) continue;
@@ -30202,8 +30218,20 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     /* the own arm: the builtins/ definition's copy of the generic call */
     if (own_arm && own_stmts != -1) {
       int g2 = nt_clone_subtree(nt, generic);
+      if (g2 >= 0 && own_asis) {   /* the call as written, on the receiver the arm tests */
+        char rn3[64]; snprintf(rn3, sizeof rn3, "__enumrecv_%s", comp_node_tag(c, id));
+        int rr = nt_new_node(nt, "LocalVariableReadNode");
+        if (rr < 0) g2 = -1;
+        else {
+          nt_node_set_str(nt, rr, "name", rn3); nt_node_set_int(nt, rr, "depth", 0);
+          nt_node_set_str(nt, g2, "name", qn);
+          nt_node_set_ref(nt, g2, "receiver", rr);
+          nt_node_set_ref(nt, g2, "arguments", args);
+          nt_mark_builtin_call(nt, g2);
+        }
+      }
       if (g2 >= 0) {
-        nt_node_set_str(nt, g2, "name", nt_str(nt, own_copy, "name"));
+        if (!own_asis) nt_node_set_str(nt, g2, "name", nt_str(nt, own_copy, "name"));
         if (own_stmts >= 0) nt_node_set_arr(nt, own_stmts, "body", &g2, 1);
         else {
           int st = -3 - own_stmts;
