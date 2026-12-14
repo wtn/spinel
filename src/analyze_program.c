@@ -421,6 +421,7 @@ void prog_sort(Compiler *c, int *v, int n, const int *node_of) {
    naming the reader. */
 int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader) {
   int o = elab_order(c, a, b);
+  if (o == PROG_UNKNOWN) o = elab_file_done_before(c, a, b) ? PROG_BEFORE : elab_file_done_before(c, b, a) ? PROG_AFTER : PROG_UNKNOWN;
   if (o == PROG_UNKNOWN) {
     char msg[256];
     snprintf(msg, sizeof msg, "load model: %s reads the order of two files, one of them loaded at no fixed point, for now", reader);

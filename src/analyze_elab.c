@@ -1680,6 +1680,61 @@ int elab_order(Compiler *c, int a, int b) {
   return ea < eb ? PROG_BEFORE : PROG_AFTER;
 }
 
+/* The file a LoadNode sits in (its physical source file), or -1. */
+static int lr_ld_src_file(const NodeTable *nt, int ld) {
+  long long f = nt_int(nt, ld, "node_src_file", -1);
+  if (f < 0) f = nt_int(nt, ld, "node_file", -1);
+  return f >= 0 && f < nt_nroots(nt) ? (int)f : -1;
+}
+/* Can a require reach file `to` from file `from`: through the requires that run for sure (sure), or through any
+   require, a computed one included (!sure)? seen marks the files visited. */
+static int lr_file_reaches(const NodeTable *nt, int from, int to, int sure, unsigned char *seen) {
+  if (from == to) return 1;
+  if (seen[from]) return 0;
+  seen[from] = 1;
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    if (lr_ld_src_file(nt, ld) != from) continue;
+    if (sure && nt_int(nt, ld, "req_deferred", 0)) continue;
+    if (prog_load_open(nt, ld) || prog_load_ncand(nt, ld) > 0) {
+      if (sure) continue;
+      return 1;
+    }
+    int t = (int)nt_int(nt, ld, "target_file", -1);
+    if (t > 0 && t < nt_nroots(nt) && lr_file_reaches(nt, t, to, sure, seen)) return 1;
+  }
+  return 0;
+}
+/* Has the file of node a run to its end before node b runs, whatever order the load graph leaves the two files
+   in: b's file requires a's, for sure and ahead of b, and a's file reaches b's by no require (a cycle would leave
+   a's statements after b)? */
+int elab_file_done_before(Compiler *c, int a, int b) {
+  const NodeTable *nt = c->nt;
+  int fa, fb, rank;
+  elab_top_place(c, a, &fa, &rank);
+  elab_top_place(c, b, &fb, &rank);
+  if (fa <= 0 || fb <= 0 || fa == fb) return 0;
+  LoadPoint pb = elab_point_of(c, b);
+  if (pb.region < 0) return 0;
+  int n = nt_nroots(nt), ok = 0;
+  unsigned char *seen = sp_xcalloc((size_t)n, 1);
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    if (ok) break;
+    if (lr_ld_src_file(nt, ld) != fb || nt_int(nt, ld, "req_deferred", 0) || prog_load_open(nt, ld) || prog_load_ncand(nt, ld) > 0) continue;
+    LoadPoint pl = elab_point_of(c, ld);
+    if (pl.region != pb.region || pl.seq >= pb.seq || elab_point_may(c, ld) || elab_point_partial(c, ld)) continue;
+    int t = (int)nt_int(nt, ld, "target_file", -1);
+    if (t <= 0 || t >= n) continue;
+    memset(seen, 0, (size_t)n);
+    ok = lr_file_reaches(nt, t, fa, 1, seen);
+  }
+  if (ok) {
+    memset(seen, 0, (size_t)n);
+    ok = !lr_file_reaches(nt, fa, fb, 0, seen);
+  }
+  free(seen);
+  return ok;
+}
+
 /* prog_sort's key in the record's order: the statement's seq, a node
    under no file last. */
 long long elab_sort_key(Compiler *c, int node) {
