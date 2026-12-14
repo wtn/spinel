@@ -1662,6 +1662,10 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   if (!check && !blk && fx_kernel_private(name) && (plain || !fx_builtin_responds(recv, name)) &&
       fx_kernel(name, argc, argv, &out))
     return out;
+  /* send(:require, path) and send(:load, path): the loaders need no call node */
+  if (!check && !blk && (!strcmp(name, "require") || !strcmp(name, "load")) &&
+      fx_load_call(NULL, recv, 1, name, argc, argv, &out))
+    return out;
   if (blk && priv) fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
   fx_prelude_gap(name, argc, argv);
   if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;

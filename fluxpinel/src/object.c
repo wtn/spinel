@@ -767,10 +767,23 @@ static FxClass *fx_class_of(sp_RbVal v) {
   return c ? c : L.object;
 }
 
+/* The wrap module of the self of a wrapped load (a copy of main that the
+   module extends), else NULL. */
+static FxClass *fx_wrap_of(sp_RbVal self) {
+  if (!fx_is_fx_object(self) || self.v.p == L.main.v.p) return NULL;
+  const FxClass *sc = fx_singleton_of(self, 0);
+  return sc ? sc->wrapof : NULL;
+}
+
+/* main, or the self of a wrapped load, which CRuby makes a copy of main. */
+static int fx_main_like(sp_RbVal self) {
+  return fx_is_fx_object(self) && (self.v.p == L.main.v.p || fx_wrap_of(self));
+}
+
 /* The receiver in the words of CRuby: "main", "nil", "class C", "an
    instance of C". */
 static const char *fx_recv_words(sp_RbVal self) {
-  if (fx_is_fx_object(self) && self.v.p == L.main.v.p) return "main";
+  if (fx_main_like(self)) return "main";
   if (self.tag == SP_TAG_NIL) return "nil";
   if (self.tag == SP_TAG_BOOL) return self.v.b ? "true" : "false";
   if (self.tag == SP_TAG_CLASS) {
@@ -1075,7 +1088,7 @@ static sp_RbVal fx_method_names(sp_RbVal r, const char *name, int mask, int all)
   /* the private methods of the main object of CRuby */
   static const char *const mainp[] = { "define_method", "include", "private", "public", "ruby2_keywords", "using",
                                        NULL };
-  if (!k && ((mask >> FX_VIS_PRIVATE) & 1) && fx_is_fx_object(r) && r.v.p == L.main.v.p)
+  if (!k && ((mask >> FX_VIS_PRIVATE) & 1) && fx_main_like(r))
     for (int i = 0; mainp[i]; i++) fx_names_push(a, sp_sym_intern(mainp[i]));
   return fx_names_done(a);
 }
@@ -2115,13 +2128,13 @@ static const char *fx_user_string(sp_RbVal obj, const char *name) {
 
 /* Object#to_s and Object#inspect, in the format of CRuby and spinel. */
 static const char *fx_default_to_s(int cls_id, void *p) {
-  if (p == L.main.v.p) return SPL("main");
+  if (fx_main_like(sp_box_obj(p, cls_id))) return SPL("main");
   if (fx_record_of(fx_class_by_id(cls_id))) return fx_record_inspect(sp_box_obj(p, cls_id));
   return sp_sprintf("#<%s:0x%016llx>", fx_hook_class_name(cls_id), (unsigned long long)(uintptr_t)p);
 }
 
 static const char *fx_default_inspect(int cls_id, void *p) {
-  if (p == L.main.v.p) return SPL("main");
+  if (fx_main_like(sp_box_obj(p, cls_id))) return SPL("main");
   FxClass *c = fx_class_by_id(cls_id);
   if (fx_record_of(c)) return fx_record_inspect(sp_box_obj(p, cls_id));
   if (c->native) return fx_default_to_s(cls_id, p);
@@ -2149,7 +2162,7 @@ static const char *fx_default_inspect(int cls_id, void *p) {
 static const char *fx_obj_text(int cls_id, void *p, const char *name) {
   sp_RbVal obj = sp_box_obj(p, cls_id);
   SP_GC_ROOT_RBVAL(obj);
-  const char *s = p == L.main.v.p ? NULL : fx_user_string(obj, name);
+  const char *s = fx_main_like(obj) ? NULL : fx_user_string(obj, name);
   if (s) return s;
   return name[0] == 't' ? fx_default_to_s(cls_id, p) : fx_default_inspect(cls_id, p);
 }
@@ -2996,6 +3009,10 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if (!blk && fx_symbol_class(k, name, argc, out)) return 1;
   /* Range.new, which takes no notice of a block, as CRuby's does */
   if (fx_range_class(k, name, argc, argv, out)) return 1;
+  /* Kernel.send(:require, path) and its kin: the loaders need no call node */
+  if (!blk && k->cls_id < 0 && !strcmp(k->name, "Kernel") && (!strcmp(name, "require") || !strcmp(name, "load")) &&
+      fx_load_call(NULL, r, 1, name, argc, argv, out))
+    return 1;
   /* Kernel.format, Kernel.puts, ...: a module function of Kernel */
   if (!blk && k->cls_id < 0 && !strcmp(k->name, "Kernel") && fx_kernel(name, argc, argv, out)) return 1;
   /* X[a, b] of a subclass X of Array: an instance of the elements; of a
