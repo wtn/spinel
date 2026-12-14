@@ -814,11 +814,11 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
 static int fx_builtin_responds(sp_RbVal r, const char *name) {
   /* an instance of a subclass of Thread::Queue (fiber.c) */
   if (fx_is_fx_object(r) && fx_class_by_id(r.cls_id)->qkind != 1 && fx_queue_kind(fx_class_of(r)) != 1) {
-    static const char *const qn[] = { "push", "<<", "enq", "pop", "shift", "deq", "close", "closed?", "empty?",
-                                      "size", "length", "num_waiting", "clear", NULL };
-    for (int i = 0; qn[i]; i++)
-      if (!strcmp(name, qn[i])) return 1;
-    if (fx_queue_kind(fx_class_of(r)) == 3 && (!strcmp(name, "max") || !strcmp(name, "max=")))
+    int kind = fx_queue_kind(fx_class_of(r));
+    if (kind >= 5) {
+      if (!fx_native_own(name) && fx_builtin_responds(fx_queue_inner(r), name)) return 1;
+    } else if (kind != 3 ? fx_native_hit(kind, name) && strcmp(name, "max") && strcmp(name, "max=")
+                         : fx_native_hit(kind, name))
       return 1;
   }
   /* io/console on an IO (global.c), once it is required; winsize is a row

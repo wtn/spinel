@@ -369,62 +369,110 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
   return 0;
 }
 
-/* ---- an instance of a subclass of Thread::Queue or Thread::SizedQueue ---- */
+/* ---- an instance of a subclass of a class of the runtime ---- */
 
-/* 2 for a subclass of Thread::Queue, 3 for one of Thread::SizedQueue, else 1.
-   The instance is an object of the program that holds a Queue of the runtime
-   in a slot named "queue" (no @, so instance_variables and inspect skip it),
-   and the methods of Queue run on that one. */
+/* The kind of the class: 2 for a subclass of Thread::Queue, 3 for one of
+   Thread::SizedQueue, 4 for Monitor, 5 for OpenStruct, 6 for Enumerator,
+   else 1. The instance is an object of the program that holds an instance of
+   the runtime class in a slot named "queue" (no @, so instance_variables and
+   inspect skip it), and the methods of that class run on it. */
 static int fx_queue_kind(FxClass *k) {
   if (k->qkind) return k->qkind;
-  int kind = 1;
-  for (const FxClass *s = k->super; s && kind == 1; s = s->super) {
-    if (s->cls_id >= FX_CLS_BASE) continue;
+  int kind = 1, lazy = 0;
+  for (const FxClass *s = k; s; s = s->super) {
+    if (!strcmp(s->name, "Enumerator::Lazy")) lazy = 1;
+    if (s == k || kind != 1 || s->cls_id >= FX_CLS_BASE) continue;
     if (!strcmp(s->name, "Thread::Queue")) kind = 2;
     else if (!strcmp(s->name, "Thread::SizedQueue")) kind = 3;
+    else if (!strcmp(s->name, "Monitor")) kind = 4;
+    else if (!strcmp(s->name, "OpenStruct")) kind = 5;
+    else if (!strcmp(s->name, "Enumerator")) kind = 6;
   }
-  return k->qkind = kind;
+  return k->qkind = lazy ? 1 : kind;
 }
 
 static sp_RbVal fx_queue_inner(sp_RbVal self) {
   sp_sym slot = sp_sym_intern("queue");
-  if (!fx_ivar_defined(self, slot)) fx_queue_init(self, 0, NULL);
+  if (!fx_ivar_defined(self, slot)) fx_queue_init(self, 0, NULL, NULL);
   return fx_ivar_get(self, slot);
 }
 
-/* The initialize of Thread::Queue (an Array of the items) or Thread::SizedQueue
-   (the limit): the Queue of the runtime. */
-static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv) {
+/* The initialize of the runtime class (Thread::Queue takes an Array of the
+   items, Thread::SizedQueue the limit): the instance that the object holds. */
+static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
   SP_GC_ROOT_RBVAL(self);
-  int sized = fx_queue_kind(fx_class_of(self)) == 3;
-  if (sized && argc == 0) sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1)");
-  sp_RbVal in = fx_send(fx_class_box(fx_builtin(sized ? "Thread::SizedQueue" : "Thread::Queue")), "new", argc, argv);
+  int kind = fx_queue_kind(fx_class_of(self));
+  if (kind == 3 && argc == 0) sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1)");
+  static const char *const cls[] = { "", "", "Thread::Queue", "Thread::SizedQueue", "Monitor", "OpenStruct", "Enumerator" };
+  sp_RbVal in = fx_send_b(fx_class_box(fx_builtin(cls[kind])), "new", argc, argv, blk);
   SP_GC_ROOT_RBVAL(in);
   fx_ivar_set(self, sp_sym_intern("queue"), in);
 }
 
-/* A method of Queue on an instance of such a subclass: the Queue inside
-   answers it, and an answer that is that Queue is the instance. */
+/* The methods that stay on the object of the program: those of Object and
+   Kernel, which the held instance would answer about itself. */
+static int fx_native_own(const char *name) {
+  static const char *const own[] = {
+    "class", "is_a?", "kind_of?", "instance_of?", "send", "__send__", "public_send", "object_id", "__id__",
+    "instance_variable_get", "instance_variable_set", "instance_variables", "instance_variable_defined?",
+    "remove_instance_variable", "nil?", "frozen?", "freeze", "dup", "clone", "tap", "then", "yield_self", "method",
+    "methods", "public_methods", "singleton_methods", "singleton_class", "extend", "instance_eval", "instance_exec",
+    "equal?", "!", "!=", "itself", "display", "define_singleton_method", "public_method", "singleton_method", "=~",
+    "===", "to_enum", "enum_for", NULL };
+  for (int i = 0; own[i]; i++)
+    if (!strcmp(name, own[i])) return 1;
+  return 0;
+}
+
+/* Whether the class of the kind answers the method with the held instance. */
+static int fx_native_hit(int kind, const char *name) {
+  static const char *const queue[] = { "push", "<<", "enq", "pop", "shift", "deq", "close", "closed?", "empty?",
+                                       "size", "length", "num_waiting", "clear", "max", "max=", NULL };
+  static const char *const monitor[] = { "enter", "exit", "try_enter", "mon_enter", "mon_exit", "mon_try_enter",
+                                         "try_mon_enter", "synchronize", "mon_synchronize", "new_cond",
+                                         "mon_locked?", "mon_owned?", "mon_check_owner", "wait_for_cond", NULL };
+  const char *const *names = kind == 4 ? monitor : queue;
+  if (kind >= 5) return !fx_native_own(name) && strcmp(name, "initialize");
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
+/* A method of the runtime class on an instance of such a subclass: the held
+   instance answers it, and an answer that is that instance is the object. */
 static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out) {
   /* the cached kind of the class of the object, ahead of the name tests */
   const FxClass *ck = fx_class_by_id(self.cls_id);
-  if (ck->qkind == 1 || (!ck->qkind && fx_queue_kind(fx_class_by_id(self.cls_id)) == 1)) return 0;
-  static const char *const names[] = { "push", "<<", "enq", "pop", "shift", "deq", "close", "closed?", "empty?",
-                                       "size", "length", "num_waiting", "clear", "max", "max=", NULL };
-  /* a copy of a Queue has no initialize_copy: CRuby's NoMethodError */
-  if (!strcmp(name, "dup") || !strcmp(name, "clone")) {
+  int kind = ck->qkind ? ck->qkind : fx_queue_kind(fx_class_by_id(self.cls_id));
+  if (kind == 1) return 0;
+  /* a copy of a held instance has no initialize_copy: CRuby's NoMethodError
+     for a Queue, a Monitor copies */
+  if (kind <= 3 && (!strcmp(name, "dup") || !strcmp(name, "clone"))) {
     sp_RbVal st = self;
     fx_no_method_args(st, "initialize_copy", 0, NULL, FX_MISS_METHOD);
   }
-  int hit = 0;
-  for (int i = 0; names[i] && !hit; i++) hit = !strcmp(name, names[i]);
-  if (!hit) return 0;
+  if (!fx_native_hit(kind, name)) return 0;
   SP_GC_ROOT_RBVAL(self);
   sp_RbVal in = fx_queue_inner(self);
   SP_GC_ROOT_RBVAL(in);
+  /* an argument that is itself such an object compares by what it holds */
+  sp_RbVal other = argc == 1 ? argv[0] : sp_box_nil();
+  if (kind == 5 && argc == 1 && (!strcmp(name, "==") || !strcmp(name, "eql?")) && fx_is_fx_object(other) &&
+      fx_class_by_id(other.cls_id)->qkind == 5) {
+    SP_GC_ROOT_RBVAL(other);
+    other = fx_queue_inner(other);
+    SP_GC_ROOT_RBVAL(other);
+    argv = &other;
+  }
   if (!fx_builtin_call(in, name, argc, argv, blk, out)) return 0;
   if (out->tag == SP_TAG_OBJ && out->v.p == in.v.p) *out = self;
+  /* the text of an OpenStruct names the class of the object */
+  if (kind == 5 && (!strcmp(name, "inspect") || !strcmp(name, "to_s")) && fx_is_string(*out)) {
+    const char *t = sp_poly_recv_s(*out, name);
+    if (!strncmp(t, "#<OpenStruct", 12))
+      *out = sp_box_str_new(sp_sprintf("#<%s%s", fx_class_of(self)->name, t + 12));
+  }
   return 1;
 }
 
