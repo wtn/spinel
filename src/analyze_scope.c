@@ -4991,6 +4991,44 @@ static int sg_def_needs_self(Compiler *c, int def_id) {
   return 0;
 }
 
+/* Is call id `o.extend(M, ...)` of modules whose methods are all an object gets: each a module of the program
+   with no extended hook, that includes and prepends no other module? (The methods of a module that M includes
+   are not carried onto the object, nor is a prepended module's place ahead of M's.) */
+static int sg_extend_plain_modules(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int an; const int *args = nt_call_args(nt, id, &an);
+  for (int j = 0; j < an; j++) {
+    int mi = nt_is_const_ref_kind(nt_kind(nt, args[j])) ? const_node_class_index(c, args[j]) : -1;
+    if (mi < 0 || comp_cmethod_in_chain(c, mi, "extended", NULL) >= 0) return 0;
+    /* (an include or prepend in M's body or in a method of M's, `M.include N` or `M.send(:include, N)`:
+       statements this pass is ahead of. Through a receiver the run gives, a class takes a module only in
+       the included hook of one that M's own body includes.) */
+    const int *par = comp_parent_map(c);
+    NT_FOREACH_KIND(nt, NK_CallNode, k) {
+      const char *kn = nt_str(nt, k, "name");
+      if (!kn) continue;
+      int r = nt_ref(nt, k, "receiver"), own = -1;
+      if (is_send_family(kn)) {
+        int sn; const int *sv = nt_call_args(nt, k, &sn);
+        const char *s0 = sn >= 1 && (nt_kind(nt, sv[0]) == NK_SymbolNode || nt_kind(nt, sv[0]) == NK_StringNode)
+                         ? nt_str(nt, sv[0], nt_kind(nt, sv[0]) == NK_SymbolNode ? "value" : "content") : NULL;
+        if (sn >= 1 && s0 && !sp_streq(s0, "include") && !sp_streq(s0, "prepend")) continue;
+        if (sn < 1) continue;
+      } else if (!sp_streq(kn, "include") && !sp_streq(kn, "prepend")) continue;
+      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {
+        if (nt_is_const_ref_kind(nt_kind(nt, r)) && const_node_class_index(c, r) == mi) return 0;
+        continue;
+      }
+      for (int a = par[k]; a >= 0 && own < 0; a = par[a])
+        if (nt_kind(nt, a) == NK_ModuleNode || nt_kind(nt, a) == NK_ClassNode) own = a;
+      if (own < 0) continue;
+      int cp = nt_ref(nt, own, "constant_path");
+      if (cp < 0 || const_node_class_index(c, cp) == mi) return 0;
+    }
+  }
+  return an > 0;
+}
+
 /* The class an `Object.new` binding's singleton subclass stands on. Object
    has no user class to subclass, so one empty root class takes its place,
    shared by every such binding, and answers as the builtin Object wherever
@@ -5225,6 +5263,81 @@ static void sg_reattach_scopes(Compiler *c, int id, int ci, int is_scls) {
   }
 }
 
+/* Is receiver r of a statement at node n self where self is a class or module (or main), or a constant of a
+   class or module: no object an Object.new made? Self in an instance method may be any object. A parameter of a
+   mixin hook (`def self.included(base)`) is the class or module the hook fires on. */
+static int sg_recv_is_class_side(Compiler *c, const int *par, int n, int r) {
+  const NodeTable *nt = c->nt;
+  if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) return const_node_class_index(c, r) >= 0;
+  int d = -1;
+  for (int a = par[n]; a >= 0 && d < 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_ClassNode || k == NK_ModuleNode) return r < 0 || nt_kind(nt, r) == NK_SelfNode;
+    if (k == NK_DefNode) d = a;
+  }
+  if (r < 0 || nt_kind(nt, r) == NK_SelfNode) return d < 0 || (nt_ref(nt, d, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, d, "receiver")) == NK_SelfNode);
+  if (d < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || nt_int(nt, r, "depth", 0) != 0) return 0;
+  const char *dn = nt_str(nt, d, "name");
+  static const char *const hooks[] = { "included", "inherited", "prepended", "extended", NULL };
+  int hook = 0;
+  for (int i = 0; dn && hooks[i]; i++) hook |= sp_streq(dn, hooks[i]);
+  int ps = nt_ref(nt, d, "parameters"), rn = 0;
+  const int *rq = hook && ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  return rn == 1 && nt_kind(nt, rq[0]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, rq[0], "name"), nt_str(nt, r, "name")) &&
+         !lr_local_written(nt, nt_ref(nt, d, "body"), nt_str(nt, r, "name"));
+}
+
+/* Does the program have a singleton writer, beside the extend at id, that may write the object whose `new`
+   is wnode: a `def r.m`, a `class << r`, a define_singleton_method, a singleton_class, or an instance_exec
+   or instance_eval with a def, a define_singleton_method or an extend in its block (or code in a String), on a
+   receiver that is not a class or module (sg_recv_is_class_side); or another extend, but one on a binding of
+   another `new`? Receivers are not followed: `x = o` or a parameter may be the object. */
+static int sg_other_singleton_stmt(Compiler *c, int id, int wnode) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int o = 0; o < nt->count; o++) {
+    if (o == id) continue;
+    NodeKind k = nt_kind(nt, o);
+    if (k == NK_DefNode) {
+      int r = nt_def_receiver(nt, nt_ref(nt, o, "receiver"));
+      if (r >= 0 && !sg_recv_is_class_side(c, par, o, r)) return 1;
+      continue;
+    }
+    if (k == NK_SingletonClassNode) {
+      if (!sg_recv_is_class_side(c, par, o, nt_ref(nt, o, "expression"))) return 1;
+      continue;
+    }
+    if (k != NK_CallNode) continue;
+    const char *cn = nt_str(nt, o, "name");
+    if (!cn) continue;
+    int r = nt_ref(nt, o, "receiver");
+    if (sp_streq(cn, "define_singleton_method") || sp_streq(cn, "singleton_class")) {
+      if (!sg_recv_is_class_side(c, par, o, r)) return 1;
+    }
+    else if (sp_streq(cn, "instance_exec") || sp_streq(cn, "instance_eval")) {
+      int blk = nt_ref(nt, o, "block"), holds = blk < 0 || nt_kind(nt, blk) != NK_BlockNode;
+      for (int x = 0; x < nt->count && !holds; x++) {
+        NodeKind xk = nt_kind(nt, x);
+        const char *xn = xk == NK_CallNode ? nt_str(nt, x, "name") : NULL;
+        if (xk != NK_DefNode && xk != NK_SingletonClassNode &&
+            !(xn && (sp_streq(xn, "define_singleton_method") || sp_streq(xn, "extend") || sp_streq(xn, "singleton_class") ||
+                     is_send_family(xn) || is_code_eval_name(xn))))
+          continue;
+        for (int a = par[x]; a >= 0 && !holds; a = par[a]) holds = a == blk;
+      }
+      if (holds && !sg_recv_is_class_side(c, par, o, r)) return 1;
+    }
+    else if (sp_streq(cn, "extend")) {
+      if (sg_recv_is_class_side(c, par, o, r)) continue;
+      int bk = SG_LOCAL, pci = -1; const char *rn = NULL; Scope *owner = NULL;
+      if (r < 0 || sg_binding(c, o, r, &bk, &rn, &owner) < 0) return 1;
+      int w2 = sg_single_new_write(c, rn, bk, owner, o, &pci);
+      if (w2 < 0 || w2 == wnode) return 1;
+    }
+  }
+  return 0;
+}
+
 void register_singleton_defs(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   /* not const: the pass marks a resolved dsm call on the node itself */
@@ -5335,11 +5448,12 @@ void register_singleton_defs(Compiler *c) {
          Nor does a program whose reopened Object or BasicObject defines
          initialize, which Object.new runs and the stand-in's constructor
          would not. Its
-         `extend` stays refused: a module's own hooks and includes are not
-         carried onto the object (sg_transplant_module). Let the usual
+         `extend` is the only singleton statement on the object, of plain
+         modules (sg_extend_plain_modules); another stays refused. Let the usual
          untraceable receiver path reject methods that need a real self. */
       int oci = comp_core_class(c, CORE_OBJECT), bci = comp_core_class(c, CORE_BASIC_OBJECT);
-      if (parent_ci == -2 && wnode >= 0 && !is_extend &&
+      if (parent_ci == -2 && wnode >= 0 &&
+          (!is_extend || (!sg_other_singleton_stmt(c, id, wnode) && sg_extend_plain_modules(c, id))) &&
           (oci < 0 || comp_method_in_class(c, oci, "initialize") < 0) &&
           (bci < 0 || comp_method_in_class(c, bci, "initialize") < 0))
         parent_ci = sg_object_standin(c, wnode);
@@ -5348,9 +5462,9 @@ void register_singleton_defs(Compiler *c) {
         wnode = -1;
       }
     }
-    /* an earlier `def obj.m` has already pointed an Object.new at its
-       singleton class: its extend stays refused all the same */
-    if (wnode >= 0 && is_extend && c->object_standin) {
+    /* an earlier `def obj.m` or extend has already pointed an Object.new at
+       its singleton class: its extend stays refused */
+    if (wnode >= 0 && is_extend && c->object_standin && sg_map_last(&m, wnode) >= 0) {
       int root = parent_ci;
       for (int d = 0; d < 64 && root >= 0 && c->classes[root].is_singleton_of; d++)
         root = c->classes[root].is_singleton_of - 1;

@@ -1,0 +1,17 @@
+false
+[:hi, 3]
+true
+Object
+true
+"greeter"
+false
+false
+:tag
+:tag
+[:hi, nil]
+true
+true
+false
+NoMethodError each
+[:hi, nil]
+true
