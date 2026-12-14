@@ -27,13 +27,14 @@ class Integer
     # explicitly so the two match (test/numeric_nil_argument.rb,
     # test/numeric_string_argument.rb, test/strict_arg_conversion.rb).
     # Float bases truncate through their own to_int before this check.
+    # A negative receiver is out of the domain before any base is looked at.
+    raise Math::DomainError, "out of domain" if self < 0
     base = base.to_int if base.is_a?(Float)
     unless base.is_a?(Integer)
       raise TypeError, "no implicit conversion of #{base.nil? ? "nil" : base.class} into Integer"
     end
     raise ArgumentError, "negative radix" if base < 0
     raise ArgumentError, "invalid radix #{base}" if base < 2
-    raise Math::DomainError, "out of domain" if self < 0
     return [0] if self == 0
     result = []
     n = self
@@ -92,12 +93,12 @@ class Integer
     # -- caught by test/integer_gcd_arg_check.rb, which the guard-clause
     # draft of this method failed outright.
     if other.is_a?(Integer)
-      a = self < 0 ? -self : self
-      b = other < 0 ? -other : other
+      a = self
+      b = other
       while b != 0
         a, b = b, a % b
       end
-      a
+      a < 0 ? -a : a
     else
       raise TypeError, "not an integer"
     end

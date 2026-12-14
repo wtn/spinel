@@ -17,19 +17,16 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 2
 FUNCS="
-src/codegen_call.c:rto_exact_class_answer
-src/codegen_call.c:rto_subtree_answer
-src/codegen_call.c:rto_exc_by_cls
-src/codegen_call.c:respond_to_user_defined
+src/call_plan.c:rto_subtree_answer
+src/call_plan.c:rto_exc_by_cls
 src/codegen_call.c:emit_responds_name
 src/codegen_call.c:any_class_responds
 src/codegen_call.c:class_value_arms
 src/codegen_call.c:emit_class_cells_answer
 src/codegen_call.c:class_value_responds
-src/codegen_call.c:private_answer_overridden
-src/codegen_call.c:bool_side_responds
-src/codegen_call.c:reopen_own_live
-src/codegen_call.c:rt_probe_unfounded
+src/call_plan.c:private_answer_overridden
+src/call_plan.c:reopen_own_live
+src/call_plan.c:rt_probe_unfounded
 src/codegen_call.c:emit_io_pick_public
 src/codegen_call.c:emit_io_reopen_responds
 src/codegen_call.c:emit_class_value_responds_helper
@@ -45,7 +42,7 @@ src/codegen_call_class.c:emit_respond_to_runtime_name
 src/codegen_call_class.c:root_method_vis
 src/codegen_call_object.c:emit_blank_slate_defined_ask
 src/codegen_expr.c:defined_super_reaches
-src/analyze_util.c:io_reopen_defs
+src/call_plan.c:io_arm_vis
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|is_reader|is_writer|is_sg_reader|is_sg_writer|name_is_sg_alias_only|method_vis_in_chain|method_vis_declared|cmethod_vis_declared|method_vis|cmethod_vis)[(]'
 ARR='(->|[.])(undefs|nundefs|vis_names|vis_kinds|nvis|alias_new|alias_old|naliases|readers|nreaders|writers|nwriters|sg_readers|sg_writers|nsg_readers|nsg_writers)([^a-z_]|$)'

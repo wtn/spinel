@@ -171,6 +171,13 @@ static inline void sp_gc_cleanup(int *p) { sp_gc_nroots = *p; }
    `{ sp_gc_frame_hdr h; sp_RbVal v[nv]; void **p[np]; }`, either array
    omitted when its count is 0. */
 typedef struct { int nv; int np; } sp_gc_frame_hdr;
+/* A frame slot holding a copy of a pointer temporary whose root it
+   replaces (gc_frame_build): the temporary is set once, where it is
+   declared, so the copy names its object for as long as the temporary's
+   scope lasts, and the slot marks it as the pointer root did (sp_gc_mark,
+   which a null pointer passes). SP_GC_SLOT_PTR(NULL) clears it where the
+   scope opens and closes. */
+#define SP_GC_SLOT_PTR(ptr) ((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = SP_BUILTIN_OBJECT, .v = { .p = (void *)(ptr) } })
 #define SP_GC_ROOT_FRAME(f) ((void)_sp_gc_root_push((void**)((uintptr_t)&(f) | (uintptr_t)3)))
 #define SP_GC_ENTRY_PTR(v)   ((void**)((uintptr_t)&(v) | _SP_GC_SLOT_TAG(v)))
 #define SP_GC_ENTRY_RBVAL(v) ((void**)((uintptr_t)&(v) | (uintptr_t)1))
@@ -475,7 +482,11 @@ static inline void sp_gc_payload_resize(void *obj, size_t from, size_t to) {
    address falls inside it, which the allocation fast paths test inline. */
 extern uintptr_t sp_slab_base;
 extern size_t sp_slab_cap;
+#if defined(SP_NO_SLAB) && !defined(SP_SLAB_IMPL)
+static inline int sp_slab_owns(const void *p) { (void)p; return 0; }   /* no range: see SP_NO_SLAB below */
+#else
 static inline int sp_slab_owns(const void *p) { return (uintptr_t)p - sp_slab_base < sp_slab_cap; }
+#endif
 /* Only a block the slab does not hold goes on a list: a slab block's
    generation is a bit in its chunk's bitmaps, set by the allocation itself
    (lib/sp_slab.c), and the lists carry what fell back to malloc. */
@@ -496,15 +507,17 @@ static inline int sp_slab_owns(const void *p) { return (uintptr_t)p - sp_slab_ba
  * the calling worker's size-class chunks, in the current epoch's young
  * generation; sp_slab_alloc_raw a payload no sweep frees. A block's generation, mark and finalizer bit live in its chunk's
  * bitmaps, which is what the sweep reads (sp_slab_sweep_worker) and the
- * mark sets (sp_slab_mark). A size past the largest class, or the allocator
+ * mark sets (sp_slab_mark_claimed). A size past the largest class, or the allocator
  * off (SPINEL_GC_SLAB=0), falls back to calloc/malloc, and such a block goes
  * on the young/old LISTS instead; sp_slab_owns tells the two apart by
  * address: every chunk lives inside one reserved range. sp_slab_release, at
  * the end of a full cycle, returns fully free chunks to the OS. */
 void *sp_slab_alloc(size_t need);        /* an object: zeroed, in the current epoch's young generation */
 void *sp_slab_alloc_obj(size_t need, void (*fin)(void *), void (*scn)(void *));   /* the same, with the header written */
-void *sp_slab_alloc_raw(size_t need);    /* a payload: no sweep frees it, only sp_slab_free */
+void *sp_slab_alloc_raw(size_t need);    /* a payload: no sweep frees it, only sp_slab_free_raw */
+void *sp_slab_zalloc_raw(size_t need);   /* the same, zeroed */
 void  sp_slab_free(void *p);
+void  sp_slab_free_raw(void *p);
 void  sp_slab_set_fin(void *hdr);        /* the object gained a finalizer or recycler after allocation */
 void  sp_slab_park(void *hdr);           /* a dead header about to be pooled: out of every generation's reach */
 void  sp_slab_relive(void *hdr);         /* a pooled header handed out again */
@@ -513,9 +526,10 @@ void  sp_slab_mark_pinned(void);         /* the mark's roots: the pinned Strings
 int   sp_slab_is_live(const void *p);    /* allocated, in some generation */
 void  sp_slab_describe(const void *p);   /* the verifiers: what the bitmaps say about a slot */
 void  sp_slab_verify_all(void);          /* SPINEL_GC_VERIFY: the bitmaps against their invariants */
-/* the mark: sets the slot's mark bit, promotes a young slot (unless `aging`
-   keeps it young); 0 when the slot was already marked this cycle */
-int   sp_slab_mark(const void *p, int aging, int *was_young);
+/* the mark: caller has already claimed the object's header mark stamp; sets
+   the slot's mark bit and (when `promote`) its old bit. `par` selects atomic
+   bitmap updates for parallel mark vs plain writes under serial STW mark. */
+void  sp_slab_mark_claimed(const void *p, int promote, int par);
 extern unsigned sp_slab_epoch;
 extern SP_TLS unsigned long sp_slab_frees;   /* this thread's explicit frees, counted */
 void  sp_slab_epoch_flip(void);          /* under the barrier: new allocations go to the other parity */
@@ -536,7 +550,72 @@ void  sp_slab_each_object(int young, int old, void (*fn)(void *hdr, void *arg), 
 void  sp_slab_release(void);
 void  sp_slab_release_worker(int wid);   /* one worker's lists, by their owner, beside the program */
 void  sp_slab_release_from(int first);   /* the slots from `first` on, under the barrier */
+#if defined(SP_NO_SLAB) && !defined(SP_SLAB_IMPL)
+/* SP_NO_SLAB: what each entry point does when the slab is off at run time
+   (sp_slab_on 0, no range), said where the compiler can see it, so the
+   callers fold and lib/sp_slab.c keeps only the allocation front. Each name
+   is redirected to a static inline (a later plain redeclaration, as the
+   cold-path files make, takes its internal linkage). */
+#include <stdlib.h>
+#include <string.h>
+__attribute__((noreturn)) void sp_oom_die(void);   /* the slab front's answer to a failed malloc, kept here */
+static inline void *sp_slab_alloc_off(size_t need) { void *p = calloc(1, need); if (!p) sp_oom_die(); return p; }
+static inline void *sp_slab_alloc_raw_off(size_t need) { void *p = malloc(need); if (!p) sp_oom_die(); return p; }
+static inline void sp_slab_free_off(void *p) { free(p); }
+static inline void sp_slab_hdr_off(void *h) { (void)h; }
+static inline int sp_slab_query_off(const void *p) { (void)p; return 0; }
+static inline void sp_slab_ptr_off(const void *p) { (void)p; }
+static inline void sp_slab_void_off(void) { }
+static inline void sp_slab_int_off(int i) { (void)i; }
+static inline void sp_slab_each_off(int young, int old, void (*fn)(void *hdr, void *arg), void *arg) { (void)young; (void)old; (void)fn; (void)arg; }
+static inline void sp_slab_sweep_worker_off(int wid, int full, int aging, int (*die)(void *hdr), sp_slab_sweep_stats *st) {
+  (void)wid; (void)full; (void)aging; (void)die; if (st) memset(st, 0, sizeof *st);
+}
+#define sp_slab_alloc            sp_slab_alloc_off
+#define sp_slab_alloc_raw        sp_slab_alloc_raw_off
+#define sp_slab_free             sp_slab_free_off
+#define sp_slab_set_fin          sp_slab_hdr_off
+#define sp_slab_park             sp_slab_hdr_off
+#define sp_slab_relive           sp_slab_hdr_off
+#define sp_slab_is_live          sp_slab_query_off
+#define sp_slab_is_old           sp_slab_query_off
+#define sp_slab_is_quarantined   sp_slab_query_off
+#define sp_slab_describe         sp_slab_ptr_off
+#define sp_slab_history          sp_slab_ptr_off
+#define sp_slab_verify_all       sp_slab_void_off
+#define sp_slab_quarantine_trim  sp_slab_void_off
+#define sp_slab_runs_release     sp_slab_void_off
+#define sp_slab_release          sp_slab_void_off
+#define sp_slab_release_worker   sp_slab_int_off
+#define sp_slab_release_from     sp_slab_int_off
+#define sp_slab_each_object      sp_slab_each_off
+#define sp_slab_each_string      sp_slab_each_off
+/* the entry points a collector or a container still names with the slab off:
+   a payload is a malloc, an object a zeroed one with its header written, and
+   the epoch flip has no runs to give back (sp_slab_pin and
+   sp_slab_mark_pinned stay real: a frozen String outside the slab, which
+   every String then is, is kept through their list) */
+static inline void *sp_slab_alloc_obj_off(size_t need, void (*fin)(void *), void (*scn)(void *)) {
+  sp_gc_hdr *h = (sp_gc_hdr *)sp_slab_alloc_off(need);
+  h->finalize = fin; h->scan = scn; h->size = need;
+  return h;
+}
+static inline void sp_slab_epoch_flip_off(void) { sp_slab_epoch = sp_slab_epoch + 1; }
+#define sp_slab_sweep_worker     sp_slab_sweep_worker_off
+#define sp_slab_alloc_obj        sp_slab_alloc_obj_off
+#define sp_slab_zalloc_raw       sp_slab_alloc_off
+#define sp_slab_free_raw         sp_slab_free_off
+#define sp_slab_epoch_flip       sp_slab_epoch_flip_off
+#endif
 extern int sp_slab_on;
+#if defined(SP_NO_SLAB) && !defined(SP_SLAB_IMPL)
+/* MCU builds: the slab needs an address-space reservation (mmap or a 4 MB
+   aligned block) that a part with tens of KB never has, so at run time it
+   switches itself off and every block is a malloc. Saying so at compile
+   time folds every `sp_slab_on > 0` test, and the slab's code and its
+   per-worker tables leave the link. */
+#define sp_slab_on 0
+#endif
 
 /* ---- Collector entry points (defined in lib/sp_gc.c) ---- */
 int  sp_gc_verify_on(void);   /* SPINEL_GC_VERIFY is set (diagnostics only) */
@@ -593,7 +672,13 @@ extern double sp_gc_ph_mk_drain, sp_gc_ph_mk_join, sp_gc_ph_mk_idle;
 extern double sp_gc_ph_conc_wait, sp_gc_ph_conc_wall, sp_gc_ph_barrier, sp_gc_ph_park, sp_gc_ph_apply_obj, sp_gc_ph_apply_release; extern unsigned long long sp_gc_ph_conc_waits;
 extern double sp_gc_ph_mk_roots, sp_gc_ph_mk_fibers,
               sp_gc_ph_mk_globals, sp_gc_ph_mk_scan;
+#ifdef SP_NO_GC_PHASES
+/* MCU builds: the phase clock (double seconds, SPINEL_GC_PHASES) folds away,
+   and with it the soft-float arithmetic it pulls into the collector. */
+#define sp_gc_ph_on 0
+#else
 extern int sp_gc_ph_on;
+#endif
 void sp_gc_collect(void);
 /* the collector the program installs; NULL under --gc=none (sp_alloc.c) */
 extern void (*sp_gc_collect_fn)(void);
@@ -675,6 +760,9 @@ void sp_ivtbl_hidden_put(const void *obj, void *tbl);
 #endif
 /* the TU's rendering of an ivar table, for Random#inspect (set with the first table) */
 extern const char *(*sp_ivtbl_inspect_fn)(void *tbl);
+/* the declared ivars of a program object p (class cls_id) that are set: where the program sets names by a computed
+   instance_variable_set, the generated count that places a new name among them */
+extern int64_t (*sp_bivar_nstatic_fn)(const void *p, int cls_id);
 
 /* ---- Embedder callbacks supplied by the generated TU ---- */
 extern void (*sp_gc_mark_globals_hook)(void);
@@ -773,6 +861,9 @@ extern sp_RbVal (*sp_obj_inspect_fn)(int cls_id, void *p, int *found);
 /* Same shape for user #to_s: sp_poly_to_s's OBJ default consults it so a
    boxed user object with a custom to_s renders through it. */
 extern sp_RbVal (*sp_obj_to_s_fn)(int cls_id, void *p, int *found);
+/* The program's own #to_s / #inspect of a reopened builtin (Integer, Range,
+   nil, ...), for a boxed value of it; set only where the program reopens one. */
+extern sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found);
 /* CRuby's implicit conversion protocol on BOXED user objects: the runtime's
    Integer/String conversion sites (pack, typed-slot coercions) reach a
    compiled #to_int / #to_str through these. The default arm clears the
@@ -780,6 +871,8 @@ extern sp_RbVal (*sp_obj_to_s_fn)(int cls_id, void *p, int *found);
    String subclass and distinguishing a missing conversion from nil. */
 extern sp_int (*sp_obj_to_int_fn)(int cls_id, void *p, int *ok);
 extern sp_RbVal (*sp_obj_to_str_fn)(int cls_id, void *p, int *found);
+/* Fluxpinel: renders a Method whose desc is unset, each time it is asked */
+extern const char *(*sp_bm_desc_fn)(void *bm);
 /* #to_path, which File/Dir/IO's path slots ask before #to_str (CRuby's
    rb_get_path); NULL when the class defines none. */
 extern const char *(*sp_obj_to_path_fn)(int cls_id, void *p);

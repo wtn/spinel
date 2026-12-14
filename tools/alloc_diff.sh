@@ -48,7 +48,7 @@ i=0
 for p in "$@"; do i=$((i + 1)); printf '%06d:%s\n' "$i" "$p"; done | xargs -P "$JOBS" -I{} bash -c '
   k=${1%%:*}; p=${1#*:}; d=$4/b/$k; rec=$4/r/$k
   if [ -z "$ALLOC_DIFF_ALL" ]; then
-    w=$(grep -o -E "\b(Thread|Ractor|fork|spawn|rand|srand|Random|Time\.now|clock_gettime|sleep|Socket|popen|system|ENV)\b" "$p" | head -1)
+    w=$(grep -o -w -E "(Thread|Ractor|fork|spawn|rand|srand|Random|Time\.now|clock_gettime|sleep|Socket|popen|system|ENV)" "$p" | head -1)
     [ -n "$w" ] && { printf "S\t%s\tits source can run differently each time (%s)\n" "$p" "$w" > "$rec"; exit 0; }
   fi
   args=; [ -f "$p.args" ] && args=$(cat "$p.args")
@@ -74,7 +74,7 @@ for p in "$@"; do i=$((i + 1)); printf '%06d:%s\n' "$i" "$p"; done | xargs -P "$
     END { printf \"R\t%s\t%d\t%d\t%d\t%d\n\", p, c[1], b[1], c[2], b[2] }" "$d.ref.rep" "$d.new.rep" > "$rec"
   rm -f "$d".*' _ {} "$REF" "$NEW" "$T" || { echo "alloc_diff: running the programs failed" >&2; exit 2; }
 
-cat "$T"/r/* 2>/dev/null | LC_ALL=C sort -t "$(printf '\t')" -k2,2 | awk -F'\t' \
+cat "$T"/r/* 2>/dev/null | LC_ALL=C sort -t "$(printf '\t')" -k2,2 | LC_ALL=C awk -F'\t' \
   -v pct="${ALLOC_DIFF_PCT:-20}" -v minc="${ALLOC_DIFF_MIN_COUNT:-1000}" \
   -v minb="${ALLOC_DIFF_MIN_BYTES:-65536}" -v top="${ALLOC_DIFF_TOP:-10}" -v total=$# '
   function grew(o, n, m) { return n - o > m && n > o * (1 + pct / 100) }

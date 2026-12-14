@@ -32,6 +32,7 @@ module StringIOPackage
   native_new [:string, :any],    "sp_StringIO_new_sa"   # either, or nil, at run time
 
   native_method :string,   [], :string,  "sp_StringIO_string"
+  native_method :string=,  [:string], :string, "sp_StringIO_set_string"
   native_method :pos,      [], :int,     "sp_StringIO_pos"
   native_method :pos=,     [:int], :int, "sp_StringIO_set_pos"
   native_method :tell,     [], :int,     "sp_StringIO_tell"
@@ -111,8 +112,20 @@ module StringIOPackage
   native_method :isatty,   [], :bool,    "sp_StringIO_isatty"
   native_method :tty?,     [], :bool,    "sp_StringIO_isatty"
   native_method :fsync,    [], :int,     "sp_StringIO_zero"
-  native_method :fileno,   [], :int,     "sp_StringIO_zero"
-  native_method :pid,      [], :int,     "sp_StringIO_zero"
+
+  # A StringIO reads and writes the String it is opened on, and #string
+  # answers that String itself:
+  #   native_share "name", [arg_specs], "kind"[, "csym"]
+  #   kind "keeps" (a constructor's object keeps its first String argument,
+  #   or a String of its own; a method's, its argument from then on) or
+  #   "answers" (answers the String kept); csym is the form taking or
+  #   answering that String as its shared handle (sp_String *).
+  #   Strings, not Symbols: a binding's Symbols join the program's own.
+  native_share "new",      [],                 "keeps",   "sp_StringIO_new_hn"
+  native_share "new",      [:string],          "keeps",   "sp_StringIO_new_h"
+  native_share "new",      [:string, :string], "keeps",   "sp_StringIO_new_hm"
+  native_share "string",   [],                 "answers", "sp_StringIO_string_h"
+  native_share "string=",  [:string],          "keeps",   "sp_StringIO_set_string_h"
 end
 
 # StringIO.open: sugar over .new -- plain Ruby, no compiler knowledge needed.
@@ -130,11 +143,23 @@ class StringIO
     else
       StringIO.new
     end
-    if block_given?
+    return io unless block_given?
+    # the block's value, and the io closed after it, as CRuby's (whose
+    # #string then answers nil: here it keeps the String, which keeps
+    # #string a String for every caller)
+    begin
       yield io
-    else
-      io
+    ensure
+      io.close unless io.closed?
     end
+  end
+
+  # No descriptor and no process: nil, as CRuby's StringIO answers
+  def fileno = nil
+  def pid = nil
+
+  def fcntl(*)
+    raise NotImplementedError, "fcntl() function is unimplemented on this machine"
   end
 
   # readpartial / sysread / read_nonblock: read(n), but EOFError at the end
@@ -152,6 +177,7 @@ class StringIO
       return outbuf
     end
     n = __read_len(maxlen)
+    raise IOError, "not opened for reading" if closed_read?
     s = n == 0 ? String.new : read(n)   # a new BINARY String, as CRuby's
     if s.nil?
       outbuf.replace("") if outbuf
@@ -172,6 +198,7 @@ class StringIO
       return outbuf
     end
     n = __read_len(maxlen)
+    raise IOError, "not opened for reading" if closed_read?
     s = n == 0 ? String.new : read(n)   # a new BINARY String, as CRuby's
     if s.nil?
       outbuf.replace("") if outbuf
@@ -203,7 +230,7 @@ class StringIO
 
   # The iteration surface, plain Ruby over gets / getc / getbyte. Without a
   # block each answers an Enumerator, as CRuby's does.
-  def each_line(sep = "\n", limit = nil, chomp: false)
+  def each_line(sep = $/, limit = nil, chomp: false)
     return to_enum(:each_line, sep, limit, chomp: chomp) unless block_given?
     # new locals: the spliced parameters would follow a block that rebinds the
     # variables passed in

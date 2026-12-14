@@ -16,12 +16,11 @@
        require reaches is taken out), whether a `rescue LoadError` clause
        runs, from the requires its begin's body runs (prog_rescue_runs), and
        which files have a function of their own when loaded (prog_file_tops);
-     - the program's top-level statements in load order (prog_top_stmts):
-       a load at the top level runs its file's top level there, once; and
-       with them the files no load there places (prog_visit_files);
+     - the program's top-level statements in load order (prog_top_stmts /
+       prog_top_seq): a load at the top level runs its file's top level there,
+       once;
      - what the program refuses for now: a require that resolves to no file
-       at compile time, an autoload (prog_refuse_loads), and the statements the readers of the top level
-       in order would have to place across a load (prog_refuse_order). */
+       at compile time, or an autoload combination (prog_refuse_loads). */
 
 #include "analyze_internal.h"
 #include "builtin_names.h"
@@ -34,17 +33,84 @@ int prog_root_stmts(const Compiler *c, int i) {
   return r >= 0 ? nt_ref(c->nt, r, "statements") : -1;
 }
 
+static int prog_file_of(const NodeTable *nt, int node);
+
+/* Cached hash set of file roots for O(1) prog_is_root on multi-file programs. */
+static struct {
+  const NodeTable *nt;
+  const int *file_roots;
+  const char *source_file;
+  int nfile_roots, root_id, first_root, last_root, count, cap;
+  unsigned version;
+  int *slots;   /* root_id + 1, 0 empty */
+} g_root_set;
+
+static void prog_root_set_ensure(const NodeTable *nt) {
+  int nr = nt_nroots(nt), r0 = nt_root(nt, 0), rlast = nt_root(nt, nr - 1);
+  if (g_root_set.nt == nt && g_root_set.file_roots == nt->file_roots &&
+      g_root_set.nfile_roots == nt->nfile_roots && g_root_set.root_id == nt->root_id &&
+      g_root_set.source_file == nt->source_file && g_root_set.first_root == r0 &&
+      g_root_set.last_root == rlast && g_root_set.count == nt->count &&
+      g_root_set.version == nt->version && g_root_set.slots)
+    return;
+  int cap = 16;
+  while (cap < nr * 2) cap *= 2;
+  if (cap > g_root_set.cap) {
+    free(g_root_set.slots);
+    g_root_set.slots = sp_xmalloc(sizeof(int) * (size_t)cap);
+    g_root_set.cap = cap;
+  }
+  memset(g_root_set.slots, 0, sizeof(int) * (size_t)g_root_set.cap);
+  unsigned mask = (unsigned)(g_root_set.cap - 1);
+  for (int i = 0; i < nr; i++) {
+    int r = nt_root(nt, i);
+    if (r < 0) continue;
+    unsigned h = ((unsigned)r * 2654435761u) & mask;
+    while (g_root_set.slots[h] && g_root_set.slots[h] != r + 1) h = (h + 1) & mask;
+    g_root_set.slots[h] = r + 1;
+  }
+  g_root_set.nt = nt; g_root_set.file_roots = nt->file_roots;
+  g_root_set.source_file = nt->source_file; g_root_set.nfile_roots = nt->nfile_roots;
+  g_root_set.root_id = nt->root_id; g_root_set.first_root = r0;
+  g_root_set.last_root = rlast; g_root_set.count = nt->count;
+  g_root_set.version = nt->version;
+}
+
 /* Is node id a file's root (its ProgramNode)? */
 int prog_is_root(const Compiler *c, int id) {
-  if (id < 0 || nt_kind(c->nt, id) != NK_ProgramNode) return 0;
-  for (int i = 0; i < nt_nroots(c->nt); i++) if (nt_root(c->nt, i) == id) return 1;
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_ProgramNode) return 0;
+  int nr = nt_nroots(nt);
+  if (nr <= 4) {
+    for (int i = 0; i < nr; i++) if (nt_root(nt, i) == id) return 1;
+    return 0;
+  }
+  int f = prog_file_of(nt, id);
+  if (f >= 0 && nt_root(nt, f) == id) return 1;
+  prog_root_set_ensure(nt);
+  unsigned mask = (unsigned)(g_root_set.cap - 1);
+  unsigned h = ((unsigned)id * 2654435761u) & mask;
+  while (g_root_set.slots[h]) {
+    if (g_root_set.slots[h] == id + 1) return 1;
+    h = (h + 1) & mask;
+  }
   return 0;
 }
 
 /* Is node st a file's top-level statement list? */
 int prog_is_root_stmts(const Compiler *c, int st) {
-  if (st < 0 || nt_kind(c->nt, st) != NK_StatementsNode) return 0;
-  for (int i = 0; i < nt_nroots(c->nt); i++) if (prog_root_stmts(c, i) == st) return 1;
+  const NodeTable *nt = c->nt;
+  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return 0;
+  int nr = nt_nroots(nt);
+  if (nr <= 4) {
+    for (int i = 0; i < nr; i++) if (prog_root_stmts(c, i) == st) return 1;
+    return 0;
+  }
+  if (nt->par && st < nt->par_cap && !nt->par_ahead && nt->par_nref[st] == 1) {
+    int p = nt->par[st];
+    return p >= 0 && prog_is_root(c, p) && nt_ref(nt, p, "statements") == st;
+  }
+  for (int i = 0; i < nr; i++) if (prog_root_stmts(c, i) == st) return 1;
   return 0;
 }
 
@@ -183,14 +249,20 @@ int prog_rescue_sure(const NodeTable *nt, int st) {
   int r = st >= 0 ? (int)nt_int(nt, st, "rescue_sure", 0) : 0;
   return r ? r - 1 : PROG_RS_MAY;
 }
-/* `require path` CallNode with one argument that is no String literal: its path
-   is known only at run time (sp_require_search). */
+/* Is `id` a Kernel#require / #require_relative CallNode (receiverless or on
+   Kernel, 1 non-splat argument) that survived past the parser's LoadNode
+   lowering (for example from `send(:require, ...)` or
+   `Kernel.send(:require, ...)`)? Codegen searches sp_load_candidates through
+   sp_require_search for these. */
 int require_is_computed(const NodeTable *nt, int id) {
   const char *cn = nt_str(nt, id, "name");
-  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 ||
-      !cn || !is_require_name(cn) || is_require_relative_name(cn)) return 0;
+  if (nt_kind(nt, id) != NK_CallNode || !cn || !is_require_name(cn)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 &&
+      !(nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Kernel")))
+    return 0;
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
-  return ac == 1 && nt_kind(nt, av[0]) != NK_StringNode && nt_kind(nt, av[0]) != NK_SplatNode;
+  return ac == 1 && nt_kind(nt, av[0]) != NK_SplatNode;
 }
 /* Does the program need the run-time $LOAD_PATH to start as CRuby's does
    (sp_load_path_seed)? It does (the entry's root carries the
@@ -216,7 +288,15 @@ typedef void (*ProgStmtFn)(void *ud, int stmt, int file);
 /* ...and after a statement holding a require that places a file
    (prog_site_places), that file's too; pl lists those files in the order
    their requires stand */
-typedef struct { int *f, n; } ProgPlaced;
+typedef struct { int f, by, stmt; } ProgPlacedEnt;
+typedef struct {
+  ProgPlacedEnt *e;
+  int *head, *next, n, mask;
+} ProgPlaced;
+static int prog_placed_cmp(const void *a, const void *b) {
+  const ProgPlacedEnt *x = a, *y = b;
+  return x->by != y->by ? (x->by < y->by ? -1 : 1) : (x->f < y->f ? -1 : x->f > y->f);
+}
 static void prog_top_walk(const Compiler *c, int f, ProgStmtFn fn, void *ud, const ProgPlaced *pl) {
   int st = prog_root_stmts(c, f), n = 0;
   const int *v = st >= 0 ? nt_arr(c->nt, st, "body", &n) : NULL;
@@ -225,26 +305,42 @@ static void prog_top_walk(const Compiler *c, int f, ProgStmtFn fn, void *ud, con
     int t = prog_ordered_load(c, v[k]);
     /* (a file placed at this very statement, its `load_stmt`, is walked below, once) */
     if (t >= 0 && nt_int(c->nt, nt_root(c->nt, t), "load_stmt", -1) != v[k]) prog_top_walk(c, t, fn, ud, pl);
-    for (int i = 0; i < pl->n; i++)
-      if (nt_int(c->nt, nt_root(c->nt, pl->f[i]), "load_stmt", -1) == v[k]) prog_top_walk(c, pl->f[i], fn, ud, pl);
+    if (pl->n) {
+      unsigned b = ((unsigned)v[k] * 2654435761u) & (unsigned)pl->mask;
+      for (int i = pl->head[b]; i >= 0; i = pl->next[i])
+        if (pl->e[i].stmt == v[k]) prog_top_walk(c, pl->e[i].f, fn, ud, pl);
+    }
   }
 }
 static void prog_top_from(const Compiler *c, ProgStmtFn fn, void *ud) {
-  ProgPlaced pl = { NULL, 0 };
-  for (int f = 1; f < nt_nroots(c->nt); f++)
+  ProgPlaced pl = { NULL, NULL, NULL, 0, 0 };
+  int nr = nt_nroots(c->nt);
+  for (int f = 1; f < nr; f++)
     if (nt_root(c->nt, f) >= 0 && nt_int(c->nt, nt_root(c->nt, f), "load_stmt", -1) >= 0) pl.n++;
   if (pl.n) {
-    pl.f = sp_xmalloc(sizeof(int) * (size_t)pl.n);
+    pl.e = sp_xmalloc(sizeof *pl.e * (size_t)pl.n);
     int m = 0;
-    for (int f = 1; f < nt_nroots(c->nt); f++)
-      if (nt_root(c->nt, f) >= 0 && nt_int(c->nt, nt_root(c->nt, f), "load_stmt", -1) >= 0) {
-        int i = m++;   /* by the require's node id: the order they stand in */
-        while (i > 0 && prog_load_by(c, pl.f[i - 1]) > prog_load_by(c, f)) { pl.f[i] = pl.f[i - 1]; i--; }
-        pl.f[i] = f;
-      }
+    for (int f = 1; f < nr; f++) {
+      int r = nt_root(c->nt, f);
+      int ls = r >= 0 ? (int)nt_int(c->nt, r, "load_stmt", -1) : -1;
+      if (ls >= 0) pl.e[m++] = (ProgPlacedEnt){ f, prog_load_by(c, f), ls };
+    }
+    if (pl.n > 1) qsort(pl.e, (size_t)pl.n, sizeof *pl.e, prog_placed_cmp);
+    int cap = 16;
+    while (cap < pl.n * 2) cap *= 2;
+    pl.mask = cap - 1;
+    pl.head = sp_xmalloc(sizeof(int) * (size_t)cap);
+    pl.next = sp_xmalloc(sizeof(int) * (size_t)pl.n);
+    for (int i = 0; i < cap; i++) pl.head[i] = -1;
+    /* Link in reverse so each bucket chain walks in ascending prog_load_by order. */
+    for (int i = pl.n - 1; i >= 0; i--) {
+      unsigned b = ((unsigned)pl.e[i].stmt * 2654435761u) & (unsigned)pl.mask;
+      pl.next[i] = pl.head[b];
+      pl.head[b] = i;
+    }
   }
   prog_top_walk(c, 0, fn, ud, &pl);
-  free(pl.f);
+  free(pl.e); free(pl.head); free(pl.next);
 }
 typedef struct { void (*fn)(void *, int); void *ud; } ProgStmtOnly;
 static void prog_stmt_only(void *ud, int stmt, int file) {
@@ -277,63 +373,6 @@ int *prog_top_seq(const Compiler *c, int *n, int **file) {
   return q.stmt;
 }
 
-/* The program's files in load order, for a pass that reads what an
-   earlier statement defined: fn(ud, stmt, file) for each top-level
-   statement as prog_top_seq orders them, then fn(ud, root, file) for each
-   file none of them is in (one no load at the top level places, or the
-   entry when it has no statement). */
-void prog_visit_files(const Compiler *c, void (*fn)(void *ud, int node, int file), void *ud) {
-  int n = nt_nroots(c->nt), sn = 0, *file = NULL;
-  int *seq = prog_top_seq(c, &sn, &file);
-  unsigned char *seen = sp_xcalloc((size_t)(n > 0 ? n : 1), 1);
-  for (int k = 0; k < sn; k++) { seen[file[k]] = 1; fn(ud, seq[k], file[k]); }
-  for (int f = 0; f < n; f++)
-    if (!seen[f] && nt_root(c->nt, f) >= 0) fn(ud, nt_root(c->nt, f), f);
-  free(seen); free(seq); free(file);
-}
-
-/* ---- the program's order ----
-   One order, the parse's (#10305): node ids are a file's own order (flatten
-   numbers a file's nodes as it walks its tree), and between files the load
-   graph's, which each placed file's root carries (prog_load_by): a file's
-   top level runs at the top-level statement that first loads it, after that
-   statement and before the file's next one. The load-phase record
-   (analyze_elab.c) ranks the top-level statements in the order they run,
-   from the entry, each file's root ranked at its entry, ahead of its
-   statements; a node takes the rank of its file's top-level statement
-   holding it, and node ids order only the nodes of one statement. A file
-   the parse does not place (another require may run it first: one under a
-   condition, in a method or a block, or any file once a require's path is
-   computed at run time) runs at a time the text does not fix: its nodes
-   have no rank, and against another file no order. A node under no file's
-   root (one a desugaring made and hung nowhere) keeps the id order it had.
-   The record's own points also order the statements inside one top-level
-   statement (class bodies, the blocks run at once); prog_order does not
-   read them yet, and SPINEL_ELAB_CHECK=1 reports where they would answer
-   otherwise (elab_check_order). */
-static int prog_order_now(Compiler *c, int a, int b) {
-  if (a == b) return PROG_SAME;
-  if (a < 0 || b < 0) return a < b ? PROG_BEFORE : PROG_AFTER;
-  int fa, fb, ra, rb;
-  elab_top_place(c, a, &fa, &ra);
-  elab_top_place(c, b, &fb, &rb);
-  if (fa < 0 || fb < 0) return a < b ? PROG_BEFORE : PROG_AFTER;
-  /* two top-level statements by their ranks, in one file too: a statement
-     the parse or a desugaring put in a file's list (a boot library's load
-     ahead of the entry's statements) has ids past the file's own */
-  if (ra >= 0 && rb >= 0 && ra != rb) return ra < rb ? PROG_BEFORE : PROG_AFTER;
-  if (fa == fb) return a < b ? PROG_BEFORE : PROG_AFTER;   /* one statement's nodes, as flatten numbered them */
-  /* a file a require inside the statement places runs within it: the record's order */
-  if (ra >= 0 && ra == rb) return elab_order(c, a, b);
-  return PROG_UNKNOWN;
-}
-static int prog_order_for(Compiler *c, int a, int b, const char *reader) {
-  int o = prog_order_now(c, a, b);
-  if (elab_check_on(c)) elab_check_order(c, reader, a, b, o);
-  return o;
-}
-int prog_order(Compiler *c, int a, int b) { return prog_order_for(c, a, b, "prog_order"); }
-
 /* v[0..n) sorted by key[], stably (a merge sort): key[i] is v[i]'s */
 static void prog_sort_keyed(int *v, long long *key, int n) {
   long long *tkey = sp_xmalloc(sizeof(long long) * (size_t)n);
@@ -354,45 +393,14 @@ static void prog_sort_keyed(int *v, long long *key, int n) {
   free(tkey); free(tmp);
 }
 
-/* Sort v[0..n) into the program's order of the nodes they stand for:
-   node_of[v[i]] when node_of is given, else v[i]. By the rank of the
-   top-level statement holding each node, and the nodes of one statement by
-   id, as prog_order answers for two of them; a node that runs at no known
-   point (one under no root, which a desugaring hung nowhere, or one of a
-   file the load graph does not place) after all the others, by id, so the
-   order is a total one even where prog_order answers by ids or UNKNOWN. */
+/* Sort v[0..n) into the load record's statement order of the nodes they stand
+   for (node_of[v[i]] when node_of is given, else v[i]), with node id as the
+   tiebreaker inside one statement and unattached nodes last. */
 void prog_sort(Compiler *c, int *v, int n, const int *node_of) {
   if (n < 2) return;
   long long *key = sp_xmalloc(sizeof(long long) * (size_t)n);
-  int *was = elab_check_on(c) ? sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
-  if (!key || (elab_check_on(c) && !was)) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  if (was) memcpy(was, v, sizeof(int) * (size_t)n);
-  for (int i = 0; i < n; i++) {
-    int id = node_of ? node_of[v[i]] : v[i], f = -1, r = 0;
-    elab_top_place(c, id, &f, &r);
-    if (f < 0) r = -1;
-    key[i] = ((long long)(r >= 0 ? r : INT_MAX) << 32) | (unsigned)id;
-  }
+  for (int i = 0; i < n; i++) key[i] = elab_sort_key(c, node_of ? node_of[v[i]] : v[i]);
   prog_sort_keyed(v, key, n);
-  /* statements of a file a require places share the rank of the statement
-     holding it: within a rank, by the statement the record runs first (the
-     id order above stays within one statement) */
-  for (int f = 1; f < nt_nroots(c->nt); f++) {
-    if (nt_root(c->nt, f) < 0 || nt_int(c->nt, nt_root(c->nt, f), "load_stmt", -1) < 0) continue;
-    for (int i = 0; i < n; i++) {
-      int id = node_of ? node_of[v[i]] : v[i], fl = -1, r = 0;
-      elab_top_place(c, id, &fl, &r);
-      key[i] = ((long long)(fl >= 0 && r >= 0 ? r : INT_MAX) << 32) | (unsigned)(elab_sort_key(c, id) >> 32);
-    }
-    prog_sort_keyed(v, key, n);
-    break;
-  }
-  if (was) {   /* SPINEL_ELAB_CHECK: the record's order of the same nodes */
-    for (int i = 0; i < n; i++) key[i] = elab_sort_key(c, node_of ? node_of[was[i]] : was[i]);
-    prog_sort_keyed(was, key, n);
-    elab_check_sort(c, v, was, n, node_of);
-    free(was);
-  }
   free(key);
 }
 
@@ -470,12 +478,11 @@ static void prog_reach(const Compiler *c, unsigned char *seen, unsigned char *li
   live[0] = 1;
   prog_reach_push(nt, seen, stack, &top, nt_root(nt, 0), 0);
   while (top > 0) {
-    int id = stack[--top], dead = seen[id] == 2, nauto = 0;
-    const AutoloadRegistration *a = dead && !open ? NULL : comp_autoloads(c, id, &nauto);
-    if ((!dead || open) && (nt_kind(nt, id) == NK_LoadNode || nauto)) {
-      int nc = nauto ? nauto : prog_load_ncand(nt, id);
-      for (int k = nauto ? 0 : -1; k < nc; k++) {   /* its file, and a closed set's */
-        int t = nauto ? a[k].file : k < 0 ? (int)nt_int(nt, id, "target_file", -1) : prog_load_cand(nt, id, k);
+    int id = stack[--top], dead = seen[id] == 2;
+    if ((!dead || open) && nt_kind(nt, id) == NK_LoadNode) {
+      int nc = prog_load_ncand(nt, id);
+      for (int k = -1; k < nc; k++) {   /* its file, and a closed set's */
+        int t = k < 0 ? (int)nt_int(nt, id, "target_file", -1) : prog_load_cand(nt, id, k);
         if (t > 0 && t < n && !live[t]) {
           live[t] = 1;
           prog_reach_push(nt, seen, stack, &top, nt_root(nt, t), 0);
@@ -496,17 +503,11 @@ static void prog_reach(const Compiler *c, unsigned char *seen, unsigned char *li
 }
 
 /* has[] (see prog_file_tops) over the nodes the program runs (seen, live:
-   prog_reach); native(ud, load), when given, for each load of a native
-   library that is a value. */
-static void prog_tops_scan(Compiler *c, unsigned char *has, const unsigned char *seen, const unsigned char *live,
-                           void (*native)(void *ud, int load), void *ud) {
+   prog_reach). */
+static void prog_tops_scan(Compiler *c, unsigned char *has, const unsigned char *seen, const unsigned char *live) {
   const NodeTable *nt = c->nt;
   int n = nt_nroots(nt);
   for (int i = 0; i < n; i++) has[i] = i > 0 && !prog_defines_only(c, i);
-  for (int k = 0; k < c->nautoloads; k++) {
-    const AutoloadRegistration *a = &c->autoloads[k];
-    if (seen[a->node] && a->file > 0 && a->file < n) has[a->file] = 1;
-  }
   const int *parent = comp_parent_map(c);
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     int f = (int)nt_int(nt, id, "target_file", -1);
@@ -517,39 +518,14 @@ static void prog_tops_scan(Compiler *c, unsigned char *has, const unsigned char 
     }
     if (seen[id] && prog_load_open(nt, id))   /* an open one: every file the program runs */
       for (int t = 1; t < n; t++) has[t] |= live[t];
-    if (!seen[id] || (f > 0 && f < n && has[f]) || (f <= 0 && !native)) continue;
+    if (!seen[id] || f <= 0 || f >= n || has[f]) continue;
     int stmt = parent[id] >= 0 && nt_kind(nt, parent[id]) == NK_StatementsNode;
     if (stmt && an_node_dropped(c, id)) continue;
-    if (f > 0 && f < n) has[f] = 1;
-    else if (is_load_how_native(nt_str(nt, id, "how"))) native(ud, id);
+    has[f] = 1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id)
     if (seen[id] && require_is_computed(nt, id))
       for (int t = 1; t < n; t++) has[t] |= live[t];
-}
-
-/* Which required files run a function of their own when loaded
-   (sp_file_N_top, emit_file_tops): has[i] for each file i below nt_nroots.
-   A file that does more than define things has one. One that only defines
-   things has nothing to run, and a load whose value nothing reads is
-   nothing; but a load that is emitted as an expression (anywhere but as a
-   statement whose value nothing reads) answers whether it ran the file, once,
-   so the file has its loaded flag and an empty function for that load to
-   call. A load of a native library
-   that stands that way as well has no file: native(ud, load) for each, and
-   for each one whose value nothing reads that sets its flag all the same
-   (prog_load_sets_flag). */
-void prog_file_tops(Compiler *c, unsigned char *has, void (*native)(void *ud, int load), void *ud) {
-  const NodeTable *nt = c->nt;
-  int n = nt_nroots(nt);
-  unsigned char *seen = sp_xcalloc((size_t)nt->count + 1, 1), *live = sp_xcalloc((size_t)n, 1);
-  prog_reach(c, seen, live);
-  prog_tops_scan(c, has, seen, live, native, ud);
-  if (native)
-    NT_FOREACH_KIND(nt, NK_LoadNode, id)
-      if (nt_int(nt, id, "target_file", -1) <= 0 && is_load_how_native(nt_str(nt, id, "how")) && prog_load_sets_flag(c, id))
-        native(ud, id);
-  free(seen); free(live);
 }
 
 /* Do features a and b name one library (an `.rb` either may carry aside)? */
@@ -560,55 +536,79 @@ static int prog_same_feature(const char *a, const char *b) {
   return a && b && al == bl && !memcmp(a, b, al);
 }
 
-/* Does load `id` set the loaded flag of what it loads where its value is
-   read by nothing, since another load reads that flag? Its file has a flag
-   (prog_file_tops' has[]: a load of it is a value, or a computed require
-   may name it), or its native library's is read by a load of the library
-   that is a value or by a computed require that may name any feature. A
-   later load would otherwise answer true, as if it ran the file first.
-   Settled once, the first time codegen asks, over the loads as they are
-   then (c->load_sets_flag, the program module's memo). */
-int prog_load_sets_flag(Compiler *c, int id) {
+/* Compute and memoize both c->file_tops_has[] (which required files need a
+   top-level function / loaded flag) and c->load_sets_flag[] (which LoadNodes
+   must set their loaded flag even in statement position) in a single
+   prog_reach + prog_tops_scan pass, settled once at codegen time. */
+static void prog_ensure_file_tops(Compiler *c) {
+  if (c->load_sets_flag) return;
   const NodeTable *nt = c->nt;
-  if (!c->load_sets_flag) {
-    int n = nt_nroots(nt), open = 0, nfeat = 0, capfeat = 0;
-    unsigned char *flags = sp_xcalloc((size_t)nt->count + 1, 1), *has = sp_xcalloc((size_t)n + 1, 1),
-                  *seen = sp_xcalloc((size_t)nt->count + 1, 1), *live = sp_xcalloc((size_t)n + 1, 1);
-    prog_reach(c, seen, live);
-    prog_tops_scan(c, has, seen, live, NULL, NULL);
-    /* the native features a load that is a value reads the flag of, each
-       once (there are as many as the native libraries at most) */
-    const char **feat = NULL;
-    const int *parent = comp_parent_map(c);
-    NT_FOREACH_KIND(nt, NK_LoadNode, v) {
-      if (!seen[v]) continue;
-      open |= prog_load_open(nt, v);
-      int st = parent[v] >= 0 && nt_kind(nt, parent[v]) == NK_StatementsNode;
-      const char *path = nt_str(nt, v, "path");
-      if (!is_load_how_native(nt_str(nt, v, "how")) || (st && an_node_dropped(c, v))) continue;
-      int k = 0;
-      while (k < nfeat && !prog_same_feature(feat[k], path)) k++;
-      if (k < nfeat) continue;
-      SP_VEC_ENSURE(feat, capfeat, nfeat + 1, 8);
-      feat[nfeat++] = path;
-    }
-    NT_FOREACH_KIND(nt, NK_CallNode, v)
-      if (seen[v] && require_is_computed(nt, v)) open = 1;
-    NT_FOREACH_KIND(nt, NK_LoadNode, v) {
-      int f = (int)nt_int(nt, v, "target_file", -1);
-      const char *path = nt_str(nt, v, "path");
-      if (!seen[v]) continue;
-      if (f > 0 && f < n) flags[v] = has[f];
-      else if (is_load_how_native(nt_str(nt, v, "how")) && !is_native_lib_at_boot(path)) {
-        int read = open;
-        for (int k = 0; k < nfeat && !read; k++) read = prog_same_feature(feat[k], path);
-        flags[v] = (unsigned char)read;
-      }
-    }
-    free(feat); free(has); free(seen); free(live);
-    c->load_sets_flag = flags;
+  int n = nt_nroots(nt), open = 0, nfeat = 0, capfeat = 0;
+  unsigned char *flags = sp_xcalloc((size_t)nt->count + 1, 1), *has = sp_xcalloc((size_t)n + 1, 1),
+                *seen = sp_xcalloc((size_t)nt->count + 1, 1), *live = sp_xcalloc((size_t)n + 1, 1);
+  prog_reach(c, seen, live);
+  prog_tops_scan(c, has, seen, live);
+  /* the native features a load that is a value reads the flag of, each
+     once (there are as many as the native libraries at most) */
+  const char **feat = NULL;
+  const int *parent = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_LoadNode, v) {
+    if (!seen[v]) continue;
+    open |= prog_load_open(nt, v);
+    int st = parent[v] >= 0 && nt_kind(nt, parent[v]) == NK_StatementsNode;
+    const char *path = nt_str(nt, v, "path");
+    if (!is_load_how_native(nt_str(nt, v, "how")) || (st && an_node_dropped(c, v))) continue;
+    int k = 0;
+    while (k < nfeat && !prog_same_feature(feat[k], path)) k++;
+    if (k < nfeat) continue;
+    SP_VEC_ENSURE(feat, capfeat, nfeat + 1, 8);
+    feat[nfeat++] = path;
   }
-  return id >= 0 && id < nt->count && c->load_sets_flag[id];
+  NT_FOREACH_KIND(nt, NK_CallNode, v)
+    if (seen[v] && require_is_computed(nt, v)) open = 1;
+  NT_FOREACH_KIND(nt, NK_LoadNode, v) {
+    int f = (int)nt_int(nt, v, "target_file", -1);
+    const char *path = nt_str(nt, v, "path");
+    if (!seen[v]) continue;
+    if (f > 0 && f < n) flags[v] = has[f];
+    else if (is_load_how_native(nt_str(nt, v, "how")) && !is_native_lib_at_boot(path)) {
+      int read = open;
+      for (int k = 0; k < nfeat && !read; k++) read = prog_same_feature(feat[k], path);
+      flags[v] = (unsigned char)read;
+    }
+  }
+  free(feat); free(seen); free(live);
+  c->file_tops_has = has;
+  c->load_sets_flag = flags;
+  c->load_sets_flag_n = nt->count;
+}
+
+/* Which required files run a function of their own when loaded
+   (sp_file_N_top, emit_file_tops): has[i] for each file i below nt_nroots.
+   A file that does more than define things has one. One that only defines
+   things has nothing to run, and a load whose value nothing reads is
+   nothing; but a load that is emitted as an expression (anywhere but as a
+   statement whose value nothing reads) answers whether it ran the file, once,
+   so the file has its loaded flag and an empty function for that load to
+   call. A load of a native library that stands that way as well (or sets its
+   flag for another load) has no file: native(ud, load) for each. */
+void prog_file_tops(Compiler *c, unsigned char *has, void (*native)(void *ud, int load), void *ud) {
+  const NodeTable *nt = c->nt;
+  int n = nt_nroots(nt);
+  prog_ensure_file_tops(c);
+  if (n > 0) memcpy(has, c->file_tops_has, (size_t)n);
+  if (native)
+    NT_FOREACH_KIND(nt, NK_LoadNode, id)
+      if (nt_int(nt, id, "target_file", -1) <= 0 && is_load_how_native(nt_str(nt, id, "how")) &&
+          id < c->load_sets_flag_n && c->load_sets_flag[id])
+        native(ud, id);
+}
+
+/* Does load `id` set the loaded flag of what it loads where its value is
+   read by nothing, since another load reads that flag? */
+int prog_load_sets_flag(Compiler *c, int id) {
+  prog_ensure_file_tops(c);
+  return id >= 0 && id < c->load_sets_flag_n && c->load_sets_flag[id];
 }
 
 /* Does def `def`'s body call the eval family (class_eval, module_eval,
@@ -648,13 +648,10 @@ static int prog_body_unread_definer(const NodeTable *nt, int def) {
   return def >= 0 && nt_kind(nt, def) == NK_DefNode && prog_unread_definer_in(nt, nt_ref(nt, def, "body"), 0);
 }
 
-/* A registration runs where its ordinary call stands, including in a body
-   whose bare calls otherwise default to declarations. */
+/* Does a bare call that is a statement of class ci's body run where it
+   stands, not as a declaration? */
 int prog_stmt_call_executable(Compiler *c, int id, int ci) {
   const NodeTable *nt = c->nt;
-  int n;
-  comp_autoloads(c, id, &n);
-  if (n) return 1;
   const char *cn = nt_str(nt, id, "name");
   int is_user = cn && call_target(c, id, -1, cn, CT_TOP, NULL) >= 0;
   /* a class_eval family call given a `&blk` runs it: not the reopen a
@@ -695,83 +692,24 @@ int prog_stmt_call_executable(Compiler *c, int id, int ci) {
 
 /* The same for a singleton-class body, which runs only the output calls. */
 int prog_sclass_call_executable(Compiler *c, int id) {
-  int n;
-  comp_autoloads(c, id, &n);
-  return n || is_stmt_output_name(nt_str(c->nt, id, "name"));
+  return is_stmt_output_name(nt_str(c->nt, id, "name"));
 }
 
-/* A registration must survive every body/statement filter on its recorded
-   path. Method bodies run separately; their declaration's operands do not. */
-static int prog_registration_dropped(Compiler *c, int id) {
+/* Is the load of an autoload in a singleton class body that no emitter
+   runs: one with an implicit rescue/ensure, or of a value that is neither
+   self nor a class of the program? */
+static int prog_autoload_load_dropped(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int n; const int *up = elab_node_parents(c, &n);
   for (int ch = id, p = id >= 0 && id < n ? up[id] : -1; p >= 0; ch = p, p = up[p]) {
-    NodeKind k = nt_kind(nt, p), ck = nt_kind(nt, ch);
-    if ((nt_is_module_body_kind(k)) &&
-        ch == nt_ref(nt, p, "body") && ck != NK_StatementsNode) return 1;
-    if (k == NK_SingletonClassNode) {
-      int x = nt_ref(nt, p, "expression"); NodeKind xk = nt_kind(nt, x);
-      if (xk != NK_SelfNode && !((nt_is_const_ref_kind(xk)) &&
-          const_node_class_index(c, x) >= 0)) return 1;
-    }
-    if (k == NK_AliasMethodNode || k == NK_UndefNode ||
-        (k == NK_DefNode && ch == nt_ref(nt, p, "receiver"))) return 1;
-    if (k == NK_CallNode) {
-      const char *name = nt_str(nt, p, "name");
-      if (nt_ref(nt, p, "receiver") < 0 && (is_mixin_call(name) || visibility_of_name(name) ||
-          is_attr_decl_reader(name) || is_attr_decl_writer(name) || is_const_visibility_name(name))) return 1;
-      if (ch != nt_ref(nt, p, "block") && (is_define_method_name(name) || is_define_singleton_method_name(name))) return 1;
-      if (class_eval_reopen_class(c, p, c->node_cbody[p]) >= 0) return 1;
-      int rv = nt_ref(nt, p, "receiver"), block = nt_ref(nt, p, "block");
-      if (is_record_class_builder(nt_str(nt, rv, "name"), name) && block >= 0 &&
-          nt_kind(nt, nt_ref(nt, block, "body")) == NK_BeginNode) return 1;
-    }
-    int owner = up[p]; NodeKind ok = nt_kind(nt, owner);
-    if (k != NK_StatementsNode || p != nt_ref(nt, owner, "body") ||
-        (!nt_is_module_body_kind(ok))) continue;
-    if (ok == NK_SingletonClassNode && (ck == NK_InstanceVariableWriteNode || ck == NK_InstanceVariableOrWriteNode ||
-        ck == NK_InstanceVariableAndWriteNode || ck == NK_InstanceVariableOperatorWriteNode)) return 1;
-    if (ck == NK_CallNode && ch != id && nt_ref(nt, ch, "receiver") < 0 &&
-        !(ok == NK_SingletonClassNode ? prog_sclass_call_executable(c, ch) : prog_stmt_call_executable(c, ch, c->node_cbody[ch]))) return 1;
+    if (nt_kind(nt, p) != NK_SingletonClassNode) continue;
+    if (ch == nt_ref(nt, p, "body") && nt_kind(nt, ch) != NK_StatementsNode) return 1;
+    int x = nt_ref(nt, p, "expression"); NodeKind xk = nt_kind(nt, x);
+    if (xk != NK_SelfNode && !(nt_is_const_ref_kind(xk) && const_node_class_index(c, x) >= 0)) return 1;
   }
   return 0;
 }
 
-/* Is a receiverless mixin call a plain statement of a class, module or
-   singleton-class body, possibly inside a begin? Anywhere else (the top level,
-   a modifier `if`, a block) the emitters do not run it as a declaration. */
-static int prog_mixin_plain_stmt(Compiler *c, int id) {
-  int n; const int *up = elab_node_parents(c, &n);
-  for (int p = id >= 0 && id < n ? up[id] : -1; p >= 0; p = up[p]) {
-    NodeKind k = nt_kind(c->nt, p);
-    if (nt_is_module_body_kind(k)) return 1;
-    if (k != NK_StatementsNode && k != NK_BeginNode) return 0;
-  }
-  return 0;
-}
-
-/* Does another registration, of another constant, name registration a's
-   file? */
-static int prog_autoload_file_shared(const Compiler *c, const AutoloadRegistration *a) {
-  for (int i = 0; i < c->nautoloads; i++)
-    if (c->autoloads[i].file == a->file && c->autoloads[i].slot != a->slot) return 1;
-  return 0;
-}
-
-/* Is a class or module definition's scope, some parent segment of its path
-   (`class Outer::Box`, `Outer::Box = Class.new do ... end`, or
-   `Outer::Box.include(M)`, which the desugaring made such a header), a
-   constant an autoload defines? CRuby runs the file at the definition,
-   before the class opens; the scope walk registers the class there,
-   without the scope the file makes. */
-static int prog_header_scope_autoloaded(Compiler *c, int id) {
-  int cp = class_def_path(c->nt, id);
-  NodeKind ck = cp >= 0 ? nt_kind(c->nt, cp) : NK_NONE;
-  for (int p = ck == NK_ConstantPathNode || ck == NK_ConstantPathTargetNode ? nt_ref(c->nt, cp, "parent") : -1; p >= 0;
-       p = nt_kind(c->nt, p) == NK_ConstantPathNode ? nt_ref(c->nt, p, "parent") : -1)
-    if (elab_autoload_read(c, p)) return 1;
-  return 0;
-}
 
 /* A literal block of the zero-argument builtin lambda constructor. */
 static int prog_lambda_block(Compiler *c, const int *parent, int b) {
@@ -782,6 +720,16 @@ static int prog_lambda_block(Compiler *c, const int *parent, int b) {
          is_lambda_constructor(nt_str(nt, call, "name")) && elab_builtin_lambda(c, call, parent);
 }
 
+/* The literal block of a define_method or define_singleton_method call: the
+   method's body, which a `return` in it leaves, as a def's. */
+static int prog_define_method_block(Compiler *c, const int *parent, int b) {
+  const NodeTable *nt = c->nt;
+  int call = nt_kind(nt, b) == NK_BlockNode ? parent[b] : -1;
+  const char *name = call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == b
+                     ? nt_str(nt, call, "name") : NULL;
+  return name && (is_define_method_name(name) || is_define_singleton_method_name(name));
+}
+
 static void prog_refuse_block_return(Compiler *c, int id) {
   unsupported_feature(c, id, "load model: a `return` in a block at a required file's top level, for now");
 }
@@ -789,8 +737,7 @@ static void prog_refuse_block_return(Compiler *c, int id) {
    once the load sites are known, ahead of the desugaring:
      - a require of the program's own entry file, which CRuby runs again as
        a new file since `$0` is not a loaded feature;
-     - an autoload: its file loads at the constant's first reference
-       (part 4);
+     - an autoload call the parse did not make a load;
      - in a required file, an END block, registered when its statement
        runs; and a non-lambda `return` in a block at its top level, which
        ends the file's load from wherever the block runs. */
@@ -798,22 +745,14 @@ void prog_refuse_loads(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *name = nt_str(nt, id, "name");
-    if (c->nautoloads && (is_const_query_name(name) || is_constants_list_name(name) || is_autoload_query_name(name)))
-      unsupported_feature(c, id, "load model: constant-table query with autoload registrations, for now");
-    /* a receiverless include of an autoloaded module that is not a plain
-       statement of a class body (the top level, a modifier `if`, a block, a
-       `send`): the declaration does not take effect there, or the module's
-       methods reach the record only after the file runs */
-    int margc = 0;
-    const int *mav = c->nautoloads && nt_ref(nt, id, "receiver") < 0 ? call_args(nt, id, &margc) : NULL;
-    int msent = 0;
-    const char *sent = mav ? call_sent_name(nt, id, &msent) : NULL;
-    int msend = mav && margc > msent && is_send_family(name) && sent && is_mixin_call(sent);
-    if (!msend && !(mav && is_mixin_call(name) && !prog_mixin_plain_stmt(c, id))) mav = NULL;
-    for (int j = msend ? msent : 0; mav && j < margc; j++)
-      if (elab_autoload_read(c, mav[j]))
-        unsupported_feature(c, id, "the load model loads an autoload's file at its constant's first reference only later, for now");
+    /* an autoload call the parse could not tell from a method of the program's (sp_autoload_settle) */
+    int au_refuse = (int)nt_int(nt, id, "autoload_refuse", 0);
+    if (au_refuse == 1)
+      unsupported_feature(c, id, "load model: an autoload call that may run a method of the program named autoload or the builtin one");
+    if (au_refuse == 2)
+      unsupported_feature(c, id, "load model: an autoload call through the program's own autoload, which calls super, names no path the compiler reads");
     if (!is_autoload_name(name)) continue;
+    if (nt_int(nt, id, "autoload_own", 0)) continue;   /* (the parse found the program's own method, which runs as any call) */
     int rv = nt_ref(nt, id, "receiver");
     int shadow = elab_autoload_shadow(c, id);
     if (shadow == ELAB_YES || (shadow == ELAB_UNKNOWN && rv < 0)) {
@@ -829,33 +768,16 @@ void prog_refuse_loads(Compiler *c) {
     if (rk != NK_SelfNode && elab_value_not_module(c, rv)) continue;
     if (shadow == ELAB_UNKNOWN || (rk != NK_SelfNode && rk != NK_ConstantReadNode && rk != NK_ConstantPathNode))
       unsupported_feature(c, id, "load model: unresolved autoload owner");
-    int n; const AutoloadRegistration *a = comp_autoloads(c, id, &n);
-    if (!n) unsupported_feature(c, id, "load model: unresolved autoload registration");
-    /* These body emitters do not dispatch an implicit rescue/ensure body.
-       Any other dropped ancestor has the same effect on the registration. */
-    if (prog_registration_dropped(c, id))
-      unsupported_feature(c, id, "the load model loads an autoload's file at its constant's first reference only later, for now");
-    for (int j = 0; j < n; j++) {
-      if (elab_point_from(c, id).region > 0 && c->node_cbody[id] >= 0)
-        unsupported_feature(c, id, "load model: autoload registration in a deferred class or module body, for now");
-      if (!a[j].slot) unsupported_feature(c, id, "load model: unresolved autoload owner");
-      if (!a[j].file) unsupported_feature(c, id, "the load model does not load the program's own entry file again, for now");
-      /* after another registration's autoload ran the file, CRuby still
-         answers defined? of this one "constant" until its own runs; the
-         runtime keeps the file's state, not each registration's */
-      if (a[j].file > 0 && prog_autoload_file_shared(c, &a[j]) && !elab_autoload_file_defines(c, a[j].slot, a[j].file))
-        unsupported_feature(c, id, "load model: autoload registrations sharing a file that does not define each one's constant, for now");
-    }
+    /* (no registration is left to take: the parse made each one it could read a load) */
+    unsupported_feature(c, id, "load model: unresolved autoload registration");
   }
-  if (c->nautoloads) {
-    NT_FOREACH_KIND(nt, NK_ConstantPathNode, id)
-      if (elab_autoload_scope_open(c, id))
-        unsupported_feature(c, id, "the load model loads an autoload's file at its constant's first reference only later, for now");
-    int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
-    for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id)
-      if ((class_def_is_class(nt, id) || class_def_is_module(nt, id)) && prog_header_scope_autoloaded(c, id))
-        unsupported_feature(c, id, "load model: a class header whose scope an autoload defines, for now");
-  }
+  /* An autoload's load stands where the call stood: in a singleton class
+     body whose emitter runs no statement of its own, it would not run. */
+  /* (the load, or where its file loads later the note that the call ran) */
+  NodeKind auk[] = { NK_LoadNode, NK_GlobalVariableWriteNode };
+  for (int ki = 0; ki < 2; ki++) NT_FOREACH_KIND(nt, auk[ki], id)
+    if (nt_int(nt, id, "autoload", 0) && prog_autoload_load_dropped(c, id))
+      unsupported_feature(c, id, "load model: an autoload in a singleton class body the compiler does not run (one with a rescue or ensure clause, or of a value that is no class of the program)");
   const int *parent = comp_parent_map(c);
   NodeKind kinds[] = { NK_LoadNode, NK_ReturnNode };
   for (int ki = 0; ki < 2; ki++) NT_FOREACH_KIND(nt, kinds[ki], id) {
@@ -876,7 +798,7 @@ void prog_refuse_loads(Compiler *c) {
       int lambda = -1;
       for (int b = a; r >= 0 && r != nt->root_id && b >= 0; b = parent[b]) {
         NodeKind k = nt_kind(nt, b);
-        if (k == NK_DefNode || k == NK_LambdaNode) r = -1;
+        if (k == NK_DefNode || k == NK_LambdaNode || prog_define_method_block(c, parent, b)) r = -1;
         else if (lambda < 0 && prog_lambda_block(c, parent, b)) lambda = b;
       }
       if (r < 0 || r == nt->root_id) continue;
@@ -953,8 +875,11 @@ typedef struct {
   /* the requires that are no top-level `require` statement (nest), and the ones that are (top: file, LoadNode) */
   int *nnest, *nest_site, *nest_at; unsigned char *nest_sure, *spoil;
   int *top_file, *top_load, ntop, captop;
-  /* every nested require, with the top-level statement holding it (file, statement) */
-  int *nf_file, *nf_at, nnf, capnf;
+  /* every nested require, with the top-level statement holding it (file, statement) and whether the walk reaches
+     it where it stands (ok: in_place) */
+  int *nf_file, *nf_at, nnf, capnf; unsigned char *nf_ok;
+  /* per file: the first require of it in the tree (its node, and the top-level statement holding it) */
+  int *first_site, *first_at;
 } ProgSites;
 static void prog_site_note(void *ud, int load, int in_place) {
   ProgSites *q = ud;
@@ -967,6 +892,7 @@ static void prog_site_note(void *ud, int load, int in_place) {
   int t = (int)nt_int(nt, load, "target_file", -1);
   if (t <= 0 || t >= q->n) return;
   q->nsite[t]++; q->site[t] = load; q->at[t] = q->stmt; q->ok[t] = (unsigned char)(in_place & 1);
+  if (q->first_site && (q->first_site[t] < 0 || load < q->first_site[t])) { q->first_site[t] = load; q->first_at[t] = q->stmt; }
   /* (not a `load`, which runs its file again) */
   const char *m = nt_str(nt, load, "method");
   if (load == q->stmt && m && (sp_streq(m, "require") || sp_streq(m, "require_relative"))) {
@@ -984,8 +910,9 @@ static void prog_site_note(void *ud, int load, int in_place) {
     q->capnf = q->capnf ? q->capnf * 2 : 8;
     q->nf_file = sp_xrealloc(q->nf_file, sizeof(int) * (size_t)q->capnf);
     q->nf_at = sp_xrealloc(q->nf_at, sizeof(int) * (size_t)q->capnf);
+    q->nf_ok = sp_xrealloc(q->nf_ok, (size_t)q->capnf);
   }
-  q->nf_file[q->nnf] = t; q->nf_at[q->nnf++] = q->stmt;
+  q->nf_file[q->nnf] = t; q->nf_at[q->nnf] = q->stmt; q->nf_ok[q->nnf++] = (unsigned char)(in_place & 1);
 }
 /* The top-level statement of a file that holds node id, or -1. */
 static int prog_top_stmt_of(const Compiler *c, const int *parent, int id) {
@@ -1075,8 +1002,9 @@ int prog_stmt_quiet(const NodeTable *nt, int st) {
    which hold none (prog_bodies_load_src). scc: the walk's state per root
    (prog_file_load_src): its number, the lowest number it reaches, and a
    stack of the roots whose cycle is open, nstk deep; cur, the root being
-   walked, 0 for none. bodies: the walk is of a body a call may run. */
-typedef struct { Compiler *c; unsigned char *file; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies; } LoadSrc;
+   walked, 0 for none. bodies: the walk is of a body a call may run.
+   marked: per root, 1 << load once its list is marked (prog_rescue_mark_in). */
+typedef struct { Compiler *c; unsigned char *file, *marked; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies; } LoadSrc;
 static int prog_load_src(LoadSrc *s, int n);
 static int prog_load_src_kids(LoadSrc *s, int n) {
   const NodeTable *nt = s->c->nt;
@@ -1372,8 +1300,10 @@ static int prog_rescue_load_only(Compiler *c, const int *parent, int rc) {
    statement of it that starts for sure (prog_rescue_sure): sure up to the
    first that may raise (load: a LoadError, prog_load_src; else any,
    prog_stmt_quiet), which starts, its own lists marked in turn, and may
-   after it. A statement of a begin nested in another's body is marked by
-   both, and holds the lesser mark. */
+   after it, its own lists marked as well: a statement there that runs runs
+   them, and a raise in one skips the rest of its list. A statement of a
+   begin nested in another's body is marked by both, and holds the lesser
+   mark. */
 static void prog_rescue_mark_in(LoadSrc *s, int load, int n);
 static void prog_rescue_put(NodeTable *nt, int st, int rs) {
   int was = (int)nt_int(nt, st, "rescue_sure", 0);
@@ -1387,10 +1317,13 @@ static void prog_rescue_mark(LoadSrc *s, int load, const int *v, int m) {
     prog_rescue_put(nt, v[i], PROG_RS_STARTS);
     prog_rescue_mark_in(s, load, v[i++]);
   }
-  for (; i < m; i++) prog_rescue_put(nt, v[i], PROG_RS_MAY);
+  for (; i < m; i++) {
+    prog_rescue_put(nt, v[i], PROG_RS_MAY);
+    prog_rescue_mark_in(s, load, v[i]);
+  }
 }
 /* ...the statement lists node n runs where it stands (not a def's or a
-   lambda's body) */
+   lambda's body), a file's that a require there loads among them */
 static void prog_rescue_mark_in(LoadSrc *s, int load, int n) {
   const NodeTable *nt = s->c->nt;
   NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
@@ -1399,6 +1332,13 @@ static void prog_rescue_mark_in(LoadSrc *s, int load, int n) {
     int m = 0;
     const int *v = nt_arr(nt, n, "body", &m);
     prog_rescue_mark(s, load, v, m);
+    return;
+  }
+  if (k == NK_LoadNode) {
+    int t = (int)nt_int(nt, n, "target_file", -1), st = t > 0 && t < nt_nroots(nt) ? prog_root_stmts(s->c, t) : -1;
+    if (st < 0 || (s->marked[t] & (1 << load))) return;
+    s->marked[t] |= (unsigned char)(1 << load);
+    prog_rescue_mark_in(s, load, st);
     return;
   }
   int ch;
@@ -1445,14 +1385,16 @@ static void prog_note_rescues(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int nrc = 0;
   (void)nt_nodes_of_kind(nt, NK_RescueNode, &nrc);
-  if (!nrc) return;
+  int nrm = 0;
+  (void)nt_nodes_of_kind(nt, NK_RescueModifierNode, &nrm);
+  if (!nrc && !nrm) return;
   int byval = elab_consts_by_value(c, 0);
   const int *parent = comp_parent_map(c);
   int hooks = prog_may_give_hook(c);
   unsigned char *retry = sp_xcalloc((size_t)nt->count + 1, 1);
-  LoadSrc src = { c, sp_xcalloc((size_t)nt_nroots(nt) + 1, 1), 0, prog_names_load_error(c, parent) };
+  LoadSrc src = { c, sp_xcalloc((size_t)nt_nroots(nt) + 1, 1), sp_xcalloc((size_t)nt_nroots(nt) + 1, 1), 0, prog_names_load_error(c, parent) };
   int *scc = sp_xcalloc(3 * ((size_t)nt_nroots(nt) + 1), sizeof(int));   /* (idx, low and stk) */
-  if (!retry || !src.file || !scc) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  if (!retry || !src.file || !src.marked || !scc) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   NT_FOREACH_KIND(nt, NK_RetryNode, id) {   /* the clause each `retry` is in */
     int a = parent[id];
     while (a >= 0 && nt_kind(nt, a) != NK_RescueNode) a = parent[a];
@@ -1487,7 +1429,10 @@ static void prog_note_rescues(Compiler *c) {
     if (rc0 >= 0) prog_rescue_mark(&src, load, v, m);
     src.jumps = 0;
   }
+  /* (a rescue modifier's expression: the files a require there loads) */
+  NT_FOREACH_KIND(nt, NK_RescueModifierNode, rm) prog_rescue_mark_in(&src, 0, nt_ref(nt, rm, "expression"));
   free(retry);
+  free(src.marked);
   free(src.file);
   free(scc);
 }
@@ -1500,38 +1445,160 @@ static void prog_note_rescues(Compiler *c) {
    send/const_set calls elsewhere in the program, and also recognises a
    require after earlier statements in the begin, a subsequent rescue
    clause, or a clause with retry. */
-static int prog_has_computed_const_set(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int n = 0;
+static const char *prog_const_leaf(const NodeTable *nt, int n);
+/* The module a const_set call writes into, by its header's leaf name: its
+   constant receiver's, or for one on self, the class or module whose body
+   (or `def self.` method there) runs it. NULL where that may be another
+   module: another receiver, self in an instance method, a block (which an
+   instance_eval may run on another self), a singleton class or the top
+   level (Object). */
+static const char *prog_const_set_owner(const NodeTable *nt, const int *parent, int call) {
+  int rv = nt_ref(nt, call, "receiver");
+  if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return prog_const_leaf(nt, rv);
+  for (int a = parent[call], from = call; a >= 0; from = a, a = parent[a]) {
+    NodeKind ak = nt_kind(nt, a);
+    if (ak == NK_DefNode) {
+      int dr = nt_ref(nt, a, "receiver");
+      if (dr < 0 || nt_kind(nt, dr) != NK_SelfNode) return NULL;
+      continue;
+    }
+    if (nt_is_callable_kind(ak) || ak == NK_SingletonClassNode) return NULL;
+    if (nt_is_class_or_mod_kind(ak))
+      return nt_ref(nt, a, "body") == from ? prog_const_leaf(nt, nt_ref(nt, a, "constant_path")) : NULL;
+  }
+  return NULL;
+}
+
+/* Small open-addressed string set for precomputed constant-leaf membership. */
+typedef struct { const char **slots; int n, cap; } ProgStrSet;
+
+static void prog_strset_put(ProgStrSet *s, const char *k) {
+  if (!k) return;
+  if (s->n * 2 >= s->cap) {
+    int ncap = s->cap ? s->cap * 2 : 16;
+    const char **ns = sp_xcalloc((size_t)ncap, sizeof(const char *));
+    unsigned mask = (unsigned)(ncap - 1);
+    for (int i = 0; i < s->cap; i++) {
+      if (!s->slots[i]) continue;
+      unsigned h = sp_strhash(s->slots[i]) & mask;
+      while (ns[h]) h = (h + 1) & mask;
+      ns[h] = s->slots[i];
+    }
+    free(s->slots);
+    s->slots = ns; s->cap = ncap;
+  }
+  unsigned mask = (unsigned)(s->cap - 1), h = sp_strhash(k) & mask;
+  while (s->slots[h]) {
+    if (sp_streq(s->slots[h], k)) return;
+    h = (h + 1) & mask;
+  }
+  s->slots[h] = k;
+  s->n++;
+}
+
+static int prog_strset_has(const ProgStrSet *s, const char *k) {
+  if (!k || !s->cap) return 0;
+  unsigned mask = (unsigned)(s->cap - 1), h = sp_strhash(k) & mask;
+  while (s->slots[h]) {
+    if (sp_streq(s->slots[h], k)) return 1;
+    h = (h + 1) & mask;
+  }
+  return 0;
+}
+
+/* Precomputed index for prog_computed_const_set_reaches: built lazily once per
+   prog_warn_missing so rescue clauses check shared leaves and computed
+   const_set owners in O(enclosing headers) instead of rescanning the table. */
+typedef struct {
+  int ready, all_shared, always_reaches;
+  ProgStrSet shared, owners;
+} ProgConstSetIdx;
+
+/* May the program give a leaf another module's constants or name another
+   module by it: written by a constant write that is no header (`R = Llm`),
+   or named as a superclass or by a mixin (include, prepend, extend), whose
+   lookup then reaches what is set in it? A mixin by any other expression
+   may be anything (all_shared). */
+static void prog_const_set_idx_init(ProgConstSetIdx *idx, const NodeTable *nt, const int *parent) {
+  idx->ready = 1;
+  int n = 0, nc = 0, cap = 0;
   const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  int *cs_calls = NULL;
   for (int i = 0; i < n; i++) {
     int u = 0, an = 0;
     const char *m = call_sent_name(nt, v[i], &u);
     if (!m || !is_const_set_name(m)) continue;
     const int *av = call_args(nt, v[i], &an);
-    if (an <= u) return 1;
-    NodeKind ak = nt_kind(nt, av[u]);
-    const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[u], "value")
-                    : ak == NK_StringNode ? nt_str(nt, av[u], "content") : NULL;
-    if (!lit || !lit[0]) return 1;
+    if (an > u) {
+      NodeKind ak = nt_kind(nt, av[u]);
+      const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[u], "value")
+                      : ak == NK_StringNode ? nt_str(nt, av[u], "content") : NULL;
+      if (lit && lit[0]) continue;
+    }
+    /* (a send's own receiver is the one it sends to) */
+    if (u != 0) { idx->always_reaches = 1; free(cs_calls); return; }
+    SP_VEC_ENSURE(cs_calls, cap, nc + 1, 8);
+    cs_calls[nc++] = v[i];
+  }
+  if (!nc) return;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w)
+    prog_strset_put(&idx->shared, nt_str(nt, w, "name"));
+  NT_FOREACH_KIND(nt, NK_ClassNode, k)
+    prog_strset_put(&idx->shared, prog_const_leaf(nt, nt_ref(nt, k, "superclass")));
+  for (int i = 0; i < n && !idx->all_shared; i++) {
+    const char *m = nt_str(nt, v[i], "name");
+    if (!m || !is_mixin_call(m)) continue;
+    int an = 0;
+    const int *av = call_args(nt, v[i], &an);
+    for (int j = 0; j < an; j++) {
+      const char *l = prog_const_leaf(nt, av[j]);
+      if (!l) { idx->all_shared = 1; break; }
+      prog_strset_put(&idx->shared, l);
+    }
+  }
+  for (int i = 0; i < nc; i++) {
+    const char *own = prog_const_set_owner(nt, parent, cs_calls[i]);
+    if (!own || is_object_class_name(own) || sp_streq(own, "Kernel") || sp_streq(own, "BasicObject") ||
+        idx->all_shared || prog_strset_has(&idx->shared, own)) {
+      idx->always_reaches = 1;
+      break;
+    }
+    prog_strset_put(&idx->owners, own);
+  }
+  free(cs_calls);
+}
+
+/* May a const_set whose name the program computes rebind a constant
+   rescue clause rc looks up: one whose module may be Object, a module the
+   clause's lexical scope opens, or one shared with another module? A
+   computed const_set on a module of its own (a registry) cannot. */
+static int prog_computed_const_set_reaches(ProgConstSetIdx *idx, const NodeTable *nt, const int *parent, int rc) {
+  if (!idx->ready) prog_const_set_idx_init(idx, nt, parent);
+  if (idx->always_reaches) return 1;
+  if (!idx->owners.n) return 0;
+  for (int a = parent[rc]; a >= 0; a = parent[a]) {
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, a))) continue;
+    const char *hl = prog_const_leaf(nt, nt_ref(nt, a, "constant_path"));
+    if (!hl || idx->all_shared || prog_strset_has(&idx->owners, hl) || prog_strset_has(&idx->shared, hl)) return 1;
   }
   return 0;
 }
 
-static int prog_missing_require_rescued(Compiler *c, const int *parent, int id) {
+static int prog_missing_require_rescued(Compiler *c, const int *parent, ProgConstSetIdx *cs_idx, int id) {
   const NodeTable *nt = c->nt;
-  if (prog_has_computed_const_set(c)) return 0;
   for (int cur = id, p = parent[id]; p >= 0; cur = p, p = parent[p]) {
     NodeKind pk = nt_kind(nt, p);
     if (pk == NK_BeginNode && nt_ref(nt, p, "statements") == cur) {
       for (int rc = nt_ref(nt, p, "rescue_clause"); rc >= 0; rc = nt_ref(nt, rc, "subsequent")) {
-        int n = 0;
+        int n = 0, cs_reach = -1;
         const int *v = nt_arr(nt, rc, "exceptions", &n);
         for (int i = 0; i < n; i++) {
           NodeKind k = nt_kind(nt, v[i]);
           const char *nm = k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, v[i], "parent") < 0)
                            ? nt_str(nt, v[i], "name") : NULL;
           if (!nm || prog_rescue_name_written(c, parent, rc, nm)) return 0;
+          if (cs_reach < 0) cs_reach = prog_computed_const_set_reaches(cs_idx, nt, parent, rc);
+          if (cs_reach) return 0;
           if (is_load_error_catch_name(nm)) return 1;
           /* Ruby evaluates rescue class expressions in order before matching;
              only known defined builtin exception/class/module constants are
@@ -1554,9 +1621,10 @@ static int prog_missing_require_rescued(Compiler *c, const int *parent, int id) 
 static void prog_warn_missing(Compiler *c, const unsigned char *seen) {
   const NodeTable *nt = c->nt;
   const int *parent = comp_parent_map(c);
+  ProgConstSetIdx cs_idx = { 0 };
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     if (seen[id] != 1 || !is_load_how_missing(nt_str(nt, id, "how"))) continue;
-    if (prog_missing_require_rescued(c, parent, id)) continue;
+    if (prog_missing_require_rescued(c, parent, &cs_idx, id)) continue;
     int r = prog_root_of(c, parent, id);
     const char *file = r >= 0 ? nt_str(nt, r, "file_path") : nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
     /* --strict-require (spin build): a require no file answers is a
@@ -1570,6 +1638,8 @@ static void prog_warn_missing(Compiler *c, const unsigned char *seen) {
     fprintf(stderr, "warning: %s:%lld: cannot load such file -- %s (the %s raises LoadError when it runs)\n",
             file ? file : "-", nt_int(nt, id, "node_line", 0), nt_str(nt, id, "path"), nt_str(nt, id, "method"));
   }
+  free(cs_idx.shared.slots);
+  free(cs_idx.owners.slots);
 }
 
 /* A file a computed require may name is placed at its own require only if
@@ -1583,37 +1653,106 @@ static void prog_warn_missing(Compiler *c, const unsigned char *seen) {
    require is the earliest it can run.) A require in a file with no place
    runs no earlier than the first statement of the order that may load that
    file (prog_file_earliest). */
+typedef struct { int from, ts; } ProgLoadEdge;
+typedef struct {
+  int n, built, nopen;
+  int *in_off;
+  ProgLoadEdge *in_edges, *open_edges;
+  unsigned char *memo_state, *memo_h;
+  int *memo_val;
+} ProgEarliestCtx;
+
+static void prog_earliest_init(ProgEarliestCtx *ec, const Compiler *c, const int *parent, const unsigned char *seen) {
+  const NodeTable *nt = c->nt;
+  int n = ec->n, nopen = 0;
+  ec->built = 1;
+  ec->in_off = sp_xcalloc((size_t)n + 1, sizeof(int));
+  ec->memo_state = sp_xcalloc((size_t)n, 1);
+  ec->memo_h = sp_xcalloc((size_t)n, 1);
+  ec->memo_val = sp_xcalloc((size_t)n, sizeof(int));
+  NT_FOREACH_KIND(nt, NK_LoadNode, id) {
+    if (!seen[id]) continue;
+    if (prog_load_open(nt, id)) { nopen++; continue; }
+    int tf = (int)nt_int(nt, id, "target_file", -1);
+    if (tf > 0 && tf < n) ec->in_off[tf + 1]++;
+    for (int k = 0, nc = prog_load_ncand(nt, id); k < nc; k++) {
+      int cf = prog_load_cand(nt, id, k);
+      if (cf > 0 && cf < n && cf != tf) ec->in_off[cf + 1]++;
+    }
+  }
+  for (int f = 1; f <= n; f++) ec->in_off[f] += ec->in_off[f - 1];
+  int total = ec->in_off[n];
+  ec->in_edges = total ? sp_xmalloc(sizeof(ProgLoadEdge) * (size_t)total) : NULL;
+  ec->open_edges = nopen ? sp_xmalloc(sizeof(ProgLoadEdge) * (size_t)nopen) : NULL;
+  int *cur = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  memcpy(cur, ec->in_off, sizeof(int) * (size_t)(n + 1));
+  NT_FOREACH_KIND(nt, NK_LoadNode, id) {
+    if (!seen[id]) continue;
+    ProgLoadEdge e = { prog_file_of(nt, id), prog_top_stmt_of(c, parent, id) };
+    if (prog_load_open(nt, id)) { ec->open_edges[ec->nopen++] = e; continue; }
+    int tf = (int)nt_int(nt, id, "target_file", -1);
+    if (tf > 0 && tf < n) ec->in_edges[cur[tf]++] = e;
+    for (int k = 0, nc = prog_load_ncand(nt, id); k < nc; k++) {
+      int cf = prog_load_cand(nt, id, k);
+      if (cf > 0 && cf < n && cf != tf) ec->in_edges[cur[cf]++] = e;
+    }
+  }
+  free(cur);
+}
+
+static void prog_earliest_free(ProgEarliestCtx *ec) {
+  free(ec->in_off); free(ec->in_edges); free(ec->open_edges);
+  free(ec->memo_state); free(ec->memo_h); free(ec->memo_val);
+}
+
 /* The earliest position in the order (pos) at which file f's top level can
    begin: the least of the statements holding the requires that may load it,
    a require in a file with no place counting from that file's own earliest
    in turn. A requirer the walk is already asking about (a cycle of
    requires) adds no way in. -1 when no bound is known: an autoload, a
-   require no statement holds, or a file nothing loads. */
-static int prog_file_earliest(Compiler *c, const int *parent, const int *pos, const unsigned char *seen,
-                              int f, int *asking, int depth) {
-  NodeTable *nt = (NodeTable *)c->nt;
+   require no statement holds, or a file nothing loads. Clean acyclic
+   subgraphs are memoized per round (memo_state: 0 unseen, 1 visiting, 2
+   cached) while preserving exact cycle-breaking and depth-limit semantics. */
+static int prog_file_earliest(ProgEarliestCtx *ec, const int *pos, int f, int depth, int *out_clean, int *out_h) {
   enum { DEPTH = 32 };
-  if (f <= 0 || depth >= DEPTH) return -1;
-  for (int k = 0; k < c->nautoloads; k++)
-    if (c->autoloads[k].file == f && seen[c->autoloads[k].node]) return -1;
-  asking[depth] = f;
-  int best = -1, any = 0;
-  NT_FOREACH_KIND(nt, NK_LoadNode, id) {
-    if (!seen[id]) continue;
-    int may = (int)nt_int(nt, id, "target_file", -1) == f || prog_load_open(nt, id);
-    for (int k = 0, nc = prog_load_ncand(nt, id); k < nc && !may; k++) may = prog_load_cand(nt, id, k) == f;
-    if (!may) continue;
-    int from = prog_file_of(nt, id);
-    int cyc = 0;
-    for (int k = 0; k <= depth && !cyc; k++) cyc = asking[k] == from;
-    if (cyc) continue;
-    int ts = prog_top_stmt_of(c, parent, id), at = ts >= 0 ? pos[ts] : -1;
-    if (at < 0) at = prog_file_earliest(c, parent, pos, seen, from, asking, depth + 1);
-    if (at < 0) return -1;
-    if (!any || at < best) best = at;
-    any = 1;
+  if (f <= 0 || f >= ec->n) { *out_clean = 1; *out_h = 0; return -1; }
+  if (depth >= DEPTH) { *out_clean = 0; *out_h = 0; return -1; }
+  if (ec->memo_state[f] == 2 && depth + ec->memo_h[f] < DEPTH) {
+    *out_clean = 1; *out_h = ec->memo_h[f];
+    return ec->memo_val[f];
   }
-  return any ? best : -1;
+  unsigned char saved = ec->memo_state[f];
+  ec->memo_state[f] = 1;
+  int best = -1, any = 0, clean = 1, max_h = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    const ProgLoadEdge *es = pass ? ec->open_edges : ec->in_edges + ec->in_off[f];
+    int ne = pass ? ec->nopen : ec->in_off[f + 1] - ec->in_off[f];
+    for (int i = 0; i < ne; i++) {
+      int from = es[i].from, ts = es[i].ts;
+      if (from == f) continue;
+      if (from > 0 && from < ec->n && ec->memo_state[from] == 1) { clean = 0; continue; }
+      int at = ts >= 0 ? pos[ts] : -1;
+      if (at < 0) {
+        int c_clean = 1, c_h = 0;
+        at = prog_file_earliest(ec, pos, from, depth + 1, &c_clean, &c_h);
+        clean &= c_clean;
+        if (c_h + 1 > max_h) max_h = c_h + 1;
+      }
+      if (at < 0) {
+        if (clean && max_h < DEPTH) { ec->memo_state[f] = 2; ec->memo_val[f] = -1; ec->memo_h[f] = (unsigned char)max_h; }
+        else ec->memo_state[f] = saved;
+        *out_clean = clean; *out_h = max_h;
+        return -1;
+      }
+      if (!any || at < best) best = at;
+      any = 1;
+    }
+  }
+  int res = any ? best : -1;
+  if (clean && max_h < DEPTH) { ec->memo_state[f] = 2; ec->memo_val[f] = res; ec->memo_h[f] = (unsigned char)max_h; }
+  else ec->memo_state[f] = saved;
+  *out_clean = clean; *out_h = max_h;
+  return res;
 }
 
 /* The last segment a class header or a superclass names, NULL for another form */
@@ -1824,40 +1963,143 @@ static int prog_load_in_unmade_class(const NodeTable *nt, const int *parent, int
   return 0;
 }
 
+/* def: for a load in a method of a program whose methods are called by
+   the names it spells (program_called_names), the innermost def, else -1 */
+typedef struct { int id, from, ts, nc, open, def; } ProgCandLoad;
+
+/* The nodes that name a method, by name, kept across the rounds below:
+   each one's top-level statement, file and innermost def */
+typedef struct { const char *name; int n, *top, *file, *def; } ProgMention;
+typedef struct {
+  Compiler *c; const int *parent; const unsigned char *seen; const ANameHash *named;
+  ProgMention *m; int nm, cm;
+  const char *stack[8]; int depth;
+} ProgFirstRun;
+static const ProgMention *prog_mentions(ProgFirstRun *fr, const char *nm) {
+  for (int i = 0; i < fr->nm; i++) if (sp_streq(fr->m[i].name, nm)) return &fr->m[i];
+  SP_VEC_ENSURE(fr->m, fr->cm, fr->nm + 1, 4);
+  ProgMention *e = &fr->m[fr->nm++];
+  int *ms = NULL;
+  e->name = nm;
+  e->n = name_mention_nodes(fr->c, nm, &ms);
+  e->top = sp_xmalloc(sizeof(int) * (size_t)(e->n > 0 ? e->n : 1));
+  e->file = sp_xmalloc(sizeof(int) * (size_t)(e->n > 0 ? e->n : 1));
+  e->def = sp_xmalloc(sizeof(int) * (size_t)(e->n > 0 ? e->n : 1));
+  for (int i = 0; i < e->n; i++) {
+    int d = -1;
+    for (int p = fr->parent[ms[i]], k = 0; p >= 0 && k < 256 && d < 0; p = fr->parent[p], k++)
+      if (nt_kind(fr->c->nt, p) == NK_DefNode) d = p;
+    e->top[i] = prog_top_stmt_of(fr->c, fr->parent, ms[i]);
+    e->file[i] = prog_file_of(fr->c->nt, ms[i]);
+    e->def[i] = d;
+  }
+  free(ms);
+  return e;
+}
+/* The earliest position in the order (pos) at which a method named nm can
+   first run: the least over the nodes that name it of where each can run,
+   a top-level statement's position, or for one in another method that
+   method's own first run (one in a method on the stack, nm's own body
+   among them, runs only after a way in from outside). INT_MAX where no
+   node outside such bodies names it; -1 where it cannot be bounded (a
+   name builtin code calls unspelled, a file with no place, a chain too
+   deep). */
+static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm) {
+  if (!nm || pum_name_is_callback(nm) || fr->depth >= 8) return -1;
+  for (int i = 0; i < fr->depth; i++) if (sp_streq(fr->stack[i], nm)) return INT_MAX;
+  const ProgMention *e = prog_mentions(fr, nm);
+  fr->stack[fr->depth++] = nm;
+  int first = INT_MAX;
+  for (int i = 0; i < e->n && first >= 0; i++) {
+    int at;
+    if (e->def[i] >= 0) {
+      if (def_never_named(fr->c, fr->named, e->def[i])) continue;
+      at = prog_first_run(fr, ec, pos, nt_str(fr->c->nt, e->def[i], "name"));
+    } else {
+      at = e->top[i] >= 0 ? pos[e->top[i]] : -1;
+      if (at < 0) {
+        if (!ec->built) prog_earliest_init(ec, fr->c, fr->parent, fr->seen);
+        int clean = 1, h = 0;
+        at = prog_file_earliest(ec, pos, e->file[i], 0, &clean, &h);
+      }
+    }
+    if (at < 0) first = -1;
+    else if (at < first) first = at;
+  }
+  fr->depth--;
+  return first;
+}
+
 static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, const unsigned char *live) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n = nt_nroots(nt);
+  int n = nt_nroots(nt), ncands = 0, capcands = 0;
   const int *parent = comp_parent_map(c);
+  ProgCandLoad *cands = NULL;
+  ANameHash named = {0};
+  int names = -1;   /* program_called_names, once a load in a method asks */
+  NT_FOREACH_KIND(nt, NK_LoadNode, id) {
+    int nc = prog_load_ncand(nt, id), open = prog_load_open(nt, id);
+    if (!seen[id] || (!nc && !open)) continue;
+    /* (not one in an instance method of a class no object of which is
+       ever made: it never runs, tzinfo's RubyDataSource#require_data
+       without tzinfo-data) */
+    if (prog_load_in_unmade_class(nt, parent, id)) continue;
+    /* (nor one in a method the program never names, which nothing calls:
+       a plugin loader no code of the program runs) */
+    int def = -1;
+    for (int p = parent[id], d = 0; p >= 0 && d < 256 && def < 0; p = parent[p], d++)
+      if (nt_kind(nt, p) == NK_DefNode) def = p;
+    if (def >= 0) {
+      if (names < 0) names = program_called_names(c, &named);
+      if (names && def_never_named(c, &named, def)) continue;
+      if (!names) def = -1;
+    }
+    SP_VEC_ENSURE(cands, capcands, ncands + 1, 8);
+    cands[ncands++] = (ProgCandLoad){ id, prog_file_of(nt, id), prog_top_stmt_of(c, parent, id), nc, open, def };
+  }
+  ProgFirstRun fr = { .c = c, .parent = parent, .seen = seen, .named = &named };
   int *pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   if (!pos) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  for (int i = 0; i < nt->count; i++) pos[i] = -1;
+  ProgEarliestCtx ec = { 0 };
+  ec.n = n;
   for (int again = 1; again; ) {
     int sn = 0, *seq = prog_top_seq(c, &sn, NULL);
-    for (int i = 0; i < nt->count; i++) pos[i] = -1;
     for (int k = 0; k < sn; k++) pos[seq[k]] = k;
-    free(seq);
     again = 0;
     for (int f = 1; f < n; f++) {   /* a require that is no statement of the order places nothing */
       int l = prog_load_by(c, f);
       if (l >= 0 && pos[l] < 0) { nt_node_set_int(nt, nt_root(nt, f), "load_by", -1); again = 1; }
     }
-    NT_FOREACH_KIND(nt, NK_LoadNode, id) {
-      int nc = prog_load_ncand(nt, id), open = prog_load_open(nt, id);
-      if (!seen[id] || (!nc && !open)) continue;
-      /* (not one in an instance method of a class no object of which is
-         ever made: it never runs, tzinfo's RubyDataSource#require_data
-         without tzinfo-data) */
-      if (prog_load_in_unmade_class(nt, parent, id)) continue;
-      int ts = prog_top_stmt_of(c, parent, id), sp = ts >= 0 ? pos[ts] : -1;
+    if (ec.built) memset(ec.memo_state, 0, (size_t)n);
+    for (int ci = 0; ci < ncands; ci++) {
+      int id = cands[ci].id, nc = cands[ci].nc, open = cands[ci].open;
+      int sp = cands[ci].ts >= 0 ? pos[cands[ci].ts] : -1;
       if (sp < 0) {
-        int asking[32];
-        sp = prog_file_earliest(c, parent, pos, seen, prog_file_of(nt, id), asking, 0);
+        if (!ec.built) prog_earliest_init(&ec, c, parent, seen);
+        int clean = 1, h = 0;
+        sp = prog_file_earliest(&ec, pos, cands[ci].from, 0, &clean, &h);
+      }
+      /* (one in a method runs no earlier than the method's first call:
+         `Loader.load_named(path)` after the program's own requires leaves
+         them their places) */
+      if (sp >= 0 && cands[ci].def >= 0) {
+        int first = prog_first_run(&fr, &ec, pos, nt_str(nt, cands[ci].def, "name"));
+        if (first > sp) sp = first;
       }
       for (int k = 0; k < (open ? n - 1 : nc); k++) {
         int f = open ? k + 1 : prog_load_cand(nt, id, k), l = f > 0 && f < n && (open ? live[f] : 1) ? prog_load_by(c, f) : -1;
         if (l >= 0 && (sp < 0 || pos[l] > sp)) { nt_node_set_int(nt, nt_root(nt, f), "load_by", -1); again = 1; }
       }
     }
+    if (again) for (int k = 0; k < sn; k++) pos[seq[k]] = -1;
+    free(seq);
   }
+  prog_earliest_free(&ec);
+  anh_free(&named);
+  for (int i = 0; i < fr.nm; i++) { free(fr.m[i].top); free(fr.m[i].file); free(fr.m[i].def); }
+  free(fr.m);
+  free(cands);
   free(pos);
 }
 
@@ -1867,6 +2109,54 @@ int prog_node_in_dropped_file(Compiler *c, int node) {
   if (node < 0) return 0;
   int f = prog_file_of(nt, node);
   return f > 0 && nt_int(nt, nt_root(nt, f), "file_dropped", 0) != 0;
+}
+
+/* Climb top-level statements *a and *b, each through the require its file is placed at (load_stmt), to the first
+   file that holds both: 0 where none does within the loads placed so far. */
+static int prog_stmt_meet(const Compiler *c, int *a, int *b) {
+  const NodeTable *nt = c->nt;
+  for (int ha = 0, xa = *a; xa >= 0 && ha < 64; ha++) {
+    int fa = prog_file_of(nt, xa);
+    for (int hb = 0, xb = *b; xb >= 0 && hb < 64; hb++) {
+      if (prog_file_of(nt, xb) == fa) { *a = xa; *b = xb; return 1; }
+      int fb = prog_file_of(nt, xb);
+      xb = fb > 0 ? (int)nt_int(nt, nt_root(nt, fb), "load_stmt", -1) : -1;
+    }
+    xa = fa > 0 ? (int)nt_int(nt, nt_root(nt, fa), "load_stmt", -1) : -1;
+  }
+  return 0;
+}
+
+/* May a require whose path only the run knows (an open one, prog_load_open), which may name any file, run
+   file f's top level before the site under top-level statement S does? Not one that is a statement of f's own
+   (f is loaded before any of them runs), nor one in a file only f's top level loads (at any depth, by the
+   loads placed so far); any other runs no earlier than the top-level statement T holding it, so not before S
+   when both are in the order and T comes after S, compared in the first file that holds both (prog_stmt_meet; in
+   one statement it may run ahead of the site). Otherwise it may: f keeps its own region. Asked of the
+   loads the program runs (seen). */
+typedef struct { int file, top_stmt; } ProgOpenLoad;
+
+static int prog_open_may_run_first(const Compiler *c, const ProgOpenLoad *opens, int nopens, const int *pos,
+                                   int f, int S) {
+  const NodeTable *nt = c->nt;
+  for (int i = 0; i < nopens; i++) {
+    int g = opens[i].file;
+    if (g == f) continue;
+    int through = 0;
+    for (int x = g; x > 0 && !through; ) {
+      int by = prog_load_by(c, x);
+      if (by < 0) break;
+      x = prog_file_of(nt, by);
+      through = x == f;
+    }
+    if (through) continue;
+    int T = opens[i].top_stmt, U = S;
+    /* (a file placed at a require runs within that require's statement, load_stmt, wherever the order lists its own
+       statements: the two are compared in the first file that holds both, each climbed to its statement there) */
+    if (T >= 0 && U >= 0 && !prog_stmt_meet(c, &T, &U)) return 1;
+    if (T < 0 || U < 0 || T == U || !pos || pos[T] < 0 || pos[U] < 0 || pos[T] < pos[U]) return 1;
+  }
+  return 0;
 }
 
 void prog_settle_files(Compiler *c) {
@@ -1880,17 +2170,18 @@ void prog_settle_files(Compiler *c) {
   if (n < 2) { free(seen); free(live); free(ok); free(nsite); free(site); free(at); return; }
   int *nnest = sp_xcalloc((size_t)n, sizeof(int)), *nest_site = sp_xcalloc((size_t)n, sizeof(int)), *nest_at = sp_xcalloc((size_t)n, sizeof(int));
   unsigned char *nest_sure = sp_xcalloc((size_t)n, 1), *spoil = sp_xcalloc((size_t)n, 1);
-  ProgSites q = { c, -1, n, 0, nsite, site, at, ok, nnest, nest_site, nest_at, nest_sure, spoil, NULL, NULL, 0, 0, NULL, NULL, 0, 0 };
+  int *first_site = sp_xmalloc(sizeof(int) * (size_t)n), *first_at = sp_xmalloc(sizeof(int) * (size_t)n);
+  for (int f = 0; f < n; f++) first_site[f] = first_at[f] = -1;
+  ProgSites q = { c, -1, n, 0, nsite, site, at, ok, nnest, nest_site, nest_at, nest_sure, spoil, NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL,
+                  first_site, first_at };
   for (int f = 0; f < n; f++) {
     int st = prog_root_stmts(c, f), m = 0;
     const int *v = st >= 0 && live[f] ? nt_arr(nt, st, "body", &m) : NULL;
     for (int k = 0; k < m; k++) { q.stmt = v[k]; elab_load_sites(c, v[k], prog_site_note, &q); }
   }
-  for (int k = 0; k < c->nautoloads; k++) {
-    const AutoloadRegistration *a = &c->autoloads[k];
-    if (seen[a->node] && a->file > 0 && a->file < n) { nsite[a->file]++; ok[a->file] = 0; spoil[a->file] = 1; }
-  }
-  if (q.open) memset(ok, 0, (size_t)n);   /* an open require may run any file first */
+  /* (an open require, one whose path only the run knows, may run a file first: asked of each file as it is
+     placed, prog_open_may_run_first, where the file's own statements, and those of the files it loads, cannot) */
+  const int *parent = comp_parent_map(c);
   prog_unplace_candidates(c, seen, live);
   int sn = 0, *seq = q.ntop ? prog_top_seq(c, &sn, NULL) : NULL, *pos = NULL;
   if (seq) {
@@ -1901,79 +2192,76 @@ void prog_settle_files(Compiler *c) {
   for (int f = 1; f < n; f++) {
     int st = live[f] ? -1 : prog_root_stmts(c, f);
     if (st >= 0) { nt_node_set_arr(nt, st, "body", NULL, 0); nt_node_set_int(nt, nt_root(nt, f), "file_dropped", 1); }
-    else if (live[f] && prog_load_by(c, f) < 0 && nsite[f] == 1 && ok[f]) {
-      nt_node_set_int(nt, nt_root(nt, f), "load_by", site[f]);
-      nt_node_set_int(nt, nt_root(nt, f), "load_stmt", at[f]);
-    }
-    else if (live[f] && pos && prog_load_by(c, f) < 0 && !q.open && !spoil[f] && nnest[f] == 1 && nest_sure[f] &&
-             pos[nest_at[f]] >= 0) {
-      int after = 1;
-      for (int k = 0; k < q.ntop && after; k++)
-        if (q.top_file[k] == f) after = pos[q.top_load[k]] > pos[nest_at[f]];
-      if (after) {
-        nt_node_set_int(nt, nt_root(nt, f), "load_by", nest_site[f]);
-        nt_node_set_int(nt, nt_root(nt, f), "load_stmt", nest_at[f]);
-      }
+  }
+  /* Each file the parse did not place, at the require that loads it, where one does (see above): at its one
+     require; at its one nested require, which surely runs, when its top-level `require` statements all come
+     after it; at the first of its requires when every one of them is nested in the same top-level statement,
+     where the walk reaches each (the branches of an `if`, one in a block: whichever runs first loads it, the
+     others load nothing, all inside that statement, as a lone nested require loads it inside its own); or,
+     with several requires, each a top-level `require` statement or one nested in a statement that runs after
+     the first of those, at that first one -- once every one of them is in the order (`pos`: a statement of a
+     placed file). Not where an open require may run it first (prog_open_may_run_first). Placing a file puts
+     its statements in the order, so the files settle in rounds (the program and a package it requires both
+     require another package; an open require in a file placed in one round is ordered in the next). */
+  ProgOpenLoad *opens = NULL;
+  int nopens = 0, capopens = 0;
+  if (q.open) {
+    NT_FOREACH_KIND(nt, NK_LoadNode, o) {
+      if (!seen[o] || !prog_load_open(nt, o)) continue;
+      SP_VEC_ENSURE(opens, capopens, nopens + 1, 8);
+      opens[nopens++] = (ProgOpenLoad){ prog_file_of(nt, o), prog_top_stmt_of(c, parent, o) };
     }
   }
-  if (pos) {   /* the files the passes above placed: their statements join the order */
-    free(seq); seq = prog_top_seq(c, &sn, NULL);
-    for (int i = 0; i < nt->count; i++) pos[i] = -1;
-    for (int k = 0; k < sn; k++) pos[seq[k]] = k;
-  }
-  /* A file that several requires name, each a top-level `require`
-     statement or one nested in a statement that runs after the first of
-     those: the first loads it and the others load nothing, as CRuby runs
-     them, so it is placed at that first one -- once every one of them is
-     in the order (`pos`: a statement of a placed file). Placing a file puts
-     its statements in the order, so the files settle in rounds (the
-     program and a package it requires both require another package). */
-  for (int round = 0, again = pos && !q.open; again && round < n; round++) {
+  for (int round = 0, again = 1; again && round <= n; round++) {
+    int unplaced = 0;
     again = 0;
     for (int f = 1; f < n; f++) {
-      if (!live[f] || prog_load_by(c, f) >= 0 || spoil[f] || nsite[f] < 2) continue;
-      int first = -1, firstpos = -1, all = 1;
-      for (int k = 0; k < q.ntop && all; k++) {
-        if (q.top_file[k] != f) continue;
-        int p = pos[q.top_load[k]];
-        if (p < 0) all = 0;
-        else if (first < 0 || p < firstpos) { first = q.top_load[k]; firstpos = p; }
+      if (!live[f] || prog_load_by(c, f) >= 0 || spoil[f]) continue;
+      int by = -1, stmt = -1;
+      if (nsite[f] == 1 && ok[f]) { by = site[f]; stmt = at[f]; }
+      else if (pos && nnest[f] == 1 && nest_sure[f] && pos[nest_at[f]] >= 0) {
+        int after = 1;
+        for (int k = 0; k < q.ntop && after; k++)
+          if (q.top_file[k] == f) after = pos[q.top_load[k]] > pos[nest_at[f]];
+        if (after) { by = nest_site[f]; stmt = nest_at[f]; }
       }
-      for (int k = 0; k < q.nnf && all; k++)
-        if (q.nf_file[k] == f && (first < 0 || pos[q.nf_at[k]] <= firstpos)) all = 0;   /* may run it first */
-      if (!all || first < 0) continue;
-      nt_node_set_int(nt, nt_root(nt, f), "load_by", first);
-      nt_node_set_int(nt, nt_root(nt, f), "load_stmt", first);
+      else if (nsite[f] >= 2 && nnest[f] == nsite[f] && first_site[f] >= 0) {
+        /* (every require of it nested in that one statement, each where the walk reaches it: a file required
+           under a condition and again later keeps a region of its own, as before) */
+        int one = 1, S = first_at[f];
+        for (int k = 0; k < q.nnf && one; k++)
+          if (q.nf_file[k] == f) one = q.nf_at[k] == S && q.nf_ok[k];
+        if (one) { by = first_site[f]; stmt = S; }
+      }
+      if (by < 0 && pos && nsite[f] >= 2) {
+        int first = -1, firstpos = -1, all = 1;
+        for (int k = 0; k < q.ntop && all; k++) {
+          if (q.top_file[k] != f) continue;
+          int p = pos[q.top_load[k]];
+          if (p < 0) all = 0;
+          else if (first < 0 || p < firstpos) { first = q.top_load[k]; firstpos = p; }
+        }
+        for (int k = 0; k < q.nnf && all; k++)
+          if (q.nf_file[k] == f && (first < 0 || pos[q.nf_at[k]] <= firstpos)) all = 0;   /* may run it first */
+        if (all && first >= 0) { by = first; stmt = first; }
+      }
+      if (by < 0 || (nopens && prog_open_may_run_first(c, opens, nopens, pos, f, stmt))) { unplaced++; continue; }
+      nt_node_set_int(nt, nt_root(nt, f), "load_by", by);
+      nt_node_set_int(nt, nt_root(nt, f), "load_stmt", stmt);
       again = 1;
     }
-    if (again) {   /* the placed files' statements join the order */
+    if (!again || !unplaced || round == n) break;
+    if (pos) {   /* the placed files' statements join the order */
+      for (int k = 0; k < sn; k++) pos[seq[k]] = -1;
       free(seq); seq = prog_top_seq(c, &sn, NULL);
-      for (int i = 0; i < nt->count; i++) pos[i] = -1;
       for (int k = 0; k < sn; k++) pos[seq[k]] = k;
     }
   }
-  free(seq); free(pos);
+  free(opens); free(seq); free(pos);
   free(nnest); free(nest_site); free(nest_at); free(nest_sure); free(spoil); free(q.top_file); free(q.top_load);
-  free(q.nf_file); free(q.nf_at);
+  free(q.nf_file); free(q.nf_at); free(q.nf_ok); free(first_site); free(first_at);
   unsigned char *state = sp_xcalloc((size_t)n, 1);
   for (int f = 1; f < n; f++) prog_stamp_deferred(c, f, state);
   free(state);
   free(seen); free(live); free(ok); free(nsite); free(site); free(at);
-}
-
-/* The statements a reader of the top level in order would have to place
-   across a load (part 3b), refused by name, asked once the builtins/ files'
-   modules are taken apart (desugar_builtins, desugar_builtin_scalar_defs):
-   `include` in a required file's top level. */
-void prog_refuse_order(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  for (int i = 0; i < nt_nroots(nt); i++) {
-    int st = prog_root_stmts(c, i), n = 0;
-    const int *v = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
-    for (int k = 0; k < n; k++) {
-      int prep; const int *av;
-      if (i > 0 && mixin_stmt_args(nt, v[k], &prep, &av) >= 0 && !prep)
-        unsupported_feature(c, v[k], "load model: a top-level include in a required file, for now");
-    }
-  }
 }

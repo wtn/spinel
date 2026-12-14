@@ -102,6 +102,7 @@ typedef enum {
   BOPE_NONE,
   BOPE_RANGE_CLONE,      /* Range#clone(freeze: ...) */
   BOPE_RANGE_FREEZE,     /* Range#freeze */
+  BOPE_COPY_CLONE,       /* Array#clone / Hash#clone(freeze: ...) */
   BOPE_TEMPLATE,          /* arg, its placeholders filled (codegen_ops.c) */
   BOPE_PSTATUS_SUCCESS,   /* Process::Status#success?: true, false or nil */
   BOPE_CLASS_VALUE,       /* #class of a builtin receiver: the class value of the builtin `arg` names (NilClass's for a nil slot) */
@@ -445,6 +446,16 @@ typedef struct BuiltinOp {
 /* The row's C emitter returns a native String handle (sp_String *) while its
    Ruby result type (`result`) is TY_STRING. */
 #define BOPF_RET_HANDLE 33554432u
+/* The call raises nothing on an operand of a non-nil value (the first argument's kinds, when the row has
+   them, are the ones it holds for): analyze_raise.c reads it to leave out the exception frame. A fact that
+   depends on a value (an overflowing +, a literal divisor) stays in that analysis. */
+#define BOPF_NO_RAISE 67108864u
+/* The call raises nothing whatever its operands, a nil one included (== and !=, nil?, !). */
+#define BOPF_NO_RAISE_NILOK 134217728u
+/* The call answers one of the receiver's [key, value] pairs (a Hash's first,
+   shift, min, max, find, min_by, max_by): the class facts give the answer a
+   container of its own holding the receiver's keys and values. */
+#define BOPF_PAIR 268435456u
 
 static inline int bop_returns_handle(const BuiltinOp *op) {
   return op && (op->flags & BOPF_RET_HANDLE) != 0;
@@ -533,6 +544,13 @@ static inline int bop_returns_handle(const BuiltinOp *op) {
 int bop_row_count(void);
 const BuiltinOp *bop_row(int i);
 const BuiltinOp *bop_find(TyKind rt, const char *name, int argc, int has_block);
+/* Does the row of `name` for rt answer one of the receiver's pairs (BOPF_PAIR)? */
+int bop_answers_pair(TyKind rt, const char *name, int argc, int has_block);
+/* Whether `name` is Array#pack (whose 2-arg form writes into its buffer keyword). */
+static inline int bop_is_array_pack_buffer(const char *name) {
+  const BuiltinOp *op = bop_find(BOP_ANY_ARRAY, name, 2, 0);
+  return op && op->emit == BOPE_ARRAY_PACK_BUFFER;
+}
 /* Kernel's hand-lowered functions (format, rand, puts, raise, loop, ...) have rows of their own, one per name
    and arity form, apart from bop_rows until the dispatch default renders them. The first row that fits `name`
    with argc arguments (and a block when has_block) and is rendered at `stage` (-1: at any), else the row of
@@ -545,6 +563,9 @@ const BuiltinOp *bop_kernel_fn(const char *name, int argc, int has_block, int st
 const BuiltinOp *bop_kernel_fn_row(int i);
 /* The flags (BOPF_*) of the row of kind rt for `name`, 0 for none */
 unsigned bop_flags(TyKind rt, const char *name);
+/* BOPF_NO_RAISE / BOPF_NO_RAISE_NILOK of the rows of kind rt for `name` that take argc arguments and an
+   argk first argument (TY_UNKNOWN for none): 0 when no row says the call raises nothing */
+unsigned bop_no_raise(TyKind rt, const char *name, int argc, TyKind argk);
 /* Does `name` on `rt` walk its receiver (BOPF_WALKS_RECV, on any of its rows)? */
 int bop_walks_recv(TyKind rt, const char *name);
 /* Is there a row of `name` whose method takes no keywords in CRuby (a row
@@ -572,6 +593,20 @@ int bop_any_answers(const char *name);
    `included`, ...) whose version entry falls back to super, the core's
    no-op (ver_named_kind). */
 int bop_class_answers(const char *name, int argc, int has_block);
+/* The builtin's own singleton `name` at argc arguments, for a program's def of it that runs after the call: what the
+   call finds with no version of the program's run (BSA_*), and the facts a call to the builtin needs (BSF_*).
+   BSA_YES: the builtin answers, and a call of it, as lowered, is right: a Kernel module function a row takes at argc
+   (BSF_KERNEL_FN: called bare, as `Kernel.puts x` is), or a class method the arity tables hold (builtin_cmethod_row: on its singleton
+   chain), public in CRuby's tables (BSF_BAD_COUNT: not at this count, the ArgumentError of the arity table). BSA_NO: CRuby's tables hold the builtin and not the name,
+   NoMethodError. BSA_UNKNOWN: anything else, which keeps the table's answer: no count (a splat), Module's own rows
+   (bop_class_answers), `new`, Object, a Kernel method that is no module function (`open`), a function private on
+   Kernel's singleton (`pp`), one that reads the caller's frame (BSF_FRAME: `block_given?`), a count the row does not
+   take, a builtin or name the tables leave out. blk: some call of the name passes a block, and the answer is yes only where a row records what the builtin does with it (a Kernel function's block form; a class method whose class-side row says it ignores the block or runs it, builtin_cmethod_block_use): otherwise unknown. BSF_BLOCK: the lowering takes the caller's block. BSF_ARG_VALUE: the call's value is its one argument (p, putc), which the
+   caller of a bare call makes. */
+enum { BSA_UNKNOWN = -1, BSA_NO = 0, BSA_YES = 1 };
+enum { BSF_KERNEL_FN = 1, BSF_BLOCK = 2, BSF_FRAME = 4, BSF_ARG_VALUE = 8, BSF_BAD_COUNT = 16 };
+typedef struct { int answer; unsigned facts; } BuiltinSingletonAt;
+BuiltinSingletonAt bop_builtin_singleton_at(const char *cls, const char *name, int argc, int blk);
 /* Is a receiverless builtin row of `name` the compiler's own (BOPF_INTERNAL),
    at any arity: a call the compiler writes, which the program neither writes
    nor shadows? */
@@ -613,6 +648,8 @@ typedef struct {
    BOPF_OWN_CLASS answers on its own class only, and a row of a library
    (op.feature) only where the program has the library. NULL for none. */
 const BuiltinClassOp *bop_class_find(const char *cls, const char *name, int argc, int has_block);
+/* Does a class-side row of the name decline a call of argc arguments with a block (builtin_ops.c) */
+int bop_class_row_declines_block(const char *cls, const char *name, int argc);
 /* The class of cls's singleton chain whose rows have class method name:
    the first with a row of the name, as CRuby finds a singleton method
    (File.sysopen is IO's), whatever the count. NULL for none. */
@@ -899,6 +936,9 @@ typedef enum {
 #define IRF_SHAPE_BOXED  16   /* the block-shape desugar reads the row on a
                                  boxed receiver too (of the Array and Hash
                                  rows, only these) */
+#define IRF_PAIRS        32   /* the answer takes the block's values apart, as
+                                 [key, value] pairs (to_h); with no block,
+                                 the elements are those values */
 /* How often an iterator runs its block (IterRow.runs): IR_ELEMS, the
    default, is read off the values a step yields (iter_row_runs): at most once
    per element, and not at all for some (uniq and sort_by! skip it for a short
@@ -929,6 +969,9 @@ const IterRow *iter_row(TyKind fam, const char *name, int argc, unsigned skip);
    one that yields to its block before it answers? (The load-phase record
    asks it of a block whose receiver is not typed yet.) */
 int iter_row_named(const char *name);
+/* Does family fam's row for `name` take the block's values apart as
+   [key, value] pairs (IRF_PAIRS: to_h)? */
+int iter_row_pairs(TyKind fam, const char *name);
 /* Does Object's builtin of `name` run its block before it answers, on
    any receiver: an any-receiver iterator row of a name Object's surface
    answers (tap, then, yield_self)? */

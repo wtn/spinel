@@ -10,6 +10,7 @@
 #include "call_plan.h"
 #include "method_table_check.h"
 #include "codegen_internal.h"
+#include "value_origin.h"
 #include "value_pos.h"
 
 typedef struct {
@@ -51,20 +52,6 @@ static struct RbsState *rbs_state(Compiler *c) {
    when g_opt_rbs_seed is unset -- the normal compile path is unchanged. */
 
 static int seed_class_index(Compiler *c, const char *name);
-/* builtin_value_kind for a seed's `_`-joined name: a qualified builtin
-   (`Errno::ENOENT`, `JSON::ParserError`) arrives as `Errno_ENOENT`. */
-static TyKind seed_builtin_kind(const char *name) {
-  TyKind t = builtin_value_kind(name);
-  if (t != TY_UNKNOWN || !strchr(name, '_')) return t;
-  char q[256];
-  size_t j = 0;
-  for (const char *p = name; *p && j + 2 < sizeof q; p++) {
-    if (*p == '_') { q[j++] = ':'; q[j++] = ':'; }
-    else q[j++] = *p;
-  }
-  q[j] = '\0';
-  return builtin_value_kind(q);
-}
 
 /* Set by parse_seed_type when the token carried RBS's trailing `?`. An int or
    float pin keeps the unboxed kind and holds its nil beside the value (an
@@ -139,7 +126,7 @@ static TyKind parse_seed_type(Compiler *c, const char *tok, int *nilable_out, in
     /* A builtin the program does not reopen names that kind as well
        (`Time`, `File`, `Errno::ENOENT`). */
     TyKind t = ci >= 0 && is_builtin_reopen(c->classes[ci].name) ? infer_builtin_self(c, ci)
-             : ci < 0 ? seed_builtin_kind(buf + 4) : TY_UNKNOWN;
+             : ci < 0 ? builtin_value_kind(buf + 4) : TY_UNKNOWN;
     /* The type names every value of its class, so a kind that holds only
        some of them pins nothing and the slot keeps its inferred type:
        TY_RANGE is the Integer Range (a Float or a String one is another
@@ -193,17 +180,17 @@ static int seed_obj_array_class(Compiler *c, const char *tok) {
 }
 
 /* Build ci's fully-qualified name as `Outer_Inner_Leaf` -- the module path
-   joined with `_`, matching the form spinel_rbs_extract emits for a seed
-   `class` line. The compiler's class table stores only the leaf name (e.g.
-   `Flash`) plus an enclosing_class link, so a qualified seed name needs this
-   to match. */
+   joined with `_`, matching a seed's `Outer::Inner::Leaf` with `_` put
+   between its segments (seed_class_index, past its Ruby path lookup). The
+   compiler's class table stores only the leaf name (e.g. `Flash`) plus an
+   enclosing_class link, so a qualified seed name needs this to match. */
 static void class_qualified_name(Compiler *c, int ci, char *out, size_t cap) {
   int chain[64];
   int n = 0;
   for (int x = ci; x >= 0 && n < (int)(sizeof chain / sizeof chain[0]);
        x = c->classes[x].enclosing_class)
     chain[n++] = x;
-  /* A qualify_colliding_classes-renamed link (`Mod__Leaf`) already embeds its
+  /* A link elab_prov_apply qualified (`Mod__Leaf`) already embeds its
      full enclosing path in its stored name; prepending its enclosers again
      would duplicate the module prefix (`Red::Base::Inner` with a renamed
      `Red__Base` link would reconstruct as `Red_Red__Base_Inner`, which no
@@ -278,7 +265,7 @@ static int seed_class_index(Compiler *c, const char *name) {
     if (sp_streq(qn, buf)) return i;
   }
   /* Last resort: compare with underscore runs collapsed on both sides.
-     qualify_colliding_classes renames a colliding leaf to the `Mod__Leaf`
+     elab_prov_apply renames a colliding leaf to the `Mod__Leaf`
      (double-underscore) form -- stored as the class's own name, with the
      enclosing-module link intact -- while the extractor's path join is a
      single underscore (`Mod_Leaf`), so no exact form above can match and
@@ -372,11 +359,17 @@ static int seed_int_box_gives_way(TyKind seed, TyKind val) {
 
 /* Does ivar `name`'s pin hold against a write of `vt`? One that gives way
    is dropped, and the slot re-derives from its writes. A box gives way only
-   on the settled types, as for a parameter's seed (param_seed_holds). */
+   on the settled types, as for a parameter's seed (param_seed_holds). An
+   `Integer` pin written a Bignum covers it, as a parameter's seed does
+   (param_seed_takes_bigint): the pin does not hold, so the write widens the
+   slot to the Bignum slot as it widens one with no seed, and the pin stays,
+   now on that slot. Held, the write was refused: no conversion keeps a
+   Bignum in the 64-bit slot. */
 int class_ivar_pin_holds(ClassInfo *ci, const char *name, TyKind vt) {
   if (!class_ivar_pinned(ci, name)) return 0;
   int iv = comp_ivar_index(ci, name);
   if (iv < 0) return 1;
+  if (ci->ivar_types[iv] == TY_INT && vt == TY_BIGINT) return 0;
   int form = seed_form_gives_way(ci->ivar_types[iv], vt);
   if (!form && !seed_box_gives_way(ci->ivar_types[iv], vt)) return 1;
   if (!form && !g_seed_box_settled) { ci->ivar_box_held = 1; return 1; }
@@ -594,12 +587,13 @@ static void inline_pin_record(Compiler *c, Scope *s, int ci, const char *ivar, c
 
 /* A seed parameter field is `type`, applied to the next positional slot, or
    `name:type`, applied to the parameter of that name: a def orders its
-   keywords as it likes, so no position can stand for one. Splits the field;
+   keywords as it likes, so no position can stand for one. A `::` is a
+   type's path (`obj_A::Box`), not the name's colon. Splits the field;
    returns the type and leaves the name (or "") in name. */
 static const char *seed_field_split(const char *field, char *name, size_t n) {
   name[0] = '\0';
   const char *colon = field ? strchr(field, ':') : NULL;
-  if (!colon) return field;
+  if (!colon || colon[1] == ':') return field;
   size_t l = (size_t)(colon - field);
   if (l >= n) l = n - 1;
   memcpy(name, field, l); name[l] = '\0';
@@ -1390,10 +1384,12 @@ void apply_inline_rbs(Compiler *c) {
           free(pcopy);
           seed_module_function_copies(c, ms, ret, params, where, head, 0);
           seed_mixin_copies(c, ms, ret, params, where, head, 0);
-          /* and the module's own class-side copy, from `extend self` */
+          /* and the module's own class-side copy, from `extend self` (a
+             scope of another name made from the def, the `__to_enum_m`
+             generator of a `to_enum(:m)`, answers what its own body does) */
           for (int si = 1; si < c->nscopes; si++) {
             Scope *s = &c->scopes[si];
-            if (s == ms || s->def_node != id || s->class_id != ms->class_id) continue;
+            if (s == ms || s->def_node != id || s->class_id != ms->class_id || !sp_streq(s->name, ms->name)) continue;
             pcopy = params ? sp_xstrdup(params) : NULL;
             seed_method(c, s, method_in_override_family(c, ms->class_id, ms->name, ms->is_cmethod) ? NULL : ret,
                         pcopy, where, head, 0, 0);
@@ -1489,8 +1485,8 @@ static void seed_warn_unknown_classes(Compiler *c, int ci, const char *sep,
     size_t len = e ? (size_t)(e - p) : strlen(p);
     char field[256];
     snprintf(field, sizeof field, "%.*s", (int)len, p);
-    const char *colon = strchr(field, ':');
-    seed_warn_unknown_class(c, ci, sep, meth, colon ? colon + 1 : field);
+    char name[256];
+    seed_warn_unknown_class(c, ci, sep, meth, seed_field_split(field, name, sizeof name));
     p = e ? e + 1 : NULL;
   }
 }
@@ -1919,42 +1915,71 @@ typedef struct { int fid, ln; const char *nm; } SeedIvarReport;
    a call reaches (each of their values); 0 when it cannot tell. The left of
    a `||` answers only when truthy and the left of a `&&` only when falsy
    (VPR_*): an operand that cannot be that never is the value. */
-static int seed_value_only(Compiler *c, int v, int falsy, int depth) {
+static int seed_value_only_rec(Compiler *c, int v, int falsy, int depth, VoMemo *memo) {
   const NodeTable *nt = c->nt;
-  if (v < 0 || depth > 8) return 0;
+  if (v < 0) return 0;
+  VoFrame fr;
+  VoProbe pr = vo_pred_enter(memo, vo_key_node_sub(v, falsy), depth, &fr);
+  if (pr != VOR_EXPLORE) return pr;
+  int r = 0;
   switch (nt_kind(nt, v)) {
   case NK_NilNode: case NK_FalseNode:
-    return falsy;
+    r = falsy;
+    break;
   case NK_TrueNode:
-    return !falsy;
+    r = !falsy;
+    break;
   /* `a || b` is a when truthy and b when not; `a && b` is a when falsy and
      b when not */
   case NK_OrNode:
-    return falsy ? seed_value_only(c, nt_ref(nt, v, "left"), 1, depth + 1) &&
-                   seed_value_only(c, nt_ref(nt, v, "right"), 1, depth + 1)
-                 : seed_value_only(c, nt_ref(nt, v, "left"), 0, depth + 1) ||
-                   seed_value_only(c, nt_ref(nt, v, "right"), 0, depth + 1);
+    r = falsy ? seed_value_only_rec(c, nt_ref(nt, v, "left"), 1, depth + 1, memo) &&
+                seed_value_only_rec(c, nt_ref(nt, v, "right"), 1, depth + 1, memo)
+              : seed_value_only_rec(c, nt_ref(nt, v, "left"), 0, depth + 1, memo) ||
+                seed_value_only_rec(c, nt_ref(nt, v, "right"), 0, depth + 1, memo);
+    break;
   case NK_AndNode:
-    return falsy ? seed_value_only(c, nt_ref(nt, v, "right"), 1, depth + 1)
-                 : seed_value_only(c, nt_ref(nt, v, "left"), 0, depth + 1) &&
-                   seed_value_only(c, nt_ref(nt, v, "right"), 0, depth + 1);
+    r = falsy ? seed_value_only_rec(c, nt_ref(nt, v, "right"), 1, depth + 1, memo)
+              : seed_value_only_rec(c, nt_ref(nt, v, "left"), 0, depth + 1, memo) &&
+                seed_value_only_rec(c, nt_ref(nt, v, "right"), 0, depth + 1, memo);
+    break;
   case NK_CallNode: {
     int ms[CPT_MAX], nm = cplan_targets(c, v, ms, CPT_MAX);
-    if (nm <= 0) return 0;
+    if (nm <= 0) break;
+    r = 1;
     for (int i = 0; i < nm; i++) {
+      VoFrame mfr;
+      VoProbe mp = vo_pred_enter(memo, (VoKey){ VOK_METHOD, ms[i], falsy, NULL }, depth, &mfr);
+      if (mp != VOR_EXPLORE) {
+        if (!mp) { r = 0; break; }
+        continue;
+      }
       int vals[64];
       /* a path that answers nil adds no value to the falsy walk, and ends
          the other: it is nil */
       int n = falsy ? method_value_leaves_or_nil(c, ms[i], vals, 64) : method_value_leaves(c, ms[i], vals, 64);
-      if (n < 0 || (!falsy && n == 0)) return 0;
-      for (int j = 0; j < n; j++)
-        if (!seed_value_only(c, vals[j], falsy, depth + 1)) return 0;
+      int mr = 1;
+      if (n < 0 || (!falsy && n == 0)) mr = 0;
+      else {
+        for (int j = 0; j < n; j++)
+          if (!seed_value_only_rec(c, vals[j], falsy, depth + 1, memo)) { mr = 0; break; }
+      }
+      if (!vo_pred_leave(memo, &mfr, mr)) { r = 0; break; }
     }
-    return 1;
+    break;
   }
   default:
-    return 0;
+    r = 0;
+    break;
   }
+  return vo_pred_leave(memo, &fr, r);
+}
+
+static int seed_value_only(Compiler *c, int v, int falsy) {
+  VoMemo memo;
+  vo_memo_init_pred(&memo, 8, /*absorb=*/1, /*capped_val=*/0, /*cycle_val=*/0);
+  int r = seed_value_only_rec(c, v, falsy, 0, &memo);
+  vo_memo_free(&memo);
+  return r;
 }
 /* The method the parameter check takes call id to reach: a receiverless
    call as its own scope reaches it (a sibling class method inside a class
@@ -2461,8 +2486,8 @@ static void strict_rbs_check_returns(Compiler *c) {
     const char *by = inline_pin_at_method(c, sc, -1);
     for (int k = 0; k < nsites; k++) {
       if (reach[k] == (VPR_TRUTHY | VPR_FALSY)) continue;
-      if (reach[k] == VPR_FALSY && (infer_type(c, sites[k]) != TY_BOOL || seed_value_only(c, sites[k], 0, 0))) continue;
-      if (reach[k] == VPR_TRUTHY && seed_value_only(c, sites[k], 1, 0)) continue;
+      if (reach[k] == VPR_FALSY && (infer_type(c, sites[k]) != TY_BOOL || seed_value_only(c, sites[k], 0))) continue;
+      if (reach[k] == VPR_TRUTHY && seed_value_only(c, sites[k], 1)) continue;
       { int lit = sites[k];
         if (nt_kind(nt, lit) == NK_StatementsNode) {
           int bn2 = 0; const int *bb2 = nt_arr(nt, lit, "body", &bn2);
@@ -2657,6 +2682,22 @@ static void check_strict_rbs_contradictions(Compiler *c) {
   strict_rbs_check_calls(c);
   if (c->rbs && c->rbs->seed_bad) exit(1);
 }
+/* Does a version that entry e runs, other than method mi, take a value of type val as its parameter i? e hands every
+   version what its calls pass, and only one runs: in `class Lazy < Set` under an `if`, Lazy's store(Integer, ...) or,
+   where the body has not run, Set's store(String, ...). What one of them takes is no contradiction of the other's
+   signature, whose arm raises TypeError at run time if such a value reaches it. */
+static int seed_entry_arm_takes(Compiler *c, int e, int mi, int i, TyKind val) {
+  int to[VER_MAX_ARMS + 1], n = ver_entry_targets(c, e, to, NULL);
+  for (int k = 0; k < n; k++) {
+    if (to[k] < 0 || to[k] == mi || i >= c->scopes[to[k]].nparams) continue;
+    Scope *t = &c->scopes[to[k]];
+    LocalVar *lv = t->pnames[i] ? scope_local(t, t->pnames[i]) : NULL;
+    if (!lv) continue;
+    TyKind slot = lv->rbs_type != TY_UNKNOWN ? lv->rbs_type : lv->type;
+    if (slot == TY_POLY || !seed_contradicts(c, slot, val, 0)) return 1;
+  }
+  return 0;
+}
 
 void check_seed_contradictions(Compiler *c) {
   if (g_opt_strict_rbs) { check_strict_rbs_contradictions(c); return; }
@@ -2780,8 +2821,8 @@ void check_seed_contradictions(Compiler *c) {
          falsy answers nil fits every slot, so only a false, a Boolean,
          can contradict. */
       if (reach[k] == (VPR_TRUTHY | VPR_FALSY)) continue;
-      if (reach[k] == VPR_FALSY && (infer_type(c, sites[k]) != TY_BOOL || seed_value_only(c, sites[k], 0, 0))) continue;
-      if (reach[k] == VPR_TRUTHY && seed_value_only(c, sites[k], 1, 0)) continue;
+      if (reach[k] == VPR_FALSY && (infer_type(c, sites[k]) != TY_BOOL || seed_value_only(c, sites[k], 0))) continue;
+      if (reach[k] == VPR_TRUTHY && seed_value_only(c, sites[k], 1)) continue;
       /* An EMPTY container literal carries a default kind, not evidence: a
          bare `{}` reads as the String-keyed variant and so contradicted every
          Symbol-keyed seed, though it has no keys to disagree about and the
@@ -2927,6 +2968,7 @@ void check_seed_contradictions(Compiler *c) {
       if (slot == TY_POLY_ARRAY &&
           (ty_is_prim_array(val))) continue;
       if (!seed_contradicts(c, slot, val, 0)) continue;
+      if (in && in->entry != ENTRY_NONE && seed_entry_arm_takes(c, (int)(in - c->scopes), mi, i, val)) continue;
       /* An arm of a runtime-name send (`send(name, h)`, `method(name).call(h)`)
          runs only when the name selects this method, and the arm set holds
          every method the program names anywhere. Judging the arm as a call
@@ -2999,10 +3041,7 @@ int reassert_rbs_param_seeds(Compiler *c) {
       LocalVar *lv = &sc->locals[i];
       if (!lv->is_param || !lv->rbs_seeded) continue;
       if (lv->rbs_type == TY_UNKNOWN || lv->type == lv->rbs_type) continue;
-      /* a String the share rule made the handle (share_default_apply): the
-         same Ruby type in its shared C form */
-      if (lv->rbs_type == TY_STRING && lv->type == TY_STRING) continue;
-      /* and a String Hash whose Strings it shares, boxed as their handles */
+      /* a String Hash whose Strings it shares, boxed as their handles */
       if (lv->rbs_type == TY_STR_STR_HASH && lv->type == TY_STR_POLY_HASH) continue;
       lv_set_type(lv, lv->rbs_type);
       changed = 1;

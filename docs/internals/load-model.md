@@ -122,12 +122,21 @@ below); a constant write marked `LR_LATE`, held as a possible write
 (`lr_record_unplaced`); and a visibility word that runs later or is sent,
 held on the table it names (`lr_unplaced_words`). A class or module body in a
 value (`z = [(class K; def m = 1; end; 0)]`, an argument, a multiple
-assignment's value, a hash value, a parenthesised value) that surely runs
-whenever its statement does (`lr_runs_up_to`: no condition, rescue modifier,
-block, lambda, safe navigation or `defined?` between) is placed at that
-statement: its forms are recorded as a top-level body's are, ordered against
-the calls the statement holds by `lr_run_order`, up to the first statement
-that is a `raise` or may jump out of the body (`lr_nested_body`). Each
+assignment's value, a hash value, a parenthesised value) with no block,
+lambda, def, `defined?` or `begin` between it and its statement
+(`lr_nested_up_to`; a condition, a rescue modifier or a safe navigation
+between makes its versions may) is placed at that statement, and so is a
+class builder's block in a value (`p(Struct.new(:a) { def self.z = 1 }.z)`),
+which the builders' lowering writes to a local where the call stood
+(`desugar_inline_struct_blocks`, its nodes `NT_PF_NODE_IN_PLACE`): its forms
+are recorded as a top-level body's are, ordered against the calls the
+statement holds by `lr_run_order`, up to the first statement that is a
+`raise` or may jump out of the body (`lr_nested_body`). A builder's forms are
+never may for its class, whatever condition its call runs under: the block runs
+as the call makes the class, a new one each time. One ahead of a call on a path that
+may not run (`(class K; def self.m = 1; self; end if c)&.m`) may have run
+there, and one after it in a statement that runs again has run on its last
+run (`lr_last_before`). Each
 placed statement of the body has the frame facts a top-level body's statement
 has (`LrNbody.f`, `lr_form_stmt`): in a `begin` with a rescue clause or an
 iterator's block the body runs whole once it opens, so its forms apply as the
@@ -152,12 +161,12 @@ defs of its own versions, so the holds close over the names they reach in one
 worklist (`lr_nested_hold_close`); the record is then made again with the held
 bodies unplaced, and asked once more (`lr_nested_hold`). A class body that is no
 statement of the load phase otherwise (in a lambda, in a block kept to run
-later, a class builder's block in an expression, a body behind a condition,
-a body held) is its class's body all the same: its public defs are versions
-of the body around it, and its other definitions (and the forms of a placed
-body past a `raise` or a jump) are recorded after the placed bodies,
-`unplaced`, so the registrations apply them but no query at a point sees
-them (`lr_record_unplaced`, `lr_body_defs`).
+later, a class builder's block in a method body, a body held) is its class's
+body all the same: its public defs are versions of the body around it, and
+its other definitions (and the forms of a placed body past a `raise` or a
+jump) are recorded after the placed bodies, `unplaced`, so the registrations
+apply them but no query at a point sees them (`lr_record_unplaced`,
+`lr_body_defs`).
 
 Some answers wait for the whole record. A file in a region after region 0
 is walked after everything the entry does, so the answers recorded on the
@@ -201,8 +210,7 @@ The record holds, for each:
   load (`lr_region_time`, after every other body's extent): a require in a
   method starts where the method does, one no run reaches leaves the
   region `never`. A require of a set of files (an open one, or one of
-  candidates) may load any of them, and a file an autoload names keeps its
-  entry, as the constant's first read loads it; a node of a body that has no point of its own
+  candidates) may load any of them; a node of a body that has no point of its own
   starts no earlier than the body around it. A lambda or proc starts at the
   first statement one of the calls that invoke it may run on, where the
   record knows them all (`lr_closure_sites`): its value goes to a local
@@ -514,8 +522,13 @@ ends at in a partial statement among them (the reach is asked again of the
 finished record, below); a class-method word (`private_class_method`, `public_class_method`) keeps
 barring every name it takes, as the class side's faces read it. So is a definer call on self that stands in a
 method's body, a def's or a `define_method`'s or
-`define_singleton_method`'s block's, with no class body between
-(`lr_body_call`, `lr_in_method_body`; one in a block a class body hands a
+`define_singleton_method`'s block's, with no class body between, or in a
+class or module body that itself stands in such a body or in a lambda, a
+block or an exit handler (`-> { class K; alias_method :b, :a; end }`),
+except there a form of a name Ruby calls by itself (`to_s`, `to_ary`,
+`each` and their kin), which stays unplaced: a builtin's callback of the
+name reads the table, not the version
+(`lr_body_call`, `lr_in_body_run`; one in a block a class body hands a
 method that yields keeps its form, since that block is spliced into the
 class body's statement): a `define_method` or `define_singleton_method` with a
 literal name and a literal block, a version of the history of the class
@@ -572,7 +585,7 @@ NoMethodError. A default of the block's parameters that reads one of those local
 environment (`env_bind_begin`: one statement expression binds it ahead of the default's own code, the statements
 it hoists included, and raises the NoMethodError there where the definer has not run). A method with an
 environment is never spliced into a call site (the yield-inlining pass skips it), so its prologue always loads it. The call plan refuses a block that yields to the method's
-block, writes one of them through a regex's named capture, is a definer inside another definer's block and reads or writes a local from outside its own block (the method's or the outer block's: only a def's locals have cells), closes over the method's locals where a run may define the method on
+block, is a definer inside another definer's block and reads or writes a local from outside its own block (the method's or the outer block's: only a def's locals have cells), closes over the method's locals where a run may define the method on
 another class or object than the one it is registered on
 (`elab_body_call_owner`, set with the bars in `lr_body_forms`:
 `lr_body_owner_fixed`), or closes over the method's locals where the program aliases its name
@@ -612,7 +625,11 @@ word naming the name that is no body's version (one at the top level or
 in a class body the load places, one with a name only the run spells,
 one whose frame the tree does not spell), an entry a literal send makes
 (`send(:define_method, :m)`: Spinel makes no method of it, so a version
-would hide the method CRuby has; a send of a visibility word is none);
+would hide the method CRuby has; a send of a visibility word is none),
+on the classes the send may reach only (`lr_send_reach`,
+`lr_bform_reaches`): one on main defines on main's singleton, which no
+class's chain holds, and the two sides of a plain program class share no
+chain, so a version on another class there is free of it;
 in a body, also every other
 entry it makes that is no version (an alias, an undef, a barred definer
 call, a `module_function` copy); at the top level, an
@@ -649,11 +666,13 @@ gathers (`lr_body_names_read`), so each ask is a lookup:
 - any body word in a program that defines `method_missing` or
   `respond_to_missing?`: the entry's else arm and the presence readers
   answer from the table there;
-- a word or a non-public def in a body whose own calls may reach a send,
-  a super, a yield, an eval or a definition form, itself or through a
-  method of the program it calls (`lr_body_followed`, read from the tree
-  alone: `lr_body_defines` with `LR_DEFINES_TREE`, where every def and
-  word counts as followed, so the answer is the same while the walk
+- a word or a non-public def in a body whose own calls may reach a dynamic
+  send, an unfollowable super, a yield, an eval or an unfollowed definition
+  form, itself or through a method of the program it calls (`lr_body_followed`,
+  read from the tree alone: `lr_call_node_defines` / `lr_body_defines` with
+  `LR_DEFINES_TREE`, unwrapping literal `send` and followable `super`, where
+  every def, word, bare section word and definer call on self (the body's own
+  entries) counts as followed, so the answer is the same while the walk
   records and after it): the readers those calls reach answer from the
   start, where a version would be its own visibility before CRuby has the
   method;
@@ -953,9 +972,13 @@ tables are a list on a receiver that is neither a
 constant nor an object (a module value in a variable), and a `respond_to?` or `method_defined?` of a
 program that defines `respond_to_missing?`, whose answers a body's
 version a reader names keeps from the start on either side (`lr_late_asked`:
-the instance side's presence readers, the class side's too with its lists and
-a Method's maker; reading the cells there, with `respond_to_missing?` as the else, removes it): the def is listed, and answers
-`respond_to?`, before it runs. A receiverless or `self.` list in a class body
+the instance side's presence readers; on the class side the table readers that
+report class methods, with its lists, and a Method's maker, not an instance
+side's `method_defined?` kin; none on a reopened builtin's class side whose own
+singleton method answers the name ahead of the def (`lr_builtin_singleton_ends`),
+where the reader finds that method before the def as after it; reading the cells
+there, with `respond_to_missing?` as the else, removes it): the def is listed,
+and answers `respond_to?`, before it runs. A receiverless or `self.` list in a class body
 or class method, or in a plain block, lambda or proc in either, reads the cells of the class, and of the classes below it
 where the method takes its receiving class (`cplan_self_list_classes`); one in a module's body or class method, in a
 `class << self` body, or in a block that rebinds self (`instance_eval`, `class_eval`, `class_exec`: `self_class_body`
@@ -978,7 +1001,7 @@ followed too (`lr_block_eval`): it runs its block once with the class for
 self, so what it defines is what its block holds, a def there being the
 body's version under the conditions around the call. These still make the
 body's calls opaque, and the reader answers from the start: a reader reached
-through `super`, a literal `send` or `public_send`, or a Proc kept in a
+through an unfollowable `super`, a dynamic `send`, or a Proc kept in a
 constant; a reader that makes a lambda, or takes a block and calls it; a
 body that passes its block on to the reader (`look(&b)`); and a body that
 calls itself.
@@ -1096,11 +1119,19 @@ method lowers to (`BSP_OBJECT`, `cplan_object_self_path`): a builtin-only call
 on self, which has the builtin's type (`dup`, `freeze` answer self); a name
 that reads a block (`tap`) is the else arm only where the entry takes one, but
 `then`, which without one answers an Enumerator, the builtin's own form. The
-runtime's hash hook, which hashes a user object held in a value or a Hash key,
-runs the entry the calls of `hash` asked (`cplan_hook_entry`), so it answers as
-the call does, and the table's method where no call asked one. The hook is a
-caller of that entry, which a hashed key reaches (`cr_mark_implied`), so it is
-emitted where no call binds it. One
+runtime's operator and protocol hooks (`sp_gen_obj_hash`, `sp_gen_obj_eql`,
+`sp_obj_cmp_dispatch`, `sp_obj_eq_dispatch`, `sp_user_binop_dispatch`,
+`sp_user_eql_dispatch`, `sp_user_coerce_dispatch`, `sp_user_aset_dispatch`)
+run the chain version entry (`cplan_hook_entry`) demanded by `ver_need_hooks`
+whenever an instance may span multiple versions or an absent interval, and keep
+the table's method otherwise. Reachability marks those entries whenever their
+operator or protocol is reached (`cr_mark_hook_entries`), so they are emitted
+even where no direct call binds them. Where a hook cannot delegate absence to
+an entry's else arm (`coerce`, which must leave the hook unhandled for
+`TypeError`, or a late override over a builtin such as `Struct#==` or
+`Kernel#<=>` where `ver_entry_make` keeps `VK_KEEP`), the hook guards its arm
+with `cplan_hook_live_cells` (`VerGuard.chain`) and falls back to the builtin
+behavior until a version is live. One
 compromise stays: an open history's entry, which every call shares, runs the
 method its super reaches (`VK_SUPER`) without asking whether that method's own
 def has run yet, so a super that may meet no version, in a method such an else
@@ -1214,15 +1245,13 @@ call plan through `elab_version_extent`), so a call of region 0 before the
 region's `from` does not meet it and one after its `sure` does. A version
 of a class the region makes, or nested in one, keeps its point (no call
 reaches the class before the statement that makes it): a class whose every
-open is in the region, or one an autoload registers whose file is the
-region's (`LoadRecord.rmade`, `lr_region_classes`). That point orders the
+open is in the region (`LoadRecord.rmade`, `lr_region_classes`). That point orders the
 version right against a call of another region where the region runs to
 its end once entered. It does not tell apart a region that raises before
-its later definitions (the raise rescued), one that calls back into code of
-another region before them, or an autoload of a constant already defined,
-which never loads its file. `--dump-load-graph` prints the
+its later definitions (the raise rescued), or one that calls back into code of
+another region before them. `--dump-load-graph` prints the
 files and what each require resolves to. What the load model does not
-compile it refuses by name (`prog_refuse_loads`, `prog_refuse_order`).
+compile it refuses by name (`prog_refuse_loads`).
 
 How the load stage's lowerings (`lower_run`, `src/analyze_lower.c`) and
 splices place the nodes they make in the record is described when that

@@ -14,12 +14,17 @@
 #   FULL_FLUSH, Deflate#flush and GzipWriter#flush answer what was written
 #   so far, ending on a byte. Each block starts with an empty window (what
 #   zlib calls FULL_FLUSH), so a match never reaches back past a flush.
-# * deflate emits fixed-Huffman blocks. The output is a valid stream every
-#   inflater reads, at a ratio below zlib's own, which builds a dynamic table
-#   per block. Zlib::BEST_COMPRESSION buys a deeper match search, not a
-#   different format.
-# * no preset dictionaries, no Zlib::ZStream introspection (total_in,
-#   total_out, #avail_in), no #set_dictionary, no #params.
+# * deflate is zlib's algorithm (sp_zlib.c): a stream compressed in one
+#   call -- Zlib.deflate, Deflate#finish with no flush before it -- is byte
+#   for byte what CRuby writes through libz at that level, and so is the
+#   body of Zlib.gzip and of GzipWriter without a flush (their headers are
+#   CRuby's too, with the time of the call as mtime unless one is set). A stream with flushes in it is valid and compresses as
+#   well per piece, but restarts the window at each flush where libz
+#   keeps it, so its bytes are its own.
+# * a preset dictionary (Deflate#set_dictionary) is named in the header but
+#   not matched into; Inflate#set_dictionary reads streams that do. #params
+#   changes the level at a block boundary. ZStream's #avail_in / #avail_out
+#   answer 0 and #data_type UNKNOWN: input is taken whole, nothing waits.
 # * GzipReader reads a whole member; a multi-member .gz stops after the first,
 #   as CRuby's does without #each_entry.
 module Zlib
@@ -41,6 +46,13 @@ module Zlib
   FILTERED      = 1
   HUFFMAN_ONLY  = 2
   DEFAULT_STRATEGY = 0
+
+  # ZStream#data_type: what zlib guesses the input is. This deflate does not
+  # guess, so it answers UNKNOWN, one of the three zlib can answer.
+  BINARY  = 0
+  ASCII   = 1
+  TEXT    = 1
+  UNKNOWN = 2
 
   class Error < StandardError; end
   class StreamEnd < Error; end
@@ -70,7 +82,7 @@ module Zlib
     native_func :inflate_part, [:string, :int, :int, :string], :string, "sp_zlib_inflate_part"
     native_func :inflate_at, [:int],                :int,    "sp_zlib_inflate_at"
     native_func :deflate,    [:string, :int, :int], :string, "sp_zlib_deflate"
-    native_func :deflate_block, [:string, :int, :int], :string, "sp_zlib_deflate_block"
+    native_func :deflate_block, [:string, :int, :int, :int], :string, "sp_zlib_deflate_block"
     native_func :crc32,      [:string, :any],       :any,    "sp_zlib_crc32_of"
     native_func :adler32,    [:string, :any],       :any,    "sp_zlib_adler32_of"
     native_func :last_error, [],                    :cstring, "sp_zlib_last_error"
@@ -78,12 +90,26 @@ module Zlib
 
   module_function
 
+  # The start value is an unsigned long, as CRuby converts it: a negative one
+  # wraps, one past 64 bits is a RangeError.
   def crc32(str = "", crc = 0)
+    raise RangeError, "bignum too big to convert into 'unsigned long'" if crc.bit_length > 64
     Native.crc32(str, crc)
   end
 
   def adler32(str = "", adler = 1)
+    raise RangeError, "bignum too big to convert into 'unsigned long'" if adler.bit_length > 64
     Native.adler32(str, adler)
+  end
+
+  # The 256 entries of the CRC-32 table (polynomial 0xedb88320), as zlib's
+  # get_crc_table answers them.
+  def crc_table
+    (0...256).map do |n|
+      c = n
+      8.times { c = c & 1 == 1 ? 0xedb88320 ^ (c >> 1) : c >> 1 }
+      c
+    end
   end
 
   def zlib_version
@@ -116,8 +142,19 @@ module Zlib
     raw_inflate(str, MAX_WBITS + 16)
   end
 
+  # CRuby's Zlib.gzip writes the header GzipWriter writes (the time of the
+  # call, XFL 2 at BEST_COMPRESSION and 4 at BEST_SPEED, OS Unix), not
+  # libz's, around the same deflate body.
   def gzip(str, level: DEFAULT_COMPRESSION, strategy: nil)
-    raw_deflate(str, level, MAX_WBITS + 16)
+    lv = level.nil? ? DEFAULT_COMPRESSION : level
+    body = raw_deflate(str, lv, -MAX_WBITS)
+    t = Time.now.to_i
+    xfl = lv == BEST_COMPRESSION ? 2 : (lv == BEST_SPEED ? 4 : 0)
+    out = [0x1f, 0x8b, 8, 0, t & 0xff, (t >> 8) & 0xff, (t >> 16) & 0xff, (t >> 24) & 0xff,
+           xfl, OS_CODE].pack("C*")
+    out << body
+    out << [crc32(str), str.bytesize & 0xffffffff].pack("VV")
+    out
   end
 
   # A stream is inflated as it comes: each piece answers the output it
@@ -128,8 +165,13 @@ module Zlib
   class Inflate
     WINDOW = 32768
 
+    # With a block, the output goes to the block and the call answers nil,
+    # as CRuby's does
     def self.inflate(str)
-      Zlib.raw_inflate(str, Zlib::MAX_WBITS)
+      out = Zlib.raw_inflate(str, Zlib::MAX_WBITS)
+      return out unless block_given?
+      yield out
+      nil
     end
 
     def initialize(window_bits = Zlib::MAX_WBITS)
@@ -145,6 +187,7 @@ module Zlib
       @total_in = 0
       @total_out = 0
       @closed = false
+      @dict_id = nil
     end
 
     # Back to the start of a stream, the input and output not handed over
@@ -161,6 +204,7 @@ module Zlib
       @check = raw? ? 0 : 1
       @total_in = 0
       @total_out = 0
+      @dict_id = nil
       nil
     end
 
@@ -235,6 +279,48 @@ module Zlib
       @closed
     end
 
+    # After a NeedDict: the dictionary the stream was written with, checked
+    # against the id its header names, becomes the window the blocks reach
+    # back into, and the input held since goes on being read.
+    def set_dictionary(dict)
+      ready
+      d = dict.to_s.b
+      raise StreamError, "stream error" if @dict_id.nil?
+      raise DataError, "data error" unless Zlib.adler32(d) == @dict_id
+      @dict_id = nil
+      @window = d.bytesize > WINDOW ? d.byteslice(d.bytesize - WINDOW, WINDOW) : d
+      @buf = @buf.byteslice(6, @buf.bytesize - 6)
+      @stage = :blocks
+      blocks
+      trailer if @stage == :trailer
+      dict
+    end
+
+    # The checksum of the output so far: adler32 for zlib, crc32 for gzip
+    def adler
+      ready
+      @check
+    end
+
+    # Input held past the end of the stream, for #finish
+    def avail_in
+      @stage == :ended ? @buf.bytesize : 0
+    end
+
+    def avail_out
+      0
+    end
+
+    def data_type
+      Zlib::UNKNOWN
+    end
+
+    # The output not handed over yet
+    def flush_next_out
+      ready
+      take
+    end
+
     private
 
     def ready
@@ -285,6 +371,7 @@ module Zlib
       raise DataError, "invalid window size" if limit > 0 && (cmf >> 4) + 8 > limit
       return 2 if flg & 0x20 == 0
       return -1 if @buf.bytesize < 6
+      @dict_id = @buf.byteslice(2, 4).unpack("N")[0]
       raise NeedDict, "need dictionary"
     end
 
@@ -363,11 +450,20 @@ module Zlib
   # header before the first, the checksum and length after the last.
   class Deflate
     def self.deflate(str, level = Zlib::DEFAULT_COMPRESSION)
-      Zlib.raw_deflate(str, level, Zlib::MAX_WBITS)
+      out = Zlib.raw_deflate(str, level, Zlib::MAX_WBITS)
+      return out unless block_given?
+      yield out
+      nil
     end
 
+    # window_bits as zlib takes them: 8..15 zlib, -9..-15 raw, 25..31 gzip
+    # (16 + 9..15); anything else is a StreamError, as CRuby raises it.
     def initialize(level = Zlib::DEFAULT_COMPRESSION, window_bits = Zlib::MAX_WBITS,
                    mem_level = Zlib::DEF_MEM_LEVEL, strategy = Zlib::DEFAULT_STRATEGY)
+      unless (window_bits >= -15 && window_bits <= -9) || (window_bits >= 8 && window_bits <= 15) ||
+             (window_bits >= 25 && window_bits <= 31)
+        raise StreamError, "stream error"
+      end
       @level = level
       @window_bits = window_bits
       @buf = String.new
@@ -377,6 +473,8 @@ module Zlib
       @total_in = 0
       @adler = 1
       @crc = 0
+      @dict = nil
+      @pending = String.new
     end
 
     # Back to the start of a stream, the input not written yet dropped, with
@@ -389,6 +487,8 @@ module Zlib
       @total_in = 0
       @adler = 1
       @crc = 0
+      @dict = nil
+      @pending = String.new
       nil
     end
 
@@ -416,6 +516,15 @@ module Zlib
       flush_output(mode)
     end
 
+    # What #params wrote, ahead of what the next call writes
+    def with_pending(out)
+      return out if @pending.empty?
+      s = @pending
+      @pending = String.new
+      s << out
+      s
+    end
+
     # A SYNC_FLUSH with nothing new since the last flush is a BufError, as
     # zlib answers Z_BUF_ERROR to a call that cannot make progress; a
     # FULL_FLUSH writes the empty block all the same. Past finish, a flush is
@@ -429,14 +538,14 @@ module Zlib
 
     def flush_output(mode)
       return finish_output if mode == Zlib::FINISH
-      return String.new if mode == Zlib::NO_FLUSH
+      return with_pending(String.new) if mode == Zlib::NO_FLUSH
       raise StreamError, "stream error" if @finished
       raise BufError, "buffer error" if mode == Zlib::SYNC_FLUSH && @started && @buf.empty?
       body = block(0)
       out = @started ? String.new : header
       @started = true
       out << body
-      out
+      with_pending(out)
     end
 
     # A deflation that fails (Zlib::Error) leaves the stream as it was, not
@@ -450,21 +559,72 @@ module Zlib
     end
 
     def finish_output
-      return String.new if @finished
-      unless @started
+      return with_pending(String.new) if @finished
+      unless @started || @dict
         data = @buf
         out = Zlib.raw_deflate(data, @level, @window_bits)
         @finished = true
         @buf = String.new
         @total_in = data.bytesize
-        return out
+        if gzip?
+          @crc = Zlib.crc32(data)
+        elsif !raw?
+          @adler = Zlib.adler32(data)
+        end
+        return with_pending(out)
       end
-      out = block(1)
+      out = @started ? String.new : header
+      out << block(1)   # (a failure here leaves the header to the next try)
+      @started = true
       @finished = true
       out << trailer
-      out
+      with_pending(out)
     end
-    private :deflate_output, :flush_output, :finish_output
+    private :deflate_output, :flush_output, :finish_output, :with_pending
+
+    # A new level (and strategy, accepted and unused) from here on: the input
+    # so far is written as a block at the old level first, and that output
+    # comes ahead of what the next call answers, as zlib's deflateParams.
+    def params(level, strategy)
+      raise StreamError, "stream error" if @finished
+      @pending << flush_output(Zlib::SYNC_FLUSH) unless @buf.empty?
+      @level = level
+      nil
+    end
+
+    # A preset dictionary, before any output: the header names it (FDICT and
+    # its adler32), so an inflater asks for it. This deflate does not reach
+    # back into it -- a match into the dictionary is a choice a deflater may
+    # leave out -- so the stream is valid, just not shorter for it.
+    def set_dictionary(dict)
+      raise StreamError, "stream error" if @started || @finished || raw? || gzip?
+      @dict = dict.to_s.b
+      dict
+    end
+
+    # The checksum of the input written so far: adler32 for zlib, crc32 for
+    # gzip
+    def adler
+      gzip? ? @crc : @adler
+    end
+
+    # zlib takes the input of each call whole, so none waits
+    def avail_in
+      0
+    end
+
+    def avail_out
+      0
+    end
+
+    def data_type
+      Zlib::UNKNOWN
+    end
+
+    # Output written and not handed over yet (#params')
+    def flush_next_out
+      with_pending(String.new)
+    end
 
     def total_in
       @total_in + @buf.bytesize
@@ -500,7 +660,7 @@ module Zlib
     # is 1; the checksum moves on over it.
     def block(final)
       data = @buf
-      out = Native.deflate_block(data, @level, final)
+      out = Native.deflate_block(data, @level, @window_bits, final)
       raise Error, Native.last_error if out.nil?
       @buf = String.new
       @total_in += data.bytesize
@@ -524,10 +684,23 @@ module Zlib
 
     # The bytes the C side writes before a whole stream, so a stream in
     # pieces starts the same way.
+    # libz's headers: a gzip one with no mtime, XFL 2 at level 9 and 4 below
+    # level 2, OS Unix; a zlib one whose FLG carries the level (and FDICT
+    # with the dictionary's adler32 after it).
     def header
       return String.new if raw?
-      return [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff].pack("C*") if gzip?
-      [0x78, 0x9c].pack("C*")
+      lv = @level < 0 ? 6 : @level
+      if gzip?
+        xfl = lv == 9 ? 2 : (lv < 2 ? 4 : 0)
+        return [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, xfl, Zlib::OS_CODE].pack("C*")
+      end
+      bits = @window_bits & 15
+      bits = 9 if bits < 9
+      cmf = 8 + ((bits - 8) << 4)
+      flg = ((lv < 2 ? 0 : lv < 6 ? 1 : lv == 6 ? 2 : 3) << 6) | (@dict ? 0x20 : 0)
+      flg += 31 - ((cmf << 8) | flg) % 31
+      return [cmf, flg, Zlib.adler32(@dict)].pack("CCN") if @dict
+      [cmf, flg].pack("CC")
     end
 
     def trailer
@@ -621,7 +794,7 @@ module Zlib
     def read(len = nil, outbuf = nil)
       raise ArgumentError, "negative length #{len} given" if len && len < 0
       d = data
-      if @at >= d.bytesize && !len.nil?
+      if @at >= d.bytesize && !len.nil? && len > 0
         outbuf.replace("") if outbuf
         return nil
       end

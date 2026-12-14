@@ -44,21 +44,16 @@ typedef struct {
   int *nyblk, *cyblk;
   /* direct subclass adjacency list: cls_head[parent] -> cls_next[child] */
   int *cls_head, *cls_next;
+  /* the program has a visibility edit by a name the run gives (dedit_vis_any): a call from outside may find the
+     method closed where the edit ran */
+  int vis_rt;
 } RF;
-
-static void *rf_xrealloc(void *p, size_t sz) {
-  void *r = sp_xrealloc(p, sz);
-  return r;
-}
 
 static void rf_add_edge(RF *f, int from, int to) {
   if (from < 0 || from >= f->ns || to < 0 || to >= f->ns) return;
   for (int i = 0; i < f->ntg[from]; i++)
     if (f->tg[from][i] == to) return;
-  if (f->ntg[from] == f->ctg[from]) {
-    f->ctg[from] = f->ctg[from] ? f->ctg[from] * 2 : 8;
-    f->tg[from] = (int *)rf_xrealloc(f->tg[from], sizeof(int) * (size_t)f->ctg[from]);
-  }
+  SP_VEC_ENSURE(f->tg[from], f->ctg[from], f->ntg[from] + 1, 8);
   f->tg[from][f->ntg[from]++] = to;
 }
 
@@ -66,10 +61,7 @@ static void rf_add_yblk(RF *f, int mi, int blk) {
   if (mi < 0 || mi >= f->ns || blk < 0) return;
   for (int i = 0; i < f->nyblk[mi]; i++)
     if (f->yblk[mi][i] == blk) return;
-  if (f->nyblk[mi] == f->cyblk[mi]) {
-    f->cyblk[mi] = f->cyblk[mi] ? f->cyblk[mi] * 2 : 4;
-    f->yblk[mi] = (int *)rf_xrealloc(f->yblk[mi], sizeof(int) * (size_t)f->cyblk[mi]);
-  }
+  SP_VEC_ENSURE(f->yblk[mi], f->cyblk[mi], f->nyblk[mi] + 1, 4);
   f->yblk[mi][f->nyblk[mi]++] = blk;
 }
 
@@ -198,10 +190,7 @@ static int rf_float_lit(const NodeTable *nt, int id, double *out) {
 /* Is a builtin integer binary op (+, -, *, /, %, >>, etc.) provably non-raising
    on two non-nil TY_INT operands, accounting for --int-overflow=raise|wrap? */
 static int rf_int_binop_may_raise(const NodeTable *nt, const char *nm, int recv, int arg) {
-  if (sp_streq(nm, "==") || sp_streq(nm, "!=") || sp_streq(nm, "<") || sp_streq(nm, ">") ||
-      sp_streq(nm, "<=") || sp_streq(nm, ">=") || sp_streq(nm, "<=>") ||
-      sp_streq(nm, "&") || sp_streq(nm, "|") || sp_streq(nm, "^"))
-    return 0;
+  if (bop_no_raise(TY_INT, nm, 1, TY_INT)) return 0;
   if (sp_streq(nm, "+") || sp_streq(nm, "-") || sp_streq(nm, "*")) {
     if (g_wrap_mode) return 0;
     long long a = 0, b = 0;
@@ -231,11 +220,8 @@ static int rf_int_binop_may_raise(const NodeTable *nt, const char *nm, int recv,
 
 /* Is a builtin float (or mixed int/float) binary op provably non-raising
    on two non-nil numeric operands? */
-static int rf_float_binop_may_raise(const NodeTable *nt, const char *nm, int arg) {
-  if (sp_streq(nm, "+") || sp_streq(nm, "-") || sp_streq(nm, "*") || sp_streq(nm, "/") ||
-      sp_streq(nm, "<") || sp_streq(nm, ">") || sp_streq(nm, "<=") || sp_streq(nm, ">=") ||
-      sp_streq(nm, "==") || sp_streq(nm, "!="))
-    return 0;
+static int rf_float_binop_may_raise(const NodeTable *nt, TyKind rt, const char *nm, TyKind at, int arg) {
+  if (bop_no_raise(rt, nm, 1, at)) return 0;
   if (sp_streq(nm, "%")) {
     long long bi = 0; double bf = 0.0;
     if (rf_small_int_lit(nt, arg, &bi)) return bi == 0;
@@ -260,14 +246,10 @@ static int rf_builtin_call_may_raise(RF *f, int id, const char *nm, int recv, in
 
   /* 0-arg pure predicates / unary ops */
   if (argc == 0) {
-    if (sp_streq(nm, "!")) return 0;
-    if (sp_streq(nm, "nil?")) return 0;
+    if (bop_no_raise(BOP_ANY_RECV, nm, 0, TY_UNKNOWN)) return 0;
     if (rf_may_nil(c, recv, rr)) return 1;
     if (rt == TY_INT) {
-      if (sp_streq(nm, "+@") || sp_streq(nm, "~") || sp_streq(nm, "even?") ||
-          sp_streq(nm, "odd?") || sp_streq(nm, "zero?") || sp_streq(nm, "positive?") ||
-          sp_streq(nm, "negative?") || sp_streq(nm, "to_i") || sp_streq(nm, "to_f"))
-        return 0;
+      if (bop_no_raise(TY_INT, nm, 0, TY_UNKNOWN)) return 0;
       if (sp_streq(nm, "-@") || sp_streq(nm, "abs") || sp_streq(nm, "succ") ||
           sp_streq(nm, "next") || sp_streq(nm, "pred")) {
         if (g_wrap_mode) return 0;
@@ -277,20 +259,16 @@ static int rf_builtin_call_may_raise(RF *f, int id, const char *nm, int recv, in
       return 1;
     }
     if (rt == TY_FLOAT) {
-      if (sp_streq(nm, "-@") || sp_streq(nm, "+@") || sp_streq(nm, "abs") ||
-          sp_streq(nm, "zero?") || sp_streq(nm, "positive?") || sp_streq(nm, "negative?") ||
-          sp_streq(nm, "nan?") || sp_streq(nm, "infinite?") || sp_streq(nm, "finite?") ||
-          sp_streq(nm, "to_f"))
-        return 0;
+      if (bop_no_raise(TY_FLOAT, nm, 0, TY_UNKNOWN)) return 0;
       return 1;
     }
     if ((ty_is_string(rt)) &&
         nt_kind(nt, recv) == NK_StringNode &&
-        (is_len_alias(nm) || sp_streq(nm, "bytesize") || sp_streq(nm, "empty?")))
+        bop_no_raise(TY_STRING, nm, 0, TY_UNKNOWN))
       return 0;
     if ((ty_is_array(rt) || ty_is_obj_array(rt)) &&
         nt_kind(nt, recv) == NK_ArrayNode &&
-        (is_len_alias(nm) || sp_streq(nm, "empty?")))
+        bop_no_raise(BOP_ANY_ARRAY, nm, 0, TY_UNKNOWN))
       return 0;
     return 1;
   }
@@ -300,15 +278,12 @@ static int rf_builtin_call_may_raise(RF *f, int id, const char *nm, int recv, in
     Repr ar = repr_of(c, argv[0]);
     if (ar.kind == RK_NONE || ar.kind == RK_BOXED || ar.big) return 1;
     TyKind at = ar.as_ty;
-    if ((sp_streq(nm, "==") || sp_streq(nm, "!=")) &&
-        (rt == TY_INT || rt == TY_FLOAT || rt == TY_BOOL || rt == TY_SYMBOL || rt == TY_NIL) &&
-        (at == TY_INT || at == TY_FLOAT || at == TY_BOOL || at == TY_SYMBOL || at == TY_NIL))
-      return 0;
+    if (bop_no_raise(rt, nm, 1, at) & BOPF_NO_RAISE_NILOK) return 0;
     if (rf_may_nil(c, recv, rr) || rf_may_nil(c, argv[0], ar)) return 1;
     if (rt == TY_INT && at == TY_INT)
       return rf_int_binop_may_raise(nt, nm, recv, argv[0]);
     if ((ty_is_int_or_float(rt)) && (ty_is_int_or_float(at)))
-      return rf_float_binop_may_raise(nt, nm, argv[0]);
+      return rf_float_binop_may_raise(nt, rt, nm, at, argv[0]);
     return 1;
   }
 
@@ -434,6 +409,9 @@ static int rf_call(RF *f, int from_scope, int id, int in_block, int depth) {
      cplan_bare_may_raise) */
   if (cplan_bare_may_raise(c, id) > 0) return 1;
   if (nt_str(nt, id, "vis_enforce")) return 1;
+  /* (a call from outside where a visibility edit by a run-time name may close the method: NoMethodError where the
+     edit ran, emit_dedit_site) */
+  if (f->vis_rt && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !dedit_call_vis_exempt(nt, id)) return 1;
 
   CallPlan pl = cplan_user(c, id);
   if (pl.dispatch == CP_REFUSE || pl.vis_cell || pl.closed || pl.absent ||
@@ -574,7 +552,7 @@ static int rf_local_op_write(RF *f, int from_scope, int id, int in_block, int de
   if (lr.as_ty == TY_INT && vr.as_ty == TY_INT)
     return rf_int_binop_may_raise(nt, op, -1, val);
   if (lr.as_ty == TY_FLOAT && (ty_is_int_or_float(vr.as_ty)))
-    return rf_float_binop_may_raise(nt, op, val);
+    return rf_float_binop_may_raise(nt, TY_FLOAT, op, vr.as_ty, val);
   return 1;
 }
 
@@ -622,16 +600,10 @@ static int rf_node(RF *f, int from_scope, int id, int in_block, int depth) {
       return rf_store_may_raise(c, repr_of_ivar(c, sc->class_id, iv), repr_of(c, val), val);
     }
 
-    case NK_ConstantReadNode: {
-      if (!an_const_effect_runs_nothing(an_const_read_effect(c, id))) return 1;
-      if (const_path_is_private(c, id)) return 1;
-      const char *nm = nt_str(nt, id, "name");
-      if (!nm) return 1;
-      if (comp_const_at(c, id) != NULL) return 0;
-      if (const_node_class_index(c, id) >= 0 || is_builtin_class_name(nm) || is_builtin_module_name(nm))
-        return 0;
-      return 1;
-    }
+    /* (a path keeps the default: the emitter answers some members of a
+       builtin scope at run time, which the facts need not show) */
+    case NK_ConstantReadNode:
+      return an_const_read_may_raise(c, id);
 
     case NK_LocalVariableWriteNode:
     case NK_LocalVariableOrWriteNode:
@@ -849,7 +821,6 @@ static void rf_mark_cycles_and_propagate(RF *f) {
   }
   int *rfrom = (int *)sp_xmalloc(sizeof(int) * ((size_t)nedge + 1));
   int *rnext = (int *)sp_xmalloc(sizeof(int) * ((size_t)nedge + 1));
-  if (!rhead || !work || !rfrom || !rnext) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int s = 0, x = 0; s < ns; s++)
     for (int i = 0; i < f->ntg[s]; i++, x++) {
       int v = f->tg[s][i];
@@ -869,6 +840,7 @@ static void rf_mark_cycles_and_propagate(RF *f) {
 static void rf_collect_env(RF *f) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
+  f->vis_rt = dedit_vis_any(c);
   for (int s = 0; s < f->ns; s++) {
     Scope *sc = &c->scopes[s];
     if (!sc->name) continue;
@@ -1001,12 +973,13 @@ int an_subtree_has_local_jump(const NodeTable *nt, int id) {
   if (nt_is_class_mod_def_kind(k) ||
       k == NK_SingletonClassNode || k == NK_LambdaNode)
     return 0;
-  const SpNode *nd = &nt->nodes[id];
   for (int i = 0, _nr = nt_num_refs(nt, id); i < _nr; i++)
     if (an_subtree_has_local_jump(nt, nt_ref_at(nt, id, i))) return 1;
-  for (int i = 0; i < nd->na; i++)
-    for (int j = 0; j < nd->a[i].n; j++)
-      if (an_subtree_has_local_jump(nt, nd->a[i].ids[j])) return 1;
+  for (int i = 0, _na = nt_num_arrs(nt, id); i < _na; i++) {
+    int _an = 0; const int *_ids = nt_arr_at(nt, id, i, &_an);
+    for (int j = 0; j < _an; j++)
+      if (an_subtree_has_local_jump(nt, _ids[j])) return 1;
+  }
   return 0;
 }
 
@@ -1030,10 +1003,6 @@ void an_raise_facts(Compiler *c) {
   c->scope_may_raise_n = ns;
   c->node_elide_setjmp = (unsigned char *)sp_xcalloc((size_t)nn + 1, 1);
   c->node_elide_setjmp_n = nn;
-  if (!c->scope_may_raise || !c->node_elide_setjmp) {
-    fprintf(stderr, "spinel: out of memory\n");
-    exit(1);
-  }
   /* Under --exceptions=abort, keep conservative defaults so abort-mode
      refusals remain untouched. */
   if (g_exc_abort) {
@@ -1057,11 +1026,6 @@ void an_raise_facts(Compiler *c) {
   f.cyblk = (int *)sp_xcalloc((size_t)ns + 1, sizeof(int));
   f.cls_head = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
   f.cls_next = (int *)sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  if (!f.tg || !f.ntg || !f.ctg || !f.yield_unk || !f.yblk || !f.nyblk || !f.cyblk ||
-      !f.cls_head || !f.cls_next) {
-    fprintf(stderr, "spinel: out of memory\n");
-    exit(1);
-  }
   for (int k = 0; k < c->nclasses; k++) { f.cls_head[k] = -1; f.cls_next[k] = -1; }
   for (int k = 0; k < c->nclasses; k++) {
     int p = c->classes[k].parent;

@@ -58,19 +58,16 @@ typedef struct {
   unsigned char frozen;        /* Object#freeze; kept here, not in the GC header,
                                   because the standard streams are static storage
                                   with no header to flip (sp_io_stdout) */
-  unsigned char wnonblock;     /* the descriptor is O_NONBLOCK: a pipe's write
-                                  end, as the runtime set it; with own_buf, as
-                                  last found (sp_io_own_nb). 0 not asked,
-                                  1 yes, 2 no or could not (#4307) */
   unsigned char wown;          /* the program made this write end (IO.pipe), so
                                   its open file is the program's own: only then
                                   does sp_sock_write set O_NONBLOCK on it, as an
                                   inherited descriptor shares its flags with
                                   other processes and descriptors (2>&1) */
-  unsigned char wstream;       /* SOCK_STREAM, asked once: 0 not yet, 1 yes,
-                                  2 no. Only a byte stream may have a write
-                                  split at the send buffer's free space; on a
-                                  datagram socket each send IS one message */
+  unsigned char wstream;       /* SO_TYPE, asked once: 0 not yet, 1 SOCK_STREAM,
+                                  2 SOCK_DGRAM, 3 other (SOCK_SEQPACKET, ...).
+                                  Only a byte stream may have a write split at
+                                  the send buffer's free space; only STREAM and
+                                  DGRAM match send(MSG_DONTWAIT) on Linux */
   unsigned char park;          /* readiness-park kind, computed on the first
                                   read: 0 not yet asked, 1 never (a regular
                                   file is always ready), 2 park before a read
@@ -108,10 +105,13 @@ typedef struct {
                                   of fd so close/fin never touch the caller's
                                   descriptor; this carries the ORIGINAL fd (+1,
                                   0 = unset) so #fileno answers it (#4208) */
-  unsigned int wgen;           /* sp_io_child_fds_gen when wnonblock was last
-                                  asked: a spawn since then may have handed
-                                  the descriptor to a child and cleared the
-                                  flag (give_blocking, sp_process.c) */
+  unsigned int wown_gen;       /* sp_io_child_fds_gen when this wown pipe write
+                                  end was created (0 when !wown) */
+  unsigned int wnb_gen;        /* packed (sp_io_nb_clear_gen << 2) | state,
+                                  accessed atomically: low 2 bits are 0 not
+                                  asked, 1 O_NONBLOCK, 2 blocking (#4307);
+                                  upper 30 bits are sp_io_nb_clear_gen when
+                                  the flag was last checked or made */
   unsigned int uses;           /* the threads inside a descriptor read or write
                                   of this handle right now, with the top bit set
                                   once #close has begun. The FILE and its
@@ -134,6 +134,8 @@ double sp_io_timeout_seconds(sp_File *f);
 const char *sp_File_read_timed(sp_File *f, sp_int n);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 int sp_io_readiness_fd(sp_File *f, int *buffered);
+FILE *sp_io_hold(sp_File *f);      /* a use of the stream, NULL once a close began */
+void sp_io_release(sp_File *f);   /* drops sp_io_hold's use */
 
 /* Object#frozen? / #freeze on a handle. A nil slot is nil's answer: frozen. */
 sp_bool sp_io_frozen(sp_File *f);
@@ -205,6 +207,9 @@ int sp_io_rbuf_getc(sp_File *f);
 void sp_io_rbuf_ungetc(sp_File *f, int c);
 size_t sp_io_rbuf_read(sp_File *f, void *buf, size_t n);
 ssize_t sp_io_rbuf_getline(sp_File *f, char **buf, size_t *cap);
+char *sp_io_rbuf_getdelim_str(sp_File *f, int delim, int chomp);
+char *sp_io_rbuf_getsep_str(sp_File *f, const char *sep, size_t sl, int bin, int chomp, int *ended_out);
+size_t sp_io_rbuf_take_until(sp_File *f, char *buf, size_t len, size_t max_take, const char *sep, size_t sl, int bin, int *ended_out);
 char *sp_io_rbuf_fgets(sp_File *f, char *buf, int size);
 size_t sp_io_rbuf_read_into(sp_File *f, char *buf, size_t n);
 size_t sp_io_rbuf_take(sp_File *f, void *buf, size_t n);
@@ -257,10 +262,9 @@ static inline size_t sp_io_fread(sp_File *f, void *buf, size_t n) {
   if (e) sp_io_raise_read_error(f, e, 0);
   return got;
 }
-static inline ssize_t sp_io_getline(sp_File *f, char **buf, size_t *cap) {
-  if (f->own_buf) return sp_io_rbuf_getline(f, buf, cap);
+static inline ssize_t sp_io_getdelim(sp_File *f, char **buf, size_t *cap, int delim) {
   sp_io_clear_stale(f->fp);
-  ssize_t got = SP_SIG_BLOCKING(getline(buf, cap, f->fp));
+  ssize_t got = SP_SIG_BLOCKING(getdelim(buf, cap, delim, f->fp));
   /* glibc returns a partial line with the error set */
   int e = sp_io_read_errno(f);
   if (e) {   /* the raise does not come back to free the caller's buffer */
@@ -268,6 +272,10 @@ static inline ssize_t sp_io_getline(sp_File *f, char **buf, size_t *cap) {
     sp_io_raise_read_error(f, e, 1);
   }
   return got;
+}
+static inline ssize_t sp_io_getline(sp_File *f, char **buf, size_t *cap) {
+  if (f->own_buf) return sp_io_rbuf_getline(f, buf, cap);
+  return sp_io_getdelim(f, buf, cap, '\n');
 }
 /* Up to n of the bytes the handle already holds (sp_io_pending), never a
    read: another thread may have taken some of them since they were
@@ -449,6 +457,7 @@ static inline sp_bool sp_File_reads_binary(sp_File *f) {
 /* File.open(path, encoding: e): 1 UTF-8, 2 ASCII-8BIT */
 sp_File *sp_File_with_enc(sp_File *f, int e);
 sp_File *sp_File_with_enc_val(sp_File *f, sp_RbVal v);
+sp_File *sp_File_for_fd_path(sp_int fd, const char *mode, sp_bool autoclose, const char *path);   /* File.new(fd, path:) */
 sp_File *sp_File_reopen_io(sp_File *f, sp_File *other);
 sp_File *sp_File_dup(sp_File *f, int keep_frozen);
 const char *sp_io_fd_mode(int fd);
@@ -479,6 +488,8 @@ sp_IntArray *sp_File_set_winsize(sp_File *f, sp_IntArray *size); /* #winsize= [r
 sp_File *sp_io_stdout(void);
 sp_File *sp_io_stderr(void);
 sp_File *sp_io_stdin(void);
+sp_File *sp_io_argf(FILE *fp);
+sp_File *sp_io_console(void);   /* IO.console: the controlling terminal, or NULL */
 
 /* File metadata predicates (libc/WinAPI only; defined in sp_io.c). */
 sp_bool sp_file_directory(const char *path);

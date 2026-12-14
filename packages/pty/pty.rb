@@ -14,13 +14,23 @@
 # master after the child has gone raises Errno::EIO on Linux, as under CRuby.
 #
 # No command runs the login shell ($SHELL, else the password entry's), as
-# in CRuby. The block form raises NotImplementedError: CRuby answers nil after
-# the block, and an answer that is an Array or nil would make every caller's
+# in CRuby. With a block, the block is given the three and the call answers
+# nil; both descriptors stay open, and the child is reaped if it has ended,
+# detached if not. An answer that is an Array or nil would make every caller's
 # reader and writer boxed values that lose IO methods only a typed IO has
-# (close_on_exec?, winsize=). What is absent is absent the way a subset is:
-# PTY.open, PTY.check and PTY.getpty are not here, so a program that calls
-# them does not compile. The terminal's size is IO#winsize= on the master
+# (close_on_exec?), so the block form is a method of its own, __spawn_block,
+# which the compiler calls for a `PTY.spawn(...) { }` (lower_pty_spawn_block).
+# A block passed as `&blk`, or a call through a value that is not a
+# constant naming PTY, raises NotImplementedError. What is absent is absent the way a subset is:
+# PTY.check and PTY.getpty are not here, so a program that calls them does
+# not compile. The terminal's size is IO#winsize= on the master
 # (`require "io/console"`).
+#
+#   master, slave = PTY.open
+#
+# opens a terminal without starting anything on it: the master an IO, the
+# slave a File by the device's path, as CRuby's. With a block, the block is
+# given the two and answers the call, and both are closed after it.
 module PTY
   module Native
     native_lib "pty"
@@ -28,12 +38,38 @@ module PTY
     native_func :open_master, [],                      :int, "sp_pty_open_master"
     native_func :dup_fd,      [:int],                  :int, "sp_pty_dup"
     native_func :spawn_child, [:int, :int, :any, :any, :any], :int, "sp_pty_spawn_child"
+    native_func :slave_name,  [:int],                  :string, "sp_pty_slave_name"
+  end
+
+  # PTY.open: a new terminal's master (an IO) and slave (a File by the
+  # device's path), both close-on-exec and synchronous, the slave opened
+  # without becoming the controlling terminal; where the slave cannot be
+  # opened, the master is closed before the error goes on. With a block, the
+  # block is given the two and its value is the answer; both are closed after
+  # it, as in CRuby.
+  def self.open
+    master = IO.new(Native.open_master, "r+")
+    begin
+      slave = File.open(Native.slave_name(master.fileno), File::RDWR | File::NOCTTY)
+    rescue Exception
+      master.close
+      raise
+    end
+    master.sync = true
+    slave.sync = true
+    return [master, slave] unless block_given?
+    begin
+      yield master, slave
+    ensure
+      slave.close unless slave.closed?
+      master.close unless master.closed?
+    end
   end
 
   def self.spawn(*args, chdir: nil)
     env = nil
     env = args.shift if args[0].is_a?(Hash)
-    raise NotImplementedError, "PTY.spawn with a block is not supported; call it without one and Process.detach the pid" if block_given?
+    raise NotImplementedError, "PTY.spawn takes a block only written at a call whose receiver names PTY (PTY.spawn(...) { })" if block_given?
     # Each native call closes the descriptors it is handed if it raises, and
     # the writer exists before the child does: a failed spawn leaves nothing
     # open and no child behind.
@@ -44,5 +80,20 @@ module PTY
     writer = IO.new(writer_fd, "w")
     writer.sync = true
     [reader, writer, pid]
+  end
+
+  # PTY.spawn(...) { |reader, writer, pid| }
+  def self.__spawn_block(*args, chdir: nil)
+    reader, writer, pid = spawn(*args, chdir: chdir)
+    begin
+      yield reader, writer, pid
+    ensure
+      begin
+        Process.detach(pid) unless Process.waitpid(pid, Process::WNOHANG)
+      rescue Errno::ECHILD
+        # the block waited for it
+      end
+    end
+    nil
   end
 end

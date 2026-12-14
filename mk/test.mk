@@ -11,7 +11,7 @@ endif
 # it prints (`# spinel: needs-rbs-parser` in its header) runs only where
 # the rbs C parser is fetched; without it the annotations are comments.
 ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
-TESTS := $(filter-out $(shell grep -l '^\# spinel: needs-rbs-parser' test/*.rb),$(TESTS))
+TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: needs-rbs-parser',test),$(TESTS))
 endif
 # Mode-incompatible: int_overflow_raises pins raise-mode semantics; under
 # --int-overflow=promote the same code auto-promotes and output diverges.
@@ -34,7 +34,9 @@ endif
 # default in a poly-widened callee), unrelated to the dispatch these pin.
 # int_min_overflow_raises pins the RangeError an operation on -2**63 raises
 # when its result leaves int64; promote answers a Bignum there, pinned by
-# promote_int_min_overflow.rb.
+# promote_int_min_overflow.rb. poly_int_gcd_lcm_overflow_raises pins the
+# RangeError a boxed gcd, lcm or ceildiv past int64 raises, a Bignum under
+# promote (promote_poly_int_gcd_lcm_overflow).
 # masgn_boxed_ivar_slot_mismatch pins the TypeError a typed Integer slot
 # raises where CRuby stores the value; promote boxes the slot and answers
 # CRuby's line.
@@ -51,14 +53,17 @@ endif
 # pow_typed_negative_base_raises pins the Math::DomainError a typed negative
 # Rational or Integer base raises for a fractional power; promote boxes those
 # values, and a boxed base returns CRuby's Complex.
-RAISE_MODE_PINS := test/pow_typed_negative_base_raises.rb test/literal_array_hash_capacity.rb test/float_to_r_bounded.rb test/rational_string_overflow.rb test/int_overflow_raises.rb test/int_overflow_op_assign.rb test/poly_int_overflow_raises.rb test/str_to_i_overflow.rb test/string_to_i_overflow_raises.rb test/bounded_counter_unchecked_add.rb test/float_to_int_out_of_range.rb test/bigrational_to_i_out_of_range.rb test/float_to_int_boundary.rb test/poly_call_legacy_abi_gate.rb test/poly_call_fast_abi_gate.rb test/poly_method_return_kinds.rb test/int_min_overflow_raises.rb test/masgn_boxed_ivar_slot_mismatch.rb test/array_index_sum_overflow.rb test/joint_guard_key_overflow.rb
+RAISE_MODE_PINS := test/pow_typed_negative_base_raises.rb test/literal_array_hash_capacity.rb test/float_to_r_bounded.rb test/rational_string_overflow.rb test/int_overflow_raises.rb test/int_overflow_op_assign.rb test/poly_int_overflow_raises.rb test/str_to_i_overflow.rb test/string_to_i_overflow_raises.rb test/bounded_counter_unchecked_add.rb test/float_to_int_out_of_range.rb test/bigrational_to_i_out_of_range.rb test/float_to_int_boundary.rb test/poly_call_legacy_abi_gate.rb test/poly_call_fast_abi_gate.rb test/poly_method_return_kinds.rb test/int_min_overflow_raises.rb test/poly_int_gcd_lcm_overflow_raises.rb test/masgn_boxed_ivar_slot_mismatch.rb test/array_index_sum_overflow.rb test/joint_guard_key_overflow.rb test/range_count_past_word_raises.rb test/range_first_n_past_word_raises.rb test/range_each_endless_past_word_raises.rb test/int_shr_negative_literal_raises.rb test/int_overflow_const_divisor.rb
 # Tests a promote gap fails, out of the promote lane until it is fixed.
 # comparable_reopen_rational: under promote a Rational is a boxed value, and
 # a boxed receiver's call to a method the program adds to Comparable takes
 # Object's method or raises NoMethodError (desugar_builtin_scalar_calls
 # rewrites a concrete receiver only). comparable_own_method_self_class
 # calls such a method on a Rational too.
-PROMOTE_GAPS := test/comparable_reopen_rational.rb test/comparable_own_method_self_class.rb
+# raise_frame_builtin: under promote an Integer is boxed and its
+# division is the runtime's sp_poly_div family, whose ZeroDivisionError
+# names no raise point (docs/limitations.md).
+PROMOTE_GAPS := test/comparable_reopen_rational.rb test/comparable_own_method_self_class.rb test/raise_frame_builtin.rb
 ifeq ($(SPINEL_INT_OVERFLOW),promote)
 TESTS := $(filter-out $(RAISE_MODE_PINS) $(PROMOTE_GAPS),$(TESTS))
 # Drive the spinel front-end and the C compile in promote mode so the test
@@ -103,7 +108,7 @@ endif
 # printed hash value, a 64-bit FFI width) says so in its first line and is
 # not run there. `make CC='cc -m32'` on a 64-bit host is such a target.
 ifeq ($(SPINEL_INT_BITS),32)
-TESTS := $(filter-out $(shell grep -l '^\# spinel: int64' test/*.rb),$(TESTS))
+TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: int64',test),$(TESTS))
 endif
 # Host-incompatible: io_winsize_set sets a size on a /dev/ptmx master, which
 # Linux accepts; macOS takes a size on the pty's slave only, so TIOCSWINSZ on
@@ -119,7 +124,16 @@ endif
 # a test runs on Linux alone; master's Linux jobs and the ryzen9 lanes are
 # its check.
 ifneq ($(shell uname -s),Linux)
-TESTS := $(filter-out $(shell grep -l '^\# spinel: linux' test/*.rb),$(TESTS))
+TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: linux',test),$(TESTS))
+endif
+# A test that opens an IPv6 socket (`# spinel: ipv6`) needs a host that has
+# IPv6. One booted with it off (ipv6.disable=1, as some containers and VMs
+# are) answers EAFNOSUPPORT to every AF_INET6 socket, under CRuby too, so such
+# a test is not run there and the corpus summary names it.
+IPV6_AVAILABLE := $(shell perl -MSocket -e 'socket(my $$s, AF_INET6, SOCK_STREAM, 0) or exit 1' 2>/dev/null && echo yes)
+ifneq ($(IPV6_AVAILABLE),yes)
+IPV6_SKIPPED := $(call rb_grep,-l '^\# spinel: ipv6',test)
+TESTS := $(filter-out $(IPV6_SKIPPED),$(TESTS))
 endif
 # A platform that cannot give some tests their subject lists them in
 # TEST_SKIP -- native Windows (win32.mk), for tests of what only a POSIX
@@ -154,7 +168,7 @@ TESTS := $(call shard_pick,$(TESTS))
 # (tools/os_sensitive.re). The match is the shell's: `grep -l` over the glob, not over TESTS,
 # whose names as one argument were once too long for a single `sh -c` (see above).
 ifneq ($(TEST_ALWAYS),)
-ALWAYS_PICK := $(shell grep -lEf $(TEST_ALWAYS) test/*.rb) $(wildcard test/tools_*.rb)
+ALWAYS_PICK := $(call rb_grep,-lEf $(TEST_ALWAYS),test) $(wildcard test/tools_*.rb)
 TESTS := $(sort $(TESTS) $(filter $(ALWAYS_PICK),$(SHARD_ALL)))
 endif
 # A slice that comes out empty from a non-empty corpus means the pick
@@ -191,13 +205,16 @@ PKG_TESTS := $(filter-out $(PKG_ONDEMAND_TESTS),$(PKG_TESTS))
 # same probe, and `require "openssl"` is then an unsatisfiable require.
 ifneq ($(OPENSSL_AVAILABLE),yes)
 PKG_TESTS := $(filter-out packages/openssl/test/%.rb \
-               $(shell grep -lE '^require .(openssl|net/https).' packages/*/test/*.rb),$(PKG_TESTS))
+               $(call rb_grep,-lE '^require .(openssl|net/https).',packages/*/test),$(PKG_TESTS))
 endif
 ifneq ($(FFI_AVAILABLE),yes)
 PKG_TESTS := $(filter-out packages/ffi/test/%.rb packages/fiddle/test/%.rb,$(PKG_TESTS))
 endif
 ifeq ($(SPINEL_INT_BITS),32)   # the same first-line marker as test/*.rb
-PKG_TESTS := $(filter-out $(shell grep -l '^\# spinel: int64' packages/*/test/*.rb),$(PKG_TESTS))
+PKG_TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: int64',packages/*/test),$(PKG_TESTS))
+endif
+ifneq ($(shell uname -s),Linux)   # and `# spinel: linux`, as for test/*.rb
+PKG_TESTS := $(filter-out $(call rb_grep,-l '^\# spinel: linux',packages/*/test),$(PKG_TESTS))
 endif
 # sqlite3's tests need its extension, built only where libsqlite3 is
 ifneq ($(SQLITE3_AVAILABLE),yes)
@@ -261,7 +278,8 @@ TEST_PCH_OPT := $(if $(filter-out -O% -Wno-% -ffp-contract=off -g -g0 -g1 -g2 -g
 # inputs can share a header, even if the driver accepts other spellings.
 TEST_LOCAL_CFLAGS := -O | -O[0-3] | -Og | -Os | -Oz | -Ofast | \
   -g | -g[0-3] | -D?* | -U?* | -std=* | -Wall | -Wextra | -Werror | -Werror=* | -Wno-* | \
-  -ffp-contract=* | -ffunction-sections | -fdata-sections | -Ilib/win32
+  -ffp-contract=* | -fbracket-depth=* | -ffunction-sections | -fdata-sections | -Ilib/win32 | \
+  -m32 | -msse2 | -mfpmath=* | -mcmodel=*
 TEST_INDIRECT_OPTS := @* | --* | -specs | -specs=* | \
   -I* | -F* | -i* | -vfsoverlay* | --sysroot* | -resource-dir* | -B* | \
   -fmodule-file* | -fmodule-map-file* | -Xclang | -Xpreprocessor | -Xlinker | -Wp,*
@@ -285,6 +303,21 @@ SP_LIB_HDRS := $(wildcard lib/*.h) $(PLATFORM_HDRS)
 
 .PHONY: test-pch
 test-pch: $(TEST_PCHS)
+
+# A flag TEST_WARN_SUPPRESS or SEC_FLAGS adds that TEST_LOCAL_CFLAGS does not
+# list turns the PCH and the result cache off for every test, with no message.
+# Only the flags the build adds per compiler and target are checked: CC and
+# CFLAGS are the user's, and so is any of the variables below when given on
+# the command line or in the environment: the check is skipped then, and the
+# run keeps the textual fallback.
+TEST_PCH_FLAG_INPUTS := TEST_WARN_SUPPRESS SEC_FLAGS PLATFORM_FLAGS FP_FLAGS
+TEST_PCH_CHECKED_FLAGS = $(if $(filter-out file undefined,$(foreach v,$(TEST_PCH_FLAG_INPUTS),$(origin $(v)))),,$(TEST_WARN_SUPPRESS) $(SEC_FLAGS))
+.PHONY: test-pch-flags-check
+test-pch-flags-check:
+	@for arg in $(TEST_PCH_CHECKED_FLAGS); do \
+	  case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (*) \
+	    echo "test-pch-flags-check: TEST_WARN_SUPPRESS or SEC_FLAGS has $$arg, which TEST_LOCAL_CFLAGS does not list; add it there if it reads no file"; exit 1;; esac; \
+	done
 
 $(PCH_ROOT)/nopoly/spinel_rt.h.gch: PCH_TU_DEFINE := -DSP_TU_NO_POLY_RENDER=1
 $(PCH_ROOT)/novalues/spinel_rt.h.gch: PCH_TU_DEFINE := -DSP_TU_NO_POLY_VALUES=1
@@ -329,6 +362,23 @@ BENCH_PJOBS = $(if $(filter -j%,$(MAKEFLAGS)),1,$(NPROC))
 # and raised RegexpError when the program ran; CRuby reports it from the parse.
 # There is no place for this in test/*.rb, whose harness needs the compile to
 # succeed, so the refusal is checked here.
+# The tags of a multi-file program's nodes are distinct (SPINEL_TAG_CHECK,
+# comp_node_tag): a block's local or a pass's temporary is named from one,
+# and a required file's nodes are counted within their own method or file.
+test-run: tag-check-test
+tag-check-test: $(SPINEL)
+	@tmp=$$(mktemp -d /tmp/spinel-tagcheck.XXXXXX); ok=1; n=0; \
+	for t in $$(grep -l 'require_relative' test/*.rb) $(wildcard test/*/main.rb); do \
+	  n=$$((n + 1)); \
+	  SPINEL_TAG_CHECK=1 $(SPINEL) "$$t" -c --force -o "$$tmp/t.c" >/dev/null 2>"$$tmp/t.err"; \
+	  if ! grep -q '^spinel-tag-check: parsed=' "$$tmp/t.err"; then \
+	    echo "tag-check-test: FAIL ($$t: no tag report, so nothing was checked)"; sed -n 1,5p "$$tmp/t.err"; ok=0; \
+	  elif grep -q '^spinel-tag-check: tag ' "$$tmp/t.err"; then \
+	    echo "tag-check-test: FAIL ($$t)"; grep '^spinel-tag-check' "$$tmp/t.err" | sed -n 1,5p; ok=0; fi; \
+	  rm -f "$$tmp/t.c"; \
+	done; \
+	rm -rf "$$tmp"; [ $$ok = 1 ] && echo "tag-check-test: pass ($$n programs)" || exit 1
+
 re-lit-test: $(SPINEL)
 	@tmp=$$(mktemp -d /tmp/spinel-relit.XXXXXX); ok=1; \
 	printf 'p(/[z-a]/i)\n' > "$$tmp/bad.rb"; \
@@ -370,7 +420,7 @@ re-lit-test: $(SPINEL)
 # refused as a copy of a shared String answer as CRuby there, and are in
 # the corpus.
 SHARE_TESTS = $(wildcard test/share/*.rb test/share_strings_*.rb) \
-               $(shell grep -l '^\# spinel: share$$' test/*.rb packages/*/test/*.rb)
+               $(call rb_grep,-l '^\# spinel: share$$',test packages/*/test)
 # test/share_strings_copy_beside_alloc.rb runs at SPINEL_GC_STRESS=2 as
 # well: a copy its roots lost can still read right at level 1.
 ifneq ($(FFI_AVAILABLE),yes)
@@ -378,10 +428,9 @@ SHARE_SKIP = test/share/share_strings_fiddle.rb packages/ffi/test/%.rb packages/
 endif
 # The test/rbs-seed programs that have an .expected (their CRuby answer) run
 # under the flag too, with their signatures (--rbs test/rbs-seed/sig, added by
-# tools/share_strings_one.sh): a seed pins a slot's type (a bare String slot
-# is a byte pointer, not a handle), so the sharing decisions differ from those
-# for the same program without signatures, and no program without signatures
-# exercises them. A program that cannot run this way carries
+# tools/share_strings_one.sh): a seed pins a slot's type, so the inferred
+# types differ from those for the same program without signatures, and no
+# program without signatures exercises them. A program that cannot run this way carries
 # `# spinel: rbs-seed-no-share` (its reason in its header); one the flag
 # answers wrongly or refuses today is listed in RBS_SEED_SHARE_SKIP, with a
 # comment naming the bug it waits on. The programs are only discovered when
@@ -487,7 +536,7 @@ tree-walk-stack-test: $(SPINEL)
 
 test-run: tree-walk-stack-test
 
-test: lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
+test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
 	  echo "WARNING: no 'timeout'/'gtimeout' on PATH -- tests run with NO time limit."; \
 	  echo "         A hanging test will hang this run until the CI job's own limit."; \
@@ -504,18 +553,29 @@ test-run: int-min-test timing-test signal-default-test source-marker-test magic-
 # C-side legs: what a 32-bit target runs (`make test-corpus CC='cc -m32'`),
 # whose CRuby extension leg and rbs tooling have no 32-bit toolchain to
 # build against.
-test-corpus: lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT)
+test-corpus: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT)
 	+@$(MAKE) --no-print-directory clean-test-results
 	+@$(MAKE) $(TEST_JOBS) --no-print-directory test-corpus-summary
 .PHONY: test-corpus-results
-test-corpus-results: $(TEST_TARGETS) $(PKG_TEST_TARGETS)
+# The tests that took TEST_HEAVY_SECS or more the last time they ran start
+# first, so that none of them is still running alone after the rest are
+# done: each run writes its seconds under TEST_TIME_DIR (not when the result
+# came from the cache), which clean-test-results leaves alone.
+TEST_TIME_DIR ?= build/test-times
+TEST_HEAVY_SECS ?= 15
+TEST_HEAVY := $(patsubst $(TEST_TIME_DIR)/%,$(TEST_RESULT_DIR)/%,$(shell [ -d $(TEST_TIME_DIR) ] && \
+  grep -rlE '^([0-9]{3,}|[0-9]{2})$$' $(TEST_TIME_DIR) 2>/dev/null | \
+  while read -r f; do [ "$$(cat "$$f")" -ge $(TEST_HEAVY_SECS) ] && echo "$$f"; done))
+TEST_ALL_TARGETS := $(TEST_TARGETS) $(PKG_TEST_TARGETS)
+test-corpus-results: $(filter $(TEST_HEAVY),$(TEST_ALL_TARGETS)) $(filter-out $(TEST_HEAVY),$(TEST_ALL_TARGETS))
 # Batch the paths because absolute names for every stamp can exceed ARG_MAX.
 # Count one matching line per file so newlines in a name cannot add to the count.
 test-corpus-summary: test-corpus-results
 	@if [ -z "$(TIMEOUT_BIN)" ]; then echo "Note: no 'timeout' command found; running without time limits."; fi
+	@$(if $(IPV6_SKIPPED),echo "Note: this host has no IPv6; skipped $(words $(IPV6_SKIPPED)) tests: $(IPV6_SKIPPED)",:)
 	@if [ -t 1 ]; then printf '\n'; fi
-	@count_stamps() { printf '%s\0' "$(TEST_RESULT_DIR)"/*.ok | \
-	  xargs -0 grep -hm 1 "$$1" 2>/dev/null | wc -l; }; \
+	@count_stamps() { find "$(TEST_RESULT_DIR)" -maxdepth 1 -name '*.ok' -type f -exec \
+	  grep -hm 1 "$$1" {} + 2>/dev/null | wc -l; }; \
 	pass=$$(count_stamps '^PASS'); fail=$$(count_stamps '^FAIL'); err=$$(count_stamps '^ERR'); \
 	if [ $$pass -eq 0 ] || [ $$fail -ne 0 ] || [ $$err -ne 0 ]; then \
 		for f in "$(TEST_RESULT_DIR)"/*.ok; do \
@@ -963,9 +1023,9 @@ test-run: decisions-test
 # kind changes some program's C when it is denied: a key that gates nothing
 # would be named by no bisect. A key holds the whole of a long name.
 # Each kind also has its row in the table in tools/README.md.
-DECISION_TESTS = $(shell grep -l '^\# spinel: decisions$$' test/*.rb test/fixtures/decisions/*.rb)
+DECISION_TESTS = $(call rb_grep,-l '^\# spinel: decisions$$',test test/fixtures/decisions)
 DECISION_KINDS = aon-get case-root fetch-inert fetch-slot gc-save hc-cobound hc-joint index-sum inline-force masgn-root nn-inb nn-read no-alloc \
-                 pd-hoist pow-int push-slot root-context root-elide root-frame strbuf-raw
+                 pd-hoist pow-int push-slot root-context root-elide root-frame
 decisions-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	@ok=1; tmp=$$(mktemp -d /tmp/spinel-decisions.XXXXXX); : > "$$tmp/none"; \
 	if $(SPINEL) --decisions="$$tmp/absent" test/fixtures/decisions/sites.rb -c -o "$$tmp/o.c" >"$$tmp/o.out" 2>&1; then \
@@ -1000,6 +1060,10 @@ decisions-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	$(SPINEL) test/fixtures/decisions/builtin_split_narrowed.rb -c -o "$$tmp/bs.c" >/dev/null 2>&1 && \
 	  [ "$$(grep -c 'sp_poly_class_name_id(' "$$tmp/bs.c")" = 1 ] && grep 'sp_poly_class_name_id(' "$$tmp/bs.c" | grep -qE '== -120[^0-9]' && grep -q 'sp_message()' "$$tmp/bs.c" || \
 	  { echo "decisions-test: FAIL (a boxed send tested builtin classes its receiver cannot be, or dropped the one it may be)"; ok=0; }; \
+	$(SPINEL) test/type_clone_by_arg.rb -c --no-line-map -o "$$tmp/tc.c" >/dev/null 2>&1 && \
+	  [ "$$(grep -c '^static sp_RbVal sp_SR_s_number_ts[0-9]*(.*;' "$$tmp/tc.c")" = 1 ] && \
+	  ! grep -q '^static sp_RbVal sp_SR_s_rand_ts[0-9]*(' "$$tmp/tc.c" && grep -q '^static .*sp_int sp_SR_s_below(sp_int ' "$$tmp/tc.c" || \
+	  { echo "decisions-test: FAIL (a type clone of SR.number or SR.rand other than the Integer Range one answers a boxed value)"; ok=0; }; \
 	n=$$(printf 'm%0700d' 0); \
 	printf 'class Sprites\n  def initialize; @s = [[1, 2], [3]]; end\n  def %sa(i) = @s[i].size\n  def %sb(i) = @s[i].first\nend\ns = Sprites.new\np s.%sa(0), s.%sb(1)\n' $$n $$n $$n $$n > "$$tmp/long.rb"; \
 	$(SPINEL) --decisions-log="$$tmp/long.keys" "$$tmp/long.rb" -c -o "$$tmp/o.c" >/dev/null 2>&1; \
@@ -1118,6 +1182,40 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  echo "cli-opts-test: FAIL (a program without String#crypt links libcrypt)"; ok=0; fi; \
 	if [ "$$(uname)" = Linux ] && ! $(SPINEL) "$$tmp/crypt.rb" --print-build 2>&1 | grep -q -- "-lcrypt"; then \
 	  echo "cli-opts-test: FAIL (String#crypt does not link libcrypt)"; ok=0; fi; \
+	strip_flag="-Wl,-s"; if [ "$$(uname)" = Darwin ]; then strip_flag="-Wl,-S -Wl,-x"; fi; \
+	: > "$$tmp/ccwrap.args"; \
+	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/hello.rb" -o "$$tmp/rel" >"$$tmp/rel.out" 2>&1 && \
+	  grep -qF -- "$$strip_flag" "$$tmp/ccwrap.args" && [ "$$("$$tmp/rel")" = "hello" ] || \
+	  { echo "cli-opts-test: FAIL (default release build did not strip symbols)"; cat "$$tmp/ccwrap.args"; ok=0; }; \
+	for f in --debug -g --profile; do \
+	  : > "$$tmp/ccwrap.args"; \
+	  $(SPINEL) "$$f" --cc="$$tmp/ccwrap" "$$tmp/hello.rb" -o "$$tmp/unstrip" >"$$tmp/rel.out" 2>&1 || \
+	    { echo "cli-opts-test: FAIL ($$f build failed)"; sed -n 1,3p "$$tmp/rel.out"; ok=0; continue; }; \
+	  for sf in $$strip_flag; do \
+	    if tr ' ' '\n' < "$$tmp/ccwrap.args" | grep -qxF -- "$$sf"; then \
+	      echo "cli-opts-test: FAIL ($$f build should stay unstripped: found $$sf)"; cat "$$tmp/ccwrap.args"; ok=0; break; \
+	    fi; \
+	  done; \
+	done; \
+	: > "$$tmp/ccwrap.args"; \
+	$(SPINEL) --cc="$$tmp/ccwrap '-g'" "$$tmp/hello.rb" -o "$$tmp/unstrip_q" >"$$tmp/rel.out" 2>&1 || \
+	  { echo "cli-opts-test: FAIL (quoted --cc '-g' build failed)"; sed -n 1,3p "$$tmp/rel.out"; ok=0; }; \
+	for sf in $$strip_flag; do \
+	  if tr ' ' '\n' < "$$tmp/ccwrap.args" | grep -qxF -- "$$sf"; then \
+	    echo "cli-opts-test: FAIL (quoted --cc '-g' should stay unstripped: found $$sf)"; cat "$$tmp/ccwrap.args"; ok=0; break; \
+	  fi; \
+	done; \
+	printf 'module F; ffi_cflags "-g"; end\nputs "hello"\n' > "$$tmp/ffig.rb"; \
+	: > "$$tmp/ccwrap.args"; \
+	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/ffig.rb" -o "$$tmp/unstrip_ffi" >"$$tmp/rel.out" 2>&1 || \
+	  { echo "cli-opts-test: FAIL (ffi_cflags -g build failed)"; sed -n 1,3p "$$tmp/rel.out"; ok=0; }; \
+	for sf in $$strip_flag; do \
+	  if tr ' ' '\n' < "$$tmp/ccwrap.args" | grep -qxF -- "$$sf"; then \
+	    echo "cli-opts-test: FAIL (ffi_cflags -g should stay unstripped: found $$sf)"; cat "$$tmp/ccwrap.args"; ok=0; break; \
+	  fi; \
+	done; \
+	if $(SPINEL) "$$tmp/hello.rb" --print-build 2>&1 | grep -qE -- '-Wl,-(s|x|S|no_exported_symbols)'; then \
+	  echo "cli-opts-test: FAIL (--print-build leaked host strip flags)"; ok=0; fi; \
 	rm -rf "$$tmp"; \
 	[ $$ok = 1 ] && echo "cli-opts-test: pass" || exit 1
 
@@ -1146,8 +1244,8 @@ reach-test: $(SPINEL) $(SP_RT_LIB)
 link-names-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	@ok=1; tmp=$$(mktemp -d /tmp/spinel-linknames.XXXXXX); t=test/link-names/regexp_program.rb; \
 	for a in $(SP_RT_LIB) $(SP_RT_MT_LIB); do \
-	  s=$$(nm -gP --defined-only "$$a") || { echo "link-names-test: FAIL (nm could not read $$a)"; ok=0; continue; }; \
-	  n=$$(echo "$$s" | awk '$$1 ~ /^_?mrb_/ { print $$1 }' | sort -u); \
+	  s=$$(nm -gP "$$a") || { echo "link-names-test: FAIL (nm could not read $$a)"; ok=0; continue; }; \
+	  n=$$(echo "$$s" | awk '$$1 ~ /^_?mrb_/ && $$2 != "U" { print $$1 }' | sort -u); \
 	  [ -z "$$n" ] || { echo "link-names-test: FAIL ($$a defines mruby names: $$(echo $$n | tr '\n' ' '))"; ok=0; }; \
 	done; \
 	$(CC) -c test/link-names/foreign_mrb.c -o "$$tmp/foreign_mrb.o" || ok=0; \
@@ -1210,6 +1308,11 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (a singleton def no call could reach compiled)"; ok=0; \
 	else n=$$(grep -c "singleton method on a receiver spinel cannot trace to one" "$$tmp/r.out"); [ "$$n" -eq 16 ] || \
 	  { echo "reject-test: FAIL (refused $$n of 16 untraced singleton defs)"; sed -n 1,9p "$$tmp/r.out"; ok=0; }; fi; \
+	t=test/reject/lastline_singleton_uncalled_method_write.rb; \
+	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/r.c" >"$$tmp/r.out" 2>&1; then \
+	  echo "reject-test: FAIL (a def \$$_.m beside an uncalled method's \$$_ write compiled)"; ok=0; \
+	else grep -q "singleton method on a receiver spinel cannot trace to one" "$$tmp/r.out" || \
+	  { echo "reject-test: FAIL (rejected without saying why)"; sed -n 1,5p "$$tmp/r.out"; ok=0; }; fi; \
 	t=test/reject/new_receiver_class_method_still_reached.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/nrc.c" >"$$tmp/nrc.out" 2>&1; then \
 	  echo "reject-test: FAIL (a called class method's provable NoMethodError compiled)"; ok=0; \
@@ -1230,11 +1333,6 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (a redo with no label for it compiled)"; ok=0; \
 	else grep -q "redo in this block" "$$tmp/rui.out" || \
 	  { echo "reject-test: FAIL (a redo with no label rejected without saying why)"; sed -n 1,5p "$$tmp/rui.out"; ok=0; }; fi; \
-	t=test/reject/instance_exec_untraced_proc_param.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/iup.c" >"$$tmp/iup.out" 2>&1; then \
-	  echo "reject-test: FAIL (instance_exec of an untraceable proc parameter compiled)"; ok=0; \
-	else grep -q "proc parameter some call site hands a value" "$$tmp/iup.out" || \
-	  { echo "reject-test: FAIL (an untraceable proc parameter rejected without saying why)"; sed -n 1,5p "$$tmp/iup.out"; ok=0; }; fi; \
 	t=test/reject/class_body_block_next.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/cbn.c" >"$$tmp/cbn.out" 2>&1; then \
 	  echo "reject-test: FAIL (a next in a class body block compiled)"; ok=0; \
@@ -1251,11 +1349,6 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (an ivar written in a block default on a value with no ivars compiled)"; ok=0; \
 	else grep -q "on a value with no instance variable layout" "$$tmp/idw.out" || \
 	  { echo "reject-test: FAIL (an ivar written in a block default rejected without saying why)"; sed -n 1,5p "$$tmp/idw.out"; ok=0; }; fi; \
-	t=test/reject/string_mutator_jump_arm.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/mja.c" >"$$tmp/mja.out" 2>&1; then \
-	  echo "reject-test: FAIL (a String mutator on a conditional with a returning arm compiled)"; ok=0; \
-	else grep -q "unsupported expression" "$$tmp/mja.out" || \
-	  { echo "reject-test: FAIL (a returning arm under a String mutator rejected without saying why)"; sed -n 1,5p "$$tmp/mja.out"; ok=0; }; fi; \
 	for t in $(shell grep -l '^\# spinel: reject-last-keyword$$' test/reject/*.rb); do \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/kwlast.c" >"$$tmp/kwlast.out" 2>&1; then \
 	  echo "reject-test: FAIL (a final splat carrying a String variable compiled: $$t)"; ok=0; \
@@ -1419,8 +1512,7 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  else grep -q "unsupported Hash#compare_by_identity" "$$tmp/cbi.out" || \
 	    { echo "reject-test: FAIL ($$t: refused without saying why)"; sed -n 1,5p "$$tmp/cbi.out"; ok=0; }; fi; \
 	done; \
-	for spec in "native_slot:instance variable write to a receiver without a writable slot" \
-	            "struct_slot:instance_variable_set to an ivar absent from the fixed object layout"; do \
+	for spec in "native_slot:instance variable write to a receiver without a writable slot"; do \
 	  t=test/reject/object_method_ivar_$${spec%%:*}.rb; why=$${spec#*:}; \
 	  if $(SPINEL) "$$t" -c -o "$$tmp/ivp.c" >"$$tmp/ivp.out" 2>&1; then \
 	    echo "reject-test: FAIL ($$t compiled)"; ok=0; \
@@ -1496,7 +1588,7 @@ reject-test: string-minus-reject-test $(SPINEL)
 	t=test/reject/unsupported_node_kind.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/unk.c" >"$$tmp/unk.out" 2>&1; then \
 	  echo "reject-test: FAIL (a flip-flop compiled)"; ok=0; \
-	else grep -qF "FlipFlopNode at $$t:5:8" "$$tmp/unk.out" && grep -qF "MatchLastLineNode at $$t:10:8" "$$tmp/unk.out" || \
+	else grep -qF "FlipFlopNode at $$t:5:8" "$$tmp/unk.out" || \
 	  { echo "reject-test: FAIL (an unsupported node kind refused without naming it)"; sed -n 1,5p "$$tmp/unk.out"; ok=0; }; fi; \
 	for t in $(shell grep -l '^\# spinel: reject-time-parse: ' test/reject/*.rb); do \
 	  why=$$(sed -n 's/^# spinel: reject-time-parse: //p' "$$t"); \
@@ -1556,7 +1648,7 @@ gc-phases-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 # promote_* program is compiled in the mode its answer is defined in. Each
 # program runs in tools/gc_stress_one.sh, one per core: one after another,
 # the 280 of them were the gate's last leg running alone.
-GC_STRESS_TESTS = $(shell grep -l '^\# spinel: gc-stress$$' test/*.rb)
+GC_STRESS_TESTS = $(call rb_grep,-l '^\# spinel: gc-stress$$',test)
 gc-stress-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	@tmp=$$(mktemp -d /tmp/spinel-gcstress.XXXXXX); ok=1; \
 	if $(CC) -O1 -w -Ilib test/gc-stress/lost.c $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/lost" 2>"$$tmp/cc.err"; then \
@@ -1583,13 +1675,20 @@ gc-stress-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	if [ $$ok -eq 1 ]; then echo "gc-stress-test: pass"; else exit 1; fi
 
 # --gc=none: the program answers as with the collector, and the collector
-# (sp_gc_collect and what only it reaches) is not in the binary.
+# (sp_gc_collect and what only it reaches) is not in the binary. A method's
+# $~ frames unwind without the root stack, which --gc=none leaves alone.
 # The program answers as with the collector, and the binary holds neither
 # the collector nor the bookkeeping only a collection reads: the root
 # stack's slow push, the write barrier's slow path and the mark (#10699).
 gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 	@tmp=$$(mktemp -d /tmp/spinel-gcnone.XXXXXX); ok=1; \
-	$(SPINEL) --gc=none test/gc_none_alloc.rb -o "$$tmp/t" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	$(SPINEL) --gc=none test/gc_none_alloc.rb -c --no-line-map -o "$$tmp/t.c" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (emit-c)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	if [ $$ok -eq 1 ]; then \
+	  for s in sp_mark_user_globals sp_gc_mark_globals_hook sp_mark_dyn_syms; do \
+	    grep -qw "$$s" "$$tmp/t.c" && { echo "gc-none-test: FAIL ($$s is still in the C)"; ok=0; }; \
+	  done; \
+	fi; \
+	$(SPINEL) --gc=none --profile test/gc_none_alloc.rb -o "$$tmp/t" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
 	if [ $$ok -eq 1 ]; then \
 	  $(TIMEOUT60) "$$tmp/t" > "$$tmp/out" 2>&1; cmp -s "$$tmp/out" test/gc_none_alloc.rb.expected || { echo "gc-none-test: FAIL (output)"; diff test/gc_none_alloc.rb.expected "$$tmp/out" | head -5; ok=0; }; \
 	  if command -v nm >/dev/null 2>&1; then \
@@ -1598,6 +1697,30 @@ gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 	    done; \
 	  fi; \
 	fi; \
+	printf 'X = "hello"\nputs X\nputs 1000000000000000000000000000000\n' > "$$tmp/g.rb"; \
+	$(SPINEL) --gc=none "$$tmp/g.rb" -c --no-line-map -o "$$tmp/g.c" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (const+bignum emit-c)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	if [ $$ok -eq 1 ]; then \
+	  for s in sp_mark_user_globals sp_gc_mark_globals_hook; do \
+	    grep -qw "$$s" "$$tmp/g.c" && { echo "gc-none-test: FAIL (const+bignum: $$s is still in the C)"; ok=0; }; \
+	  done; \
+	  $(SPINEL) --gc=none "$$tmp/g.rb" -o "$$tmp/g" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (const+bignum compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	  if [ $$ok -eq 1 ]; then \
+	    printf 'hello\n1000000000000000000000000000000\n' > "$$tmp/g.expected"; \
+	    if ! $(TIMEOUT60) "$$tmp/g" > "$$tmp/g.out" 2>&1; then \
+	      echo "gc-none-test: FAIL (const+bignum run)"; cat "$$tmp/g.out"; ok=0; \
+	    elif ! cmp -s "$$tmp/g.out" "$$tmp/g.expected"; then \
+	      echo "gc-none-test: FAIL (const+bignum output)"; diff -u "$$tmp/g.expected" "$$tmp/g.out"; ok=0; \
+	    fi; \
+	  fi; \
+	fi; \
+	for t in test/match_frame_raise_unwind.rb; do \
+	  $(SPINEL) --gc=none "$$t" -o "$$tmp/m" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL ($$t compile)"; tail -5 "$$tmp/cc.out"; ok=0; continue; }; \
+	  if ! $(TIMEOUT60) "$$tmp/m" > "$$tmp/m.out" 2>&1; then \
+	    echo "gc-none-test: FAIL ($$t run)"; tail -5 "$$tmp/m.out"; ok=0; \
+	  elif ! cmp -s "$$tmp/m.out" "$$t.expected"; then \
+	    echo "gc-none-test: FAIL ($$t output)"; diff "$$t.expected" "$$tmp/m.out" | head -5; ok=0; \
+	  fi; \
+	done; \
 	rm -rf "$$tmp"; if [ $$ok -eq 1 ]; then echo "gc-none-test: pass"; else exit 1; fi
 
 # Small-target switches (32-bit MCUs, where the runtime's flash and static RAM
@@ -1609,14 +1732,14 @@ gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 # with it defines none (no counters, no type-name table, no constructor).
 no-bigint-test: $(SPINEL) $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SPINEL_TIMEOUT)
 	@tmp=$$(mktemp -d /tmp/spinel-nobig.XXXXXX); ok=1; d=test/small-target; \
-	$(SPINEL) --no-bigint $$d/no_bigint_loop.rb -o "$$tmp/t" >"$$tmp/cc.out" 2>&1 || { echo "no-bigint-test: FAIL (compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	$(SPINEL) --no-bigint --profile $$d/no_bigint_loop.rb -o "$$tmp/t" >"$$tmp/cc.out" 2>&1 || { echo "no-bigint-test: FAIL (compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
 	if [ $$ok -eq 1 ]; then \
 	  $(TIMEOUT60) "$$tmp/t" > "$$tmp/out" 2>&1; cmp -s "$$tmp/out" $$d/no_bigint_loop.rb.expected || { echo "no-bigint-test: FAIL (output)"; diff $$d/no_bigint_loop.rb.expected "$$tmp/out" | head -5; ok=0; }; \
 	  if command -v nm >/dev/null 2>&1; then \
 	    nm "$$tmp/t" | grep -q ' sp_bigint_' && { echo "no-bigint-test: FAIL (bigint runtime still linked)"; nm "$$tmp/t" | grep ' sp_bigint_' | head -3; ok=0; }; \
 	  fi; \
 	fi; \
-	$(SPINEL) --no-bigint $$d/no_bigint_boxed.rb -o "$$tmp/b" >"$$tmp/b.out" 2>&1 || { echo "no-bigint-test: FAIL (boxed: compile)"; tail -5 "$$tmp/b.out"; ok=0; }; \
+	$(SPINEL) --no-bigint --profile $$d/no_bigint_boxed.rb -o "$$tmp/b" >"$$tmp/b.out" 2>&1 || { echo "no-bigint-test: FAIL (boxed: compile)"; tail -5 "$$tmp/b.out"; ok=0; }; \
 	if [ -x "$$tmp/b" ]; then \
 	  $(TIMEOUT60) "$$tmp/b" > "$$tmp/bout" 2>&1; cmp -s "$$tmp/bout" $$d/no_bigint_boxed.rb.expected || { echo "no-bigint-test: FAIL (boxed: output)"; diff $$d/no_bigint_boxed.rb.expected "$$tmp/bout" | head -5; ok=0; }; \
 	  if command -v nm >/dev/null 2>&1; then \
@@ -1640,7 +1763,7 @@ no-alloc-report-test: $(SPINEL)
 	  $(CC) $(COPT) -w -c -DSP_NO_ALLOC_REPORT -Ilib -Ilib/regexp "$$tmp/t.c" -o "$$tmp/t.o" 2>"$$tmp/t.err" || { echo "no-alloc-report-test: FAIL (TU compile)"; head -5 "$$tmp/t.err"; ok=0; }; \
 	  [ $$ok -eq 1 ] && nm "$$tmp/t.o" | grep -q 'sp_alloc_report' && { echo "no-alloc-report-test: FAIL (TU references the reporter)"; ok=0; }; \
 	  $(CC) $(COPT) -w -c -DSP_NO_ALLOC_REPORT -Ilib -Ilib/regexp lib/sp_alloc.c -o "$$tmp/a.o" 2>"$$tmp/a.err" || { echo "no-alloc-report-test: FAIL (sp_alloc.c compile)"; head -5 "$$tmp/a.err"; ok=0; }; \
-	  [ $$ok -eq 1 ] && nm "$$tmp/a.o" | grep -q 'sp_alloc_report\|sp_alloc_stats' && { echo "no-alloc-report-test: FAIL (sp_alloc.c still defines the reporter)"; nm "$$tmp/a.o" | grep 'sp_alloc_report\|sp_alloc_stats' | head -3; ok=0; }; \
+	  [ $$ok -eq 1 ] && nm "$$tmp/a.o" | grep -qE 'sp_alloc_report|sp_alloc_stats' && { echo "no-alloc-report-test: FAIL (sp_alloc.c still defines the reporter)"; nm "$$tmp/a.o" | grep -E 'sp_alloc_report|sp_alloc_stats' | head -3; ok=0; }; \
 	fi; \
 	rm -rf "$$tmp"; if [ $$ok -eq 1 ]; then echo "no-alloc-report-test: pass"; else exit 1; fi
 
@@ -1824,7 +1947,7 @@ threaded-render-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "threaded-render-test: pass"; else exit 1; fi
 
-GC_MINOR_TESTS := $(shell grep -l '^\# spinel: gc-minor$$' test/*.rb test/share/*.rb)
+GC_MINOR_TESTS := $(call rb_grep,-l '^\# spinel: gc-minor$$',test test/share)
 
 # Each program runs with the minor mark off and on and must answer the same;
 # then once more under the generational verifier with stress on (every
@@ -1909,9 +2032,9 @@ build/gc-minor-results/never_young_store.chk: FORCE | $(SPINEL) $(SP_RT_LIB) $(S
 	$(SPINEL) test/gc_minor_never_young_store.rb --no-line-map -c -o "$$tmp/ny.c" >/dev/null 2>&1; \
 	sed -n '/^[^ ].* sp_Node_initialize(.*) {$$/,/^}$$/p' "$$tmp/ny.c" > "$$tmp/ny.init"; \
 	sed -n '/^[^ ].* sp_grow(.*) {$$/,/^}$$/p' "$$tmp/ny.c" > "$$tmp/ny.grow"; \
-	if [ ! -s "$$tmp/ny.init" ] || grep -E '= NULL;' "$$tmp/ny.init" | grep -q 'sp_gc_wb\|SP_WBO'; then \
+	if [ ! -s "$$tmp/ny.init" ] || grep -E '= NULL;' "$$tmp/ny.init" | grep -qE 'sp_gc_wb|SP_WBO'; then \
 	  echo "gc-minor-test: FAIL (a store of nil took a barrier: nil is no object)"; ok=0; fi; \
-	if ! grep -q '_o\.s);' "$$tmp/ny.init" || grep '_o\.s);' "$$tmp/ny.init" | grep -q 'sp_gc_wb\|SP_WBO'; then \
+	if ! grep -q '_o\.s);' "$$tmp/ny.init" || grep '_o\.s);' "$$tmp/ny.init" | grep -qE 'sp_gc_wb|SP_WBO'; then \
 	  echo "gc-minor-test: FAIL (a store of a literal's handle took a barrier: it is a static object)"; ok=0; fi; \
 	if [ "$$(grep -c sp_gc_wb "$$tmp/ny.grow")" != 3 ]; then \
 	  echo "gc-minor-test: FAIL (a store of a fresh object or string lost its barrier)"; ok=0; fi; \
@@ -1976,12 +2099,12 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) --debug --no-inline-hot test/backtrace/required_main.rb -o "$$tmp/rq" >/dev/null 2>&1 || \
 	  { echo "backtrace-test: FAIL (compile required_main)"; ok=0; }; \
 	"$$tmp/rq" > "$$tmp/rq.out" 2>&1; \
-	l3=; l17=; case "$$(uname -s)" in Linux|Darwin) l3=3:; l17=17:;; esac; \
+	l3=; l17=; case "$$(uname -s)" in Linux|Darwin|FreeBSD|OpenBSD) l3=3:; l17=17:;; esac; \
 	for f in "required_lib.rb:$${l3}in .Lib#inner'" "required_lib.rb:\([0-9]*:\)\{0,1\}in .Lib#boom'" "required_lib.rb:\([0-9]*:\)\{0,1\}in .Lib.go'" "required_main.rb:\([0-9]*:\)\{0,1\}in .Top#run'" "required_lib.rb:$${l17}in .lib_inner'" "required_lib.rb:\([0-9]*:\)\{0,1\}in .lib_outer'" "required_main.rb:\([0-9]*:\)\{0,1\}in .entry_run'"; do \
 	  grep -q "$$f" "$$tmp/rq.out" || { echo "backtrace-test: FAIL (#7658: no frame $$f)"; cat "$$tmp/rq.out"; ok=0; }; \
 	done; \
-	grep -q "required_main.rb:\([0-9]*:\)\{0,1\}in .\(Lib\|lib_\)" "$$tmp/rq.out" && { echo "backtrace-test: FAIL (#7658: a Lib frame names the entry script)"; cat "$$tmp/rq.out"; ok=0; }; \
-	case "$$(uname -s)" in Linux|Darwin) \
+	grep -qE "required_main.rb:([0-9]*:)?in .(Lib|lib_)" "$$tmp/rq.out" && { echo "backtrace-test: FAIL (#7658: a Lib frame names the entry script)"; cat "$$tmp/rq.out"; ok=0; }; \
+	case "$$(uname -s)" in Linux|Darwin|FreeBSD|OpenBSD) \
 	  $(SPINEL) --debug --no-inline-hot test/backtrace/block_frames.rb -o "$$tmp/bf" >/dev/null 2>&1 || \
 	    { echo "backtrace-test: FAIL (compile block_frames)"; ok=0; }; \
 	  "$$tmp/bf" > "$$tmp/bf.out" 2>&1; \
@@ -2007,10 +2130,42 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	"$$tmp/cs" > "$$tmp/cs.out" 2>&1; \
 	grep -q "in .Spike[.]inner'" "$$tmp/cs.out" || \
 	  { echo "backtrace-test: FAIL (-g: no Spike.inner frame)"; cat "$$tmp/cs.out"; ok=0; }; \
+	case "$$(uname -s)" in Linux|Darwin) \
+	  [ "$$(grep -c "in .Spike[.]inner'" "$$tmp/cs.out")" -lt 2 ] || grep -q "cold_split.rb:15:in .Spike[.]inner'" "$$tmp/cs.out" || \
+	    { echo "backtrace-test: FAIL (-g: Spike.inner is in two frames and none is at the raising line 15)"; cat "$$tmp/cs.out"; ok=0; };; \
+	esac; \
 	[ -z "$$(uniq -d "$$tmp/cs.out")" ] || \
 	  { echo "backtrace-test: FAIL (-g: one frame named twice in a row, again for its cold piece)"; cat "$$tmp/cs.out"; ok=0; }; \
-	grep -q "in .[^']*[.]\(cold\|part\|isra\|constprop\)" "$$tmp/cs.out" && \
+	grep -qE "in .[^']*[.](cold|part|isra|constprop)" "$$tmp/cs.out" && \
 	  { echo "backtrace-test: FAIL (-g: a frame keeps the C compiler's clone suffix)"; cat "$$tmp/cs.out"; ok=0; }; \
+	case "$$(uname -s)" in FreeBSD|OpenBSD) \
+	  $(SPINEL) --debug --no-inline-hot --cc="$${CC:-cc} -no-pie -fno-pie" test/backtrace/block_frames.rb -o "$$tmp/np" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile block_frames, non-PIE)"; ok=0; }; \
+	  "$$tmp/np" > "$$tmp/np.out" 2>&1; \
+	  for f in "block_frames.rb:14:in .block in Runner#run'" "block_frames.rb:29:in .block in <main>'" "block_frames_lib.rb:2:in .block in lib_blocks'"; do \
+	    grep -q "$$f" "$$tmp/np.out" || { echo "backtrace-test: FAIL (a non-PIE executable: no $$f)"; cat "$$tmp/np.out"; ok=0; }; \
+	  done;; \
+	esac; \
+	case "$$(uname -s)" in Linux|Darwin|FreeBSD|OpenBSD) \
+	  $(SPINEL) --debug --no-inline-hot test/backtrace/chdir_before_raise.rb -o "$$tmp/cb" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile chdir_before_raise)"; ok=0; }; \
+	  (cd "$$tmp" && ./cb) > "$$tmp/cb.out" 2>&1; \
+	  for f in "chdir_before_raise.rb:8:in .block in Runner#run'" "chdir_before_raise.rb:15:in .<main>'"; do \
+	    grep -q "$$f" "$$tmp/cb.out" || { echo "backtrace-test: FAIL (a program that changed its directory: no $$f)"; cat "$$tmp/cb.out"; ok=0; }; \
+	  done; \
+	  mkdir -p "$$tmp/cwd" "$$tmp/one/cb" "$$tmp/two" "$$tmp/other"; \
+	  cp "$$tmp/cb" "$$tmp/cwd/cb"; cp "$$tmp/cb" "$$tmp/two/cb"; \
+	  $(SPINEL) --debug --no-inline-hot test/backtrace/block_frames.rb -o "$$tmp/other/cb" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile block_frames as other/cb)"; ok=0; }; \
+	  for pv in ":$$tmp/other:$$PATH" "$$PATH:" "/nonexistent::$$tmp/other:$$PATH" "$$tmp/nonexistent:$$PATH:"; do \
+	    (cd "$$tmp/cwd" && PATH="$$pv" cb) > "$$tmp/pc.out" 2>&1; \
+	    grep -q "chdir_before_raise.rb:15:in .<main>'" "$$tmp/pc.out" || \
+	      { echo "backtrace-test: FAIL (found by name through an empty PATH component in \"$$pv\": no line)"; cat "$$tmp/pc.out"; ok=0; }; \
+	  done; \
+	  (cd "$$tmp" && PATH="$$tmp/one:$$tmp/two:$$PATH" cb) > "$$tmp/pd.out" 2>&1; \
+	  grep -q "chdir_before_raise.rb:15:in .<main>'" "$$tmp/pd.out" || \
+	    { echo "backtrace-test: FAIL (found by name past a directory of the same name: no line)"; cat "$$tmp/pd.out"; ok=0; };; \
+	esac; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "backtrace-test: pass"; else exit 1; fi
 
@@ -2071,7 +2226,7 @@ regen-rbs-expected: $(RBS_EXTRACT_BIN)
 endif
 
 # End-to-end --rbs seeding check (#1417). The extractor emits a module-nested
-# class under its qualified name (`Outer_Box`), but the compiler's class table
+# class under its qualified name (`Outer::Box`), but the compiler's class table
 # stores the leaf name (`Box`) + enclosing_class. seed_class_index must match
 # the two so the seed reaches the class. The fixture's `@label` is declared
 # `String?` but only ever assigned nil, so inference alone leaves it poly --
@@ -2664,7 +2819,7 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	strict_rbs_ok) \
 	$(SPINEL) test/rbs-seed/strict_rbs_ok.rb --rbs test/rbs-seed/sig --strict-rbs \
 	  -c --no-line-map -o "$$tmp/sro.c" 2>"$$tmp/sro.err"; \
-	if grep -q "warning:.*RBS\|warning: --rbs" "$$tmp/sro.err"; then echo "rbs-seed-test: FAIL (strict_rbs_ok dropped an annotation)"; cat "$$tmp/sro.err"; ok=0; fi; \
+	if grep -qE "warning:.*RBS|warning: --rbs" "$$tmp/sro.err"; then echo "rbs-seed-test: FAIL (strict_rbs_ok dropped an annotation)"; cat "$$tmp/sro.err"; ok=0; fi; \
 	if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/sro.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/sro" 2>"$$tmp/sro.cc"; then \
 	  "$$tmp/sro" > "$$tmp/sro.out" 2>/dev/null && \
 	  cmp -s "$$tmp/sro.out" test/rbs-seed/strict_rbs_ok.expected || { echo "rbs-seed-test: FAIL (strict_rbs_ok output mismatch)"; diff -u test/rbs-seed/strict_rbs_ok.expected "$$tmp/sro.out" || true; ok=0; }; \
@@ -3252,7 +3407,9 @@ endif
 #     processes or threads' timing, or the GC's counters, so such a program is
 #     never cached: tools/result_cache.sh's `nocache` scans the test and every
 #     local file it requires for those identifiers, and `# spinel: no-cache` in
-#     a test opts out anything the scan does not see. A test without
+#     a test opts out anything the scan does not see. The environment that a
+#     bundled package reads for the program (optparse's POSIXLY_CORRECT, pp's
+#     COLUMNS; RC_ENV there) is part of the fingerprint instead. A test without
 #     .expected compares against CRuby's run and is never cached either.
 # A reused pass leaves <test>.ok.cached beside the .ok, so
 # `ls build/test-results/*.cached | wc -l` counts what was skipped.
@@ -3264,6 +3421,22 @@ GATE_CACHE ?= 1
 export GATE_CACHE
 RESULT_CACHE_HARNESS := 2
 RESULT_CACHE_FP = $(if $(filter 0,$(GATE_CACHE)),off,$(eval RESULT_CACHE_FP := $(shell RC_CC="$(CC)" tools/result_cache.sh fp $(SP_RT_LIB) $(SP_RT_MT_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(SPINEL_TIMEOUT) -- pch $(PCH_ROOT) $(PCH_FLAGS)))$(RESULT_CACHE_FP))
+# result-cache-env-test: a cached pass is not reused under another value of
+# the environment a bundled package reads. Unset and set POSIXLY_CORRECT, and
+# a COLUMNS, each give their own fingerprint; a variable no package reads
+# leaves it alone. (An empty POSIXLY_CORRECT is not compared: macOS's /bin/sh,
+# bash 3.2 in POSIX mode, rewrites any value to "y", and the tests it starts
+# see that same "y".)
+.PHONY: result-cache-env-test
+result-cache-env-test:
+	@fp() { env -u POSIXLY_CORRECT -u COLUMNS "$$@" sh tools/result_cache.sh fp -- t; }; \
+	base=$$(fp) && on=$$(fp POSIXLY_CORRECT=1) && \
+	cols=$$(fp COLUMNS=40) && other=$$(fp SPINEL_RESULT_CACHE_ENV_TEST=1) || { echo "result-cache-env-test: FAIL (fp failed)"; exit 1; }; \
+	n=$$(printf '%s\n' "$$base" "$$on" "$$cols" | sort -u | wc -l); \
+	if [ $$n -ne 3 ]; then echo "result-cache-env-test: FAIL (POSIXLY_CORRECT unset/set and COLUMNS share a fingerprint)"; exit 1; fi; \
+	if [ "$$other" != "$$base" ]; then echo "result-cache-env-test: FAIL (an unrelated variable changed the fingerprint)"; exit 1; fi; \
+	echo "result-cache-env-test: pass"
+gate-props: result-cache-env-test
 # A `<test>.rb.opt` file beside a test names the C optimization flag it is
 # compiled with (`-O0`), for a test whose C is a shape the optimizer does not
 # finish: test/cmethod_chain_reachability.rb's 24-deep static-inline chain,
@@ -3282,6 +3455,31 @@ RESULT_CACHE_FP = $(if $(filter 0,$(GATE_CACHE)),off,$(eval RESULT_CACHE_FP := $
 # TEST_LD=lld selects LLD for the generated test executables on Linux.
 # Keep the driver default for normal runs and pass the selector only at link.
 TEST_LDFLAGS = $(LDFLAGS)$(if $(TEST_LD), -fuse-ld=$(TEST_LD))
+# A test/<name>.rb without test/<name>.rb.expected fails, with the message
+# tools/gate.rb check-range gives; a package test without one runs CRuby here.
+# A test that does not build stays an ERR, and that message leads its build
+# errors.
+# One process answers a program's result-cache question, its key and whether
+# that key has a stored pass (tools/result_key.c). In shell the same question
+# is some twenty processes a program, most of what a cached test costs.
+# Native Windows keeps the shell.
+RESULT_KEY := $(if $(filter Windows_NT,$(OS))$(findstring -w64-mingw32-,$(CC)),,build/result-key)
+RESULT_LOOKUP = $(if $(RESULT_KEY),$(RESULT_KEY) lookup,tools/result_cache.sh lookup)
+$(RESULT_KEY): tools/result_key.c
+	@mkdir -p $(@D)
+	@d=$@.tmp.$$$$; trap 'rm -rf $$d' 0; mkdir $$d && \
+	$(CC) $(CFLAGS) $< -o $$d/$(@F) && mv $$d/$(@F) $@
+# result-key-test: result_key.c's key against result_cache.sh's, which defines
+# it, on every 20th program (RESULT_KEY_TEST_PROGS names others).
+RESULT_KEY_TEST_ALL = $(sort $(wildcard test/*.rb test/share/*.rb packages/*/test/*.rb))
+RESULT_KEY_TEST_PROGS ?= $(foreach i,$(shell seq 1 20 $(words $(RESULT_KEY_TEST_ALL))),$(word $(i),$(RESULT_KEY_TEST_ALL)))
+# A gate leg: the C key decides which cached passes a corpus run skips, so a
+# drift from the shell's key would pass a program the tree no longer runs.
+gate-props: result-key-test
+.PHONY: result-key-test
+result-key-test: $(RESULT_KEY)
+	@if [ -z "$(RESULT_KEY)" ]; then echo "result-key-test: skipped (the shell answers on this host)"; else \
+	  sh tools/result_key_test.sh $(RESULT_KEY) $(NPROC) $(RESULT_KEY_TEST_PROGS); fi
 define RUN_ONE_TEST
 @mkdir -p $(TEST_RESULT_DIR)
 @# Raise the descriptor soft limit toward the hard one, best effort. A test
@@ -3303,6 +3501,12 @@ if [ -f "$<.args" ]; then args=$$(cat "$<.args"); fi; \
 stdinf=/dev/null; \
 if [ -f "$<.stdin" ]; then stdinf="$<.stdin"; fi; \
 rm -f "$@.diff" "$@.cached" "$@.plan" "$@.err"; \
+t0=$$(date +%s); \
+noexp=""; \
+case "$<" in test/*/*) ;; test/*) if [ ! -f "$<.expected" ]; then \
+  noexp="$<: no $<.expected"; \
+  if [ -f "$(<:.rb=.expected)" ]; then noexp="$$noexp; rename $(<:.rb=.expected): the harness reads only $<.expected"; fi; \
+fi;; esac; \
 ckey=""; hit=0; own=0; \
 { $(SPINEL) "$<" $(SP_OV_FLAG) $(TEST_PLAN_CHECK) -c --no-line-map -o "$$cfile" 2>"$$tmpdir/sperr"; sprc=$$?; \
   if [ -n "$(TEST_PLAN_CHECK)" ]; then { grep "^plan-check:" "$$tmpdir/sperr" | sed "s|^|$<: |"; \
@@ -3352,12 +3556,12 @@ perl tools/test_c_metadata.pl < "$$cfile" > "$$tmpdir/cmeta" && \
     esac; \
   done; \
   if [ $$cacheable = 1 ] && [ -f "$<.expected" ]; then \
-    ckey=$$(RC_CC="$(CC)" tools/result_cache.sh key "$<" "$$cfile" \
+    $(RESULT_LOOKUP) "$$tmpdir/ckey" "$$tmpdir/chit" "$<" "$$cfile" \
       "$(RESULT_CACHE_FP)|$(RESULT_CACHE_HARNESS)|$(CC)|$(TEST_SINGLE_INVOKE)|$(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $$pchuse -Ilib|$$natobjs $$rtlib $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS)|$(TIMEOUT10)" \
-      "$<.expected" "$<.err.expected" "$<.args" "$<.stdin"); \
-    if [ -n "$$ckey" ]; then \
-      if tools/result_cache.sh get "$$ckey" 2>/dev/null | grep -qx PASS; then hit=1; \
-      elif tools/result_cache.sh claim "$$ckey"; then own=1; \
+      "$<.expected" "$<.err.expected" "$<.args" "$<.stdin" 2>/dev/null && hit=1; \
+    if [ -f "$$tmpdir/ckey" ]; then read -r ckey < "$$tmpdir/ckey"; fi; \
+    if [ -n "$$ckey" ] && [ $$hit = 0 ]; then \
+      if tools/result_cache.sh claim "$$ckey"; then own=1; \
       elif tools/result_cache.sh await "$$ckey" 2>/dev/null | grep -qx PASS; then hit=1; fi; \
     fi; \
   fi; \
@@ -3373,22 +3577,26 @@ built=$$?; \
 if [ $$built -eq 0 ] && [ $$hit = 1 ]; then \
   echo PASS > "$@"; : > "$@.cached"; \
   if [ -t 1 ]; then printf .; fi; \
+elif [ $$built -eq 0 ] && [ -n "$$noexp" ]; then \
+  echo FAIL > "$@"; \
+  printf '%s\n' "$$noexp" > "$@.diff"; \
+  if [ -t 1 ]; then printf F; fi; \
 elif [ $$built -eq 0 ]; then \
   if [ -f "$<.expected" ]; then \
-    LC_ALL=C sed 's/\r$$//' "$<.expected" >"$$exp.n"; \
+    $(STRIP_CR) "$<.expected" >"$$exp.n"; \
   else \
     $(TIMEOUT10) $(REF_RUBY) "$<" $$args <"$$stdinf" >"$$exp" 2>/dev/null; \
     ruby_rc=$$?; \
     if [ $$ruby_rc -ne 0 ] && [ "$(REF_RUBY)" != "ruby" ]; then \
       $(TIMEOUT10) ruby "$<" $$args <"$$stdinf" >"$$exp" 2>/dev/null; \
     fi; \
-    LC_ALL=C sed 's/\r$$//' "$$exp" >"$$exp.n"; \
+    $(STRIP_CR) "$$exp" >"$$exp.n"; \
   fi; \
   $(TIMEOUT10) "$$bin" $$args <"$$stdinf" >"$$act" 2>"$$acterr"; run_rc=$$?; \
-  LC_ALL=C sed 's/\r$$//' "$$act" >"$$act.n"; \
-  LC_ALL=C sed 's/\r$$//' "$$acterr" >"$$acterr.n"; \
+  $(STRIP_CR) "$$act" >"$$act.n"; \
+  $(STRIP_CR) "$$acterr" >"$$acterr.n"; \
   if [ -f "$<.err.expected" ]; then \
-    LC_ALL=C sed 's/\r$$//' "$<.err.expected" >"$$experr.n"; \
+    $(STRIP_CR) "$<.err.expected" >"$$experr.n"; \
   else \
     : > "$$experr.n"; \
   fi; \
@@ -3406,10 +3614,12 @@ elif [ $$built -eq 0 ]; then \
   fi; \
 else \
   echo ERR > "$@"; \
-  cat "$$tmpdir/sperr" "$$tmpdir/ccerr" > "$@.err" 2>/dev/null; \
+  { if [ -n "$$noexp" ]; then printf '%s\n' "$$noexp"; fi; \
+    cat "$$tmpdir/sperr" "$$tmpdir/ccerr" 2>/dev/null; } > "$@.err"; \
   if [ -t 1 ]; then printf E; fi; \
 fi; \
 if [ $$own = 1 ]; then tools/result_cache.sh release "$$ckey"; fi; \
+if [ $$hit = 0 ]; then mkdir -p $(TEST_TIME_DIR) && echo $$(($$(date +%s) - t0)) > $(TEST_TIME_DIR)/$(notdir $@); fi; \
 rm -f "$$cfile" "$$cfile.o"; \
 rm -rf "$$tmpdir"
 endef
@@ -3417,12 +3627,12 @@ endef
 # Per-package test rules (one pattern rule per bundled package: GNU Make
 # patterns allow a single %, so the package name is fixed per rule).
 define PKG_TEST_RULE
-$(TEST_RESULT_DIR)/pkg.$(1).%.ok: packages/$(1)/test/%.rb $$(SP_RT_LIB) $$(SP_RT_MT_LIB) $$(BUNDLED_NATIVE_OBJS) $$(BUNDLED_NATIVE_MT_OBJS) $$(BUNDLED_CEXT_STAMPS) $$(TEST_PCHS) | $$(SPINEL) $$(SPINEL_TIMEOUT)
+$(TEST_RESULT_DIR)/pkg.$(1).%.ok: packages/$(1)/test/%.rb $$(SP_RT_LIB) $$(SP_RT_MT_LIB) $$(BUNDLED_NATIVE_OBJS) $$(BUNDLED_NATIVE_MT_OBJS) $$(BUNDLED_CEXT_STAMPS) $$(TEST_PCHS) | $$(SPINEL) $$(SPINEL_TIMEOUT) $$(RESULT_KEY)
 	$$(RUN_ONE_TEST)
 endef
 $(foreach d,$(wildcard packages/*/test),$(eval $(call PKG_TEST_RULE,$(patsubst packages/%/test,%,$(d)))))
 
-$(TEST_RESULT_DIR)/%.ok: test/%.rb $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(TEST_PCHS) | $(SPINEL) $(SPINEL_TIMEOUT)
+$(TEST_RESULT_DIR)/%.ok: test/%.rb $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(TEST_PCHS) | $(SPINEL) $(SPINEL_TIMEOUT) $(RESULT_KEY)
 	$(RUN_ONE_TEST)
 
 clean-test-results:
@@ -3458,7 +3668,7 @@ benchmark/%.rb.expected: benchmark/%.rb | $(SPINEL_TIMEOUT)
 	if [ $$rc -ne 0 ]; then \
 	  echo "regen-bench-expected: $< failed (rc=$$rc); skipping $@" >&2; rm -f $@.tmp; \
 	else \
-	  LC_ALL=C sed 's/\r$$//' $@.tmp > $@; rm -f $@.tmp; echo "regen $@"; \
+	  $(STRIP_CR) $@.tmp > $@; rm -f $@.tmp; echo "regen $@"; \
 	fi
 
 # Regenerate $@ from the reference Ruby (falling back to a system ruby); $1 is
@@ -3476,7 +3686,7 @@ fi; \
 if [ $$rc -ne 0 ]; then \
   echo "regen-expected: $< failed (rc=$$rc); skipping $@" >&2; rm -f $@.tmp; \
 else \
-  LC_ALL=C sed 's/\r$$//' $@.tmp > $@; rm -f $@.tmp; \
+  $(STRIP_CR) $@.tmp > $@; rm -f $@.tmp; \
 fi
 endef
 
@@ -3536,7 +3746,7 @@ bench: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	    fi; \
 	    if [ $$rc -eq 124 ]; then echo SKIP >"$$res"; \
 	    else $(TIMEOUT60) "$$bin" >"$$act" 2>"$$act.err"; run_rc=$$?; \
-	      LC_ALL=C sed "s/\r$$//" "$$exp" >"$$exp.n"; LC_ALL=C sed "s/\r$$//" "$$act" >"$$act.n"; \
+	      $(STRIP_CR) "$$exp" >"$$exp.n"; $(STRIP_CR) "$$act" >"$$act.n"; \
 	      if [ $$rc -eq 0 ] && [ $$run_rc -eq 0 ] && cmp -s "$$exp.n" "$$act.n"; then echo PASS >"$$res"; \
 	      else { echo FAIL; \
 	        if [ $$rc -ne 0 ]; then echo "Reference exit status: $$rc"; head -10 "$$exp.err"; fi; \

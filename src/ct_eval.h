@@ -118,6 +118,13 @@ typedef struct {
   /* the def a call of meth on self finds when it is a macro the frame may
      run (one of the program's), or -1 */
   int (*self_macro)(void *host, const char *meth);
+  /* macro mode: the value of constant read `node` (a read in the macro's
+     def, or in a constant's value this resolves in turn), when the host
+     knows it as one object nothing changes before the call: its one final
+     write's literal Array, Hash, Symbol, String or Integer, or a read-only
+     method's answer on such a constant (`RESERVED_PARAMETERS_COMPAT.keys`,
+     `%w[a b].freeze`). 0 leaves the read a name (CT_CONST). */
+  int (*self_const)(void *host, int node, Mv *out);
   void *host;
   CtFrame *frames; int nframes, cframes;
   int frame, depth;   /* the frame running, and how many run */
@@ -141,6 +148,12 @@ typedef struct {
      changed (ct_stale_obj), which a caller's local restored after its
      callee ran may hold too (ct_run_macro_as) */
   Mv *stale; int nstale, cstale;
+  /* macro mode: the unfrozen Strings (a frame's local's) a statement left
+     as written handed on, which code running where the call stands may
+     change: the run does not decide a branch on them, or on an Array or
+     Hash holding one (ct_decides_on_rstr). rstr_all: an Array or Hash
+     handed on was too deep to look through, so any String may be one */
+  const char **rstr; int nrstr, crstr, rstr_all;
 } CtEnv;
 
 /* the value of expression `node`, 1 when it is known */
@@ -171,5 +184,8 @@ void ct_env_ran(CtEnv *e, const char *cls, const char *meth);
 /* note that a call of meth on self was taken to reach what the record says,
    with the effects that ran so far before it */
 void ct_env_free(CtEnv *e);
+
+/* is nm a method that reads its receiver and changes nothing of it */
+int ct_readonly_call(const char *nm);
 
 #endif

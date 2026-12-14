@@ -10,10 +10,24 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
      byte, where reading it as a C string ended the format there */
   size_t flen = sp_str_byte_len(fmt);
   const char *pend = fmt + flen;
-  size_t cap = flen + 64;
-  char *buf = (char *)malloc(cap);
-  if (!buf) { perror("malloc"); exit(1); }
+  char sb[512];
+  char *buf = sb;
+  size_t cap = sizeof(sb);
   size_t out = 0; sp_int idx = 0; const char *p = fmt;
+#define SP_FMT_FREE() do { if (buf != sb) free(buf); } while (0)
+#define SP_FMT_ENSURE(need) do { \
+    size_t _need = (size_t)(need); \
+    if (_need >= cap - out) { \
+      if (_need > SIZE_MAX - out - 1) { SP_FMT_FREE(); perror("malloc"); exit(1); } \
+      size_t _min = out + _need + 1; \
+      size_t _nc = _min < (SIZE_MAX / 2 - 64) ? (_min * 2 + 64) : _min; \
+      if (cap <= SIZE_MAX / 2 && _nc < cap * 2) _nc = cap * 2; \
+      char *_nb = (buf == sb) ? (char *)malloc(_nc) : (char *)realloc(buf, _nc); \
+      if (!_nb) { SP_FMT_FREE(); perror("malloc"); exit(1); } \
+      if (buf == sb && out) memcpy(_nb, sb, out); \
+      buf = _nb; cap = _nc; \
+    } \
+  } while (0)
   int anybin = 0;   /* a BINARY %s argument makes the result BINARY, as CRuby's format does */
   /* CRuby refuses to mix numbered (%1$s), sequential (%s) and named (%<a>d)
      references in one format string (#3723) */
@@ -21,12 +35,33 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
   sp_RbVal named_v = sp_box_nil(); SP_GC_ROOT_RBVAL(named_v);
   while (p < pend) {
     if (*p != '%') {
-      if (out + 1 >= cap) { cap = cap * 2; buf = (char *)realloc(buf, cap); }
-      buf[out++] = *p++; continue;
+      const char *next = (const char *)memchr(p, '%', (size_t)(pend - p));
+      size_t run = next ? (size_t)(next - p) : (size_t)(pend - p);
+      SP_FMT_ENSURE(run);
+      memcpy(buf + out, p, run);
+      out += run; p += run; continue;
     }
-    if (p[1] == '%') {
-      if (out + 1 >= cap) { cap = cap * 2; buf = (char *)realloc(buf, cap); }
+    if (p + 1 < pend && p[1] == '%') {
+      SP_FMT_ENSURE(1);
       buf[out++] = '%'; p += 2; continue;
+    }
+    /* Fast path for bare sequential %s: skip spec parsing, fmt_use copy, and
+       sp_str_length completely. */
+    if (p + 1 < pend && p[1] == 's' && !used_numbered && !used_named && idx < a->len) {
+      p += 2;
+      used_sequential = TRUE;
+      sp_RbVal v = a->data[idx++];
+      const char *sv = sp_rbval_string_bytes(v);
+      if (!sv) {
+        sv = sp_poly_to_s(v);
+        if (!sv) sv = "";
+      }
+      if (sp_str_is_binary(sv)) anybin = 1;
+      size_t svl = sp_str_byte_len(sv);
+      SP_FMT_ENSURE(svl);
+      if (svl) memcpy(buf + out, sv, svl);
+      out += svl;
+      continue;
     }
     char spec[64]; size_t sl = 0; spec[sl++] = *p++;
     sp_bool this_numbered = FALSE;
@@ -39,8 +74,10 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         q++;
       }
       if (!overflow && argnum > 0 && *q == '$') {
+        /* (CRuby's words: the number, and the count of unnumbered ones before) */
+        if (used_named) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after named", (long long)argnum)); }
+        if (used_sequential) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)argnum, (long long)idx)); }
         idx = argnum - 1; p = q + 1;
-        if (used_sequential || used_named) { free(buf); sp_raise_cls("ArgumentError", "numbered(1) after unnumbered(1)"); }
         used_numbered = TRUE; this_numbered = TRUE;
       }
     }
@@ -62,26 +99,26 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         sp_RbVal wv;
         /* (numbered and unnumbered references do not mix, CRuby's messages) */
         if (wpos > 0 && wq < pend && *wq == '$') {
-          if (used_sequential) { free(buf); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)wpos, (long long)idx)); }
-          if (wpos > a->len) { free(buf); sp_raise_cls("ArgumentError", "too few arguments"); }
+          if (used_sequential) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)wpos, (long long)idx)); }
+          if (wpos > a->len) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "too few arguments"); }
           wv = a->data[wpos - 1];
           used_numbered = TRUE;
           p = wq;   /* (at the `$`, which the p++ below steps past) */
         }
         else {
-          if (used_numbered) { free(buf); sp_raise_cls("ArgumentError", sp_sprintf("unnumbered(%lld) mixed with numbered", (long long)idx + 1)); }
-          if (idx >= a->len) { free(buf); sp_raise_cls("ArgumentError", "too few arguments"); }
+          if (used_numbered) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("unnumbered(%lld) mixed with numbered", (long long)idx + 1)); }
+          if (idx >= a->len) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "too few arguments"); }
           wv = a->data[idx]; idx++;
           used_sequential = TRUE;
         }
         if (wv.tag == SP_TAG_FLT && !(wv.v.f >= (sp_float)INTPTR_MIN && wv.v.f < -(sp_float)INTPTR_MIN)) {
-          free(buf); sp_float_arg_check(wv.v.f);
+          SP_FMT_FREE(); sp_float_arg_check(wv.v.f);
         }
         long long wnum = (wv.tag == SP_TAG_INT) ? (long long)wv.v.i
                        : (wv.tag == SP_TAG_FLT) ? (long long)wv.v.f : 0;
         /* an Integer past what a C int holds is CRuby's RangeError, not a size */
         if (wv.tag == SP_TAG_INT && (wnum > INT32_MAX || wnum < INT32_MIN)) {
-          free(buf);
+          SP_FMT_FREE();
           sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'",
                                                 wnum, wnum < 0 ? "small" : "big"));
         }
@@ -91,6 +128,19 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         if (sl + (size_t)wl < sizeof(spec) - 8) { memcpy(spec + sl, wbuf, (size_t)wl); sl += (size_t)wl; }
         p++;
       }
+      /* `N$` after the flags, width or precision (`%*1$.*2$3$d`): the
+         argument the conversion takes, a numbered reference */
+      else if (c >= '1' && c <= '9' && !this_numbered && ({
+                 const char *dq = p; while (dq < pend && *dq >= '0' && *dq <= '9') dq++;
+                 dq < pend && *dq == '$'; })) {
+        sp_int argnum = 0;
+        while (*p >= '0' && *p <= '9' && argnum < 100000000) argnum = argnum * 10 + (*p++ - '0');
+        while (*p >= '0' && *p <= '9') p++;
+        p++;   /* the `$` */
+        if (used_sequential || used_named) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)argnum, (long long)idx)); }
+        idx = argnum - 1;
+        used_numbered = TRUE; this_numbered = TRUE;
+      }
       else if (c == '-' || c == '+' || c == ' ' || c == '#' || c == '0' || c == '.' || (c >= '0' && c <= '9')) { spec[sl++] = c; p++; }
       else if ((c == '<' || c == '{') && !have_named) {
         char nclose = (c == '<') ? '>' : '}';
@@ -99,8 +149,8 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         nm[nl] = 0;
         if (*q != nclose) break;
         p = q + 1;
-        if (used_numbered || used_sequential) { free(buf); sp_raise_cls("ArgumentError", sp_sprintf("named%c%s%c after unnumbered(1)", c, nm, nclose)); }
-        named_v = sp_fmt_named_ref(a, nm, nclose, buf);
+        if (used_numbered || used_sequential) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("named%c%s%c after unnumbered(1)", c, nm, nclose)); }
+        named_v = sp_fmt_named_ref(a, nm, nclose, buf == sb ? NULL : buf);
         have_named = TRUE;
         used_named = TRUE;
         if (nclose == '}') { brace_named = TRUE; break; }
@@ -110,34 +160,26 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
     if (brace_named && sl == 0) {
       const char *sv2 = sp_poly_to_s(named_v);
       size_t svl = sv2 ? strlen(sv2) : 0;
-      if (out + svl + 1 >= cap) { cap = (out + svl) * 2 + 64; buf = (char *)realloc(buf, cap); }
+      SP_FMT_ENSURE(svl);
       if (svl) memcpy(buf + out, sv2, svl);
       out += svl;
       continue;
     }
     /* a trailing bare `%` is a malformed format, not a literal (#3723) */
-    if (!brace_named && p >= pend) { free(buf); sp_raise_cls("ArgumentError", "incomplete format specifier; use %% (double %) instead"); }
+    if (!brace_named && p >= pend) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "incomplete format specifier; use %% (double %) instead"); }
     char conv = brace_named ? 's' : *p++; spec[sl++] = conv;
     /* Ruby's %u is %d: it prints a negative as -N rather than wrapping */
     if (conv == 'u') { conv = 'd'; spec[sl - 1] = 'd'; }
-    char fmt_use[80];
-    if (conv == 'd' || conv == 'i') {
-      memcpy(fmt_use, spec, sl - 1);
-      fmt_use[sl - 1] = 'l'; fmt_use[sl] = 'l'; fmt_use[sl + 1] = conv; fmt_use[sl + 2] = 0;
-    }
-else {
-      memcpy(fmt_use, spec, sl); fmt_use[sl] = 0;
-    }
     char tmp[256]; int wn = 0;
     char *wide = NULL;   /* a field longer than tmp, formatted again into the heap */
     sp_RbVal v;
     if (have_named) v = named_v;
     else {
       /* CRuby raises rather than padding a missing argument with nil/0 */
-      if (idx >= a->len) { free(buf); sp_raise_cls("ArgumentError", "too few arguments"); }
+      if (idx >= a->len) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "too few arguments"); }
       if (!this_numbered) {
-        if (used_named) { free(buf); sp_raise_cls("ArgumentError", "unnumbered(1) mixed with named"); }
-        if (used_numbered) { free(buf); sp_raise_cls("ArgumentError", "unnumbered(1) mixed with numbered"); }
+        if (used_named) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "unnumbered(1) mixed with named"); }
+        if (used_numbered) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "unnumbered(1) mixed with numbered"); }
         used_sequential = TRUE;
       }
       v = a->data[idx]; idx++;
@@ -148,64 +190,31 @@ else {
       long long lv = 0;
       /* A BIGNUM does not fit the long long the conversions below format, and
          truncating it printed 0 for every value past 64 bits. Render its own
-         digits in the requested base and pass them through the spec as a
-         string, which keeps the width and left-justify flags (#4010). */
+         digits in the requested base and lay them out as the binary
+         formatter does (#4010). */
       if (v.tag == SP_TAG_BIGINT && v.v.p) {
         sp_int base = (conv == 'x' || conv == 'X') ? 16 : (conv == 'o') ? 8
                     : (conv == 'b' || conv == 'B') ? 2 : 10;
         const char *bs = sp_bigint_to_s_base((sp_Bigint *)v.v.p, base);
         if (!bs) bs = "0";
-        /* a non-decimal base goes through the binary formatter: a negative
-           one is shown as its two's complement, as an Integer's is */
-        if (base != 10) {
-          wn = sp_fmt_binary_big(spec, sl, conv, bs, tmp, sizeof(tmp));
-          for (size_t wsz = sizeof(tmp) * 2; wn >= (int)(wsz / 2) && wsz <= ((size_t)1 << 30); wsz *= 2) {
-            char *w2 = (char *)realloc(wide, wsz);
-            if (!w2) { wn = (int)sizeof(tmp); free(wide); wide = NULL; break; }
-            wide = w2;
-            wn = sp_fmt_binary_big(spec, sl, conv, bs, wide, wsz);
-          }
+        /* a negative non-decimal one is shown as its two's complement, as
+           an Integer's is */
+        wn = sp_fmt_binary_big(spec, sl, conv, bs, tmp, sizeof(tmp));
+        for (size_t wsz = sizeof(tmp) * 2; wn >= (int)(wsz / 2) && wsz <= ((size_t)1 << 30); wsz *= 2) {
+          char *w2 = (char *)realloc(wide, wsz);
+          if (!w2) { wn = (int)sizeof(tmp); free(wide); wide = NULL; break; }
+          wide = w2;
+          wn = sp_fmt_binary_big(spec, sl, conv, bs, wide, wsz);
         }
-        else {
-        /* The sign and base flags belong to the digits, not to the %s that
-           carries the width: compose them in, then keep only the width and
-           left-justify flags in the spec printf sees. */
-        int neg_b = bs[0] == '-';
-        char pre[8]; int pl = 0;
-        if (!neg_b) for (int fi = 1; fi < sl - 1; fi++) {
-          if (spec[fi] == '+') { pre[pl++] = '+'; break; }
-          if (spec[fi] == ' ') { pre[pl++] = ' '; break; }
-          if (spec[fi] != '-' && spec[fi] != '#' && spec[fi] != '0') break;
-        }
-        for (int fi = 1; fi < sl - 1; fi++) {
-          if (spec[fi] == '#') {
-            if (base == 16) { pre[pl++] = '0'; pre[pl++] = (conv == 'X') ? 'X' : 'x'; }
-            else if (base == 8) pre[pl++] = '0';
-            else if (base == 2) { pre[pl++] = '0'; pre[pl++] = (conv == 'B') ? 'B' : 'b'; }
-            break;
-          }
-          if (spec[fi] < '0' || spec[fi] > '9') continue;
-          break;
-        }
-        pre[pl] = 0;
-        char digits[512];
-        snprintf(digits, sizeof digits, "%s%s%s", neg_b ? "-" : "", pre, bs + (neg_b ? 1 : 0));
-        char bfmt[80]; int bl = 0;
-        bfmt[bl++] = '%';
-        for (int fi = 1; fi < sl - 1; fi++)
-          if (spec[fi] == '-' || (spec[fi] >= '0' && spec[fi] <= '9' && !(bl == 1 && spec[fi] == '0')))
-            bfmt[bl++] = spec[fi];
-        bfmt[bl++] = 's'; bfmt[bl] = 0;
-        wn = snprintf(tmp, sizeof(tmp), bfmt, digits);
-        if (wn >= (int)sizeof(tmp) && (wide = (char *)malloc((size_t)wn + 1)) != NULL)
-          snprintf(wide, (size_t)wn + 1, bfmt, digits);
-        else if (wn >= (int)sizeof(tmp)) wn = (int)sizeof(tmp) - 1;
-        if (conv == 'X') for (char *q = wide ? wide : tmp; *q; q++) if (*q >= 'a' && *q <= 'f') *q -= 32;
+        if (wn < 0) {
+          free(wide);
+          SP_FMT_FREE();
+          sp_raise_cls("ArgumentError", wn == -2 ? "precision too big" : "width too big");
         }
       }
       else {
       if (v.tag == SP_TAG_FLT && !(v.v.f >= (sp_float)INTPTR_MIN && v.v.f < -(sp_float)INTPTR_MIN)) {
-        free(buf); (void)sp_float_to_i_checked(v.v.f);
+        SP_FMT_FREE(); (void)sp_float_to_i_checked(v.v.f);
       }
       if (v.tag == SP_TAG_INT) lv = (long long)v.v.i;
       else if (v.tag == SP_TAG_FLT) lv = (long long)v.v.f;
@@ -215,10 +224,59 @@ else {
       /* Anything else is not a number at all, and formatting it as 0 was a
          quiet wrong answer where CRuby refuses (#4010). Same wording and same
          value spelling as Integer() uses. */
-      else { free(buf); sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Integer", sp_convert_src_name(v))); }
+      else { SP_FMT_FREE(); sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Integer", sp_convert_src_name(v))); }
       /* the non-decimal bases go through our own formatter: C's printf drops
          the '+' and ' ' flags on them and has no two's-complement form */
       if (conv == 'd' || conv == 'i') {
+        int left = 0, plus = 0, space = 0, zero = 0, width = 0, prec = -1;
+        size_t fi = 1;
+        for (; fi + 1 < sl; fi++) {
+          char fc = spec[fi];
+          if (fc == '-') left = 1;
+          else if (fc == '+') plus = 1;
+          else if (fc == ' ') space = 1;
+          else if (fc == '0') zero = 1;
+          else if (fc == '#') {}
+          else break;
+        }
+        int ok = 1;
+        while (fi + 1 < sl && spec[fi] >= '0' && spec[fi] <= '9') {
+          if (width > 100000) { ok = 0; break; }
+          width = width * 10 + (spec[fi++] - '0');
+        }
+        if (ok && fi + 1 < sl && spec[fi] == '.') {
+          fi++; prec = 0;
+          while (fi + 1 < sl && spec[fi] >= '0' && spec[fi] <= '9') {
+            if (prec > 100000) { ok = 0; break; }
+            prec = prec * 10 + (spec[fi++] - '0');
+          }
+        }
+        if (ok && fi + 1 == sl) {
+          int neg = lv < 0;
+          uint64_t uv = neg ? (uint64_t)(-(lv + 1)) + 1ULL : (uint64_t)lv;
+          int nd = (uv == 0 && prec == 0) ? 0 : sp_u64_ndigits(uv);
+          int zprec = prec > nd ? prec - nd : 0;
+          char sign = neg ? '-' : plus ? '+' : space ? ' ' : 0;
+          int slen = sign ? 1 : 0;
+          int body = slen + zprec + nd;
+          int pad = width > body ? width - body : 0;
+          int total = body + pad;
+          int zpad = (!left && zero && prec < 0) ? pad : 0;
+          int spad = pad - zpad;
+          SP_FMT_ENSURE((size_t)total);
+          char *dst = buf + out;
+          if (!left && spad) { memset(dst, ' ', (size_t)spad); dst += spad; }
+          if (sign) *dst++ = sign;
+          int zeros = zpad + zprec;
+          if (zeros) { memset(dst, '0', (size_t)zeros); dst += zeros; }
+          if (nd) { dst += nd; sp_u64_write_back(dst, uv); }
+          if (left && spad) { memset(dst, ' ', (size_t)spad); dst += spad; }
+          out += (size_t)total;
+          continue;
+        }
+        char fmt_use[80];
+        memcpy(fmt_use, spec, sl - 1);
+        fmt_use[sl - 1] = 'l'; fmt_use[sl] = 'l'; fmt_use[sl + 1] = conv; fmt_use[sl + 2] = 0;
         wn = snprintf(tmp, sizeof(tmp), fmt_use, lv);
         if (wn >= (int)sizeof(tmp) && (wide = (char *)malloc((size_t)wn + 1)) != NULL)
           snprintf(wide, (size_t)wn + 1, fmt_use, lv);
@@ -233,6 +291,11 @@ else {
           wide = w2;
           wn = sp_fmt_binary(spec, sl, conv, lv, wide, wsz);
         }
+        if (wn < 0) {
+          free(wide);
+          SP_FMT_FREE();
+          sp_raise_cls("ArgumentError", wn == -2 ? "precision too big" : "width too big");
+        }
       }
       }
     }
@@ -242,6 +305,56 @@ else {
 #ifndef SP_FMT_NO_FLOAT
 else if (conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G' ||
          conv == 'a' || conv == 'A') {
+      /* an Integer under %f is its own digits and then the precision's zeros,
+         as CRuby lays it out: through a double, one past 2**53 printed a
+         neighbour (9007199254740993 as ...992.0) */
+      if (conv == 'f' && (v.tag == SP_TAG_INT || (v.tag == SP_TAG_BIGINT && v.v.p))) {
+        int left = 0, plus = 0, space = 0, zero = 0, width = 0, prec = 6, in_prec = 0;
+        for (size_t fi = 1; fi + 1 < sl; fi++) {
+          char fc = spec[fi];
+          if (fc == '-') left = 1;
+          else if (fc == '+') plus = 1;
+          else if (fc == ' ') space = 1;
+          else if (fc == '0' && !in_prec && width == 0) zero = 1;
+          else if (fc == '.') { in_prec = 1; prec = 0; }
+          else if (fc >= '0' && fc <= '9') {
+            int *np = in_prec ? &prec : &width;
+            if (*np > (INT32_MAX - (fc - '0')) / 10) {
+              SP_FMT_FREE();
+              sp_raise_cls("ArgumentError", in_prec ? "precision too big" : "width too big");
+            }
+            *np = *np * 10 + (fc - '0');
+          }
+        }
+        char ib[24]; const char *ds; int neg;
+        if (v.tag == SP_TAG_INT) {
+          neg = v.v.i < 0;
+          uint64_t uv = neg ? (uint64_t)(-(v.v.i + 1)) + 1ULL : (uint64_t)v.v.i;
+          int n = sp_u64_ndigits(uv);
+          sp_u64_write_back(ib + n, uv); ib[n] = 0; ds = ib;
+        }
+        else {
+          ds = sp_bigint_to_s_base((sp_Bigint *)v.v.p, 10);
+          neg = ds[0] == '-';
+          if (neg) ds++;
+        }
+        size_t nd = strlen(ds);
+        char sign = neg ? '-' : plus ? '+' : space ? ' ' : 0;
+        size_t body = (sign ? 1 : 0) + nd + (prec > 0 ? 1 + (size_t)prec : 0);
+        size_t pad = (size_t)width > body ? (size_t)width - body : 0;
+        SP_FMT_ENSURE(body + pad);
+        char *dst = buf + out;
+        if (!left && !zero && pad) { memset(dst, ' ', pad); dst += pad; }
+        if (sign) *dst++ = sign;
+        if (!left && zero && pad) { memset(dst, '0', pad); dst += pad; }
+        memcpy(dst, ds, nd); dst += nd;
+        if (prec > 0) { *dst++ = '.'; memset(dst, '0', (size_t)prec); dst += prec; }
+        if (left && pad) { memset(dst, ' ', pad); dst += pad; }
+        out += body + pad;
+        continue;
+      }
+      char fmt_use[80];
+      memcpy(fmt_use, spec, sl); fmt_use[sl] = 0;
       double dv = 0;
       if (v.tag == SP_TAG_FLT) dv = v.v.f;
       else if (v.tag == SP_TAG_INT) dv = (double)v.v.i;
@@ -255,7 +368,7 @@ else if (conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G'
         SP_GC_ROOT(a); SP_GC_ROOT_STR(fmt);
         dv = sp_poly_Float_ex(v, 1).v;
       }
-      else { free(buf); sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Float", sp_convert_src_name(v))); }
+      else { SP_FMT_FREE(); sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Float", sp_convert_src_name(v))); }
       /* Ruby prints non-finite floats as Inf/-Inf/NaN (C printf lowercases) */
       if (!isfinite(dv)) {
         /* the spec's flags and width apply as CRuby's do: `+` or a space signs
@@ -297,7 +410,7 @@ else if (conv == 's' || conv == 'p') {
          booleans, user objects), not just the scalar three. Hash/Array to_s
          is its inspect, which sp_poly_to_s already returns. %p is the same
          conversion over the inspect text (C's %p is a pointer). */
-      const char *sv = (conv == 's') ? sp_poly_to_s(v) : sp_poly_inspect(v);
+      const char *sv = (conv == 's') ? (text ? text : sp_poly_to_s(v)) : sp_poly_inspect(v);
       if (!sv) sv = "";
       if (conv == 's' && sp_str_is_binary(sv)) anybin = 1;
       /* The field is composed by hand: snprintf's %s counts BYTES, so a width
@@ -309,6 +422,12 @@ else if (conv == 's' || conv == 'p') {
          is its own (an embedded NUL is a byte of the string, #4632). The '0',
          '+', ' ' and '#' flags mean nothing to a String. */
       size_t svl = sp_str_byte_len(sv);
+      if (sl == 2) {
+        SP_FMT_ENSURE(svl);
+        if (svl) memcpy(buf + out, sv, svl);
+        out += svl;
+        continue;
+      }
       int left = 0, width = 0, prec = -1, in_prec = 0;
       for (size_t fi = 1; fi + 1 < sl; fi++) {
         char fc = spec[fi];
@@ -317,51 +436,87 @@ else if (conv == 's' || conv == 'p') {
         else if (fc >= '0' && fc <= '9') {
           int *np = in_prec ? &prec : &width;
           if (*np > (INT32_MAX - (fc - '0')) / 10) {
-            free(buf);
+            SP_FMT_FREE();
             sp_raise_cls("ArgumentError", in_prec ? "precision too big" : "width too big");
           }
           *np = *np * 10 + (fc - '0');
         }
       }
-      sp_int nch = sp_str_length(sv);
-      if (prec >= 0 && prec < nch) { svl = sp_utf8_byte_offset(sv, prec); nch = prec; }
+      if (width == 0 && prec < 0) {
+        SP_FMT_ENSURE(svl);
+        if (svl) memcpy(buf + out, sv, svl);
+        out += svl;
+        continue;
+      }
+      sp_int nch;
+      if (sp_str_is_ascii7(sv) || sp_str_is_binary(sv)) {
+        nch = (sp_int)svl;
+        if (prec >= 0 && prec < nch) { svl = (size_t)prec; nch = prec; }
+      }
+      else {
+        nch = sp_str_length(sv);
+        if (prec >= 0 && prec < nch) { svl = sp_utf8_byte_offset(sv, prec); nch = prec; }
+      }
       size_t pad = (sp_int)width > nch ? (size_t)((sp_int)width - nch) : 0;
-      if (out + svl + pad + 1 >= cap) { cap = (out + svl + pad) * 2 + 64; buf = (char *)realloc(buf, cap); }
-      if (!left) { memset(buf + out, ' ', pad); out += pad; }
-      memcpy(buf + out, sv, svl); out += svl;
-      if (left) { memset(buf + out, ' ', pad); out += pad; }
+      SP_FMT_ENSURE(svl + pad);
+      if (!left && pad) { memset(buf + out, ' ', pad); out += pad; }
+      if (svl) { memcpy(buf + out, sv, svl); out += svl; }
+      if (left && pad) { memset(buf + out, ' ', pad); out += pad; }
       continue;
     }
 else if (conv == 'c') {
       /* an Integer is a codepoint (UTF-8 encoded), a String contributes its
          first whole character -- not a single truncated byte (#3083) */
       char cbuf[8]; int clen = 0;
-      if (v.tag == SP_TAG_INT) clen = sp_utf8_encode((uint32_t)v.v.i, cbuf);
-      else if (text && text[0]) {
-        clen = sp_utf8_advance(text);
-        if (clen > 8) clen = 8;
-        memcpy(cbuf, text, (size_t)clen);
+      if (text) {
+        if (text[0]) {
+          clen = sp_utf8_advance(text);
+          if (clen > 8) clen = 8;
+          memcpy(cbuf, text, (size_t)clen);
+        }
+      }
+      else {
+        /* anything else converts as NUM2INT does (a Float truncated), and a
+           codepoint UTF-8 has no character for is CRuby's "invalid character" */
+        long long cp = 0;
+        if (v.tag == SP_TAG_FLT && !(v.v.f >= (sp_float)INTPTR_MIN && v.v.f < -(sp_float)INTPTR_MIN)) {
+          SP_FMT_FREE(); sp_float_arg_check(v.v.f);
+        }
+        if (v.tag == SP_TAG_INT) cp = (long long)v.v.i;
+        else if (v.tag == SP_TAG_FLT) cp = (long long)v.v.f;
+        else if (v.tag == SP_TAG_NIL) { SP_FMT_FREE(); sp_raise_nil_to_int(0); }
+        else if (v.tag == SP_TAG_BIGINT) { SP_FMT_FREE(); sp_raise_cls("RangeError", "bignum too big to convert into 'long'"); }
+        else {
+          SP_FMT_FREE();
+          sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_convert_src_name(v)));
+        }
+        if (cp < INT32_MIN || cp > INT32_MAX) {
+          SP_FMT_FREE();
+          sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", cp, cp < 0 ? "small" : "big"));
+        }
+        if (cp < 0 || cp > 0x10FFFF) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "invalid character"); }
+        clen = sp_utf8_encode((uint32_t)cp, cbuf);
       }
       /* the character occupies one column; honor a width and the '-' flag */
       int left = 0, width = 0;
-      for (size_t fi = 1; fi + 1 < sl; fi++) {
+      for (size_t fi = 1; fi + 1 < sl && spec[fi] != '.'; fi++) {
         char fc = spec[fi];
         if (fc == '-') left = 1;
-        else if (fc >= '0' && fc <= '9') width = width * 10 + (fc - '0');
+        else if (fc >= '0' && fc <= '9') {
+          if (width > (INT32_MAX - (fc - '0')) / 10) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "width too big"); }
+          width = width * 10 + (fc - '0');
+        }
       }
-      int pad = width > 1 ? width - 1 : 0;
-      if ((size_t)(clen + pad) >= sizeof(tmp)) pad = (int)sizeof(tmp) - clen - 1;
-      if (pad < 0) pad = 0;
-      int o2 = 0;
-      if (!left) for (int i = 0; i < pad; i++) tmp[o2++] = ' ';
-      memcpy(tmp + o2, cbuf, (size_t)clen); o2 += clen;
-      if (left) for (int i = 0; i < pad; i++) tmp[o2++] = ' ';
-      tmp[o2] = 0;
-      wn = o2;
+      size_t pad = width > 1 ? (size_t)width - 1 : 0;
+      SP_FMT_ENSURE((size_t)clen + pad);
+      if (!left && pad) { memset(buf + out, ' ', pad); out += pad; }
+      memcpy(buf + out, cbuf, (size_t)clen); out += (size_t)clen;
+      if (left && pad) { memset(buf + out, ' ', pad); out += pad; }
+      continue;
     }
 else {
       /* CRuby: an unknown / truncated conversion is a hard error */
-      free(buf);
+      SP_FMT_FREE();
       if (conv)
         sp_raise_cls("ArgumentError", sp_sprintf("malformed format string - %%%c", conv));
       else
@@ -369,10 +524,12 @@ else {
       return "";
     }
     if (wn < 0) { free(wide); continue; }
-    if (out + (size_t)wn + 1 >= cap) { cap = ((out + wn) * 2) + 64; buf = (char *)realloc(buf, cap); }
-    memcpy(buf + out, wide ? wide : tmp, wn); out += wn;
+    SP_FMT_ENSURE((size_t)wn);
+    memcpy(buf + out, wide ? wide : tmp, (size_t)wn); out += (size_t)wn;
     free(wide);
   }
   buf[out] = 0;
-  char *r = sp_str_alloc(out); memcpy(r, buf, out); free(buf); if (anybin) sp_str_mark_binary(r); return r;
+  char *r = sp_str_alloc(out); if (out) memcpy(r, buf, out); SP_FMT_FREE(); if (anybin) sp_str_mark_binary(r); return r;
+#undef SP_FMT_ENSURE
+#undef SP_FMT_FREE
 }

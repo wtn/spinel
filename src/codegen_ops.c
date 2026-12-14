@@ -43,7 +43,7 @@ static char *op_recv_text(Compiler *c, const BopCtx *x) {
           (BOPX_BOXED_USE, op_row_boxed). The
           kind is the row's result, or the call's type when the row has none.
           For a String Array's element, the handle $O names: the bytes of
-          it (SP_STR_B) unless the call is the raw read (typed_elem_read_raw)
+          it (sp_strbuf_read) unless the call is the raw read (typed_elem_read_raw)
      $h   the receiver held across the arguments (hold_recv_open, rooted
           in a temp of its C type): the hold opens before anything else is
           emitted or any temp is taken, and closes after the row's text
@@ -68,6 +68,9 @@ static char *op_recv_text(Compiler *c, const BopCtx *x) {
           class than a Numeric is "X can't be coerced into Float"
           (emit_float_coerce_expr)
      $iN  argument N as an sp_int (emit_int_expr)
+     $kN  argument N as an Array mutator's index, an sp_int that converts
+          after the frozen check of the receiver in _t$t
+          (emit_index_after_frozen)
      $oN  argument N as an IO offset, an sp_int whose nil CRuby words by
           NUM2OFFT (emit_int_expr_offt)
      $sN  argument N as a String (emit_str_expr)
@@ -155,23 +158,16 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
      can call a C helper that answers the oint itself (IO#getbyte), which
      its text does not show. */
   int tlift = x->op->result == TY_INT && x->op->name &&
-              (is_len_alias(x->op->name) || sp_streq(x->op->name, "count")) && node_is_oint(c, x->id) &&
+              (is_len_alias(x->op->name) || sp_streq(x->op->name, "count")) && repr_opt_producer(c, x->id) &&
               !strstr(tmpl, "$[") && !strstr(tmpl, "$<") && !strstr(tmpl, "$O") && !strstr(tmpl, "$N") &&
               !strstr(tmpl, "oint") && !strstr(tmpl, "_o(") && !strstr(tmpl, "_opt");
   if (tlift) buf_printf(b, "%s(", oint_of(x->op->result));
   for (const char *p = tmpl; *p; p++) {
     const char *tk = p[0] == '$' && p[1] ? strchr(tnames, p[1]) : NULL;
     if (p[0] == '$' && p[1] == 'r') {
-      /* (one-String mode: a String row's receiver is its bytes face,
-         whichever face its text has -- an `a || b` of handles) */
       int rface = x->rt == TY_STRING;
       if (!r && x->rtext) {
-        /* The ordinary bytes view of a native call has already read
-           its handle. A held temp may still be a handle itself. */
-        int read = rface && x->recv >= 0 && !arg_ran_first(x->recv, 0) &&
-                   repr_of(c, x->recv).as_ty == TY_STRING && repr_native_call_handle(c, x->recv);
-        if (rface && !read) { Buf fb; memset(&fb, 0, sizeof fb); buf_printf(&fb, "SP_STR_B(%s)", x->rtext); r = fb.p; }
-        else r = sp_xstrdup(x->rtext);
+        r = sp_xstrdup(x->rtext);
         buf_puts(b, r);
       }
       else if (!r) {
@@ -184,7 +180,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       p++;
     }
     else if (p[0] == '$' && p[1] == 'S') {
-      if (x->rtext) buf_printf(b, "SP_STR_HDL(%s)", x->rtext);
+      if (x->rtext) buf_printf(b, x->t0 ? "%s" : "sp_strface_h_bytes(%s)", x->rtext);
       else emit_str_form_handle(c, x->recv, b);
       p++;
     }
@@ -249,24 +245,24 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
     }
     else if (p[0] == '$' && (p[1] == '<' || p[1] == '>')) {
       TyKind rk = bop_native_result(x->op, x->rt);
-      if (!oint_kind(rk)) rk = repr_of(c, x->id).as_ty;
+      if (!oint_kind(rk)) rk = repr_as_ty(c, x->id);
       /* (a row its facts type boxed for this call, BOPX_BOXED_USE, answers
          the oint boxed: not a row answered boxed by a dispatch that boxes
          the row's own answer, emit_builtin_op_arm_boxed) */
       if (oint_kind(rk) && op_row_boxed(c, x)) buf_printf(b, p[1] == '<' ? "%s(" : ")", oint_box(rk));
-      else if (oint_kind(rk) && !node_is_oint(c, x->id)) buf_printf(b, p[1] == '<' ? "%s(" : ")", oint_arg(rk));
+      else if (oint_kind(rk) && !repr_opt_producer(c, x->id)) buf_printf(b, p[1] == '<' ? "%s(" : ")", oint_arg(rk));
       /* a String Array's element is its handle: the node's text where it
          is the raw read, else the bytes */
       else if (typed_elem_is_handle(x->rt) && !typed_elem_read_raw(x->rt, x->id))
-        buf_puts(b, p[1] == '<' ? "SP_STR_B(" : ")");
+        buf_puts(b, p[1] == '<' ? "sp_strbuf_read(" : ")");
       p++;
     }
     /* `$[` ... `$]`: a row answering the plain value, lifted (sp_oint_of)
        where the consumer takes the oint (node_is_oint) */
     else if (p[0] == '$' && (p[1] == '[' || p[1] == ']')) {
       TyKind rk = bop_native_result(x->op, x->rt);
-      if (!oint_kind(rk)) rk = repr_of(c, x->id).as_ty;
-      if (oint_kind(rk) && node_is_oint(c, x->id)) buf_printf(b, p[1] == '[' ? "%s(" : ")", oint_of(rk));
+      if (!oint_kind(rk)) rk = repr_as_ty(c, x->id);
+      if (oint_kind(rk) && repr_opt_producer(c, x->id)) buf_printf(b, p[1] == '[' ? "%s(" : ")", oint_of(rk));
       p++;
     }
     else if (p[0] == '$' && p[1] == 'K') {
@@ -285,7 +281,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "%d", tn[tk - tnames]);
       p++;
     }
-    else if (p[0] == '$' && p[1] && strchr("ebfFicoqsj", p[1]) &&
+    else if (p[0] == '$' && p[1] && strchr("ebfFikcoqsj", p[1]) &&
              p[2] >= '0' && p[2] <= '9' && p[2] - '0' < argc) {
       int a = argv[p[2] - '0'];
       switch (p[1]) {
@@ -297,10 +293,15 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       case 'f': emit_float_expr(c, a, b); break;
       case 'F': emit_float_coerce_expr(c, a, b); break;
       case 'i': emit_int_expr(c, a, b); break;
+      case 'k': emit_index_after_frozen(c, a, tn[0], x->rt, 0, b); break;
       case 'o': emit_int_expr_offt(c, a, b); break;
       case 's': emit_str_expr(c, a, b); break;
       case 'c': emit_complex_coerce(c, a, b); break;
-      default:  emit_rat_coerce(c, a, b); break;
+      default:
+        if (x->op->name && (is_basic_arith(x->op->name) || sp_streq(x->op->name, "quo") || sp_streq(x->op->name, "div")))
+          emit_rat_arith_operand(c, a, b);
+        else emit_rat_coerce(c, a, b);
+        break;
       }
       p += 2;
     }
@@ -321,9 +322,9 @@ static int emit_op_array_first(Compiler *c, const BopCtx *x, Buf *b) {
   const char *ak = x->rt == TY_POLY_ARRAY ? "Poly" : array_kind(x->rt);
   TyKind et = ty_array_elem(x->rt);
   if (oint_kind(et)) {
-    if (!node_is_oint(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
+    if (!repr_opt_producer(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
     buf_printf(b, "sp_%sArray_oget(%s, 0)", ak ? ak : "", r);
-    if (!node_is_oint(c, x->id)) buf_puts(b, ")");
+    if (!repr_opt_producer(c, x->id)) buf_puts(b, ")");
   }
   else {
     int rd = typed_elem_read_open(x->rt, x->id, b);
@@ -345,9 +346,9 @@ static int emit_op_array_pop_shift(Compiler *c, const BopCtx *x, Buf *b) {
   const char *ak = x->rt == TY_POLY_ARRAY ? "Poly" : array_kind(x->rt);
   TyKind et = ty_array_elem(x->rt);
   if (oint_kind(et)) {
-    if (!node_is_oint(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
+    if (!repr_opt_producer(c, x->id)) buf_printf(b, "%s(", oint_arg(et));
     buf_printf(b, "sp_%sArray_%s_o(%s)", ak ? ak : "", x->name, r);
-    if (!node_is_oint(c, x->id)) buf_puts(b, ")");
+    if (!repr_opt_producer(c, x->id)) buf_puts(b, ")");
   }
   else {
     int rd = typed_elem_read_open(x->rt, x->id, b);
@@ -451,7 +452,7 @@ static void plan_check_observe(Compiler *c, int id, TyKind rt, const BuiltinOp *
      its own; inference records no row for it (an_bop_find), so answering
      without one is what the row says. The call still has to have been
      typed: an untyped one stays unrecorded. */
-  if (!inf && (op->flags & BOPF_INFERRED) && repr_of(c, id).as_ty != TY_UNKNOWN) return;
+  if (!inf && (op->flags & BOPF_INFERRED) && repr_as_ty(c, id) != TY_UNKNOWN) return;
   /* A different name is a different call: codegen renamed the node to emit
      it (a String bang's value form runs the plain method), so the row
      inference chose for the original name says nothing about this one. */
@@ -497,7 +498,29 @@ static void plan_check_observe(Compiler *c, int id, TyKind rt, const BuiltinOp *
 static int emit_op_string_unpack(Compiler *c, const BopCtx *x, Buf *b) {
   BuiltinOp op = *x->op;
   BopCtx y = *x;
-  op.arg = repr_of(c, x->id).as_ty == TY_INT_ARRAY ? "sp_str_unpack_ints($r, $s0)" : "sp_str_unpack($r, $s0)";
+  op.arg = repr_as_ty(c, x->id) == TY_INT_ARRAY ? "sp_str_unpack_ints($r, $s0)" : "sp_str_unpack($r, $s0)";
+  y.op = &op;
+  return emit_op_template(c, &y, b);
+}
+
+/* Array#clone / Hash#clone(freeze: v): the copy of dup, frozen for true; nil
+   carries the receiver's flag over as plain clone does (the clone row with no
+   operand). A value that is no literal was split into literal arms
+   (kwb_clone_split). */
+static int emit_op_copy_clone(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc; const int *argv = nt_call_args(nt, x->id, &argc);
+  if (!argv || argc != 1 || nt_kind(nt, argv[0]) != NK_KeywordHashNode) return 0;
+  int fv = kwh_lookup(nt, argv[0], "freeze");
+  NodeKind fk = fv >= 0 ? nt_kind(nt, fv) : NK_NilNode;
+  if (fk != NK_TrueNode && fk != NK_FalseNode && fk != NK_NilNode) return 0;
+  int hash = x->op->recv == BOP_ANY_HASH;
+  BuiltinOp op = *x->op;
+  BopCtx y = *x;
+  if (fk == NK_NilNode) op = *bop_find(x->op->recv, "clone", 0, 0);
+  else if (fk == NK_FalseNode) op.arg = hash ? "sp_$HHash_dup($r)" : "sp_$AArray_dup($r)";
+  else op.arg = hash ? "({ sp_$HHash *_t$t = sp_$HHash_dup($r); if (_t$t) sp_gc_freeze(_t$t); _t$t; })"
+                     : "({ sp_$AArray *_t$t = sp_$AArray_dup($r); if (_t$t) _t$t->frozen = 1; _t$t; })";
   y.op = &op;
   return emit_op_template(c, &y, b);
 }
@@ -506,6 +529,7 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_NONE] = NULL,
   [BOPE_RANGE_CLONE] = emit_op_range_clone,
   [BOPE_RANGE_FREEZE] = emit_op_range_freeze,
+  [BOPE_COPY_CLONE] = emit_op_copy_clone,
   [BOPE_TEMPLATE] = emit_op_template,
   [BOPE_PSTATUS_SUCCESS] = emit_op_pstatus_success,
   [BOPE_CLASS_VALUE] = emit_op_class_value,
@@ -722,7 +746,10 @@ int emit_builtin_handle_call(Compiler *c, int id, Buf *b) {
   if (explicit_kernel) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
   Repr r = repr_of(c, id);
   int box = !native_handle_wanted(c, id) && r.kind == RK_BOXED;
-  if (box) buf_puts(b, "SP_STR_BOX(");
+  /* (the row's handle read as its bytes where the call is: no native handle asked for) */
+  int wrap_b = !box && call_handle_read_as_bytes(c, id);
+  if (box) buf_puts(b, "sp_strface_box_h(");
+  else if (wrap_b) buf_puts(b, "sp_strbuf_read(");
   TyKind rt = op->recv == BOP_BOXED_FALLBACK ? TY_POLY : op->recv;
   BopCtx x = { id, recv, argc, rt, op->name, op, NULL, 0 };
   if (!emit_selected_op(c, &x, g_arm.send_split != id, b)) {
@@ -731,7 +758,7 @@ int emit_builtin_handle_call(Compiler *c, int id, Buf *b) {
     view_unwind(mark);
     return 0;
   }
-  if (box) buf_puts(b, ")");
+  if (box || wrap_b) buf_puts(b, ")");
   if (explicit_kernel) buf_puts(b, ")");
   return 1;
 }
@@ -749,7 +776,7 @@ int emit_builtin_boxed_fallback(Compiler *c, int id, int recv, const char *name,
   TyKind result = bop_native_result(op, TY_POLY);
   BopCtx x = { id, recv, argc, TY_POLY, name, op, rtext, 0 };
   if (ret_h ? (slot == TY_STRING && slot_h) : (!slot_h && result == slot)) return emit_selected_op(c, &x, 0, b);
-  if (ret_h) buf_puts(b, slot == TY_POLY ? "SP_STR_BOX(" : "SP_STR_B(");
+  if (ret_h) buf_puts(b, slot == TY_POLY ? "sp_strface_box_h(" : "sp_strbuf_read(");
   else buf_puts(b, slot_h ? "sp_poly_as_strbuf(" : "sp_poly_to_s(");
   emit_selected_op(c, &x, 0, b);
   buf_puts(b, ")");
@@ -790,7 +817,7 @@ int emit_builtin_op_arm_boxed(Compiler *c, int id, int recv, TyKind rt, const ch
   BopCtx x = { id, recv, argc, rt, name, op, NULL, 0 };
   if (!emit_selected_op(c, &x, 0, &ab)) { free(ab.p); return 0; }
   if (res == TY_POLY) buf_puts(b, ab.p ? ab.p : "sp_box_nil()");
-  else emit_boxed_text(c, res, ab.p ? ab.p : "", b);
+  else emit_boxed_text_h(c, res, bop_returns_handle(op), ab.p ? ab.p : "", b);
   free(ab.p);
   return 1;
 }
@@ -805,7 +832,7 @@ int emit_builtin_kernel_dispatch_arm(Compiler *c, int id, const char *name, TyKi
   if (read) {
     Buf arm = {0};
     int emitted = emit_selected_op(c, &x, 0, &arm);
-    if (emitted) buf_printf(b, "SP_STR_B(%s)", arm.p);
+    if (emitted) buf_printf(b, "sp_strbuf_read(%s)", arm.p);
     free(arm.p);
     return emitted;
   }

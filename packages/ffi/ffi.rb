@@ -41,6 +41,7 @@ module FFI
     native_func :strlen,       [:int],                 :int,     "sp_ffi_strlen"
     native_func :strnlen,      [:int, :int],           :int,     "sp_ffi_strnlen"
     native_func :str_addr,     [:string],              :int,     "sp_ffi_str_addr"
+    native_func :word,         [:int],                 :int,     "sp_ffi_word"
     native_func :read_bytes,   [:int, :int],           :cbinstr, "sp_ffi_read_bytes"
     native_func :write_bytes,  [:int, :string, :int, :int], :void, "sp_ffi_write_bytes"
     native_func :zero_bytes,   [:int],                 :cbinstr, "sp_ffi_zero_bytes"
@@ -416,7 +417,7 @@ module FFI
   # The address a value stands for when C wants a pointer.
   def self.pointer_address(v, keep)
     if v.nil? then 0
-    elsif v.is_a?(Integer) then v
+    elsif v.is_a?(Integer) then Native.word(v)
     elsif v.is_a?(AbstractMemory) then v.address
     elsif v.is_a?(Struct) then v.pointer.address
     elsif v.is_a?(String)
@@ -635,11 +636,33 @@ module FFI
     # Pointer.new(address) / Pointer.new(type, address) / Pointer.new(pointer)
     def initialize(a = 0, b = nil)
       if b.nil?
-        addr = a.is_a?(AbstractMemory) ? a.address : a
-        super(addr, nil, 1)
+        super(Pointer.__address(a), nil, 1)
       else
-        addr = b.is_a?(AbstractMemory) ? b.address : b
-        super(addr, nil, FFI.find_type(a).size)
+        super(Pointer.__address(b), nil, FFI.find_type(a).size)
+      end
+    end
+
+    # The largest signed machine word (built so that no step overflows it).
+    # Private: the gem's Pointer has no such constant.
+    WORD_MAX = ((1 << (8 * Native.sizeof(0) - 2)) - 1) * 2 + 1
+    private_constant :WORD_MAX
+
+    # The address a pointer or an Integer stands for, as the machine word C
+    # takes (so @address stays an Integer, never a box). The gem's word is
+    # unsigned, so an Integer in its upper half (2**63 up to 2**64 - 1 on a
+    # 64-bit machine) is the same word as its negative twin, the form an
+    # address C hands back already has. As in the gem, an Integer past the
+    # word raises RangeError and anything else TypeError.
+    def self.__address(v)
+      if v.is_a?(AbstractMemory) then v.address
+      elsif v.is_a?(Integer)
+        a = v
+        if v > WORD_MAX
+          w = v - WORD_MAX - 1
+          a = w - WORD_MAX - 1 if w <= WORD_MAX
+        end
+        Native.word(a)
+      else raise ::TypeError, "wrong argument type, expected Integer or FFI::Pointer"
       end
     end
 
@@ -1516,6 +1539,39 @@ module FFI
 
   LIB_SEARCH_DIRS = ["/usr/lib/", "/usr/local/lib/", "/opt/local/lib/", "/opt/homebrew/lib/"]
 
+  def self.__ld_script_path?(reported, tried)
+    # The loader searches for bare names in directories this code does not know.
+    return File.basename(reported) == tried unless tried.include?("/")
+    File.realpath(reported) == File.realpath(tried)
+  rescue SystemCallError
+    false
+  end
+
+  # `tried`: the library the failed open was for. The loader's message can
+  # carry the path of a dependency instead, whose script is not followed.
+  def self.__open_ld_script(err, flags, tried)
+    m = /(([^ \t()])+\.so([^ \t:()])*):([ \t])*(invalid ELF header|file too short|invalid file format)/.match(err.to_s)
+    return nil unless m && m[1].start_with?("/") && File.file?(m[1])
+    return nil unless __ld_script_path?(m[1], tried)
+    script = begin
+      # (a linker script is a few lines; the file may vanish after File.file?,
+      # or grow: one descriptor is opened, and 65537 bytes are read at most)
+      f = File.open(m[1], "rb")
+      begin
+        f.read(65537)
+      ensure
+        f.close
+      end
+    rescue SystemCallError
+      return nil
+    end
+    return nil if script.nil? || script.bytesize > 65536
+    t = /(?:GROUP|INPUT)\s*\(\s*([^\s)]+)/.match(script)
+    # (an absolute target only: a bare name would start a loader search
+    # the caller's path did not ask for)
+    t && t[1].start_with?("/") ? DynamicLibrary.try_open(t[1], flags) : nil
+  end
+
   def self.__open_library(name, flags)
     return DynamicLibrary.new(CURRENT_PROCESS, Native.dlopen("", flags)) if name == CURRENT_PROCESS
     candidates = []
@@ -1531,6 +1587,10 @@ module FFI
       lib = DynamicLibrary.try_open(c, flags)
       return lib if lib
       errors << Native.dlerror
+      # a linker script in place of the library (FreeBSD's libc.so): the
+      # gem opens the library its GROUP or INPUT line names
+      lib = __open_ld_script(errors.last, flags, c)
+      return lib if lib
       unless c.start_with?("/")
         LIB_SEARCH_DIRS.each do |dir|
           path = dir + c
@@ -1538,6 +1598,8 @@ module FFI
           lib = DynamicLibrary.try_open(path, flags)
           return lib if lib
           errors << Native.dlerror
+          lib = __open_ld_script(errors.last, flags, path)
+          return lib if lib
         end
       end
     end

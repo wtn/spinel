@@ -14,9 +14,9 @@
 # the kernel.
 #
 # Subset. Present: random_bytes/bytes, hex, base64, urlsafe_base64, uuid
-# (and its uuid_v4 alias), uuid_v7, alphanumeric, and `random_number` for a
-# positive Integer bound. Not modelled: `random_number`'s Float forms (no argument,
-# a bound below 1, a Float or a Range), `base36`, `choose`, and the `chars:` keyword on `alphanumeric` -- all of which are
+# (and its uuid_v4 alias), uuid_v7, alphanumeric (with `chars:`), and
+# `random_number`/`rand` in CRuby's forms (an Integer bound of 0 or below
+# raises; see random_number). Not modelled: `base36` and `choose` --
 # renderings a program can write for itself over `random_bytes`, which the
 # absent ones here are not.
 #
@@ -48,7 +48,10 @@ module SecureRandom
   native_func :draw, [:int], :cbinstr, "sp_crypto_random_bin"
 
   # Returns a random binary String of `n` bytes.
+  # A nil count is the default, as CRuby's Random::Formatter takes it
+  # (SecureRandom.hex(nil) is 32 characters).
   def self.random_bytes(n = 16)
+    n = 16 if n.nil?
     raise ArgumentError, "negative string size" if n < 0
     return SecureRandom.draw(n) if n <= MAX_DRAW
     out = +""
@@ -183,7 +186,30 @@ module SecureRandom
   # `while m <= n` and simply never enters, and `random_bytes(-1)` raising
   # while `alphanumeric(-1)` does not is the sort of asymmetry a port
   # invents by being tidier than the original. Measured, not assumed.
-  def self.alphanumeric(n = 16)
+  # `chars:` draws from the given Array instead, each element by
+  # random_number (unbiased for any size), and nil for n is 16, as in
+  # CRuby; ActiveSupport's base58, base36 and base32 call it so. As in
+  # CRuby, chars: nil and a String raise NoMethodError, and a Float n
+  # draws floor(n) characters.
+  # (chars: defaults to the alphabet, as in CRuby, drawn below by bytes;
+  # chars: nil is a given value and raises as in CRuby)
+  def self.alphanumeric(n = 16, chars: ALPHANUMERIC)
+    n = 16 if n.nil?
+    unless chars.equal?(ALPHANUMERIC)
+      out = +""
+      m = chars.size.to_i
+      # (a Float n draws floor(n) characters, as CRuby's last partial chunk)
+      cnt = n.is_a?(Float) ? n.floor : n
+      i = 0
+      while i < cnt
+        # (values_at and join, as CRuby's choose: a String chars raises)
+        # (random_int, not random_number: m is an Integer, but its static
+        # type is not, and the call would keep random_number's general body)
+        out << chars.values_at(SecureRandom.random_int(m)).join("")
+        i += 1
+      end
+      return out
+    end
     out = +""
     while out.length < n
       want = n - out.length
@@ -198,6 +224,53 @@ module SecureRandom
     out
   end
 
+  # random_number and rand in CRuby's forms: an Integer bound answers an
+  # Integer in 0...n, a Float bound a Float in 0.0...f (0.0...1.0 for one
+  # not positive), a Range a value in it (an Integer for Integer ends, a
+  # Float otherwise, a Float in 0.0...1.0 for an empty one), no argument
+  # or nil a Float in 0.0...1.0; a beginless or endless Range raises
+  # Errno::EDOM and anything else ArgumentError, as in CRuby.
+  # One method whose arms answer an Integer or a Float: Spinel copies it
+  # per argument type at the calls (a type clone), so
+  # `random_number(10**6)` stays an unboxed Integer and links no Float
+  # code. An Integer Range answers either, so its calls are boxed.
+  # DIVERGENCE: an Integer bound of 0 or below raises NotImplementedError,
+  # where CRuby answers a Float in 0.0...1.0; answering it would put a Float
+  # into every Integer-bound call.
+  def self.random_number(n = nil)
+    case n
+    when Integer then SecureRandom.random_int(n)
+    when Float then n > 0.0 ? SecureRandom.random_float * n : SecureRandom.random_float
+    when Range
+      first = n.begin
+      last = n.end
+      raise Errno::EDOM if first.nil? || last.nil?
+      if first.is_a?(Integer) && last.is_a?(Integer)
+        span = last - first
+        span += 1 unless n.exclude_end?
+        span <= 0 ? SecureRandom.random_float : first + SecureRandom.random_int(span)
+      elsif first.is_a?(Numeric) && last.is_a?(Numeric)
+        lo = first.to_f
+        hi = last.to_f
+        if hi < lo || (n.exclude_end? && hi == lo)
+          SecureRandom.random_float
+        else
+          lo + SecureRandom.random_float * (hi - lo)
+        end
+      else
+        raise ArgumentError, "invalid argument - #{n}"
+      end
+    when nil then SecureRandom.random_float
+    else raise ArgumentError, "invalid argument - #{n}"
+    end
+  end
+
+  # Random::Formatter's other names: rand is random_number, gen_random is
+  # random_bytes
+  def self.rand(n = nil)
+    random_number(n)
+  end
+
   # A uniform Integer in 0...n, for a positive Integer n (a one-time code:
   # `random_number(10**6)`). UNBIASED, which `bytes % n` alone is not: the
   # draw takes just enough bytes for n - 1, masks the top byte down to its
@@ -208,33 +281,44 @@ module SecureRandom
   # Integer on a 32-bit target too; a Bignum bound is served under
   # --int-overflow=promote, as any Bignum arithmetic is, and raises
   # RangeError under raise.
-  # CRuby's Float forms (no argument, 0 or a negative bound, a Float, a
-  # Range) are not modelled; a bound below 1 raises NotImplementedError
-  # rather than answer an Integer where CRuby answers a Float.
-  def self.random_number(n)
-    raise NotImplementedError, "SecureRandom.random_number answers a Float for a bound below 1, which is not modelled" if n < 1
+  def self.random_int(n)
+    raise NotImplementedError, "SecureRandom.random_number answers a Float for an Integer bound below 1, which is not modelled" if n < 1
     bits = (n - 1).bit_length
     size = (bits + 7) / 8
     top_mask = (1 << (bits - 8 * (size - 1))) - 1
-    while true
-      bytes = SecureRandom.random_bytes(size)
-      value = 0
-      i = 0
-      while i < size
-        b = bytes.getbyte(i)
-        b &= top_mask if i == 0
-        value = value * 256 + b
-        i += 1
-      end
-      return value if value < n
-    end
+    # (a redraw loop, not `while true` with a return inside: that loop's
+    # own nil made the answer a nilable Integer)
+    value = SecureRandom.random_bits(size, top_mask)
+    value = SecureRandom.random_bits(size, top_mask) while value >= n
+    value
   end
 
-  # Random::Formatter's other names: rand is random_number (an Integer bound;
-  # the Float forms are not modelled, as for random_number), gen_random is
-  # random_bytes
-  def self.rand(n = 0)
-    random_number(n)
+  # size random bytes as one Integer, the first masked by top_mask
+  def self.random_bits(size, top_mask)
+    bytes = SecureRandom.random_bytes(size)
+    value = 0
+    i = 0
+    while i < size
+      b = bytes.getbyte(i)
+      b &= top_mask if i == 0
+      # two steps: as one write, `value = value * 256 + b` in a while is
+      # typed Bignum by the default mode's byte-radix rule, which this
+      # bounded draw does not need
+      value <<= 8
+      value |= b
+      i += 1
+    end
+    value
+  end
+
+  # A uniform Float in 0.0...1.0 with all 53 bits of the mantissa random,
+  # built as CRuby's genrand_res53 builds it from 27 and 26 random bits, so
+  # no Integer wider than 27 bits is formed (a 32-bit target included).
+  def self.random_float
+    bytes = SecureRandom.random_bytes(7)
+    a = (bytes.getbyte(0) << 19) | (bytes.getbyte(1) << 11) | (bytes.getbyte(2) << 3) | (bytes.getbyte(3) >> 5)
+    b = ((bytes.getbyte(3) & 0x1f) << 21) | (bytes.getbyte(4) << 13) | (bytes.getbyte(5) << 5) | (bytes.getbyte(6) >> 3)
+    (a * 67108864.0 + b) * (1.0 / 9007199254740992.0)
   end
 
   def self.gen_random(n)

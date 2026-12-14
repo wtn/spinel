@@ -43,7 +43,10 @@
    so that growing the program moves few items between units. Every program
    name a unit uses but does not define reaches it through a declaration
    written into that unit, not through the shared header, so adding a method
-   changes only the units that define and call it. A pragma written where a
+   changes only the units that define and call it; and a program unit
+   carries the pieces of sp_program.h it reaches instead of including all
+   of it, so an instance variable added changes only the units that reach
+   its class's struct. A pragma written where a
    method began and then abandoned (an EMIT_COLLECT_UNIT re-emission) leaves
    its proc segments in the text under a tag no body uses: they become dead
    external functions that the link's --gc-sections drops. */
@@ -55,35 +58,7 @@
 #include "csplit.h"
 #include "sha256.h"
 #include "sp_strtab.h"
-
-/* Every allocation here is checked: a failed one stops the build with
-   "out of memory", as the analysis does. Read on, a NULL buffer crashed
-   the split (a preprocessed unit of 22 GB, whose fread went into a NULL
-   from malloc), and there is no smaller unit to fall back to. */
-static void cs_oom(void) {
-  fprintf(stderr, "spinel: out of memory\n");
-  exit(1);
-}
-static void *cs_malloc(size_t n) {
-  void *p = malloc(n ? n : 1);
-  if (!p) cs_oom();
-  return p;
-}
-static void *cs_calloc(size_t n, size_t sz) {
-  void *p = calloc(n ? n : 1, sz ? sz : 1);
-  if (!p) cs_oom();
-  return p;
-}
-static void *cs_realloc(void *q, size_t n) {
-  void *p = realloc(q, n ? n : 1);
-  if (!p) cs_oom();
-  return p;
-}
-static char *cs_strdup(const char *t) {
-  char *p = strdup(t);
-  if (!p) cs_oom();
-  return p;
-}
+#include "types.h"
 
 typedef enum { IT_HDR, IT_FN, IT_VAR, IT_PROTO, IT_MARK, IT_UNIT } ItemKind;
 typedef struct {
@@ -235,6 +210,40 @@ static size_t skip_lit(const char *t, size_t n, size_t i) {
   return i < n ? i + 1 : n;
 }
 
+/* Is the file-scope asm statement [st, en) one each part may repeat: an
+   empty one, or a .symver directive (FreeBSD's <stdlib.h>)? An asm that
+   defines a symbol would define it in each part, so the split declines it.
+   The statement's string literals read as one string, as the compiler
+   joins adjacent literals (<stdlib.h> builds the directive from several). */
+static int asm_repeatable(const char *t, size_t st, size_t en) {
+  size_t i = st;
+  while (i < en && t[i] != '(') i++;
+  i++;
+  char pre[8];
+  size_t len = 0;
+  int ats = 0, nlit = 0;
+  for (;;) {
+    while (i < en && (t[i] == ' ' || t[i] == '\n' || t[i] == '\t')) i++;
+    if (i >= en) return 0;
+    if (t[i] == ')') break;
+    if (t[i] != '"') return 0;
+    nlit++;
+    for (i++; i < en && t[i] != '"'; i++) {
+      /* a directive binding an external symbol (`name@V`), alone: a default
+         version (`@@`) needs its definition in the same part */
+      if (t[i] == '\\' || t[i] == ';' || t[i] == ':') return 0;
+      if (t[i] == '@') ats++;
+      if (len < sizeof pre) pre[len] = t[i];
+      len++;
+    }
+    if (i >= en) return 0;
+    i++;
+  }
+  if (!nlit) return 0;
+  if (len == 0) return 1;
+  return len > sizeof pre && memcmp(pre, ".symver ", sizeof pre) == 0 && ats == 1;
+}
+
 /* Does [st, en) contain the word `w` outside literals? */
 static int has_word(const char *t, size_t st, size_t en, const char *w) {
   size_t wl = strlen(w);
@@ -340,7 +349,9 @@ static size_t trim_trailing_attrs(const char *t, size_t st, size_t en) {
   return keep;
 }
 
-/* The item's leading words, past __extension__. */
+/* The item's leading words, past __extension__ and past leading attribute
+   groups: MinGW's <time.h> declares `__attribute__ ((__dllimport__)) extern
+   int _daylight;`, an extern all the same. */
 static int starts_with_word(const char *t, size_t st, size_t en, const char *w) {
   size_t i = st;
   for (;;) {
@@ -348,24 +359,78 @@ static int starts_with_word(const char *t, size_t st, size_t en, const char *w) 
     size_t s = i;
     while (i < en && is_idch(t[i])) i++;
     if (i - s == 13 && memcmp(t + s, "__extension__", 13) == 0) continue;
+    if ((i - s == 13 && memcmp(t + s, "__attribute__", 13) == 0) ||
+        (i - s == 10 && memcmp(t + s, "__declspec", 10) == 0)) {
+      while (i < en && (t[i] == ' ' || t[i] == '\n' || t[i] == '\t')) i++;
+      if (i < en && t[i] == '(') {
+        int depth = 0;
+        for (; i < en; i++) {
+          if (t[i] == '(') depth++;
+          else if (t[i] == ')' && --depth == 0) { i++; break; }
+        }
+        continue;
+      }
+    }
     size_t wl = strlen(w);
     return i - s == wl && memcmp(t + s, w, wl) == 0;
   }
 }
 
-/* Emit [st, en) without the storage words `static` (and, with no_inline, the
-   inline words), outside literals. */
+/* Visibility for symbols promoted from `static` across split TUs: hidden
+   keeps them internal to the final link (Mach-O N_PEXT, ELF STV_HIDDEN) so
+   `-Wl,-x` / `strip -x` and ELF dynamic symbol tables match a single-TU build.
+   Skipped on Windows/Cygwin (PE/COFF warns on visibility), TinyCC, and
+   SP_PORTABLE. Written at the top of sp_split.h / sp_rt.h because cc -E has
+   already expanded sp_compat.h before csplit runs. */
+static void put_hidden_macro(FILE *f) {
+  fputs(
+    "#ifndef SP_CSPLIT_HIDDEN\n"
+    "#if !defined(SP_PORTABLE) && !defined(_WIN32) && !defined(__CYGWIN__) && !defined(__TINYC__)\n"
+    "#if defined(__has_attribute)\n"
+    "#if __has_attribute(visibility)\n"
+    "#define SP_CSPLIT_HIDDEN __attribute__((visibility(\"hidden\")))\n"
+    "#endif\n"
+    "#elif defined(__GNUC__) && __GNUC__ >= 4\n"
+    "#define SP_CSPLIT_HIDDEN __attribute__((visibility(\"hidden\")))\n"
+    "#endif\n"
+    "#endif\n"
+    "#ifndef SP_CSPLIT_HIDDEN\n"
+    "#define SP_CSPLIT_HIDDEN\n"
+    "#endif\n"
+    "#endif\n", f);
+}
+
+/* Emit [st, en) with file-scope `static` replaced by SP_CSPLIT_HIDDEN (and,
+   with no_inline, the inline words dropped), outside literals and directive
+   lines. Only top-level `static` before any `=` is replaced, so C99
+   `[static N]` array parameters and any `static` inside nested groups stay
+   intact. */
 static void put_stripped(FILE *f, const char *t, size_t st, size_t en, int no_inline) {
+  int d = 0, in_init = 0;
   for (size_t i = st; i < en; ) {
     char ch = t[i];
     if (ch == '"' || ch == '\'') { size_t j = skip_lit(t, en, i); fwrite(t + i, 1, j - i, f); i = j; continue; }
+    if (ch == '#' && (i == st || t[i - 1] == '\n')) {
+      size_t j = i;
+      while (j < en && t[j] != '\n') j++;
+      fwrite(t + i, 1, j - i, f);
+      i = j;
+      continue;
+    }
+    if (ch == '(' || ch == '[' || ch == '{') { d++; fputc(ch, f); i++; continue; }
+    if (ch == ')' || ch == ']' || ch == '}') { if (d > 0) d--; fputc(ch, f); i++; continue; }
+    if (ch == '=' && d == 0) { in_init = 1; fputc(ch, f); i++; continue; }
     if (is_idch(ch)) {
       size_t s = i;
       while (i < en && is_idch(t[i])) i++;
       size_t wl = i - s;
-      int drop = (wl == 6 && memcmp(t + s, "static", 6) == 0);
+      if (d == 0 && !in_init && wl == 6 && memcmp(t + s, "static", 6) == 0) {
+        fputs("SP_CSPLIT_HIDDEN", f);
+        continue;
+      }
+      int drop = 0;
       if (no_inline)
-        drop = drop || (wl == 6 && memcmp(t + s, "inline", 6) == 0) ||
+        drop = (wl == 6 && memcmp(t + s, "inline", 6) == 0) ||
                (wl == 10 && memcmp(t + s, "__inline__", 10) == 0) ||
                (wl == 8 && memcmp(t + s, "__inline", 8) == 0);
       if (no_inline && wl == 13 && memcmp(t + s, "always_inline", 13) == 0) {
@@ -563,7 +628,7 @@ static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma
     /* an empty declaration declares nothing (a macro that expands to
        nothing before its `;`, sys/socket.h in the macOS 27 SDK) */
     if (t[i] == ';') { i++; continue; }
-    if (nit == cap) { cap = cap ? cap * 2 : 4096; it = cs_realloc(it, sizeof *it * (size_t)cap); }
+    SP_VEC_ENSURE(it, cap, nit + 1, 4096);
     Item *x = &it[nit];
     memset(x, 0, sizeof *x);
     x->st = i;
@@ -573,7 +638,7 @@ static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma
       while (i < n && t[i] != '\n') i++;
       x->en = i; x->kind = mark ? IT_MARK : IT_HDR;
       if (!mark) {
-        if (nup == upcap) { upcap = upcap ? upcap * 2 : 256; up = cs_realloc(up, sizeof *up * (size_t)upcap); }
+        SP_VEC_ENSURE(up, upcap, nup + 1, 256);
         int u = unit_pragma(t, x->st, x->en, &up[nup]);
         if (u < 0) { ok = 0; break; }
         if (u) { x->kind = IT_UNIT; x->body = (size_t)nup++; }
@@ -630,6 +695,11 @@ static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma
                  has_word(t, x->st, fp, "__inline"));
       /* a static local needs the single definition; 2 marks it */
       x->keep_inline = has_word(t, body, en, "static") ? 2 : inl;
+    }
+    else if (starts_with_word(t, x->st, en, "__asm__") || starts_with_word(t, x->st, en, "__asm") ||
+             starts_with_word(t, x->st, en, "asm")) {
+      if (!asm_repeatable(t, x->st, en)) { ok = 0; break; }
+      x->kind = IT_HDR;
     }
     else if (starts_with_word(t, x->st, en, "typedef") || starts_with_word(t, x->st, en, "extern") ||
              starts_with_word(t, x->st, en, "_Static_assert")) {
@@ -724,8 +794,8 @@ static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma
      unless a static local needs its one definition. */
   {
     int np2 = 0, npf = 0;
-    const char **pin = cs_malloc(sizeof(char *) * (size_t)(nit + 1));
-    const char **pfi = cs_malloc(sizeof(char *) * (size_t)(nit + 1));
+    const char **pin = sp_xmalloc(sizeof(char *) * (size_t)(nit + 1));
+    const char **pfi = sp_xmalloc(sizeof(char *) * (size_t)(nit + 1));
     for (int k = 0; k < nit; k++) {
       if (it[k].kind != IT_PROTO) continue;
       if (it[k].keep_inline) pin[np2++] = it[k].name;
@@ -764,7 +834,7 @@ int c_split(const char *pre_path, const char *out_dir, int nparts,
   long fl = ftell(in);
   fseek(in, 0, SEEK_SET);
   if (fl <= 0) { fclose(in); return -1; }
-  char *t = cs_malloc((size_t)fl + 1);
+  char *t = sp_xmalloc((size_t)fl + 1);
   size_t n = fread(t, 1, (size_t)fl, in);
   fclose(in);
   t[n] = 0;
@@ -797,8 +867,8 @@ int c_split(const char *pre_path, const char *out_dir, int nparts,
   /* LPT bin-packing: assign non-inline functions largest-first to the lightest
      part so heavy functions spread across cores instead of clumping together
      in source order. Each part still emits its items in original text order. */
-  int *fn_part = cs_malloc(sizeof(int) * (size_t)(nit + 1));
-  FnWeight *fw = cs_malloc(sizeof(FnWeight) * (size_t)(nfn + 1));
+  int *fn_part = sp_xmalloc(sizeof(int) * (size_t)(nit + 1));
+  FnWeight *fw = sp_xmalloc(sizeof(FnWeight) * (size_t)(nfn + 1));
   int fi = 0;
   for (int k = 0; k < nit; k++) {
     fn_part[k] = 0;
@@ -809,7 +879,7 @@ int c_split(const char *pre_path, const char *out_dir, int nparts,
     }
   }
   if (nfn > 1) qsort(fw, (size_t)nfn, sizeof *fw, cmp_fn_weight_desc);
-  size_t *part_w = cs_calloc((size_t)nparts, sizeof(size_t));
+  size_t *part_w = sp_xcalloc((size_t)nparts, sizeof(size_t));
   /* part 0 also holds file-scope variable definitions (lighter per byte than code) */
   part_w[0] = var_bytes / 4;
   for (int i = 0; i < nfn; i++) {
@@ -822,14 +892,14 @@ int c_split(const char *pre_path, const char *out_dir, int nparts,
   free(fw);
   /* sorted names of the inline-kept functions, for the prototype rule */
   int ninl = 0;
-  const char **inl = cs_malloc(sizeof(char *) * (size_t)(nit + 1));
+  const char **inl = sp_xmalloc(sizeof(char *) * (size_t)(nit + 1));
   for (int k = 0; k < nit; k++) if (it[k].kind == IT_FN && it[k].keep_inline) inl[ninl++] = it[k].name;
   qsort(inl, (size_t)ninl, sizeof *inl, cmpstr);
 
   snprintf(hdr_path, hdr_sz, "%s/sp_split.h", out_dir);
   FILE *h = fopen(hdr_path, "wb");
   if (!h) { free(t); free(it); free(inl); free(fn_part); return -1; }
-  FILE **pf = cs_calloc((size_t)nparts, sizeof(FILE *));
+  FILE **pf = sp_xcalloc((size_t)nparts, sizeof(FILE *));
   for (int p = 0; p < nparts; p++) {
     snprintf(part_paths[p], 4096, "%s/sp_part%d.c", out_dir, p);
     pf[p] = fopen(part_paths[p], "wb");
@@ -844,8 +914,9 @@ int c_split(const char *pre_path, const char *out_dir, int nparts,
   }
   Out oh;
   out_init(&oh, h, out_dir, "h");
-  Out *op = cs_calloc((size_t)nparts, sizeof(Out));
-  char (*ptag)[16] = cs_calloc((size_t)nparts, sizeof *ptag);
+  put_hidden_macro(h);
+  Out *op = sp_xcalloc((size_t)nparts, sizeof(Out));
+  char (*ptag)[16] = sp_xcalloc((size_t)nparts, sizeof *ptag);
   for (int p = 0; p < nparts; p++) {
     snprintf(ptag[p], sizeof ptag[p], "p%d_", p);
     out_init(&op[p], pf[p], out_dir, ptag[p]);
@@ -934,9 +1005,11 @@ int c_split(const char *pre_path, const char *out_dir, int nparts,
      packed in text order. It does not depend on the program, so those
      units are shared by every program built with the same flags;
    - the program region's untagged types, typedefs and inline helpers go to
-     sp_program.h; its methods, procs, literals and variables are each
-     defined in one unit, and declared by a table of prototypes and externs
-     from which every unit takes the entries whose names it uses;
+     sp_program.h, of which each program unit carries the pieces it reaches
+     (see "sp_program.h, unit by unit" below); its methods, procs, literals
+     and variables are each defined in one unit, and declared by a table of
+     prototypes and externs from which every unit takes the entries whose
+     names it uses;
    - a tag's items (all of its segments, including a capture struct's
      typedef, which cannot be declared elsewhere) stay in one unit. Groups
      (a class in a file) are packed into units by a jump consistent hash,
@@ -995,6 +1068,13 @@ typedef struct {
   int stamp;            /* the last name scan that met it */
 } CsDecl;
 
+/* A piece of sp_program.h: an item as the header writes it, or (decl >= 0)
+   a declaration-table entry pinned ahead of an inline helper. A node is
+   the unit of selection: a piece of the header itself, or every piece of
+   one sp_sys_prog<side>.h, which a unit includes whole. */
+typedef struct { int item; int decl; int side; } CsPiece;
+typedef struct { int p0, np; int side; int dep0, ndep; } CsNode;
+
 /* A unit: its place in link order and the items it defines. */
 enum { UK_RT, UK_PROGRAM, UK_TAGGED };
 typedef struct {
@@ -1022,6 +1102,19 @@ typedef struct {
   NameMap dmap;
   int stamp;
   CsUnit *u; int nu;
+  /* sp_program.h as pieces, for the units that carry their own slice of it
+     (cs_closure_index): what it declares, in its order */
+  int closure;          /* 1: each program unit carries its slice */
+  CsPiece *pc; int npc, pccap;
+  CsNode *nd; int nnd;
+  int *dep;             /* the nodes' dependencies, nd[i].dep0 .. + ndep */
+  NameMap pnames;       /* a declared name -> its chain's head in pdecl */
+  NameMap ktype;        /* the typedef names declared so far */
+  char program_hash[65];
+  int *pdecl_node, *pdecl_next, npdecl, pdcap;
+  char **pstr; int npstr, pscap;   /* the names pnames keys on */
+  char (*side_hash)[65]; int nside;
+  int *nmark;           /* per node: the unit stamp that selected it */
 } Split;
 
 /* The program's line markers name the generated C by the path cc -E was
@@ -1047,7 +1140,7 @@ static char *cs_canon_markers(const char *t, size_t n, size_t *nout) {
     }
     i = e + 1;
   }
-  char *o = cs_malloc(n + hits * cl + 1);
+  char *o = sp_xmalloc(n + hits * cl + 1);
   size_t w = 0;
   for (size_t i = 0; i < n; ) {
     size_t e = i;
@@ -1109,8 +1202,8 @@ static int cs_regions(Item *it, int nit, const char *t) {
    item after it carries that tag, until the next pragma or a `prog prog`
    reset. The runtime region holds no pragma and is never tagged. */
 static void cs_tags(Split *S) {
-  S->ptag = cs_malloc(sizeof(int) * (size_t)(S->nup + 1));
-  S->tag_group = cs_malloc(sizeof(int) * (size_t)(S->nup + 1));
+  S->ptag = sp_xmalloc(sizeof(int) * (size_t)(S->nup + 1));
+  S->tag_group = sp_xmalloc(sizeof(int) * (size_t)(S->nup + 1));
   for (int p = 0; p < S->nup; p++) {
     UnitPragma *u = &S->up[p];
     if (strcmp(u->tag, "prog") == 0 && strcmp(u->group, "prog") == 0) { S->ptag[p] = -1; continue; }
@@ -1344,7 +1437,7 @@ static void put_body(FILE *f, const char *t, size_t st, size_t en) {
     int k = 0;
     while (k < ns && !(seenl[k] == i - d && memcmp(t + seen[k], t + d, i - d) == 0)) k++;
     if (k == ns) {
-      if (ns == cap) { cap = cap ? cap * 2 : 16; seen = cs_realloc(seen, sizeof *seen * (size_t)cap); seenl = cs_realloc(seenl, sizeof *seenl * (size_t)cap); }
+      if (ns == cap) { cap = cap ? cap * 2 : 16; seen = sp_xrealloc(seen, sizeof *seen * (size_t)cap); seenl = sp_xrealloc(seenl, sizeof *seenl * (size_t)cap); }
       seen[ns] = d; seenl[ns] = i - d; ns++;
     }
     fprintf(f, "_sp_gcr_%d", k + 1);
@@ -1355,10 +1448,10 @@ static void put_body(FILE *f, const char *t, size_t st, size_t en) {
 static void cs_decl_add(Split *S, const char *name, int kind, int item, int k) {
   if (!name[0] || nm_find(&S->dmap, name, strlen(name)) >= 0) return;   /* the first declaration wins */
   if (S->opts->drop_decl && strcmp(name, S->opts->drop_decl) == 0) return;
-  if (S->ndecl == S->dcap) { S->dcap = S->dcap ? S->dcap * 2 : 4096; S->decl = cs_realloc(S->decl, sizeof *S->decl * (size_t)S->dcap); }
+  SP_VEC_ENSURE(S->decl, S->dcap, S->ndecl + 1, 4096);
   CsDecl *d = &S->decl[S->ndecl];
   memset(d, 0, sizeof *d);
-  d->name = cs_strdup(name);
+  d->name = sp_xstrdup(name);
   d->kind = kind; d->item = item; d->k = k;
   nm_put(&S->dmap, d->name, S->ndecl++);
 }
@@ -1418,7 +1511,7 @@ static void cs_refs(Split *S, size_t st, size_t en, int **list, int *nl, int *ca
     int d = nm_find(&S->dmap, t + s, i - s);
     if (d < 0 || S->decl[d].pinned || S->decl[d].stamp == S->stamp) continue;
     S->decl[d].stamp = S->stamp;
-    if (*nl == *cap) { *cap = *cap ? *cap * 2 : 256; *list = cs_realloc(*list, sizeof **list * (size_t)*cap); }
+    SP_VEC_ENSURE(*list, *cap, *nl + 1, 256);
     (*list)[(*nl)++] = d;
   }
 }
@@ -1468,8 +1561,8 @@ static int cmpxlabel(const void *a, const void *b) {
 static void cs_assign_units(Split *S) {
   size_t U = S->opts->unit_bytes ? S->opts->unit_bytes : 262144;
   int nit = S->nit;
-  int *slot = cs_malloc(sizeof(int) * (size_t)(nit + 1));
-  size_t *group_w = cs_calloc((size_t)S->ngroup + 1, sizeof *group_w);
+  int *slot = sp_xmalloc(sizeof(int) * (size_t)(nit + 1));
+  size_t *group_w = sp_xcalloc((size_t)S->ngroup + 1, sizeof *group_w);
   size_t acc = 0, w_prog = 0, w_common = 0;
   int nrt = 0;
   for (int k = 0; k < nit; k++) {
@@ -1489,14 +1582,14 @@ static void cs_assign_units(Split *S) {
   int bp = w_prog ? (int)ceil_div(w_prog, U) : 1;
   int bg = w_common ? (int)ceil_div(w_common, U) : 1;
   /* over-cap groups: sub-buckets at xbase[g] .. xbase[g] + S_g */
-  int *xbase = cs_calloc((size_t)S->ngroup + 1, sizeof(int));
+  int *xbase = sp_xcalloc((size_t)S->ngroup + 1, sizeof(int));
   int nx = 0;
   for (int g = 0; g < S->ngroup; g++) {
     xbase[g] = nx;
     if (group_w[g] > U) nx += (int)ceil_div(group_w[g], U);
   }
-  const char **gname = cs_calloc((size_t)S->ngroup + 1, sizeof *gname);
-  const char **tname = cs_calloc((size_t)S->ntag + 1, sizeof *tname);
+  const char **gname = sp_xcalloc((size_t)S->ngroup + 1, sizeof *gname);
+  const char **tname = sp_xcalloc((size_t)S->ntag + 1, sizeof *tname);
   for (int p = 0; p < S->nup; p++)
     if (S->ptag[p] >= 0) { tname[S->ptag[p]] = S->up[p].tag; gname[S->tag_group[S->ptag[p]]] = S->up[p].group; }
   for (int k = 0; k < nit; k++) {
@@ -1511,7 +1604,7 @@ static void cs_assign_units(Split *S) {
   }
   /* the unit of each (stream, slot), -1 while empty */
   int base[4] = { 0, nrt, nrt + bp, nrt + bp + bg }, nslot = nrt + bp + bg + nx;
-  int *su = cs_malloc(sizeof(int) * (size_t)(nslot + 1));
+  int *su = sp_xmalloc(sizeof(int) * (size_t)(nslot + 1));
   for (int s = 0; s < nslot; s++) su[s] = -1;
   for (int k = 0; k < nit; k++) {
     Item *x = &S->it[k];
@@ -1521,7 +1614,7 @@ static void cs_assign_units(Split *S) {
     slot[k] += base[st];
     su[slot[k]] = 0;
   }
-  S->u = cs_calloc((size_t)nslot + 1, sizeof *S->u);
+  S->u = sp_xcalloc((size_t)nslot + 1, sizeof *S->u);
   for (int s = 0; s < base[3]; s++) {
     if (su[s] < 0) continue;
     CsUnit *u = &S->u[S->nu];
@@ -1530,7 +1623,7 @@ static void cs_assign_units(Split *S) {
     else { u->kind = UK_TAGGED; snprintf(u->label, sizeof u->label, "g%03d", s - base[2]); }
     su[s] = S->nu++;
   }
-  XLabel *xl = cs_calloc((size_t)nx + 1, sizeof *xl);
+  XLabel *xl = sp_xcalloc((size_t)nx + 1, sizeof *xl);
   int nxl = 0;
   for (int g = 0; g < S->ngroup; g++) {
     if (group_w[g] <= U) continue;
@@ -1555,7 +1648,7 @@ static void cs_assign_units(Split *S) {
     S->it[k].home = su[slot[k]];
     S->u[S->it[k].home].nitems++;
   }
-  for (int j = 0; j < S->nu; j++) { S->u[j].items = cs_malloc(sizeof(int) * (size_t)(S->u[j].nitems + 1)); S->u[j].nitems = 0; }
+  for (int j = 0; j < S->nu; j++) { S->u[j].items = sp_xmalloc(sizeof(int) * (size_t)(S->u[j].nitems + 1)); S->u[j].nitems = 0; }
   for (int k = 0; k < nit; k++) {
     Item *x = &S->it[k];
     if (x->home < 0) continue;
@@ -1564,7 +1657,7 @@ static void cs_assign_units(Split *S) {
   }
   /* a unit at a time, so that gseen[g] == j + 1 means listed in this unit:
      an over-cap group's items alternate between its sub-units */
-  int *gseen = cs_calloc((size_t)S->ngroup + 1, sizeof(int));
+  int *gseen = sp_xcalloc((size_t)S->ngroup + 1, sizeof(int));
   for (int j = 0; j < S->nu; j++) {
     CsUnit *u = &S->u[j];
     size_t glen = 0;
@@ -1575,7 +1668,7 @@ static void cs_assign_units(Split *S) {
       if (gseen[g] == j + 1) continue;
       gseen[g] = j + 1;
       size_t l = strlen(gname[g]);
-      u->groups = cs_realloc(u->groups, glen + l + 2);
+      u->groups = sp_xrealloc(u->groups, glen + l + 2);
       if (glen) u->groups[glen++] = ',';
       memcpy(u->groups + glen, gname[g], l + 1);
       glen += l;
@@ -1595,7 +1688,7 @@ static int cs_hash_file(const char *path, int keep_markers, Sha256 *h, size_t *b
   char *buf = NULL; size_t n = 0, cap = 0, r;
   char chunk[65536];
   while ((r = fread(chunk, 1, sizeof chunk, f)) > 0) {
-    if (n + r > cap) { cap = (n + r) * 2; buf = cs_realloc(buf, cap); }
+    if (n + r > cap) { cap = (n + r) * 2; buf = sp_xrealloc(buf, cap); }
     memcpy(buf + n, chunk, r); n += r;
   }
   int bad = ferror(f);
@@ -1641,6 +1734,396 @@ static int cs_out_close(Out *o) {
   return (o->bad | ferror(o->main) | (fclose(o->main) != 0)) ? -1 : 0;
 }
 
+/* ---------- sp_program.h, unit by unit ----------
+
+   A program unit that includes sp_program.h depends on all of it, and the
+   header holds every class's struct: an instance variable added to one
+   class changed one struct and missed every program unit. So instead each
+   program unit carries the pieces of the header it can reach, in the
+   header's order: every piece that declares a name its text names, and,
+   transitively, every piece that declares a name such a piece names. The
+   unit then includes sp_rt.h only, plus the sp_sys_prog*.h files of the
+   pieces it carries, whose hashes are its hdr_hash. Its text, sp_rt.h and
+   those files are all cc reads, and all are in its cache key, so a cached
+   object is the one this text compiles to whatever the closure got wrong:
+   a piece left out is missing from the compile as well as from the key,
+   in a from-scratch build just the same. What the closure has to get
+   right is only that the unit means what the single unit meant, and a
+   piece a unit needs and lacks is an error there: a name undeclared, a
+   struct whose layout it uses while incomplete.
+
+   A piece's declared names are read generously: the tag after every
+   `struct`/`union`/`enum`, every identifier in an enum's body, and every
+   identifier that is not a keyword at the declaration's top level or in a
+   declarator's parentheses (any `(` but the one after a declarator's
+   name or its `)`, which opens a parameter list), less the names a typedef
+   before it
+   declared, which there are type specifiers (redeclaring one is a typedef
+   of the same type again, which changes nothing). A name read that is not
+   declared only adds pieces. The carried pieces keep the header's order, so
+   each name a piece uses is declared before it as it was in the header.
+   Anything in the program region that is not a plain declaration (a
+   directive line cc -E kept, a #pragma that applies to the declarations
+   after it whatever they name, in a helper's body as well; a file-scope
+   asm; a _Static_assert; a tag defined inside __typeof__; a constructor or
+   destructor, which runs though no unit names it) turns this off:
+   every program unit includes sp_program.h then, as before, and its key
+   has program_hash. So does SPINEL_UNIT_SHARED_HEADER=1. A typedef with an
+   attribute declares every name at its top level, typedef names included,
+   since it may redeclare one with the attribute added. */
+
+static void cs_piece_add(Split *S, int item, int decl, const Out *o) {
+  if (S->npc == S->pccap) { S->pccap = S->pccap ? S->pccap * 2 : 1024; S->pc = sp_xrealloc(S->pc, sizeof *S->pc * (size_t)S->pccap); }
+  CsPiece *p = &S->pc[S->npc++];
+  p->item = item; p->decl = decl;
+  p->side = o->side ? o->nside - 1 : -1;
+}
+
+/* The text a piece stands for in the header: a pinned entry's declaration,
+   an item's whole text. A function's head [st, body) is where its names
+   are declared; its body only uses names. */
+static void cs_piece_span(const Split *S, const CsPiece *p, size_t *st, size_t *hd, size_t *en) {
+  const Item *x;
+  if (p->decl >= 0) {
+    const CsDecl *d = &S->decl[p->decl];
+    x = &S->it[d->item];
+    *st = x->st;
+    *en = *hd = d->kind == DK_FN ? x->body : x->en;
+    return;
+  }
+  x = &S->it[p->item];
+  *st = x->st; *en = x->en;
+  *hd = x->kind == IT_FN ? x->body : x->en;
+}
+
+static int cs_is_kw(const char *w, size_t l) {
+  static const char *const kw[] = {
+    "typedef", "extern", "static", "auto", "register", "const", "volatile", "restrict", "__restrict",
+    "__restrict__", "inline", "__inline", "__inline__", "_Noreturn", "__thread", "_Thread_local",
+    "signed", "__signed__", "__signed", "unsigned", "short", "long", "int", "char", "float", "double",
+    "void", "_Bool", "_Complex", "__complex__", "struct", "union", "enum", "__extension__", "_Atomic",
+    "__const", "__volatile__", "__volatile", "sizeof", "_Alignof", "__alignof__"
+  };
+  for (size_t k = 0; k < sizeof kw / sizeof kw[0]; k++)
+    if (strlen(kw[k]) == l && memcmp(kw[k], w, l) == 0) return 1;
+  return 0;
+}
+
+/* A word whose parenthesised group is not part of a declarator */
+static int cs_is_group_word(const char *w, size_t l) {
+  static const char *const gw[] = {
+    "__attribute__", "__attribute", "__asm__", "__asm", "asm", "__typeof__", "__typeof", "typeof",
+    "_Alignas", "__declspec"
+  };
+  for (size_t k = 0; k < sizeof gw / sizeof gw[0]; k++)
+    if (strlen(gw[k]) == l && memcmp(gw[k], w, l) == 0) return 1;
+  return 0;
+}
+
+static const char *cs_pstr(Split *S, const char *s, size_t l) {
+  if (S->npstr == S->pscap) { S->pscap = S->pscap ? S->pscap * 2 : 1024; S->pstr = sp_xrealloc(S->pstr, sizeof *S->pstr * (size_t)S->pscap); }
+  char *c = sp_xmalloc(l + 1);
+  memcpy(c, s, l); c[l] = 0;
+  return S->pstr[S->npstr++] = c;
+}
+
+/* The names [st, en) declares (generously, as above), each passed to fn
+   with what it is: 0 a name at the top level or in a declarator's
+   parentheses, 1 a tag, 2 a word in an enum's body. -1 when it holds a
+   directive line. */
+typedef void (*CsNameFn)(Split *S, const char *s, size_t l, int tag, int node);
+static int cs_decl_names(Split *S, size_t st, size_t en, CsNameFn fn, int node) {
+  const char *t = S->t;
+  char stk[512];   /* per open bracket: 0 other, 1 a declarator's parens, 2 an enum's body */
+  int sp = 0, nother = 0, nenum = 0, ptag = 0, penum = 0;
+  int pname = 0;   /* the last token was a name that is not a type word, or a `)` */
+  for (size_t i = st; i < en; ) {
+    char ch = t[i];
+    if (ch == '"' || ch == '\'') { i = skip_lit(t, en, i); ptag = penum = pname = 0; continue; }
+    if (ch == '#' && (i == st || t[i - 1] == '\n')) {   /* a marker inside the item, or a directive */
+      if (!is_marker(t, i, en)) return -1;
+      while (i < en && t[i] != '\n') i++;
+      continue;
+    }
+    if (is_idch(ch)) {
+      size_t s = i;
+      while (i < en && is_idch(t[i])) i++;
+      size_t l = i - s;
+      if (t[s] >= '0' && t[s] <= '9') { ptag = penum = pname = 0; continue; }
+      if (cs_is_group_word(t + s, l)) {
+        size_t g = i;
+        i = skip_group(t, i, en);
+        /* a tag defined inside __typeof__(struct T { ... }) is declared
+           there, which this reading does not see */
+        int tyof = (l == 6 && !memcmp(t + s, "typeof", 6)) || (l == 8 && !memcmp(t + s, "__typeof", 8)) ||
+                   (l == 10 && !memcmp(t + s, "__typeof__", 10));
+        if (tyof && memchr(t + g, '{', i - g)) return -1;
+        continue;
+      }
+      if ((l == 6 && (!memcmp(t + s, "struct", 6))) || (l == 5 && !memcmp(t + s, "union", 5))) { ptag = 1; penum = 0; continue; }
+      if (l == 4 && !memcmp(t + s, "enum", 4)) { ptag = 1; penum = 1; continue; }
+      if (ptag) { fn(S, t + s, l, 1, node); ptag = pname = 0; continue; }   /* penum stays: `enum E {` */
+      penum = 0;
+      int kw = cs_is_kw(t + s, l);
+      pname = !kw && nm_find(&S->ktype, t + s, l) < 0;
+      if (nenum) fn(S, t + s, l, 2, node);
+      else if (nother == 0 && !kw) fn(S, t + s, l, 0, node);
+      continue;
+    }
+    if (ch == '(' || ch == '[' || ch == '{') {
+      if (sp == (int)sizeof stk) return -1;
+      char k = 0;
+      if (ch == '{' && penum) k = 2;
+      else if (ch == '(' && nother == 0) {
+        size_t q = i + 1;
+        while (q < en && (t[q] == ' ' || t[q] == '\n' || t[q] == '\t')) q++;
+        /* after a declarator's name or its `)` a `(` is a parameter list;
+           after a type, `(`, `}`, `,` or `*` it opens a declarator
+           (`int (T)`, `int ((T))`, `struct {...} (T)`, `int X, (T)`) */
+        if (!pname || (q < en && (t[q] == '*' || t[q] == '^' || t[q] == '('))) k = 1;
+      }
+      stk[sp++] = k;
+      if (k == 0) nother++;
+      if (k == 2) { nenum++; nother++; }
+      ptag = penum = pname = 0;
+      i++;
+      continue;
+    }
+    if (ch == ')' || ch == ']' || ch == '}') {
+      if (sp > 0) {
+        char k = stk[--sp];
+        if (k != 1) nother--;
+        if (k == 2) nenum--;
+      }
+      ptag = penum = 0;
+      pname = ch == ')';
+      i++;
+      continue;
+    }
+    if (ch != ' ' && ch != '\n' && ch != '\t' && ch != '\r') ptag = penum = pname = 0;
+    i++;
+  }
+  return 0;
+}
+
+/* name -> v in m, the key kept (cs_pstr) only when it is new */
+static void cs_nm_set(Split *S, NameMap *m, const char *s, size_t l, int v) {
+  if (nm_find(m, s, l) < 0) { nm_put(m, cs_pstr(S, s, l), v); return; }
+  char buf[256];
+  if (l < sizeof buf) { memcpy(buf, s, l); buf[l] = 0; nm_put(m, buf, v); }
+  else nm_put(m, cs_pstr(S, s, l), v);   /* updates the value; the copy only keys the lookup */
+}
+
+/* The typedef names declared so far (ktype): at a declaration's top level
+   they are its type specifiers, not names it declares. */
+static void cs_name_ktype(Split *S, const char *s, size_t l, int tag, int node) {
+  (void)node;
+  if (tag == 0) cs_nm_set(S, &S->ktype, s, l, 1);
+}
+
+/* A name the node declares: an entry on the name's chain (name -> pdecl
+   entries -> nodes), the newest first. */
+static void cs_pdecl_add(Split *S, const char *s, size_t l, int node) {
+  int h = nm_find(&S->pnames, s, l);
+  if (h >= 0 && S->pdecl_node[h] == node) return;     /* this node again */
+  if (S->npdecl == S->pdcap) {
+    S->pdcap = S->pdcap ? S->pdcap * 2 : 4096;
+    S->pdecl_node = sp_xrealloc(S->pdecl_node, sizeof(int) * (size_t)S->pdcap);
+    S->pdecl_next = sp_xrealloc(S->pdecl_next, sizeof(int) * (size_t)S->pdcap);
+  }
+  int e = S->npdecl++;
+  S->pdecl_node[e] = node;
+  S->pdecl_next[e] = h;
+  cs_nm_set(S, &S->pnames, s, l, e);
+}
+static void cs_name_decl(Split *S, const char *s, size_t l, int tag, int node) {
+  if (tag == 0 && nm_find(&S->ktype, s, l) >= 0) return;   /* a type specifier */
+  cs_pdecl_add(S, s, l, node);
+}
+/* The same for a typedef that carries an attribute: it may redeclare a
+   typedef name with the attribute added (`typedef int T
+   __attribute__((aligned(16)));`), which changes T, so a typedef name there
+   counts as declared too (as a type specifier it only adds pieces). */
+static void cs_name_decl_attr(Split *S, const char *s, size_t l, int tag, int node) {
+  cs_pdecl_add(S, s, l, node);
+  (void)tag;
+}
+
+/* Does [st, en) name an attribute (__attribute__, _Alignas, __declspec)? */
+static int cs_has_attr(const char *t, size_t st, size_t en) {
+  for (size_t i = st; i < en; ) {
+    if (t[i] == '"' || t[i] == '\'') { i = skip_lit(t, en, i); continue; }
+    if (!is_idch(t[i])) { i++; continue; }
+    size_t s = i;
+    while (i < en && is_idch(t[i])) i++;
+    size_t l = i - s;
+    if ((l == 13 && !memcmp(t + s, "__attribute__", 13)) || (l == 11 && !memcmp(t + s, "__attribute", 11)) ||
+        (l == 8 && !memcmp(t + s, "_Alignas", 8)) || (l == 10 && !memcmp(t + s, "__declspec", 10)))
+      return 1;
+  }
+  return 0;
+}
+
+/* Does [st, en) name a constructor or destructor attribute? Such a helper
+   runs at startup or exit though no unit names it. */
+static int cs_has_ctor(const char *t, size_t st, size_t en) {
+  for (size_t i = st; i < en; ) {
+    if (t[i] == '"' || t[i] == '\'') { i = skip_lit(t, en, i); continue; }
+    if (!is_idch(t[i])) { i++; continue; }
+    size_t s = i;
+    while (i < en && is_idch(t[i])) i++;
+    size_t l = i - s;
+    if ((l == 11 && !memcmp(t + s, "constructor", 11)) || (l == 15 && !memcmp(t + s, "__constructor__", 15)) ||
+        (l == 10 && !memcmp(t + s, "destructor", 10)) || (l == 14 && !memcmp(t + s, "__destructor__", 14)))
+      return 1;
+  }
+  return 0;
+}
+
+/* Does [st, en) hold a directive line (a marker is not one)? A #pragma in
+   a helper's body applies to the declarations after the helper. */
+static int cs_has_directive(const char *t, size_t st, size_t en) {
+  for (size_t i = st; i < en; i++)
+    if (t[i] == '#' && (i == st || t[i - 1] == '\n') && !is_marker(t, i, en)) return 1;
+  return 0;
+}
+
+/* Is the program-region item a plain declaration a unit may carry or
+   leave out by what it names? */
+static int cs_piece_plain(const Split *S, const CsPiece *p) {
+  if (p->decl >= 0) return 1;
+  const Item *x = &S->it[p->item];
+  if (x->kind != IT_HDR) return 1;   /* an inline helper or its prototype */
+  const char *t = S->t;
+  return starts_with_word(t, x->st, x->en, "typedef") || starts_with_word(t, x->st, x->en, "extern") ||
+         starts_with_word(t, x->st, x->en, "struct") || starts_with_word(t, x->st, x->en, "union") ||
+         starts_with_word(t, x->st, x->en, "enum");
+}
+
+/* After the headers are written: the nodes (a piece of sp_program.h each,
+   or every piece of one sp_sys_prog*.h), the names each declares, and the
+   nodes each depends on. Leaves S->closure 0 when the program region holds
+   a piece that is not a plain declaration. */
+static int cs_closure_index(Split *S, int npg) {
+  S->closure = 0;
+  if (S->opts->shared_header) return 0;
+  for (int k = 0; k < S->npc; k++) if (!cs_piece_plain(S, &S->pc[k])) return 0;
+  const char *t = S->t;
+  /* the runtime region's typedef names */
+  for (int k = 0; k < S->nit; k++) {
+    const Item *x = &S->it[k];
+    if (x->region) break;
+    if (x->kind == IT_HDR && starts_with_word(t, x->st, x->en, "typedef") &&
+        cs_decl_names(S, x->st, x->en, cs_name_ktype, -1) != 0) return 0;
+  }
+  S->nd = sp_xcalloc((size_t)S->npc + 1, sizeof *S->nd);
+  S->nnd = 0;
+  for (int k = 0; k < S->npc; k++) {
+    CsPiece *p = &S->pc[k];
+    if (S->nnd && p->side >= 0 && S->nd[S->nnd - 1].side == p->side) { S->nd[S->nnd - 1].np++; continue; }
+    CsNode *n = &S->nd[S->nnd++];
+    n->p0 = k; n->np = 1; n->side = p->side;
+  }
+  /* names, in header order: a typedef's names are type specifiers for the
+     pieces after it */
+  for (int j = 0; j < S->nnd; j++) {
+    CsNode *n = &S->nd[j];
+    for (int k = n->p0; k < n->p0 + n->np; k++) {
+      CsPiece *p = &S->pc[k];
+      size_t st, hd, en;
+      cs_piece_span(S, p, &st, &hd, &en);
+      /* a body uses names only, but a directive in it reaches past it */
+      if (hd < en && cs_has_directive(t, hd, en)) return 0;
+      /* a constructor or destructor runs though no unit names it */
+      if (cs_has_ctor(t, st, hd)) return 0;
+      int tdef = p->decl < 0 && S->it[p->item].kind == IT_HDR && starts_with_word(t, st, en, "typedef");
+      if (cs_decl_names(S, st, hd, tdef && cs_has_attr(t, st, hd) ? cs_name_decl_attr : cs_name_decl, j) != 0)
+        return 0;
+      /* the name the split itself read a function or an entry by, whatever
+         the reading above made of it */
+      const char *nm = p->decl >= 0 ? S->decl[p->decl].name : S->it[p->item].name;
+      if (nm[0] && (p->decl >= 0 || S->it[p->item].kind != IT_HDR)) cs_pdecl_add(S, nm, strlen(nm), j);
+      if (p->decl < 0 && S->it[p->item].kind == IT_HDR && starts_with_word(t, st, en, "typedef") &&
+          cs_decl_names(S, st, hd, cs_name_ktype, j) != 0) return 0;
+    }
+  }
+  /* each node's dependencies: the nodes that declare a name it names */
+  int *seen = sp_xmalloc(sizeof(int) * (size_t)(S->nnd + 1));
+  for (int j = 0; j < S->nnd; j++) seen[j] = -1;
+  int ndep = 0, dcap = 0;
+  for (int j = 0; j < S->nnd; j++) {
+    CsNode *n = &S->nd[j];
+    n->dep0 = ndep;
+    seen[j] = j;
+    for (int k = n->p0; k < n->p0 + n->np; k++) {
+      size_t st, hd, en;
+      cs_piece_span(S, &S->pc[k], &st, &hd, &en);
+      for (size_t i = st; i < en; ) {
+        char ch = t[i];
+        if (ch == '"' || ch == '\'') { i = skip_lit(t, en, i); continue; }
+        if (!is_idch(ch)) { i++; continue; }
+        size_t s = i;
+        while (i < en && is_idch(t[i])) i++;
+        if (t[s] >= '0' && t[s] <= '9') continue;
+        for (int e = nm_find(&S->pnames, t + s, i - s); e >= 0; e = S->pdecl_next[e]) {
+          int d = S->pdecl_node[e];
+          if (seen[d] == j) continue;
+          seen[d] = j;
+          if (ndep == dcap) { dcap = dcap ? dcap * 2 : 4096; S->dep = sp_xrealloc(S->dep, sizeof(int) * (size_t)dcap); }
+          S->dep[ndep++] = d;
+        }
+      }
+    }
+    n->ndep = ndep - n->dep0;
+  }
+  free(seen);
+  /* each side file's hash, for the units that include it */
+  S->nside = npg;
+  S->side_hash = sp_xcalloc((size_t)npg + 1, sizeof *S->side_hash);
+  for (int g = 0; g < npg; g++) {
+    char path[4200];
+    snprintf(path, sizeof path, "%s/sp_sys_prog%d.h", S->dir, g);
+    Sha256 h; unsigned char dg[32]; size_t bytes = 0;
+    sha256_init(&h);
+    if (cs_hash_file(path, S->opts->keep_markers, &h, &bytes) != 0) return -1;
+    sha256_final(&h, dg);
+    for (int k = 0; k < 32; k++) snprintf(S->side_hash[g] + 2 * k, 3, "%02x", dg[k]);
+  }
+  S->nmark = sp_xcalloc((size_t)S->nnd + 1, sizeof(int));
+  S->closure = 1;
+  return 0;
+}
+
+/* Mark the nodes [st, en) names, and what they depend on, with stamp v;
+   stk is room for every node. */
+static void cs_close_over(Split *S, size_t st, size_t en, int v, int *stk) {
+  const char *t = S->t;
+  int sp = 0;
+  for (size_t i = st; i < en; ) {
+    char ch = t[i];
+    if (ch == '"' || ch == '\'') { i = skip_lit(t, en, i); continue; }
+    if (!is_idch(ch)) { i++; continue; }
+    size_t s = i;
+    while (i < en && is_idch(t[i])) i++;
+    if (t[s] >= '0' && t[s] <= '9') continue;
+    for (int e = nm_find(&S->pnames, t + s, i - s); e >= 0; e = S->pdecl_next[e]) {
+      int d = S->pdecl_node[e];
+      if (S->nmark[d] == v) continue;
+      S->nmark[d] = v;
+      stk[sp++] = d;
+    }
+    while (sp > 0) {
+      const CsNode *n = &S->nd[stk[--sp]];
+      for (int q = 0; q < n->ndep; q++) {
+        int d = S->dep[n->dep0 + q];
+        if (S->nmark[d] == v) continue;
+        S->nmark[d] = v;
+        stk[sp++] = d;
+      }
+    }
+  }
+}
+
 /* sp_rt.h: the runtime region as c_split's header has it (types, externs,
    inline bodies, the other functions' prototypes). sp_program.h: sp_rt.h,
    the program region's untagged types and inline helpers, and ahead of
@@ -1658,6 +2141,7 @@ static int cs_write_headers(Split *S, CSplitResult *res) {
   Out orr, opp;
   out_init(&orr, hr, S->dir, "rt");
   out_init(&opp, hp, S->dir, "prog");
+  put_hidden_macro(hr);
   fputs("#include \"sp_rt.h\"\n", hp);
   int *pins = NULL, npin = 0, pcap = 0;
   for (int k = 0; k < S->nit; k++) {
@@ -1688,13 +2172,17 @@ static int cs_write_headers(Split *S, CSplitResult *res) {
       cs_refs(S, x->st, x->en, &pins, &npin, &pcap);
       qsort(pins, (size_t)npin, sizeof *pins, cmpint);
       if (npin) out_sync(o, t, x);
-      for (int j = 0; j < npin; j++) { put_decl(o->f, S, &S->decl[pins[j]]); S->decl[pins[j]].pinned = 1; }
+      for (int j = 0; j < npin; j++) {
+        put_decl(o->f, S, &S->decl[pins[j]]); S->decl[pins[j]].pinned = 1;
+        cs_piece_add(S, k, pins[j], o);
+      }
       if (npin) o->line = -1;
       out_sync(o, t, x);
       put_body(o->f, t, x->st, x->en);
     }
     else if (hdr) { out_sync(o, t, x); fwrite(t + x->st, 1, x->en - x->st, o->f); }
     else continue;
+    cs_piece_add(S, k, -1, o);
     fputc('\n', o->f);
     out_advance(o, t, x->st, x->en, 1);
   }
@@ -1708,7 +2196,63 @@ static int cs_write_headers(Split *S, CSplitResult *res) {
   if (cs_header_hash(S->dir, "sp_rt.h", "rt", nrt, keep, res->rt_hash) != 0 ||
       cs_header_hash(S->dir, "sp_program.h", "prog", npg, keep, res->program_hash) != 0)
     return -1;
-  return 0;
+  memcpy(S->program_hash, res->program_hash, 65);
+  return cs_closure_index(S, npg);
+}
+
+/* The slice of sp_program.h that unit ui carries: the nodes its text
+   names (its items, and the declarations it imports) and the nodes those
+   depend on, written in the header's order as the header has them, a side
+   file's node as its #include. cu->hdr_hash: the hash of the side files'
+   hashes, "" when it includes none. */
+static int cs_write_slice(Split *S, int ui, Out *o, CSplitUnit *cu) {
+  const char *t = S->t;
+  const CsUnit *u = &S->u[ui];
+  int v = ui + 1;
+  int *stk = sp_xmalloc(sizeof(int) * (size_t)(S->nnd + 1));
+  int *imp = NULL, nimp = 0, icap = 0;
+  S->stamp++;
+  for (int j = 0; j < u->nitems; j++) {
+    const Item *x = &S->it[u->items[j]];
+    cs_refs(S, x->st, x->en, &imp, &nimp, &icap);
+    cs_close_over(S, x->st, x->en, v, stk);
+  }
+  for (int d = 0; d < nimp; d++) {
+    const CsDecl *e = &S->decl[imp[d]];
+    const Item *x = &S->it[e->item];
+    cs_close_over(S, x->st, e->kind == DK_FN ? x->body : x->en, v, stk);
+  }
+  free(imp); free(stk);
+  Sha256 h; unsigned char dg[32];
+  int nh = 0;
+  sha256_init(&h);
+  FILE *f = o->f;
+  for (int j = 0; j < S->nnd; j++) {
+    if (S->nmark[j] != v) continue;
+    const CsNode *n = &S->nd[j];
+    if (n->side >= 0) {
+      fprintf(f, "#include \"sp_sys_prog%d.h\"\n", n->side);
+      o->mfile = 0; o->line = -1;
+      sha256_update(&h, S->side_hash[n->side], 64);
+      nh++;
+      continue;
+    }
+    for (int k = n->p0; k < n->p0 + n->np; k++) {
+      const CsPiece *p = &S->pc[k];
+      const Item *x = &S->it[p->item];
+      out_sync(o, t, x);
+      if (p->decl >= 0) { put_decl(f, S, &S->decl[p->decl]); o->line = -1; continue; }
+      if (x->kind == IT_FN) put_body(f, t, x->st, x->en);
+      else fwrite(t + x->st, 1, x->en - x->st, f);
+      fputc('\n', f);
+      out_advance(o, t, x->st, x->en, 1);
+    }
+  }
+  if (nh) {
+    sha256_final(&h, dg);
+    for (int k = 0; k < 32; k++) snprintf(cu->hdr_hash + 2 * k, 3, "%02x", dg[k]);
+  }
+  return ferror(f) ? -1 : 0;
 }
 
 /* One unit: the header it includes, then its items in text order with
@@ -1728,11 +2272,15 @@ static int cs_write_unit(Split *S, int ui, CSplitUnit *cu, const CSplitUnit *don
   snprintf(tmp, sizeof tmp, "%s/unit.tmp", S->dir);
   FILE *f = fopen(tmp, "wb");
   if (!f) return -1;
-  fprintf(f, "#include \"%s\"\n", u->kind == UK_RT ? "sp_rt.h" : "sp_program.h");
+  int carry = u->kind != UK_RT && S->closure;
+  fprintf(f, "#include \"%s\"\n", u->kind == UK_RT || carry ? "sp_rt.h" : "sp_program.h");
   Out o;
   out_init(&o, f, S->dir, "u");
   o.noside = 1;
   int *imp = NULL, nimp = 0, icap = 0;
+  cu->hdr_hash[0] = 0;
+  if (u->kind != UK_RT && !carry) memcpy(cu->hdr_hash, S->program_hash, 65);
+  if (carry && cs_write_slice(S, ui, &o, cu) != 0) { fclose(f); remove(tmp); return -1; }
   S->stamp++;
   for (int j = 0; j < u->nitems; j++) {
     Item *x = &S->it[u->items[j]];
@@ -1765,7 +2313,7 @@ static int cs_write_unit(Split *S, int ui, CSplitUnit *cu, const CSplitUnit *don
   snprintf(cu->label, sizeof cu->label, "%s", u->label);
   snprintf(cu->path, sizeof cu->path, "%s/unit_%.16s.c", S->dir, cu->hash);
   cu->is_rt = u->kind == UK_RT;
-  cu->groups = u->groups ? cs_strdup(u->groups) : NULL;
+  cu->groups = u->groups ? sp_xstrdup(u->groups) : NULL;
   /* the same name twice (the same text, or a 64-bit prefix collision)
      would compile one object for two units */
   for (int k = 0; k < ndone; k++)
@@ -1807,7 +2355,7 @@ int c_split_units_manifest(const char *path) {
 
 char *c_link_flags(const char *flags) {
   size_t n = strlen(flags);
-  char *out = cs_malloc(n + 1);
+  char *out = sp_xmalloc(n + 1);
   size_t w = 0;
   for (size_t i = 0; i < n; ) {
     if ((i == 0 || flags[i - 1] == ' ') && strncmp(flags + i, "-mllvm ", 7) == 0) {
@@ -1835,6 +2383,10 @@ static void cs_split_free(Split *S) {
   free(S->u); free(S->decl); free(S->ptag); free(S->tag_group);
   nm_free(&S->tags); nm_free(&S->groups); nm_free(&S->inl); nm_free(&S->vars); nm_free(&S->dmap);
   free(S->it); free(S->up);
+  nm_free(&S->pnames); nm_free(&S->ktype);
+  for (int k = 0; k < S->npstr; k++) free(S->pstr[k]);
+  free(S->pstr); free(S->pc); free(S->nd); free(S->dep); free(S->pdecl_node); free(S->pdecl_next);
+  free(S->side_hash); free(S->nmark);
 }
 
 int c_split_units(const char *pre_path, const char *out_dir, const CSplitOpts *opts, CSplitResult *res) {
@@ -1845,7 +2397,7 @@ int c_split_units(const char *pre_path, const char *out_dir, const CSplitOpts *o
   long fl = ftell(in);
   fseek(in, 0, SEEK_SET);
   if (fl <= 0) { fclose(in); return -1; }
-  char *raw = cs_malloc((size_t)fl + 1);
+  char *raw = sp_xmalloc((size_t)fl + 1);
   size_t n = fread(raw, 1, (size_t)fl, in);
   fclose(in);
   raw[n] = 0;
@@ -1870,7 +2422,7 @@ int c_split_units(const char *pre_path, const char *out_dir, const CSplitOpts *o
     rc = cs_write_headers(&S, res);
   }
   if (rc == 0) {
-    res->units = cs_calloc((size_t)S.nu + 1, sizeof *res->units);
+    res->units = sp_xcalloc((size_t)S.nu + 1, sizeof *res->units);
     for (int j = 0; j < S.nu && rc == 0; j++) {
       rc = cs_write_unit(&S, j, &res->units[j], res->units, j);
       if (rc == 0) res->n++;

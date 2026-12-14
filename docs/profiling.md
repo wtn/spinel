@@ -116,12 +116,13 @@ The name is the best one available, in this order:
 2. **The C function** (`sp_Tree_walk.constprop.0.isra.0`, `_sp_main_body`,
    `sp_str_repeat`) from the executable's own symbol table. Methods compile to
    `static` functions, which only that table lists; on Linux the report reads
-   it from `/proc/self/exe`. `--profile` and `-g` builds keep it, and so does
-   the default build -- only an explicitly stripped binary loses it.
+   it from `/proc/self/exe`. Build with `--profile` or `-g` to keep it --
+   default release builds strip local/debug symbols.
 3. **What the dynamic symbol table knows**, else the raw address
-   (`./app(+0x2bc5) [0x5a0a1e7acbc5]`) -- a stripped binary, or a platform
-   other than Linux/ELF. `addr2line -f -e ./app 0x2bc5` on an unstripped copy
-   of the same build still turns that into a name.
+   (`./app(+0x2bc5) [0x5a0a1e7acbc5]`) -- a stripped release binary, or a
+   platform other than Linux/ELF. `addr2line -f -e ./app 0x2bc5` on an
+   unstripped (`--profile` / `-g`) copy of the same build still turns that
+   into a name.
 
 A site names the function the allocation's caller ended up in after C
 inlining, which is not always a method: a method the compiler inlined into
@@ -291,6 +292,19 @@ costs a flag test. A phase that did not run (a `-c` build has no `cc_*`) or fail
 nothing, so a failed build is not a sample. Record the compiler, the input,
 the flags, the host and the cache state beside the lines; they are not in them.
 
+### A faster compiler binary: `make pgo`
+
+The frontend is CPU-bound pointer chasing, which profile-guided optimization
+helps. `make pgo` builds an instrumented `bin/spinel`, runs it over inputs the
+repository ships (`scripts/pgo-train.sh`: a `test/scale/gen.sh` program and
+every 60th `test/*.rb`), and rebuilds with the profile. The generated C is
+byte-identical to the stock build's; on a ~50 MB generated-C application the
+compiler's user CPU time dropped by 7-18% (about 12% on average; `-O3`, `-flto`, jemalloc and
+glibc malloc tunables were measured and gave nothing). It works with gcc, and
+with clang when `llvm-profdata` is installed. It rebuilds the compiler twice
+and takes a few minutes; the profile is left in `build/pgo`. Only the compiler
+binary changes, not the runtime or the programs it compiles.
+
 ### Incremental builds
 
 `--incremental` cuts the generated C into units of about `--unit-bytes=N`
@@ -302,13 +316,36 @@ default the cores up to 16) and links. `--cache-stats` prints
 `$HOME/.cache/spinel`; `SPINEL_NO_CACHE=1` compiles everything without
 touching it, `SPINEL_KEEP_UNITS=1` keeps the units. A body edit that keeps
 its types misses the one unit that holds its class; a changed type misses
-the callers' units too; an added instance variable or class misses every
-unit of the program but none of the runtime's, which are shared by every
-program built with the same flags. The frontend runs in full every time, so
+the callers' units too; an added instance variable misses the units that
+read its class's struct. No edit misses a unit of the runtime: those are
+shared by every program built with the same flags. The frontend runs in
+full every time, so
 a warm build costs the frontend, a few unit compiles and the link. A
 `--target=wasm32-wasi` build splits and caches the same way, with the
 wasi-sdk's clang compiling the units and wasm-ld linking them. What it
 gives up against a release build is in [limitations.md](limitations.md).
+
+A unit's cache key is everything its compile reads: the C compiler's
+identity (`--version`, `-dumpmachine`, `-v`, the host's system and
+machine), the flags, the hash of the runtime header `sp_rt.h`, the unit's
+own text (without its line markers, which cannot reach an object built
+without debug info; with them under `-g`, plus the directory cc runs in)
+and the hashes of the system-header files it includes. A program unit does
+not include the program header `sp_program.h` (the program's types,
+typedefs, externs and inline helpers) whole: it carries in its own text
+the pieces of it its code reaches -- every piece that declares a name the
+unit names, and every piece that declares a name such a piece names -- in
+the header's order. So adding an instance variable changes the text, and
+the key, of the units that carry that class's struct and of no other, and
+a piece the reading of names got wrong is missing from the compile as well
+as from the key, never a stale object. A program whose header part holds
+anything but plain declarations (a `#pragma` or other directive line, a
+file-scope `asm`, a `_Static_assert`) keeps the shared header: every
+program unit includes it, and its hash is in every program unit's key, so
+any change to it misses them all (`SPINEL_UNIT_SHARED_HEADER=1` forces
+this). Under `-g` the carried pieces keep their line markers, so an edit
+that moves the lines of the program's types misses the units that carry
+them, as an edit that moves a unit's own lines does.
 
 `make incremental-bench` measures it on the scale program. On a 4-core VM,
 `gen.sh 100` (`INCREMENTAL_BENCH_K=100`):
@@ -350,8 +387,26 @@ Here the frontend is about 115 s of every build (this VM runs the s400
 frontend three times slower than the machine the design was measured on),
 so a warm build after a one- or two-unit edit is 118 to 131 s against 208 s
 for the plain build, and the two unit sizes are within the run-to-run noise
-of each other except on the instance-variable edit, which recompiles every
-program and tagged unit and favours the larger units.
+of each other except on the instance-variable edit, which recompiled every
+program and tagged unit and favoured the larger units.
+
+Both tables were measured while every program unit included the whole
+program header, so the instance-variable rows missed every program unit.
+Since program units carry their slice of it, on another 4-core machine
+(`gen.sh 100`, 256K units, the same build before and after):
+
+| build | before: wall (s) | units / miss | after: wall (s) | units / miss |
+|---|---|---|---|---|
+| warm, an instance variable added | 16.0 | 19 / 17 | 8.4 | 19 / 4 |
+| warm, a literal in a body | 7.4 | 19 / 1 | 7.3 | 19 / 1 |
+| no-op rebuild | 4.5 | 19 / 0 | 4.5 | 19 / 0 |
+
+On a 100,000-line application (181 units, 4 jobs), one instance variable
+added to one controller missed 179 units and took 139 s of unit compiles;
+it misses 13 now, the units whose code reaches that controller's struct
+(its own, the router's, the dispatcher's, its callers'), in 11 s. The
+other rows are as they were: the split, which now also works out each
+unit's slice, takes 2.1-2.6 s where it took 1.6-2.1 s.
 
 ## Source positions of a generated .rb
 

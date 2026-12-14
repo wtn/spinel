@@ -11,7 +11,6 @@
 int  class_is_prim_reopen(Compiler *c, int k);
 const int *comp_prim_reopen_classes(Compiler *c, int *n);   /* the classes it answers for, per class table */
 const int *comp_exc_subclasses(Compiler *c, int *n);        /* ...and class_is_exc_subclass's */
-int  exc_arm_definer(Compiler *c, int k, const char *name);
 int  poly_arm_refuses_none(Compiler *c, int mi, char *exp, size_t n);
 void emit_poly_arity_raise(Buf *b, const char *msg);
 void emit_unbox_poly_ret(Compiler *c, TyKind slot, const char *expr, Buf *b);
@@ -129,7 +128,7 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
                              int *atmp, TyKind *atmp_ty, const PolyKw *kw, const int *htmp, int is_setter_val,
                              int splat_a, int splat_last, int stk, int blk_tmp2, Buf *b);
 void emit_kwh_sym_hash(Compiler *c, const PolyKw *kw, Scope *skip_kw, Buf *out);
-void emit_poly_fetch_absent(Compiler *c, int argc, const int *atmp, TyKind dty,
+void emit_poly_fetch_absent(Compiler *c, int argc, const int *atmp, TyKind dty, int dty_h,
                             int key_node, TyKind ret, TyKind trt, Buf *b);
 void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecialsN *ps, const PolyTemps *T,
                        const PolyKw *kw, int splat_a, int is_aref, int is_fetch, Buf *b);
@@ -147,12 +146,13 @@ void emit_kwh_pos_hash(Compiler *c, const PolyKw *kw, int boxed, Buf *out);
    hash stay in the dispatch? The hash is the dispatch's own kind (a
    PolyPolyHash for a key of any kind, a SymPolyHash otherwise); a String-keyed
    Integer / String / poly valued parameter is rebuilt from it at the call
-   (sp_StrIntHash_from_poly_hash). Any other hash kind drops the arm. The
+   (sp_StrIntHash_from_poly_hash), and one that takes keys of any class from
+   the SymPolyHash (sp_PolyPolyHash_from_poly). Any other hash kind drops the arm. The
    three tests -- cplan_arm_args_fit, poly_cls_value_cands and the poly plan's
    arm_key_incompat -- must stay identical. */
 static inline int kwh_param_fits(TyKind kpt, int kwall_any) {
   if (!ty_is_hash(kpt)) return 1;
-  if (kpt == (kwall_any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH)) return 1;
+  if (kpt == TY_POLY_POLY_HASH || (!kwall_any && kpt == TY_SYM_POLY_HASH)) return 1;
   return kwall_any && (kpt == TY_STR_INT_HASH || kpt == TY_STR_STR_HASH || kpt == TY_STR_POLY_HASH);
 }
 int poly_call_blk_proc(Compiler *c, int id, int have);
@@ -180,6 +180,8 @@ int  emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const 
                          TyKind ret, int tv, int tr, int obj_default_done, Buf *b);
 int  poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, int diag,
                           int *ccls8, int *cmi8, char (*cexp8)[600], int *wants_blk);
+int  poly_cls_sg_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, int *csg);
+int  poly_is_cls_reflect_name(const char *name);
 int  poly_key_cls0(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
 int  poly_key_prim(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
 int  emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKind ret, int tv, int tr,

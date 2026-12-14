@@ -3,6 +3,9 @@
    editing builtins/ or boot/rides packages; `make boot-tables-check` fails when
    this file is stale. */
 
+static const char *const sp_gen_boot_backtrace_locations[] = {
+  "c:Thread::Backtrace", "l:__sp_backtrace_locations"
+};
 static const char *const sp_gen_boot_builtins_comparable[] = {
   "l:__cmp_repr", "m:between?", "m:clamp"
 };
@@ -18,7 +21,18 @@ static const char *const sp_gen_boot_builtins_enumerator[] = {
   "l:__enumw_each_with_object", "l:__enumw_filter_map", "l:__enumw_inject0", "l:__enumw_inject1",
   "l:__enumw_map", "l:__enumw_reject", "l:__enumw_select", "l:__enumw_str_bytes_with_index",
   "l:__enumw_str_chars_with_index", "l:__enumw_str_codepoints_with_index",
-  "l:__enumw_str_lines_with_index", "l:__enumw_with_index"
+  "l:__enumw_str_lines_with_index", "l:__enumw_with_index", "l:__strw_chain_all",
+  "l:__strw_chain_all_p", "l:__strw_chain_any", "l:__strw_chain_any_p", "l:__strw_chain_find",
+  "l:__strw_chain_find_index", "l:__strw_chain_find_index_of", "l:__strw_chain_first",
+  "l:__strw_chain_first_n", "l:__strw_chain_include", "l:__strw_chain_none",
+  "l:__strw_chain_none_p", "l:__strw_chain_one", "l:__strw_chain_one_p",
+  "l:__strw_chain_take_while", "l:__strw_chain_walk", "l:__strw_chars_all", "l:__strw_chars_all_p",
+  "l:__strw_chars_any", "l:__strw_chars_any_p", "l:__strw_chars_find", "l:__strw_chars_find_index",
+  "l:__strw_chars_find_index_of", "l:__strw_chars_first", "l:__strw_chars_first_n",
+  "l:__strw_chars_include", "l:__strw_chars_none", "l:__strw_chars_none_p", "l:__strw_chars_one",
+  "l:__strw_chars_one_p", "l:__strw_chars_take_while", "l:__strw_chars_wi_all",
+  "l:__strw_chars_wi_any", "l:__strw_chars_wi_find", "l:__strw_chars_wi_find_index",
+  "l:__strw_chars_wi_none", "l:__strw_chars_wi_one", "l:__strw_chars_wi_take_while"
 };
 static const char *const sp_gen_boot_builtins_file_foreach_first[] = {
   "l:__sp_foreach_first"
@@ -28,6 +42,9 @@ static const char *const sp_gen_boot_builtins_gem[] = {
 };
 static const char *const sp_gen_boot_builtins_integer[] = {
   "m:bit_length", "m:ceildiv", "m:digits", "m:fdiv", "m:gcd", "m:gcdlcm", "m:lcm", "m:remainder"
+};
+static const char *const sp_gen_boot_builtins_io_pipe[] = {
+  "l:__sp_pipe"
 };
 static const char *const sp_gen_boot_builtins_io_popen[] = {
   "l:__sp_popen"
@@ -46,6 +63,9 @@ static const char *const sp_gen_boot_builtins_object_space[] = {
 };
 static const char *const sp_gen_boot_builtins_process_detach[] = {
   "l:__no_waiter_pid", "m:detach", "m:pid"
+};
+static const char *const sp_gen_boot_builtins_process_fork[] = {
+  "l:__sp_kernel_fork", "m:_fork"
 };
 static const char *const sp_gen_boot_builtins_rbconfig[] = {
   "c:RbConfig"
@@ -76,18 +96,21 @@ static const char *const sp_gen_boot_unicode_normalize[] = {
 
 typedef struct { const char *lib; const char *const *entries; int n; } SpBootEntryTable;
 static const SpBootEntryTable sp_gen_boot_tables[] = {
+  { "backtrace_locations", sp_gen_boot_backtrace_locations, 2 },
   { "builtins/comparable", sp_gen_boot_builtins_comparable, 3 },
   { "builtins/enumerable", sp_gen_boot_builtins_enumerable, 33 },
-  { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 15 },
+  { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 53 },
   { "builtins/file_foreach_first", sp_gen_boot_builtins_file_foreach_first, 1 },
   { "builtins/gem", sp_gen_boot_builtins_gem, 1 },
   { "builtins/integer", sp_gen_boot_builtins_integer, 8 },
+  { "builtins/io_pipe", sp_gen_boot_builtins_io_pipe, 1 },
   { "builtins/io_popen", sp_gen_boot_builtins_io_popen, 1 },
   { "builtins/monitor", sp_gen_boot_builtins_monitor, 1 },
   { "builtins/monitor_mixin", sp_gen_boot_builtins_monitor_mixin, 1 },
   { "builtins/numeric", sp_gen_boot_builtins_numeric, 1 },
   { "builtins/object_space", sp_gen_boot_builtins_object_space, 3 },
   { "builtins/process_detach", sp_gen_boot_builtins_process_detach, 3 },
+  { "builtins/process_fork", sp_gen_boot_builtins_process_fork, 2 },
   { "builtins/rbconfig", sp_gen_boot_builtins_rbconfig, 1 },
   { "builtins/system_spawn", sp_gen_boot_builtins_system_spawn, 1 },
   { "builtins/thread_group", sp_gen_boot_builtins_thread_group, 1 },

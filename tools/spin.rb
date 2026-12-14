@@ -784,14 +784,16 @@ def ensure_native_allowed(name, command)
   exit 1
 end
 
-# Content hasher: prefer sha256, fall back for platforms without coreutils
-# naming (macOS ships shasum). cksum is the POSIX floor -- weak, but this is
-# a cache key, not a security boundary.
+# Content hasher: the first SHA-256 command of this host that prints the
+# hash of "abc" before any name: coreutils' sha256sum, Perl's shasum, then the
+# BSDs' own (sha256 -r on OpenBSD and FreeBSD, cksum -a sha256 on OpenBSD and
+# NetBSD). cksum is the POSIX floor -- weak, but
+# this is a cache key, not a security boundary.
+SPIN_SHA256_ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 def native_hasher
   return $spin_hasher if $spin_hasher != ""
-  ["sha256sum", "shasum -a 256", "cksum"].each do |h|
-    probe = sh_read("command -v " + h.split(" ")[0])
-    if probe != ""
+  ["sha256sum", "shasum -a 256", "sha256 -r", "cksum -a sha256"].each do |h|
+    if sh_read("printf abc | " + h + " 2>/dev/null").split(" ")[0].to_s == SPIN_SHA256_ABC
       $spin_hasher = h
       return h
     end
@@ -1961,8 +1963,9 @@ def cmd_pack(prj, targets, outdir)
 "        "CFLAGS ?= -O2#{cflags} -Ilib -Ilib/regexp -Ilib/regexp/shim
 "        "LIBS ?=#{libs}
 "        "#{threaded ? pack_pthread_probe(name) : ""}"        "# String#crypt is libc crypt(3): a separate library on glibc, inside
-"        "# libSystem on Darwin. The recipient's platform decides, not the packer's.
-"        "ifneq ($(shell uname -s),Darwin)
+"        "# libSystem on Darwin and libc on OpenBSD. The recipient's platform
+"        "# decides, not the packer's.
+"        "ifeq ($(filter Darwin OpenBSD,$(shell uname -s)),)
 "        "LIBS += -lcrypt
 "        "endif
 "        "
@@ -2051,6 +2054,18 @@ end
 
 # --- test --------------------------------------------------------------------
 
+# The exit status of a test that skips itself (automake's and Meson's).
+SKIP_STATUS = 77
+
+# The line `spin test` prints for a skipped test. One line of output is
+# printed after the test name; more lines are printed below the skip line.
+def skip_line(t, out)
+  reason = out.chomp
+  return "skip #{t}" if reason == ""
+  return "skip #{t}\n#{reason}" if reason.include?("\n")
+  "skip #{t}: #{reason}"
+end
+
 def cmd_test(prj, files, regen, extra)
   tests = prj.tests
   spin_die("no test/*.rb files") if tests.empty?
@@ -2075,20 +2090,54 @@ def cmd_test(prj, files, regen, extra)
   if regen
     tests.each do |t|
       src = File.join(prj.root, "test", t)
-      system("ruby#{inc} #{src} > #{src}.expected 2>&1")
+      tmp = File.join(tdir, "#{t}.#{Process.pid}.regen")
+      ran = system("ruby#{inc} #{src} > #{tmp} 2>&1")
+      spin_die("cannot capture the output of test/#{t}: #{tmp} was not written") unless File.exist?(tmp)
+      out = File.read(tmp)
+      File.delete(tmp)
+      if !ran && $?.exitstatus == SKIP_STATUS
+        puts skip_line(t, out)
+        next
+      end
+      File.write(src + ".expected", out)
       puts "regen #{t}"
     end
     return
   end
   # Incremental-build freshness bound: a test binary newer than every project
   # input AND the compiler binary may be reused without recompiling (#3202).
-  need = inputs_mtime(prj)
+  # Each test binary's bound is the project's inputs outside test/, the
+  # files of test/ that are no test of their own (fixtures, subdirectories),
+  # its own test file and the files it require_relative's: an edit to one
+  # test no longer rebuilds every other.
+  need = inputs_mtime(prj, tests: false)
   cm = File.exist?(spinel_bin) ? File.mtime(spinel_bin).to_i : 0
   need = cm if cm > need
+  td = File.join(prj.root, "test")
+  Dir.glob(File.join(td, "**", "*")).each do |f|
+    next unless File.file?(f)
+    next if File.dirname(f) == td && f.end_with?(".rb")
+    m = File.mtime(f).to_i
+    need = m if m > need
+  end
+  test_need = lambda do |t|
+    src = File.join(td, t)
+    n = need
+    next n unless File.file?(src)
+    m = File.mtime(src).to_i
+    n = m if m > n
+    File.read(src).scan(/require_relative\s*\(?\s*["']([^"']+)["']/).each do |(r)|
+      dep = File.expand_path(r.end_with?(".rb") ? r : r + ".rb", td)
+      next unless File.file?(dep)
+      m = File.mtime(dep).to_i
+      n = m if m > n
+    end
+    n
+  end
   bins = tests.map { |t| File.join(tdir, t[0..-4]) }
-  # A binary newer than the freshness bound is still valid -- reuse it (marked
+  # A binary newer than its freshness bound is still valid -- reuse it (marked
   # "(cached)") and skip the dominant recompile cost.
-  cached = tests.map { |t| b = File.join(tdir, t[0..-4]); extra == "" && File.exist?(b) && File.mtime(b).to_i > need }
+  cached = tests.map { |t| b = File.join(tdir, t[0..-4]); extra == "" && File.exist?(b) && File.mtime(b).to_i > test_need.call(t) }
   # Phase 1: compile every stale test in PARALLEL. cc is the whole cost (the
   # spinel frontend is ~1ms) and the files are independent, so hand the compile
   # commands to `xargs -P` and let it saturate the cores -- ~ncores faster than
@@ -2096,6 +2145,22 @@ def cmd_test(prj, files, regen, extra)
   # speed, so compile at -O1 not the -O2 release default: -O1 still prunes the
   # unreferenced runtime-header statics (unlike -O0) while skipping the expensive
   # passes (~2x less cc per file). (#3202)
+  # `nproc` is GNU coreutils; BSD/macOS answers via sysctl.
+  nproc = `nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null`.to_i
+  nproc = 1 if nproc < 1
+  stale = 0
+  cached.each { |c| stale += 1 unless c }
+  # The compiler splits a generated unit of 4 MB or more into one part per
+  # core and compiles the parts at once (src/main.c, SPLIT_AUTO_BYTES). Inside
+  # the slots xargs already fills, that nests: 4 large tests on 4 cores ran
+  # 16 cc1 at once, each part re-reading the shared header and holding its
+  # own few hundred MB, for no gain on cores that were already busy. When
+  # the stale tests fill the slots, each compiles its C whole (--jobs=1): a
+  # 24-test suite of a web framework (35 MB of preprocessed C per test) on 4
+  # cores built in 969 s instead of 1188 s. Fewer stale tests than cores
+  # leave the split to the compiler, as a single `spin test t.rb` does; a
+  # --jobs after `--` is the caller's and stays.
+  per_test = stale >= nproc && !extra.include?("--jobs") ? " --jobs=1" : ""
   cmds = []
   tests.each_index do |i|
     next if cached[i]
@@ -2106,28 +2171,35 @@ def cmd_test(prj, files, regen, extra)
     # answered ok with exit 0 (#4085). What exists after this phase is now
     # what this phase produced.
     File.delete(bins[i]) if File.exist?(bins[i])
-    cmds.push(compile_cmd(prj, File.join(prj.root, "test", tests[i]), bins[i], extra == "" ? "-O 1" : "-O 1 " + extra))
+    cmds.push(compile_cmd(prj, File.join(prj.root, "test", tests[i]), bins[i], (extra == "" ? "-O 1" : "-O 1 " + extra) + per_test))
   end
   unless cmds.empty?
-    # `nproc` is GNU coreutils; BSD/macOS answers via sysctl.
-    nproc = `nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null`.to_i
-    nproc = 1 if nproc < 1
+    # One script per compile command, and xargs hands each script's path
+    # to sh: xargs -I caps the substituted command at 255 bytes, and only
+    # FreeBSD's and macOS's take -S to raise it (OpenBSD's does not).
+    # (the scripts carry this process's id: a second spin test in the
+    # project writes and deletes its own)
     cf = File.join(tdir, ".compile-cmds")
-    File.write(cf, cmds.join("\0") + "\0")
-    # One compile command per NUL-terminated item: under -0 both GNU and
-    # BSD xargs take quotes and backslashes as plain characters, so a
-    # quoted word (`-- -I 'inc dir'`) reaches `sh -c` as written. BSD
-    # xargs read a newline-separated line with its quotes removed. BSD -I
-    # caps the substituted command at 255 bytes unless -S raises the
-    # limit (65522 is the documented max), and GNU rejects -S. Pick the
-    # flag set by flavor.
-    flavor = `xargs --version 2>/dev/null`.include?("GNU") ? "-0" : "-0 -S 65522"
-    system("xargs -P #{nproc} #{flavor} -I CMD sh -c CMD < #{cf}")
+    # (NUL-terminated paths: under -0 both GNU and BSD xargs take a path's
+    # characters as written)
+    scripts = []
+    cmds.each_index do |k|
+      sf = File.join(tdir, ".compile-#{Process.pid}-#{k}.sh")
+      File.write(sf, cmds[k] + "\n")
+      scripts.push(sf)
+    end
+    File.write(cf, scripts.join("\0") + "\0")
+    system("xargs -0 -P #{nproc} -n 1 sh < '#{cf}'")
+    cmds.each_index do |k|
+      sf = File.join(tdir, ".compile-#{Process.pid}-#{k}.sh")
+      File.delete(sf) if File.exist?(sf)
+    end
     File.delete(cf) if File.exist?(cf)
   end
   # Phase 2: run each binary and compare, serial and in order (execution is
   # milliseconds; only the compile above was worth parallelizing).
   fails = 0
+  skips = 0
   tests.each_index do |i|
     t = tests[i]
     bin = bins[i]
@@ -2138,8 +2210,18 @@ def cmd_test(prj, files, regen, extra)
     end
     exp = File.join(prj.root, "test", t) + ".expected"
     outf = bin + ".out"
-    system("#{bin} > #{outf} 2>&1")
+    ran = system("#{bin} > #{outf} 2>&1")
+    how = ""
+    unless ran
+      st = $?.exitstatus
+      how = st ? " (exit status #{st})" : " (signal #{$?.termsig})"
+    end
     actual = File.exist?(outf) ? File.read(outf) : ""
+    if !ran && $?.exitstatus == SKIP_STATUS
+      puts skip_line(t, actual)
+      skips += 1
+      next
+    end
     if File.exist?(exp)
       expected = File.read(exp)
     else
@@ -2148,19 +2230,23 @@ def cmd_test(prj, files, regen, extra)
       system("ruby#{inc} #{File.join(prj.root, "test", t)} > #{cexp} 2>&1")
       expected = File.exist?(cexp) ? File.read(cexp) : ""
     end
-    if actual == expected
+    if actual == expected && ran
       puts "ok   #{t}" + (cached[i] ? " (cached)" : "")
     else
-      puts "FAIL #{t}"
-      puts "--- expected"
-      print expected
-      puts "--- actual"
-      print actual
+      puts "FAIL #{t}#{how}"
+      if actual != expected
+        puts "--- expected"
+        print expected
+        puts "--- actual"
+        print actual
+      end
       fails += 1
     end
   end
-  puts "#{tests.length - fails}/#{tests.length} passed"
+  counted = tests.length - skips
+  puts "#{counted - fails}/#{counted} passed" + (skips > 0 ? ", #{skips} skipped" : "")
   exit 1 if fails > 0
+  counted - fails
 end
 
 
@@ -2426,7 +2512,9 @@ def cmd_publish(root, repo_override, ref_override, direct)
   # hard test gate (R8): a package publishes with passing tests or not at all
   prj = Project.new(root)
   spin_die("publish requires tests: add test/*.rb (spin test)") if prj.tests.empty?
-  cmd_test(prj, [], false, "")   # exits non-zero on any failure
+  passed = cmd_test(prj, [], false, "")   # exits non-zero on any failure
+  # A run in which every test skips returns normally; a gate needs a pass.
+  spin_die("every test skipped: spin publish needs at least one passing test") if passed == 0
 
   # write the index entry
   index_refresh(false)

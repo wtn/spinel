@@ -14,16 +14,33 @@
    object-link table so cyclic / shared references round-trip. */
 #include "sp_gc.h"   /* sp_RbVal, sp_sym, sp_int, sp_float */
 
+/* Object-link and symbol-link open-addressed hash table slots (internal to
+   lib/sp_marshal.c). */
+typedef struct {
+  void *ptr;        /* NULL = empty slot (identity-less records only bump link_next) */
+  int id;
+} sp_mar_link;
+
+typedef struct {
+  size_t off;       /* byte offset into sp_mar_buf.sym_pool */
+  size_t len;       /* byte length (supports embedded NULs) */
+  uint32_t hash;    /* cached FNV-1a hash */
+  int id_plus1;     /* 0 = empty slot, else symbol index + 1 */
+} sp_mar_wsym;
+
 /* Dump buffer + wire-emit primitives. Public so the codegen-generated
    per-class object dumper (registered as sp_marshal_v.obj_dump) can write the
    `o` form through them. */
 typedef struct sp_mar_buf_s {
   char *p; size_t len, cap;
-  /* object-link table: pointer identity -> link id, plus the next id. */
-  void **lptr; int *lid; int nl, cl; int link_next;
+  /* object-link table: power-of-2 open-addressed pointer -> link id map,
+     plus the next link id. */
+  sp_mar_link *links; size_t nl, cl; int link_next;
   /* symbol-link table: every symbol is written in full once; a repeat emits
      `;<index>` (indices count symbols only, separate from object links). */
-  char **wsyms; int nws, cws;
+  sp_mar_wsym *wsyms; size_t nws, cws;
+  char *sym_pool; size_t sym_pool_len, sym_pool_cap;
+  int e_sym_id_plus1;  /* cached symbol-link id + 1 for "E" (0 = not yet written) */
 } sp_mar_buf;
 void sp_mar_b(sp_mar_buf *b, unsigned char c);
 void sp_mar_sym(sp_mar_buf *b, const char *name);
@@ -60,5 +77,9 @@ extern sp_marshal_vt sp_marshal_v;
 
 const char *sp_marshal_dump(sp_RbVal v);
 sp_RbVal sp_marshal_load(const char *s, sp_int len);
+/* the typed copy this load already made of loaded container v for ivar kind `kind`, or NULL */
+void *sp_mar_memo_get(sp_RbVal v, int kind);
+/* records dst as that copy, and answers it */
+void *sp_mar_memo_put(sp_RbVal v, int kind, void *dst);
 void sp_marshal_mark_active(void);   /* mark the in-flight load tables (lib/sp_marshal.c) */
 #endif /* SP_MARSHAL_H */

@@ -19,6 +19,7 @@
  */
 #include "node_table.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "implied_calls.h"
 #include "implicit_calls.h"
 #include "spinel_rev.h"
@@ -46,6 +47,11 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <spawn.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#elif defined(__APPLE__)
+#include <malloc/malloc.h>
+#endif
 #include "timing.h"
 
 /* Native Windows builds its programs differently, over the lib/win32 shim,
@@ -113,8 +119,7 @@ static void bi_put(Str *bi, const char *kind, const char *val) {
 }
 static void bi_put_toks(Str *bi, const char *kind, const char *toks) {
   if (!toks || !*toks) return;
-  char *d = strdup(toks);
-  if (!d) return;
+  char *d = sp_xstrdup(toks);
   for (char *t = strtok(d, " \t"); t; t = strtok(NULL, " \t")) bi_put(bi, kind, t);
   free(d);
 }
@@ -145,8 +150,7 @@ static void add_host_libs(Str *cmd, Str *bi, int uses_crypt) {
    space), and into the --print-build report by kind. */
 static void add_platform_flags(Str *cmd, Str *bi, const char *flags, const char *lib_dir) {
   if (!flags || !*flags) return;
-  char *d = strdup(flags);
-  if (!d) return;
+  char *d = sp_xstrdup(flags);
   for (char *t = strtok(d, " "); t; t = strtok(NULL, " ")) {
     char tok[4200];
     const char *at = strstr(t, "@LIB@");
@@ -178,19 +182,30 @@ static int proc_id(void) {
   return (int)getpid();
 }
 
-static const char *temp_dir(void) {
-  const char *t = getenv("TMPDIR");
-#if defined(_WIN32)
-  if (!t || !*t) t = getenv("TEMP");
-  if (!t || !*t) t = getenv("TMP");
-#endif
-  if (!t || !*t) t = "/tmp";
-  return t;
-}
-
 /* Build "<tmpdir>/spinel_<tag>_<pid>_<n><ext>" into `out`. */
 static void make_temp_path(char *out, size_t sz, const char *tag, int n, const char *ext) {
-  snprintf(out, sz, "%s%cspinel_%s_%d_%d%s", temp_dir(), PATH_SEP, tag, proc_id(), n, ext);
+  snprintf(out, sz, "%s%cspinel_%s_%d_%d%s", sp_driver_temp_dir(), PATH_SEP, tag, proc_id(), n, ext);
+}
+
+/* The file a bare command name runs, found on PATH as the shell finds it:
+   where the system names no executable path of the process (OpenBSD has no
+   /proc), a compiler run from PATH has only that name in argv[0]. */
+static int sp_path_lookup(const char *name, char *out, size_t outsz) {
+  const char *path = getenv("PATH");
+  if (!name || strchr(name, '/') || !path) return 0;
+  for (;;) {
+    const char *end = strchr(path, ':');
+    size_t len = end ? (size_t)(end - path) : strlen(path);
+    struct stat st;
+    /* (an empty entry is the current directory; a candidate must be a
+       regular executable file) */
+    int n = len ? snprintf(out, outsz, "%.*s/%s", (int)len, path, name) : snprintf(out, outsz, "./%s", name);
+    if (n > 0 && n < (int)outsz && stat(out, &st) == 0 && S_ISREG(st.st_mode) && access(out, X_OK) == 0)
+      return 1;
+    if (!end) break;
+    path = end + 1;
+  }
+  return 0;
 }
 
 /* Directory containing this executable (no trailing separator). */
@@ -205,7 +220,9 @@ static void exe_dir(const char *argv0, char *out, size_t outsz) {
   if (n > 0) buf[n] = '\0'; else buf[0] = '\0';
 #endif
   if (!buf[0]) {
-    /* Fall back to argv0 (resolve when it carries a path). */
+    /* Fall back to argv0 (resolve when it carries a path, or found on PATH). */
+    char found[4096];
+    if (sp_path_lookup(argv0, found, sizeof found)) argv0 = found;
     if (!realpath(argv0, buf)) { strncpy(buf, argv0, sizeof buf - 1); buf[sizeof buf - 1] = '\0'; }
   }
   else {
@@ -362,52 +379,35 @@ static int cc_part_cmp(const void *a, const void *b) {
   return x - y;
 }
 
-/* Delete a flat scratch directory (pre.i, header, part files and objects)
-   without invoking a shell, so cleanup works identically on POSIX and Windows. */
-static void remove_split_dir(const char *dir) {
-  DIR *d = opendir(dir);
-  if (d) {
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-      if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-      char p[4400];
-      snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
-      remove(p);
-    }
-    closedir(d);
-  }
-  rmdir(dir);
-}
-
-/* Shell quote character for literal paths: single quotes on POSIX (preserving
-   `$` / backticks / backslashes), double quotes on Windows cmd.exe (where
-   single quotes are passed literally). */
-#ifdef _WIN32
-#define SP_SHQ "\""
-#else
-#define SP_SHQ "'"
+/* Give the pages malloc keeps for freed memory back to the system. The
+   native step frees much and then waits on cc for most of the build, and
+   until this the process stays as large as it was. */
+static void cc_release_freed_memory(void) {
+#if defined(__GLIBC__)
+  malloc_trim(0);
+#elif defined(__APPLE__)
+  malloc_zone_pressure_relief(NULL, 0);
 #endif
+}
 
 static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
                           const char *c_path, int jobs) {
-  extern char **environ;
   if (jobs > 64) jobs = 64;
   int nparts = g_split_parts > jobs ? g_split_parts : jobs;
   if (nparts > 256) nparts = 256;
   /* the scratch goes where TMPDIR (or TEMP/TMP on Windows) says, /tmp by
      default: a large program's preprocessed unit and parts take several GB (#9267) */
-  const char *tmpd = temp_dir();
+  const char *tmpd = sp_driver_temp_dir();
   char dir[4096];
   snprintf(dir, sizeof dir, "%s/spinel_split_XXXXXX", tmpd);
 #if defined(_WIN32)
   for (char *s = dir; *s; s++) if (*s == '\\') *s = '/';
 #endif
   if (!mkdtemp(dir)) return -1;
-  char flags[16384];
-  if (src_at >= sizeof flags) { remove_split_dir(dir); return -1; }
+  char *flags = sp_xmalloc(src_at + 1);
   memcpy(flags, cmd, src_at); flags[src_at] = 0;
   char pre[4200]; snprintf(pre, sizeof pre, "%s/pre.i", dir);
-  size_t cl = strlen(flags) + strlen(c_path) + strlen(pre) + 64;
+  size_t cl = src_at + strlen(c_path) + strlen(pre) + 64;
   char *c1 = sp_xmalloc(cl);
   /* -E keeps the line markers: csplit.c replays them, so the parts know which
      lines are system headers and which are the .rb (#8579). */
@@ -421,45 +421,32 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   char hdr[4200];
   if (rc == 0 && c_split(pre, dir, nparts, parts, hdr, sizeof hdr) != nparts) rc = -1;
   sp_timing_end(tm_split, "cc_split", "");
+  /* the split's tables are freed; the parts compile for most of the build */
+  cc_release_freed_memory();
   double tm_cc = sp_timing_now();
   /* the parts through `jobs` slots, the biggest first */
-  int *order = sp_xmalloc(sizeof(int) * (size_t)nparts);
-  off_t *bytes = sp_xcalloc((size_t)nparts, sizeof(off_t));
-  pid_t *pids = sp_xcalloc((size_t)nparts, sizeof(pid_t));
-  for (int k = 0; k < nparts; k++) {
-    struct stat pst;
-    order[k] = k;
-    if (rc == 0 && stat(parts[k], &pst) == 0) bytes[k] = pst.st_size;
-  }
-  cc_part_bytes = bytes;
-  qsort(order, (size_t)nparts, sizeof order[0], cc_part_cmp);
-  int next = 0, running = 0;
-  while (rc == 0 && (next < nparts || running > 0)) {
-    while (rc == 0 && next < nparts && running < jobs) {
-      int k = order[next++];
-      size_t ql = strlen(flags) + 2 * strlen(parts[k]) + 64;
-      char *q = sp_xmalloc(ql);
-      snprintf(q, ql, "%s -c " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s.o" SP_SHQ, flags, parts[k], parts[k]);
-      fflush(NULL);
-      char *sh_argv[] = { (char *)"sh", (char *)"-c", q, NULL };
-      pid_t p = 0;
-      /* posix_spawn works on both POSIX and Windows (lib/win32 implements
-         posix_spawn over CreateProcess, whereas fork returns ENOSYS) */
-      int sp_rc = posix_spawn(&p, "/bin/sh", NULL, NULL, sh_argv, environ);
-      free(q);
-      if (sp_rc != 0 || p <= 0) { rc = -1; break; }
-      pids[k] = p; running++;
+  if (rc == 0) {
+    int *order = sp_xmalloc(sizeof(int) * (size_t)nparts);
+    off_t *bytes = sp_xcalloc((size_t)nparts, sizeof(off_t));
+    for (int k = 0; k < nparts; k++) {
+      struct stat pst;
+      order[k] = k;
+      if (stat(parts[k], &pst) == 0) bytes[k] = pst.st_size;
     }
-    if (running == 0) break;
-    int st = 0;
-    pid_t done = wait(&st);
-    if (done < 0) { if (errno == EINTR) continue; rc = -1; break; }
-    for (int k = 0; k < nparts; k++)
-      if (pids[k] == done) { pids[k] = 0; running--; if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) rc = -1; break; }
+    cc_part_bytes = bytes;
+    qsort(order, (size_t)nparts, sizeof order[0], cc_part_cmp);
+    cc_part_bytes = NULL;
+    char **cmds = sp_xmalloc(sizeof(char *) * (size_t)nparts);
+    for (int i = 0; i < nparts; i++) {
+      int k = order[i];
+      size_t ql = src_at + 2 * strlen(parts[k]) + 64;
+      cmds[i] = sp_xmalloc(ql);
+      snprintf(cmds[i], ql, "%s -c " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s.o" SP_SHQ, flags, parts[k], parts[k]);
+    }
+    if (sp_driver_pool_run(cmds, nparts, jobs) >= 0) rc = -1;
+    for (int i = 0; i < nparts; i++) free(cmds[i]);
+    free(cmds); free(order); free(bytes);
   }
-  /* (a failure stops starting parts; the ones still running are waited for) */
-  for (int k = 0; k < nparts; k++) if (pids[k] > 0) { int st = 0; while (waitpid(pids[k], &st, 0) < 0 && errno == EINTR) { } }
-  free(pids); free(order); free(bytes);
   { char ex[48]; snprintf(ex, sizeof ex, " jobs=%d parts=%d", jobs, nparts); sp_timing_end(tm_cc, "cc_compile", ex); }
   double tm_lk = sp_timing_now();
   if (rc == 0) {
@@ -475,8 +462,9 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   }
   sp_timing_end(tm_lk, "cc_link", "");
   /* the pieces are scratch either way */
-  if (!getenv("SPINEL_KEEP_SPLIT")) remove_split_dir(dir);
+  if (!getenv("SPINEL_KEEP_SPLIT")) sp_driver_rm_flat_dir(dir);
   else fprintf(stderr, "spinel: split kept at %s\n", dir);
+  free(flags);
   free(parts);
   return rc;
 }
@@ -505,7 +493,10 @@ static void usage(void) {
     "       spinel app.rb -S           - print C to stdout\n"
     "       spinel app.rb --print-build - print the build ingredients, compile nothing\n"
     "       spinel -e 'puts 42'        - compile inline source\n"
-    "       spinel -E app.rb a b c     - compile + run with ARGV=[a, b, c]\n\n"
+    "       spinel -E app.rb a b c     - compile + run with ARGV=[a, b, c]\n"
+    "       spinel run app.rb a b c    - run on the interpreter, with the\n"
+    "                                    command line of ruby (make fluxpinel)\n"
+    "       spinel irb                 - IRB on the interpreter\n\n"
     "Options:\n"
     "  -o FILE     Output file\n"
     "  --link ARG  Extra link input (object/archive/-lLIB); repeatable\n"
@@ -601,6 +592,7 @@ static void usage(void) {
     "  --dump-value-positions  Print the value positions of each method body and of\n"
     "              the program, and exit (debug)\n"
     "  --check-value-pos  Check the value-position iterator's limits and exit (debug)\n"
+    "  --check-value-origin  Check the value-origin memoization and DAG invariants and exit (debug)\n"
     "  --dump-implied-calls  Print the methods CRuby calls for each node of the program\n"
     "              that its text does not name, and exit (debug)\n"
     "  --method-table-check  Print the reads of the static method tables made outside\n"
@@ -618,6 +610,7 @@ static int table_mode_of(const char *a) {
   if (sp_streq(a, "--dump-value-positions")) return 2;
   if (sp_streq(a, "--dump-implied-calls")) return 5;
   if (sp_streq(a, "--dump-load-graph")) return g_dump_load_graph = 4;
+  if (sp_streq(a, "--check-value-origin")) return 6;
   return sp_streq(a, "--check-value-pos") ? 3 : 0;
 }
 
@@ -658,6 +651,7 @@ static int run_table_mode(const NodeTable *nt, int mode) {
   else if (mode == 2) value_pos_dump(nt, stdout);
   else if (mode == 3) return value_pos_check();
   else if (mode == 5) implied_calls_dump(nt, stdout);
+  else if (mode == 6) return value_origin_check();
   return 0;
 }
 
@@ -984,17 +978,19 @@ static int define_opt(int argc, char **argv, int *i) {
 /* Probe target pointer width, i386 flag, and RUBY_PLATFORM (matching
    lib/spinel_rt.h's SP_RUBY_ARCH "-" SP_RUBY_OS) before sp_parse_file runs. */
 static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
-                                         int *target_int_bits, int *target_i386) {
+                                         int *target_int_bits, int *target_i386, int *target_apple) {
   if (target_wasi) {
     *target_int_bits = 32;
+    *target_apple = 0;
     sp_pre_set_target_platform("wasm32-wasi");
     return "";
   }
   const char *cc_width_flag = "";
   const char *arch = NULL, *os = NULL;
+  int apple = 0;
   if (!sp_streq(cc_cmd, "cc") || sizeof(void *) == 4) {
     int x64 = 0, arm64 = 0, is_i386 = 0, arm = 0, wasm32 = 0;
-    int wasi = 0, lin = 0, apple = 0, fbsd = 0, obsd = 0, nbsd = 0, win32 = 0;
+    int wasi = 0, lin = 0, fbsd = 0, obsd = 0, nbsd = 0, win32 = 0;
     char ccq[1024];
 #ifdef _WIN32
     snprintf(ccq, sizeof ccq, "%s -E -dM -x c NUL 2>NUL", cc_cmd);
@@ -1002,9 +998,11 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     snprintf(ccq, sizeof ccq, "%s -E -dM -x c /dev/null 2>/dev/null", cc_cmd);
 #endif
     FILE *fp = popen(ccq, "r");
+    int probed = 0;
     if (fp) {
       char line[512];
       while (fgets(line, sizeof line, fp)) {
+        probed = 1;
         static const char k[] = "#define __SIZEOF_POINTER__ ";
         if (!strncmp(line, k, sizeof k - 1)) { int b = atoi(line + sizeof k - 1) * 8; if (b == 32 || b == 64) *target_int_bits = b; }
         else if (!strncmp(line, "#define __x86_64__ ", 19) || !strncmp(line, "#define _M_X64 ", 15)) x64 = 1;
@@ -1021,6 +1019,11 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
         else if (!strncmp(line, "#define _WIN32 ", 15)) win32 = 1;
       }
       pclose(fp);
+    }
+    if (!probed) {
+#if defined(__APPLE__)
+      apple = 1;
+#endif
     }
     if (sp_streq(cc_cmd, "cc") && *target_int_bits == 64) {
       cc_width_flag = "-m32 ";
@@ -1058,6 +1061,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     os = "linux";
 #elif defined(__APPLE__)
     os = "darwin";
+    apple = 1;
 #elif defined(__FreeBSD__)
     os = "freebsd";
 #elif defined(__OpenBSD__)
@@ -1070,6 +1074,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     os = "unknown";
 #endif
   }
+  *target_apple = apple;
   char plat[64];
   snprintf(plat, sizeof plat, "%s-%s", arch, os);
   sp_pre_set_target_platform(plat);
@@ -1137,6 +1142,24 @@ static int exec_companion_tool(char **argv) {
   argv[1] = tool;
   execv(tool, argv + 1);
   fprintf(stderr, "spinel: cannot run %s (build it with `make tools`)\n", tool);
+  return 4;
+}
+
+/* `spinel run ARG...`, `spinel irb ARG...`: the interpreter beside the
+   compiler runs the program (fluxpinel/, built to bin/fluxpinel by `make
+   fluxpinel`). The interpreter picks its behavior by the name it starts
+   under (fluxpinel/src/xpin.c): as `ruby` it reads the command line of
+   ruby, and as `irb` it starts IRB. Under its own name a first argument
+   such as `build` is a subcommand, which `spinel run build` does not mean.
+   The arguments pass through untouched, its exit status is the answer. */
+static int exec_interpreter(char **argv) {
+  char dir[4096];
+  exe_dir(argv[0], dir, sizeof dir);
+  char bin[4200];
+  snprintf(bin, sizeof bin, "%s/fluxpinel", dir);
+  argv[1] = sp_streq(argv[1], "irb") ? "irb" : "ruby";
+  execv(bin, argv + 1);
+  fprintf(stderr, "spinel: cannot run %s (build it with `make fluxpinel`)\n", bin);
   return 4;
 }
 
@@ -1490,8 +1513,51 @@ static int probe_newlib(const char *cc_cmd) {
    the caller refuses the build naming it and the make target that builds it. */
 static char g_wasm_missing_obj[4096];
 
+static int cc_has_debug_or_san_flag(const char *cc_cmd) {
+  if (!cc_cmd) return 0;
+  const char *p = cc_cmd;
+  while (*p) {
+    while (*p == ' ' || *p == '\t' || *p == '\n') p++;
+    if (!*p) break;
+    char tok[64];
+    size_t len = 0;
+    int trunc = 0;
+    char q = 0;
+    while (*p && (q || (*p != ' ' && *p != '\t' && *p != '\n'))) {
+      char ch = *p++;
+      if (q) {
+        if (ch == q) { q = 0; continue; }
+        if (q == '"' && ch == '\\') {
+          if (*p == '\n') { p++; continue; }
+          if (*p == '"' || *p == '\\' || *p == '$' || *p == '`') ch = *p++;
+        }
+      } else {
+        if (ch == '\'' || ch == '"') { q = ch; continue; }
+        if (ch == '\\') {
+          if (*p == '\n') { p++; continue; }
+          if (*p) ch = *p++;
+        }
+      }
+      if (len < sizeof(tok) - 1) tok[len++] = ch;
+      else trunc = 1;
+    }
+    tok[len] = '\0';
+    if (!trunc && len >= 2 && tok[0] == '-' && tok[1] == 'g' &&
+        (len == 2 || (len == 3 && tok[2] >= '1' && tok[2] <= '3') ||
+         (len >= 7 && memcmp(tok + 2, "dwarf", 5) == 0) ||
+         (len >= 5 && memcmp(tok + 2, "gdb", 3) == 0) ||
+         strcmp(tok, "-gline-tables-only") == 0 ||
+         strcmp(tok, "-glldb") == 0 ||
+         strcmp(tok, "-gsplit-dwarf") == 0))
+      return 1;
+    if (len > 11 && memcmp(tok, "-fsanitize=", 11) == 0) return 1;
+  }
+  return 0;
+}
+
 static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *rt_lib,
-                             const char *ov_define, const char *cc_width_flag, int target_i386, int cc_newlib,
+                             const char *ov_define, const char *cc_width_flag, int target_i386,
+                             int target_apple, int cc_newlib,
                              const char *c_path, const char *bin_path,
                              int uses_threads, int uses_cext, int gc_none, int uses_crypt,
                              int fiber_frame_guard, const Str *ffi_cflags, const Str *ffi_links,
@@ -1850,12 +1916,23 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   /* The section GC flag is the LINKER's, not the host's: a wasm module is
      linked by wasm-ld whatever the host, and lld takes --gc-sections only
      (ld64's -dead_strip is an unknown argument to it, #4519). */
-#if defined(__APPLE__)
-  if (o->target_wasi) s_add(cmd, "-Wl,--gc-sections ");
-  else s_add(cmd, "-Wl,-dead_strip ");
-#else
-  s_add(cmd, "-Wl,--gc-sections ");
-#endif
+  if (target_apple) s_add(cmd, "-Wl,-dead_strip ");
+  else s_add(cmd, "-Wl,--gc-sections ");
+  /* Release builds strip local/debug symbols; --debug, -g, --profile, and
+     explicit -g / -fsanitize= flags in --cc keep them unstripped for
+     debuggers, backtraces, sanitizers, and sampling profilers. Skip wasm and
+     bare-metal newlib targets whose linkers/toolsets manage their own
+     stripping. On Darwin targets, ld64 deprecates -s and -no_exported_symbols
+     would break Fiddle.dlopen(nil) / dynamic_lookup plugins / -exported_symbol;
+     -S -x strips debug info and local symbols inside ld before arm64 ad-hoc
+     code signing while keeping exported symbols intact. On ELF/PE linkers, -s
+     strips .symtab while preserving .dynsym. */
+  if (!o->debug && !o->want_g && !o->profile && !o->target_wasi && !cc_newlib &&
+      !cc_has_debug_or_san_flag(o->cc_cmd) &&
+      !cc_has_debug_or_san_flag(ffi_cflags ? ffi_cflags->p : NULL)) {
+    if (target_apple) s_add(cmd, "-Wl,-S -Wl,-x ");
+    else s_add(cmd, "-Wl,-s ");
+  }
   s_add(cmd, "-o ");
   s_add_arg(cmd, bin_path);
 }
@@ -1863,9 +1940,22 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
 /* Link the emitted C file into a native/WASI binary (or emit --print-build
    ingredients / --incremental unit directory), and run it in -E mode. Takes
    ownership of csrc. */
+static int paths_refer_same_file(const char *a, const char *b) {
+  if (!a || !b) return 0;
+#if !defined(_WIN32)
+  struct stat sa, sb;
+  if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+  char *ra = realpath(a, NULL), *rb = realpath(b, NULL);
+  int same = ra && rb && strcmp(ra, rb) == 0;
+  free(ra); free(rb);
+  return same;
+}
+
 static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_define,
-                          const char *cc_width_flag, int target_i386, const char *basename,
-                          const char *c_path, int c_is_temp, char *csrc) {
+                          const char *cc_width_flag, int target_i386, int target_apple,
+                          const char *basename, const char *c_path, int c_is_temp, char *csrc) {
   char lib_dir[4096];
   resolve_lib_dir(argv0, lib_dir, sizeof lib_dir);
 
@@ -1889,7 +1979,7 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
   int uses_cext, gc_none;
   const char *rt_lib = runtime_archive(csrc, uses_threads, o->target_wasi, o->exc_abort ? (o->want_g ? 2 : 1) : 0, &uses_cext, &gc_none);
   free(csrc);
-  if (!rt_lib) { if (c_is_temp) remove(c_path); return 1; }
+  if (!rt_lib) goto fail_early;
   /* wasm has no threads without SharedArrayBuffer and no stack switching
      without asyncify: the runtime archive there is the single-threaded one,
      and a program that reaches for Thread is refused here, where the reason
@@ -1898,8 +1988,7 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
     const char *tname = o->target_em ? "wasm32-emscripten" : "wasm32-wasi";
     if (uses_threads) {
       fprintf(stderr, "spinel: Thread, Mutex, Queue and ConditionVariable are not available on %s\n", tname);
-      if (c_is_temp) remove(c_path);
-      return 1;
+      goto fail_early;
     }
     /* (a --debug or -g build's abort runtime gives the full uncaught report) */
     static char wrt[128];
@@ -1910,16 +1999,22 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
     if (o->run_mode) {
       if (o->target_em) fprintf(stderr, "spinel: -E cannot run a wasm32-emscripten build; build it and run it with node or a browser\n");
       else fprintf(stderr, "spinel: -E cannot run a wasm32-wasi module; build it and run it with wasmtime\n");
-      if (c_is_temp) remove(c_path);
-      return 1;
+      goto fail_early;
     }
   }
   int cc_newlib = (!o->target_wasi && !sp_streq(o->cc_cmd, "cc")) ? probe_newlib(o->cc_cmd) : 0;
   if (cc_newlib && uses_threads) {
     fprintf(stderr, "spinel: Thread, Mutex, Queue and ConditionVariable are not available on newlib\n");
-    if (c_is_temp) remove(c_path);
-    return 1;
+    goto fail_early;
   }
+  goto ready_to_link;
+fail_early:
+  free(ffi_links.p);
+  free(ffi_cflags.p);
+  free(native_objs.p);
+  if (c_is_temp) remove(c_path);
+  return 1;
+ready_to_link:;
 
   /* Output binary path: -E uses a temp so the cwd stays clean. */
   char bin_path[4096];
@@ -1932,6 +2027,12 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
   }
   else {
     snprintf(bin_path, sizeof bin_path, "%s%s", o->output ? o->output : basename, o->output ? "" : o->target_em ? ".js" : o->target_wasi ? ".wasm" : EXE_SUFFIX);
+    if (!o->eval_used && !o->output && !o->print_build && !(o->c_only && inc_flags.on) &&
+        paths_refer_same_file(o->source, bin_path)) {
+      fprintf(stderr, "spinel: default output '%s' would overwrite source '%s' (use -o to specify an output path)\n",
+              bin_path, o->source);
+      goto fail_early;
+    }
   }
 
   Str cmd = {0};
@@ -1940,7 +2041,7 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
      puts the flag on the command line. */
   Str bi = {0};
   size_t cc_src_at = 0, cc_src_end = 0;
-  build_cc_command(o, lib_dir, rt_lib, ov_define, cc_width_flag, target_i386, cc_newlib,
+  build_cc_command(o, lib_dir, rt_lib, ov_define, cc_width_flag, target_i386, target_apple, cc_newlib,
                    c_path, bin_path, uses_threads, uses_cext, gc_none, uses_crypt,
                    fiber_frame_guard, &ffi_cflags, &ffi_links, &native_objs,
                    &cmd, &bi, &cc_src_at, &cc_src_end);
@@ -1986,6 +2087,9 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
     free(cmd.p);
     return cc_rc;
   }
+  /* The frontend's state is freed by now; give the pages malloc keeps for it
+     back to the system before cc runs beside this process. */
+  cc_release_freed_memory();
   double tm_ccall = sp_timing_now();
   cc_rc = cc_native_build(cmd.p, cc_src_at, cc_src_end, c_path, o->cc_jobs, o->target_wasi, o->want_g, o->cc_cmd);
   sp_timing_end(tm_ccall, "cc_total", "");
@@ -2018,6 +2122,14 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
   return run_rc ? 1 : 0;
 }
 
+static char g_eval_cleanup_path[4096];
+static void cleanup_eval_temp(void) {
+  if (g_eval_cleanup_path[0] &&
+      (remove(g_eval_cleanup_path) == 0 || errno == ENOENT)) {
+    g_eval_cleanup_path[0] = '\0';
+  }
+}
+
 int main(int argc, char **argv) {
 #ifdef SP_WORK_COUNT
   atexit(work_report);
@@ -2027,6 +2139,8 @@ int main(int argc, char **argv) {
 #endif
   if (argc >= 2 && (sp_streq(argv[1], "diff") || sp_streq(argv[1], "bisect")))
     return exec_companion_tool(argv);
+  if (argc >= 2 && (sp_streq(argv[1], "run") || sp_streq(argv[1], "irb")))
+    return exec_interpreter(argv);
 
   g_ruby_description = "spinel " SP_RUBY_VERSION " (" SPINEL_RELEASE " revision " SPINEL_BUILD_REV ")";
 
@@ -2043,6 +2157,8 @@ int main(int argc, char **argv) {
   if (o.eval_used) {
     make_temp_path(eval_path, sizeof eval_path, "eval", 0, ".rb");
     if (!write_text_file(eval_path, o.eval_src.p ? o.eval_src.p : "")) return 1;
+    snprintf(g_eval_cleanup_path, sizeof g_eval_cleanup_path, "%s", eval_path);
+    atexit(cleanup_eval_temp);
     o.source = eval_path;
     g_opt_eval_path = eval_path;
   }
@@ -2095,8 +2211,8 @@ int main(int argc, char **argv) {
     if (sl) b = sl + 1;
     strncpy(basename, b, sizeof basename - 1);
     basename[sizeof basename - 1] = '\0';
-    char *dot = strstr(basename, ".rb");
-    if (dot && dot[3] == '\0') *dot = '\0';
+    size_t bl = strlen(basename);
+    if (bl > 3 && strcmp(basename + bl - 3, ".rb") == 0) basename[bl - 3] = '\0';
   }
 
   if (extract_rbs_seeds(argv[0], o.rbs_dir)) return 1;
@@ -2129,10 +2245,11 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
-  const char *cc_width_flag = probe_target_platform(o.cc_cmd, o.target_wasi, &sp_target_int_bits, &target_i386);
+  int target_apple = 0;
+  const char *cc_width_flag = probe_target_platform(o.cc_cmd, o.target_wasi, &sp_target_int_bits, &target_i386, &target_apple);
   double tm_front = sp_timing_now();
   NodeTable *nt = sp_parse_file(o.source, argv[0]);
-  if (eval_path[0]) remove(eval_path);
+  cleanup_eval_temp();
   if (!nt) {
     /* an inline RBS error has been reported at the annotation */
     if (!sp_inline_rbs_failed && !sp_parse_reported) fprintf(stderr, "spinel: parse failed for '%s'\n", o.source);
@@ -2247,6 +2364,6 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  return build_and_link(&o, argv[0], ov_define, cc_width_flag, target_i386,
+  return build_and_link(&o, argv[0], ov_define, cc_width_flag, target_i386, target_apple,
                         basename, c_path, c_is_temp, csrc);
 }

@@ -10,8 +10,11 @@
 #include "sp_alloc.h"     /* sp_str_alloc_raw, sp_str_set_len, sp_str_byte_len, sp_float_to_s */
 #include "sp_dtoa.h"      /* sp_format_float / sp_read_float (locale-independent) */
 #include "sp_string.h"    /* sp_String: a shared String handle in a box */
+#include "sp_str.h"       /* sp_utf8_valid_len */
 #include "sp_range.h"     /* the three Range kinds, their boxes and constructors */
 #include "sp_exc.h"       /* sp_Exception: an exception's message and backtrace */
+#include <limits.h>
+#include <stdint.h>
 #include <string.h>
 #include <strings.h>   /* strcasecmp: an encoding name is matched ignoring case */
 #include "sp_setjmp.h"
@@ -24,6 +27,11 @@ size_t sp_bigint_byte_len(sp_Bigint *b);
 size_t sp_bigint_to_le_bytes(sp_Bigint *b, unsigned char *out, size_t cap);
 sp_Bigint *sp_bigint_from_le_bytes(int negative, const unsigned char *bytes, size_t n);
 int sp_bigint_mag_u64(sp_Bigint *b, uint64_t *out);
+
+/* Pre-sized Hash constructor lives in lib/sp_poly_cold.c (always archived
+   alongside sp_marshal.o in RT_MEMBERS). */
+typedef struct sp_PolyPolyHash sp_PolyPolyHash;
+sp_PolyPolyHash *sp_PolyPolyHash_new_cap(sp_int n);
 
 /* Inline sp_RbVal constructors (state-free; avoid pulling spinel_rt.h). Heap
    value types (array/hash/complex/rational) go through the vtable instead. */
@@ -57,9 +65,28 @@ void *sp_exc_cur_obj(void);
 void sp_fiber_reraise(const char *cls, const char *msg, void *obj);
 
 /* ---- dump ---- */
-static void sp_mar_raw(sp_mar_buf *b, const char *s, size_t n) {SP_GC_ROOT_STR(s); for (size_t i = 0; i < n; i++) sp_mar_b(b, (unsigned char)s[i]); }
+static void sp_mar_reserve(sp_mar_buf *b, size_t extra) {
+  if (extra > SIZE_MAX - b->len) sp_oom_die();
+  size_t need = b->len + extra;
+  if (need <= b->cap) return;
+  size_t cap = b->cap ? b->cap : 64;
+  while (cap < need) {
+    if (cap > SIZE_MAX / 2) { cap = need; break; }
+    cap *= 2;
+  }
+  char *np = (char *)realloc(b->p, cap);
+  if (!np) sp_oom_die();
+  b->p = np;
+  b->cap = cap;
+}
+static void sp_mar_raw(sp_mar_buf *b, const char *s, size_t n) {
+  if (n == 0) return;
+  sp_mar_reserve(b, n);
+  memcpy(b->p + b->len, s, n);
+  b->len += n;
+}
 void sp_mar_b(sp_mar_buf *b, unsigned char c) {
-  if (b->len >= b->cap) { b->cap = b->cap ? b->cap * 2 : 64; b->p = (char *)realloc(b->p, b->cap); if (!b->p) sp_oom_die(); }
+  if (b->len >= b->cap) sp_mar_reserve(b, 1);
   b->p[b->len++] = (char)c;
 }
 /* CRuby's variable-length signed long encoding (Fixnums + every length/count). */
@@ -77,49 +104,216 @@ void sp_mar_long(sp_mar_buf *b, long n) {
   }
   sp_mar_raw(b, (char *)buf, (size_t)i + 1);
 }
-static void sp_mar_bytes(sp_mar_buf *b, const char *s, size_t n) {SP_GC_ROOT_STR(s); sp_mar_long(b, (long)n); sp_mar_raw(b, s, n); }
-void sp_mar_sym(sp_mar_buf *b, const char *name) {SP_GC_ROOT_STR(name);
-  for (int i = 0; i < b->nws; i++)
-    if (!strcmp(b->wsyms[i], name)) { sp_mar_b(b, ';'); sp_mar_long(b, i); return; }
-  if (b->nws >= b->cws) { b->cws = b->cws ? b->cws * 2 : 8; b->wsyms = (char **)realloc(b->wsyms, sizeof(char *) * (size_t)b->cws); if (!b->wsyms) sp_oom_die(); }
-  char *dup = strdup(name);
-  if (!dup) sp_oom_die();
-  b->wsyms[b->nws++] = dup;
-  sp_mar_b(b, ':'); sp_mar_bytes(b, name, strlen(name));
+static void sp_mar_bytes(sp_mar_buf *b, const char *s, size_t n) { sp_mar_long(b, (long)n); sp_mar_raw(b, s, n); }
+static uint32_t sp_mar_str_hash(const char *s, size_t n) {
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)s[i]) * 16777619u;
+  return h;
 }
-/* CRuby's Marshal float text: the shortest %.g that round-trips, exponent
-   normalized ("1e+02" -> "1e2"); 0.0 is "0", 100.0 is "1e2", 0.1 is "0.1". */
-static const char *sp_mar_float_str(double f, char *buf, size_t bufsz) {SP_GC_ROOT_STR(buf);
-  for (int prec = 1; prec <= 17; prec++) {
-    sp_format_float(f, buf, bufsz, 'g', prec, '\0');   /* locale-independent */
-    double rt = 0.0; sp_read_float(buf, NULL, &rt);
-    if (rt == f) break;
+static void sp_mar_wsyms_grow(sp_mar_buf *b) {
+  size_t ncap = b->cws ? b->cws * 2 : 16;
+  if (ncap < b->cws || ncap > SIZE_MAX / sizeof(sp_mar_wsym)) sp_oom_die();
+  sp_mar_wsym *nt = (sp_mar_wsym *)calloc(ncap, sizeof(sp_mar_wsym));
+  if (!nt) sp_oom_die();
+  size_t mask = ncap - 1;
+  for (size_t i = 0; i < b->cws; i++) {
+    if (!b->wsyms[i].id_plus1) continue;
+    size_t j = b->wsyms[i].hash & mask;
+    while (nt[j].id_plus1) j = (j + 1) & mask;
+    nt[j] = b->wsyms[i];
   }
-  char *e = strchr(buf, 'e');
-  if (e) {                       /* drop '+' and leading exponent zeros */
-    char *d = e + 1; int neg = 0;
-    if (*d == '+') d++;
-    else if (*d == '-') { neg = 1; d++; }
-    while (*d == '0' && d[1]) d++;
-    char tail[32]; snprintf(tail, sizeof tail, "%s%s", neg ? "-" : "", d);
-    snprintf(e + 1, bufsz - (size_t)(e + 1 - buf), "%s", tail);
+  free(b->wsyms);
+  b->wsyms = nt;
+  b->cws = ncap;
+}
+static size_t sp_mar_sym_pool_add(sp_mar_buf *b, const char *s, size_t len) {
+  size_t off = b->sym_pool_len;
+  if (len == 0) return off;
+  if (len > SIZE_MAX - b->sym_pool_len) sp_oom_die();
+  size_t need = b->sym_pool_len + len;
+  if (need > b->sym_pool_cap) {
+    size_t cap = b->sym_pool_cap ? b->sym_pool_cap : 256;
+    while (cap < need) {
+      if (cap > SIZE_MAX / 2) { cap = need; break; }
+      cap *= 2;
+    }
+    char *np = (char *)realloc(b->sym_pool, cap);
+    if (!np) sp_oom_die();
+    b->sym_pool = np;
+    b->sym_pool_cap = cap;
   }
-  return buf;
+  memcpy(b->sym_pool + off, s, len);
+  b->sym_pool_len = need;
+  return off;
+}
+static inline void sp_mar_sym_e(sp_mar_buf *b);
+/* A Symbol CRuby dumps as UTF-8 text: non-ASCII, and valid UTF-8 (its
+   loader refuses :E true on any other bytes, which stay binary). */
+static int sp_mar_sym_utf8(const char *s, size_t len) {
+  int hi = 0;
+  for (size_t i = 0; i < len;) {
+    if ((unsigned char)s[i] < 0x80) { i++; continue; }
+    int n = sp_utf8_valid_len((const unsigned char *)s + i, len - i);
+    if (!n) return 0;
+    hi = 1;
+    i += (size_t)n;
+  }
+  return hi;
+}
+static int sp_mar_sym_n(sp_mar_buf *b, const char *name, size_t len) {
+  if (!name) { name = ""; len = 0; }
+  uint32_t h = sp_mar_str_hash(name, len);
+  size_t slot = 0;
+  if (b->cws) {
+    size_t mask = b->cws - 1;
+    slot = h & mask;
+    for (; b->wsyms[slot].id_plus1; slot = (slot + 1) & mask) {
+      sp_mar_wsym *e = &b->wsyms[slot];
+      if (e->hash == h && e->len == len &&
+          (len == 0 || memcmp(b->sym_pool + e->off, name, len) == 0)) {
+        sp_mar_b(b, ';');
+        sp_mar_long(b, e->id_plus1 - 1);
+        return e->id_plus1;
+      }
+    }
+  }
+  if (b->nws >= (size_t)INT_MAX) sp_oom_die();
+  if (!b->cws || b->nws >= b->cws / 2) {
+    sp_mar_wsyms_grow(b);
+    size_t mask = b->cws - 1;
+    slot = h & mask;
+    while (b->wsyms[slot].id_plus1) slot = (slot + 1) & mask;
+  }
+  size_t off = sp_mar_sym_pool_add(b, name, len);
+  int id_plus1 = (int)b->nws + 1;
+  b->wsyms[slot].off = off;
+  b->wsyms[slot].len = len;
+  b->wsyms[slot].hash = h;
+  b->wsyms[slot].id_plus1 = id_plus1;
+  b->nws++;
+  int text = sp_mar_sym_utf8(name, len);
+  if (text) sp_mar_b(b, 'I');
+  sp_mar_b(b, ':');
+  sp_mar_bytes(b, name, len);
+  if (text) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, 'T'); }
+  return id_plus1;
+}
+void sp_mar_sym(sp_mar_buf *b, const char *name) {
+  (void)sp_mar_sym_n(b, name, name ? strlen(name) : 0);
+}
+static inline void sp_mar_sym_e(sp_mar_buf *b) {
+  if (b->e_sym_id_plus1) {
+    sp_mar_b(b, ';');
+    sp_mar_long(b, b->e_sym_id_plus1 - 1);
+  } else {
+    b->e_sym_id_plus1 = sp_mar_sym_n(b, "E", 1);
+  }
+}
+/* CRuby's Marshal 4.8 float text: shortest round-trip decimal matching CRuby's
+   w_float output ("0", "-0", "inf", "-inf", "nan"; fixed when -4 <= exp < nd,
+   else scientific with no '+' and no leading exponent zeros). Writes NUL-
+   terminated text into buf (>= 64 bytes) and returns its byte length. */
+static size_t sp_mar_float_str(double f, char *buf) {
+  if (isnan(f)) { memcpy(buf, "nan", 4); return 3; }
+  if (isinf(f)) {
+    if (f < 0) { memcpy(buf, "-inf", 5); return 4; }
+    memcpy(buf, "inf", 4); return 3;
+  }
+  if (f == 0.0) {
+    if (signbit(f)) { memcpy(buf, "-0", 3); return 2; }
+    memcpy(buf, "0", 2); return 1;
+  }
+  char *p = buf;
+  if (signbit(f)) { *p++ = '-'; f = -f; }
+  char digs[32]; int nd = 0;
+  int exp = sp_float_shortest(f, digs, &nd);
+  if (exp < -4 || exp >= nd) {
+    *p++ = digs[0];
+    if (nd > 1) {
+      *p++ = '.';
+      memcpy(p, digs + 1, (size_t)(nd - 1));
+      p += nd - 1;
+    }
+    *p++ = 'e';
+    int e = exp;
+    if (e < 0) { *p++ = '-'; e = -e; }
+    if (e >= 100) {
+      *p++ = (char)('0' + e / 100);
+      e %= 100;
+      *p++ = (char)('0' + e / 10);
+      *p++ = (char)('0' + e % 10);
+    } else if (e >= 10) {
+      *p++ = (char)('0' + e / 10);
+      *p++ = (char)('0' + e % 10);
+    } else {
+      *p++ = (char)('0' + e);
+    }
+  } else if (exp < 0) {
+    *p++ = '0'; *p++ = '.';
+    for (int i = 0; i < -exp - 1; i++) *p++ = '0';
+    memcpy(p, digs, (size_t)nd);
+    p += nd;
+  } else {
+    int ip = exp + 1;
+    memcpy(p, digs, (size_t)ip);
+    p += ip;
+    if (ip < nd) {
+      *p++ = '.';
+      memcpy(p, digs + ip, (size_t)(nd - ip));
+      p += nd - ip;
+    }
+  }
+  *p = '\0';
+  return (size_t)(p - buf);
+}
+static size_t sp_mar_ptr_hash(void *ptr) {
+  uint64_t h = (uint64_t)(uintptr_t)ptr;
+  h = (h ^ (h >> 3)) * 11400714819323198485ULL;
+  h ^= h >> 32;
+  return (size_t)h;
+}
+static void sp_mar_links_grow(sp_mar_buf *b) {
+  size_t ncap = b->cl ? b->cl * 2 : 32;
+  if (ncap < b->cl || ncap > SIZE_MAX / sizeof(sp_mar_link)) sp_oom_die();
+  sp_mar_link *nt = (sp_mar_link *)calloc(ncap, sizeof(sp_mar_link));
+  if (!nt) sp_oom_die();
+  size_t mask = ncap - 1;
+  for (size_t i = 0; i < b->cl; i++) {
+    if (!b->links[i].ptr) continue;
+    size_t j = sp_mar_ptr_hash(b->links[i].ptr) & mask;
+    while (nt[j].ptr) j = (j + 1) & mask;
+    nt[j] = b->links[i];
+  }
+  free(b->links);
+  b->links = nt;
+  b->cl = ncap;
 }
 /* If `ptr` (object identity; NULL for an identity-less linkable like Float) was
    already written, emit `@id` and return 1; else reserve the next id, return 0. */
 static int sp_mar_seen(sp_mar_buf *b, void *ptr) {
-  if (ptr) for (int i = 0; i < b->nl; i++) if (b->lptr[i] == ptr) { sp_mar_b(b, '@'); sp_mar_long(b, b->lid[i]); return 1; }
-  int id = b->link_next++;
-  if (ptr) {
-    if (b->nl >= b->cl) {
-      b->cl = b->cl ? b->cl * 2 : 16;
-      b->lptr = (void **)realloc(b->lptr, sizeof(void *) * (size_t)b->cl);
-      b->lid = (int *)realloc(b->lid, sizeof(int) * (size_t)b->cl);
-      if (!b->lptr || !b->lid) sp_oom_die();
+  if (!ptr) { b->link_next++; return 0; }
+  size_t h = sp_mar_ptr_hash(ptr);
+  size_t slot = 0;
+  if (b->cl) {
+    size_t mask = b->cl - 1;
+    slot = h & mask;
+    for (; b->links[slot].ptr; slot = (slot + 1) & mask) {
+      if (b->links[slot].ptr == ptr) {
+        sp_mar_b(b, '@'); sp_mar_long(b, b->links[slot].id);
+        return 1;
+      }
     }
-    b->lptr[b->nl] = ptr; b->lid[b->nl] = id; b->nl++;
   }
+  int id = b->link_next++;
+  if (!b->cl || b->nl >= b->cl / 2) {
+    sp_mar_links_grow(b);
+    size_t mask = b->cl - 1;
+    slot = h & mask;
+    while (b->links[slot].ptr) slot = (slot + 1) & mask;
+  }
+  b->links[slot].ptr = ptr;
+  b->links[slot].id = id;
+  b->nl++;
   return 0;
 }
 /* A Hash: `{` and its pairs, or, with a default value, `}`, the pairs and
@@ -159,7 +353,10 @@ static void sp_mar_w_range_bound(sp_mar_buf *b, sp_RbVal end, int symbol_name) {
    Float end beside an Integer begin in fend; a Float Range records which
    ends it was written without, or as Integers (sp_types.h); a String Range
    writes its endpoint handles and holds NULL for an absent end. */
-static void sp_mar_w_range(sp_mar_buf *b, sp_RbVal v) {
+static void sp_mar_w_range_as(sp_mar_buf *b, sp_RbVal v, const char *nm);
+static void sp_mar_w_range(sp_mar_buf *b, sp_RbVal v) { sp_mar_w_range_as(b, v, "Range"); }
+/* (nm: the class the record names, Range or a subclass of it the program's) */
+static void sp_mar_w_range_as(sp_mar_buf *b, sp_RbVal v, const char *nm) {
   sp_RbVal bg = mk_nil(), ed = mk_nil();
   int excl, symbol_names = 0;
   SP_GC_ROOT_RBVAL(bg); SP_GC_ROOT_RBVAL(ed);
@@ -183,7 +380,7 @@ static void sp_mar_w_range(sp_mar_buf *b, sp_RbVal v) {
     else if (!q->noend) ed = mk_int(q->last);
     excl = sp_range_excl_end(*q) != 0;
   }
-  sp_mar_b(b, 'o'); sp_mar_sym(b, "Range"); sp_mar_long(b, 3);
+  sp_mar_b(b, 'o'); sp_mar_sym(b, nm); sp_mar_long(b, 3);
   sp_mar_sym(b, "excl"); sp_mar_w(b, mk_bool(excl));
   sp_mar_sym(b, "begin"); sp_mar_w_range_bound(b, bg, symbol_names);
   sp_mar_sym(b, "end"); sp_mar_w_range_bound(b, ed, symbol_names);
@@ -208,7 +405,7 @@ static void sp_mar_w_string(sp_mar_buf *b, const char *bytes, size_t len, int bi
   if (sp_mar_seen(b, identity)) return;
   if (!binary) sp_mar_b(b, 'I');
   sp_mar_b(b, '"'); sp_mar_bytes(b, bytes, len);
-  if (!binary) { sp_mar_long(b, 1); sp_mar_sym(b, "E"); sp_mar_b(b, 'T'); }
+  if (!binary) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, 'T'); }
 }
 /* An exception, as CRuby writes one: `o`, its class, then `mesg` (the
    message, nil when none was given) and `bt` (the backtrace set on it, else
@@ -221,7 +418,7 @@ void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar) {
   sp_mar_sym(b, "mesg");
   if (m) sp_mar_w_string(b, m, sp_str_byte_len(m), sp_str_is_binary(m), e->msg_h ? e->msg_h : (void *)m);
   else sp_mar_b(b, '0');
-  sp_mar_sym(b, "bt"); sp_mar_w(b, e->backtrace ? sp_box_str_array(e->backtrace) : mk_nil());
+  sp_mar_sym(b, "bt"); { sp_StrArray *bt = sp_exc_backtrace(e); sp_mar_w(b, bt ? sp_box_str_array(bt) : mk_nil()); }
 }
 void sp_mar_w_body(sp_mar_buf *b, sp_RbVal v) {
   if (sp_json_kind_fn(v) == 2) { sp_mar_w_hash(b, v); return; }
@@ -234,6 +431,15 @@ void sp_mar_w_body(sp_mar_buf *b, sp_RbVal v) {
    bytes (`"`), and its encoding is one more ivar, `:E` true, written first
    unless the String is binary; an Array's or a Hash's is its elements. */
 void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
+  /* a Range subclass instance is an `o` record of its class, as CRuby
+     writes it: the Range's three ends, and its instance variables around
+     it (`I`), which the caller writes */
+  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) {
+    if (niv) sp_mar_b(b, 'I');
+    sp_mar_w_range_as(b, v, nm);
+    if (niv) sp_mar_long(b, niv);
+    return;
+  }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF) {
     sp_String *h = (sp_String *)v.v.p;
     int bin = h && h->binary;
@@ -242,7 +448,7 @@ void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
     sp_mar_b(b, 'C'); sp_mar_sym(b, nm);
     sp_mar_b(b, '"'); sp_mar_bytes(b, h ? h->data : "", h ? (size_t)h->len : 0);
     if (tot) sp_mar_long(b, tot);
-    if (!bin) { sp_mar_sym(b, "E"); sp_mar_b(b, 'T'); }
+    if (!bin) { sp_mar_sym_e(b); sp_mar_b(b, 'T'); }
     return;
   }
   if (niv) sp_mar_b(b, 'I');
@@ -268,18 +474,35 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
     case SP_TAG_BOOL: sp_mar_b(b, v.v.b ? 'T' : 'F'); break;
     case SP_TAG_INT:  sp_mar_w_int(b, v.v.i); break;
     case SP_TAG_FLT: {
-      if (sp_mar_seen(b, NULL)) break;
+      /* a Float CRuby keeps as a flonum (its bits' 62..60 field 3 or 4, or
+         +0.0) is one object per value, so a repeat of it is a link; any other
+         Float is its own heap object. +0.0 keys as the one pattern in that
+         range that is no flonum. */
+      uint64_t fb; double fd = (double)v.v.f; memcpy(&fb, &fd, sizeof fb);
+      unsigned fe = (unsigned)(fb >> 60) & 7;
+      int flonum = fb == 0 || ((fe == 3 || fe == 4) && fb != 0x3000000000000000ull);
+      if (sp_mar_seen(b, flonum ? (void *)(uintptr_t)(fb ? fb : 0x3000000000000000ull) : NULL)) break;
       sp_mar_b(b, 'f');
-      sp_float f = v.v.f; const char *fs; char fbuf[64];
-      if (isnan(f)) fs = "nan";
-      else if (isinf(f)) fs = f < 0 ? "-inf" : "inf";
-      else fs = sp_mar_float_str((double)f, fbuf, sizeof fbuf);
-      sp_mar_bytes(b, fs, strlen(fs));
+      char fbuf[64];
+      size_t flen = sp_mar_float_str((double)v.v.f, fbuf);
+      sp_mar_bytes(b, fbuf, flen);
       break;
     }
-    case SP_TAG_SYM:  sp_mar_sym(b, sp_sym_name_fn ? sp_sym_name_fn((sp_sym)v.v.i) : ""); break;
+    case SP_TAG_SYM: {
+      if (sp_sym_name_fn) {
+        const char *sn = sp_sym_name_fn((sp_sym)v.v.i);
+        sp_mar_sym_n(b, sn, sp_str_byte_len(sn));
+      } else {
+        sp_mar_sym_n(b, "", 0);
+      }
+      break;
+    }
     case SP_TAG_OBJ:
-      if (v.cls_id == SP_BUILTIN_COMPLEX) {
+      if (v.cls_id == SP_BUILTIN_STRBUF) {
+        sp_String *h = (sp_String *)v.v.p;
+        sp_mar_w_string(b, h ? h->data : "", h ? (size_t)h->len : 0, h && h->binary, h);
+      }
+      else if (v.cls_id == SP_BUILTIN_COMPLEX) {
         if (sp_mar_seen(b, v.v.p)) break;
         const sp_Complex *c = (const sp_Complex *)v.v.p;
         sp_mar_b(b, 'U'); sp_mar_sym(b, "Complex");
@@ -287,8 +510,8 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         sp_mar_b(b, '['); sp_mar_long(b, 2);
         /* each part as its own kind, as CRuby writes it: an Integer part as
            an Integer, so Complex(1, 2) loads back as (1+2i), eql? to it */
-        sp_mar_w(b, sp_mar_cplx_part(c->re, c->fl & SP_CPLX_RE_F));
-        sp_mar_w(b, sp_mar_cplx_part(c->im, c->fl & SP_CPLX_IM_F));
+        sp_mar_w(b, sp_mar_cplx_part(sp_complex_re_f(*c), sp_complex_re_is_f(*c)));
+        sp_mar_w(b, sp_mar_cplx_part(sp_complex_im_f(*c), sp_complex_im_is_f(*c)));
       }
       else if (v.cls_id == SP_BUILTIN_RATIONAL) {
         if (sp_mar_seen(b, v.v.p)) break;
@@ -312,10 +535,6 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
           if (sp_mar_seen(b, v.v.p)) break;
           sp_mar_w_hash(b, v);
         }
-        else if (v.cls_id == SP_BUILTIN_STRBUF) {
-          sp_String *h = (sp_String *)v.v.p;
-          sp_mar_w_string(b, h ? h->data : "", h ? (size_t)h->len : 0, h && h->binary, h);
-        }
         else if (v.cls_id == SP_BUILTIN_EXCEPTION) {
           if (sp_mar_seen(b, v.v.p)) break;
           sp_mar_w_exc_head(b, sp_exc_class_name((sp_Exception *)v.v.p), v.v.p, 0);
@@ -331,16 +550,21 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
     case SP_TAG_BIGINT: {
       if (sp_mar_seen(b, v.v.p)) break;
       sp_Bigint *bg = (sp_Bigint *)v.v.p;
-      size_t cap = sp_bigint_byte_len(bg) + 1;
-      unsigned char *buf = (unsigned char *)calloc(cap + 1, 1);
+      size_t blen = sp_bigint_byte_len(bg);
+      if (blen > SIZE_MAX - 2) sp_oom_die();
+      size_t cap = blen + 1;
+      unsigned char sbuf[64];
+      unsigned char *buf = cap + 1 <= sizeof sbuf ? sbuf : (unsigned char *)malloc(cap + 1);
       if (!buf) sp_oom_die();
       size_t nbytes = sp_bigint_to_le_bytes(bg, buf, cap);
       size_t nwords = (nbytes + 1) / 2; if (nwords == 0) nwords = 1;
+      size_t outbytes = nwords * 2;
+      if (outbytes > nbytes) memset(buf + nbytes, 0, outbytes - nbytes);
       sp_mar_b(b, 'l');
       sp_mar_b(b, sp_bigint_sign(bg) < 0 ? '-' : '+');
       sp_mar_long(b, (long)nwords);
-      for (size_t i = 0; i < nwords * 2; i++) sp_mar_b(b, i < nbytes ? buf[i] : 0);  /* LE, padded */
-      free(buf);
+      sp_mar_raw(b, (const char *)buf, outbytes);  /* LE, padded */
+      if (buf != sbuf) free(buf);
       break;
     }
     default:
@@ -350,13 +574,14 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
 /* Free a writer's heap buffers (output bytes, symbol table, object-link table)
    and the writer struct itself. */
 static void sp_mar_buf_done(sp_mar_buf *b) {
-  for (int i = 0; i < b->nws; i++) free(b->wsyms[i]);
   free(b->wsyms);
-  free(b->p); free(b->lptr); free(b->lid);
+  free(b->sym_pool);
+  free(b->p);
+  free(b->links);
   free(b);
 }
 const char *sp_marshal_dump(sp_RbVal v) {
-  SP_GC_ROOT_RBVAL(v);   /* a Float component allocates via sp_float_to_s -> may GC */
+  SP_GC_ROOT_RBVAL(v);   /* obj_dump / hash_default / final string allocation may GC */
   /* A raise inside the dump (unsupported object, default-proc Hash, singleton,
      anonymous class) longjmps past normal cleanup. Heap-allocate the writer
      after sp_exc_arm through a volatile pointer so its fields have allocated
@@ -394,8 +619,12 @@ const char *sp_marshal_dump(sp_RbVal v) {
 /* ---- load ---- */
 typedef struct sp_mar_rd_s {
   const char *s; size_t pos, len;
-  char **syms; int nsym, csym;        /* symbol-link table (`;`) */
+  sp_sym *syms; int nsym, csym;       /* symbol-link table (`;`) */
   sp_RbVal *objs; int nobj, cobj;     /* object-link table (`@`) */
+  /* typed copies made of a loaded container (sp_mar_memo_get) */
+  void **mk_src, **mk_dst; int *mk_kind, *mk_id, *mk_uses; int nmk, cmk;
+  int *mk_tab; int mk_tabsz;          /* open-addressed index into mk_*, -1 empty */
+  int *nlink;                         /* `@` links read to each object */
   struct sp_mar_rd_s *prev;           /* enclosing load, for a reentrant one */
 } sp_mar_rd;
 /* The object-link table holds every object built so far, so a `@` back-
@@ -447,18 +676,31 @@ static long sp_mar_rlong(sp_mar_rd *r) {
 }
 static char *sp_mar_rstr(sp_mar_rd *r, long n) {
   if (n < 0) n = 0;
-  char *out = sp_str_alloc_raw((size_t)n + 1);
-  for (long i = 0; i < n; i++) out[i] = (char)sp_mar_rb(r);
-  out[n] = 0;
-  sp_str_set_len(out, (size_t)n);
+  size_t want = (size_t)n;
+  size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+  size_t take = want < avail ? want : avail;
+  char *out = sp_str_alloc_raw(take + 1);
+  if (take > 0) {
+    memcpy(out, r->s + r->pos, take);
+    r->pos += take;
+  }
+  out[take] = 0;
+  sp_str_set_len(out, take);
   return out;
 }
 /* Reserve the next object-link id (nil placeholder so a self-ref resolves). */
 static int sp_mar_reg(sp_mar_rd *r) {
   if (r->nobj >= r->cobj) {
-    r->cobj = r->cobj ? r->cobj * 2 : 16;
-    r->objs = (sp_RbVal *)realloc(r->objs, sizeof(sp_RbVal) * (size_t)r->cobj);
-    if (!r->objs) sp_oom_die();
+    size_t nc = r->cobj ? (size_t)r->cobj * 2 : 16;
+    if (nc > (size_t)INT_MAX || nc > SIZE_MAX / sizeof(sp_RbVal)) sp_oom_die();
+    sp_RbVal *no = (sp_RbVal *)realloc(r->objs, sizeof(sp_RbVal) * nc);
+    if (!no) sp_oom_die();
+    r->objs = no;
+    int *nl = (int *)realloc(r->nlink, sizeof(int) * nc);
+    if (!nl) sp_oom_die();
+    memset(nl + r->cobj, 0, sizeof(int) * (nc - (size_t)r->cobj));
+    r->nlink = nl;
+    r->cobj = (int)nc;
   }
   int id = r->nobj; r->objs[r->nobj++] = mk_nil(); return id;
 }
@@ -525,6 +767,7 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
    for a Float end (an Integer begin with a Float end is an Integer Range that
    keeps the Float, as a literal 1..2.5 is), else an Integer Range, nil ends
    standing for an absent one. Any other end class has no Range kind here. */
+static sp_RbVal sp_mar_range_of(sp_RbVal bg, sp_RbVal ed, int excl);
 static sp_RbVal sp_mar_r_range(sp_mar_rd *r) {
   sp_RbVal bg = mk_nil(), ed = mk_nil();
   int excl = 0;
@@ -538,6 +781,9 @@ static sp_RbVal sp_mar_r_range(sp_mar_rd *r) {
     else if (!strcmp(kn, "begin")) bg = val;
     else if (!strcmp(kn, "end")) ed = val;
   }
+  return sp_mar_range_of(bg, ed, excl);
+}
+static sp_RbVal sp_mar_range_of(sp_RbVal bg, sp_RbVal ed, int excl) {
   int bs = sp_rbval_is_string(bg), es = sp_rbval_is_string(ed);
   int bf = bg.tag == SP_TAG_FLT, ef = ed.tag == SP_TAG_FLT;
   int bi = bg.tag == SP_TAG_INT, ei = ed.tag == SP_TAG_INT;
@@ -565,31 +811,54 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
     case 'f': {
       int id = sp_mar_reg(r);
       long n = sp_mar_rlong(r);
-      char *s = sp_mar_rstr(r, n); SP_GC_ROOT(s);
+      size_t want = n > 0 ? (size_t)n : 0;
+      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t take = want < avail ? want : avail;
+      char sbuf[64];
+      char *s = take < sizeof sbuf ? sbuf : (char *)malloc(take + 1);
+      if (!s) sp_oom_die();
+      if (take > 0) {
+        memcpy(s, r->s + r->pos, take);
+        r->pos += take;
+      }
+      s[take] = '\0';
       sp_float f;
-      if (!strcmp(s, "inf")) f = (sp_float)INFINITY;
-      else if (!strcmp(s, "-inf")) f = -(sp_float)INFINITY;
-      else if (!strcmp(s, "nan")) f = (sp_float)NAN;
-      else f = strtod(s, NULL);
+      if (s[0] == 'i' && !strcmp(s, "inf")) f = (sp_float)INFINITY;
+      else if (s[0] == '-' && s[1] == 'i' && !strcmp(s, "-inf")) f = -(sp_float)INFINITY;
+      else if (s[0] == 'n' && !strcmp(s, "nan")) f = (sp_float)NAN;
+      else if (s == sbuf) { double d = 0.0; sp_read_float(s, NULL, &d); f = (sp_float)d; }
+      else f = (sp_float)strtod(s, NULL);
+      if (s != sbuf) free(s);
       sp_RbVal v = mk_float(f); r->objs[id] = v; return v;
     }
     case ':': {
       long n = sp_mar_rlong(r);
-      char *name = sp_mar_rstr(r, n); SP_GC_ROOT(name);
-      if (r->nsym >= r->csym) {
-        r->csym = r->csym ? r->csym * 2 : 8;
-        r->syms = (char **)realloc(r->syms, sizeof(char *) * (size_t)r->csym);
-        if (!r->syms) sp_oom_die();
+      size_t want = n > 0 ? (size_t)n : 0;
+      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t take = want <= avail ? want : avail;
+      sp_sym sym;
+      if (sp_sym_intern_n_fn) {
+        sym = sp_sym_intern_n_fn(take ? r->s + r->pos : "", take);
+        r->pos += take;
+      } else {
+        char *name = sp_mar_rstr(r, n); SP_GC_ROOT(name);
+        sym = mar_intern(name);
       }
-      char *dup = strdup(name);
-      if (!dup) sp_oom_die();
-      r->syms[r->nsym++] = dup;
-      return mk_sym(mar_intern(name));
+      if (r->nsym >= r->csym) {
+        size_t nc = r->csym ? (size_t)r->csym * 2 : 16;
+        if (nc > (size_t)INT_MAX || nc > SIZE_MAX / sizeof(sp_sym)) sp_oom_die();
+        sp_sym *ns = (sp_sym *)realloc(r->syms, sizeof(sp_sym) * nc);
+        if (!ns) sp_oom_die();
+        r->syms = ns;
+        r->csym = (int)nc;
+      }
+      r->syms[r->nsym++] = sym;
+      return mk_sym(sym);
     }
     case ';': {
       long idx = sp_mar_rlong(r);
-      const char *name = (idx >= 0 && idx < r->nsym) ? r->syms[idx] : "";
-      return mk_sym(mar_intern(name));
+      if (idx >= 0 && idx < r->nsym) return mk_sym(r->syms[idx]);
+      return mk_sym(mar_intern(""));
     }
     case '"': {
       /* a bare String record is ASCII-8BIT: CRuby writes every other
@@ -613,6 +882,21 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
       if (r->pos < r->len && r->s[r->pos] == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
       sp_RbVal inner = sp_mar_r(r); SP_GC_ROOT_RBVAL(inner);
       long nivar = sp_mar_rlong(r);
+      /* (an instance of a subclass of Range: the instance variables around
+         its record are its own, set by the class's loader) */
+      int rk = inner.tag == SP_TAG_OBJ && inner.v.p && sp_bsub_cls_fn && sp_obj_cls_name_fn &&
+               (inner.cls_id == SP_BUILTIN_RANGE || inner.cls_id == SP_BUILTIN_FLOAT_RANGE || inner.cls_id == SP_BUILTIN_STR_RANGE ||
+                inner.cls_id == SP_BUILTIN_TIME_RANGE || inner.cls_id == SP_BUILTIN_OBJ_RANGE) ? sp_bsub_cls_fn(inner) : -1;
+      if (rk >= 0) {
+        sp_RbVal riv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(riv);
+        for (long i = 0; i < nivar; i++) {
+          sp_marshal_v.arr_push(riv, sp_mar_r(r));
+          sp_marshal_v.arr_push(riv, sp_mar_r(r));
+        }
+        int ok = 0;
+        if (nivar) sp_marshal_v.obj_load(sp_obj_cls_name_fn(rk), inner, riv, &ok);
+        return inner;
+      }
       for (long i = 0; i < nivar; i++) {
         sp_RbVal k = sp_mar_r(r);
         sp_RbVal val = sp_mar_r(r);
@@ -632,7 +916,8 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
     case 'C': return sp_mar_r_bsub(r, 0);
     case '@': {
       long id = sp_mar_rlong(r);
-      return (id >= 0 && id < r->nobj) ? r->objs[id] : mk_nil();
+      if (id >= 0 && id < r->nobj) { r->nlink[id]++; return r->objs[id]; }
+      return mk_nil();
     }
     case 'U': {
       int id = sp_mar_reg(r);
@@ -666,18 +951,54 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
         sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* ivar value  */
       }
       if (n) sp_marshal_v.obj_load(cn, v, iv, &ok);
+      /* an instance of a subclass of Range: the record's ends (excl, begin,
+         end, read by name among the instance variables) are its Range's.
+         The value the loader made said the Range it had before them, so it
+         is boxed again, for the link too. */
+      if (v.tag == SP_TAG_OBJ && v.v.p && sp_bsub_cls_fn && sp_bsub_cls_fn(v) >= 0 &&
+          (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
+           v.cls_id == SP_BUILTIN_TIME_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE)) {
+        sp_RbVal bg = mk_nil(), ed = mk_nil();
+        int excl = 0, have = 0;
+        SP_GC_ROOT_RBVAL(bg); SP_GC_ROOT_RBVAL(ed);
+        for (long i = 0; i < n; i++) {
+          sp_RbVal k = sp_json_aref_fn(iv, 2 * i), val = sp_json_aref_fn(iv, 2 * i + 1);
+          const char *kn = (k.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)k.v.i) : "";
+          if (!strcmp(kn, "excl")) { excl = val.tag == SP_TAG_BOOL && val.v.i != 0; have |= 1; }
+          else if (!strcmp(kn, "begin")) { bg = val; have |= 2; }
+          else if (!strcmp(kn, "end")) { ed = val; have |= 4; }
+        }
+        if (have == 7) {
+          sp_RbVal rng = sp_mar_range_of(bg, ed, excl);
+          ((sp_RangeSub *)v.v.p)->set &= ~(sp_int)SP_RANGESUB_BOXED;
+          sp_rangesub_set(v.v.p, rng);
+          v = sp_box_obj(v.v.p, SP_BUILTIN_RANGE_SUB);
+          r->objs[id] = v;
+        }
+      }
       return v;
     }
     case 'l': {
       int id = sp_mar_reg(r);
       char sign = (char)sp_mar_rb(r);
       long nwords = sp_mar_rlong(r);
+      if (nwords > 0 && (size_t)nwords > SIZE_MAX / 2) sp_oom_die();
       size_t nbytes = (size_t)(nwords > 0 ? nwords : 0) * 2;
-      unsigned char *buf = (unsigned char *)malloc(nbytes ? nbytes : 1);
-      if (!buf) sp_oom_die();
-      for (size_t i = 0; i < nbytes; i++) buf[i] = sp_mar_rb(r);
-      sp_Bigint *bn = sp_bigint_from_le_bytes(sign == '-', buf, nbytes);
-      free(buf);
+      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      sp_Bigint *bn;
+      if (nbytes <= avail) {
+        bn = sp_bigint_from_le_bytes(sign == '-', (const unsigned char *)(r->s + r->pos), nbytes);
+        r->pos += nbytes;
+      } else {
+        unsigned char *buf = (unsigned char *)calloc(nbytes, 1);
+        if (!buf) sp_oom_die();
+        if (avail > 0) {
+          memcpy(buf, r->s + r->pos, avail);
+          r->pos += avail;
+        }
+        bn = sp_bigint_from_le_bytes(sign == '-', buf, nbytes);
+        free(buf);
+      }
       /* CRuby loads a Bignum record whose value fits a Fixnum as that Fixnum
          (it also writes one past its 31-bit marshal Fixnum), so a value that
          fits an Integer here is an Integer, not a Bignum box */
@@ -694,15 +1015,26 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
     case '[': {
       int id = sp_mar_reg(r);
       long n = sp_mar_rlong(r);
-      sp_RbVal box = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(box);
+      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t cap = n > 0 ? ((size_t)n < avail ? (size_t)n : avail) : 0;
+      if (cap > (1u << 20)) cap = (1u << 20);
+      sp_PolyArray *arr = cap > 0 ? sp_PolyArray_new_cap((sp_int)cap) : sp_PolyArray_new();
+      sp_RbVal box = sp_box_poly_array(arr); SP_GC_ROOT_RBVAL(box);
       r->objs[id] = box;
-      for (long i = 0; i < n; i++) sp_marshal_v.arr_push(box, sp_mar_r(r));
+      for (long i = 0; i < n; i++) sp_PolyArray_push(arr, sp_mar_r(r));
       return box;
     }
     case '{': case '}': {   /* `}`: the pairs, then the default value */
       int id = sp_mar_reg(r);
       long n = sp_mar_rlong(r);
-      sp_RbVal box = sp_marshal_v.hash_new(); SP_GC_ROOT_RBVAL(box);
+      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t max_pairs = avail / 2;
+      size_t cap = n > 0 ? ((size_t)n < max_pairs ? (size_t)n : max_pairs) : 0;
+      if (cap > (1u << 18)) cap = (1u << 18);
+      sp_RbVal box = cap > 0
+        ? sp_box_obj(sp_PolyPolyHash_new_cap((sp_int)cap), SP_BUILTIN_POLY_POLY_HASH)
+        : sp_marshal_v.hash_new();
+      SP_GC_ROOT_RBVAL(box);
       r->objs[id] = box;
       for (long i = 0; i < n; i++) { sp_RbVal k = sp_mar_r(r); sp_RbVal val = sp_mar_r(r); sp_marshal_v.hash_set(box, k, val); }
       if (t == '}') {
@@ -720,8 +1052,94 @@ static void sp_mar_rd_done(sp_mar_rd *r) {
   for (sp_mar_rd **pp = &sp_mar_active; *pp; pp = &(*pp)->prev)
     if (*pp == r) { *pp = r->prev; break; }
   SP_MAR_UNLOCK();
-  for (int i = 0; i < r->nsym; i++) free(r->syms[i]);
-  free(r->syms); free(r->objs); free(r);
+  free(r->syms); free(r->objs); free(r->mk_src); free(r->mk_dst); free(r->mk_kind); free(r->mk_id); free(r->mk_uses); free(r->mk_tab); free(r->nlink); free(r);
+}
+/* A container an ivar took a typed copy of must reach the program through
+   such ivars alone: the load's other references to it (a link from an
+   untyped ivar or an element, or the loaded value itself) hold the
+   original, which is then another object than CRuby's one. That is
+   refused as a TypeError rather than loaded with the two apart. */
+static void sp_mar_memo_check(sp_mar_rd *r) {
+  if (!r->nmk) return;
+  int *uses = (int *)calloc((size_t)r->nobj + 1, sizeof(int)), *kinds = (int *)calloc((size_t)r->nobj + 1, sizeof(int));
+  if (!uses || !kinds) sp_oom_die();
+  for (int e = 0; e < r->nmk; e++) if (r->mk_id[e] >= 0) { uses[r->mk_id[e]] += r->mk_uses[e]; kinds[r->mk_id[e]]++; }
+  int bad = 0;
+  for (int e = 0; e < r->nmk && !bad; e++) {
+    int id = r->mk_id[e];
+    if (id >= 0 && (1 + r->nlink[id] > uses[id] || kinds[id] > 1)) bad = 1;
+  }
+  free(uses); free(kinds);
+  if (bad) mar_raise("TypeError", "Marshal.load: a container held by an ivar of one element type is also held elsewhere");
+}
+/* An ivar typed as an Array or a Hash of one element kind takes a typed
+   copy of the container the load built, and one container two such ivars
+   share must come back as one copy, as CRuby's two ivars hold one object:
+   the copy made of each loaded container for each kind is kept while the
+   load runs. The copy is stored into an ivar of an object the load built
+   (reachable from the object-link table) as soon as it is made. */
+static size_t sp_mar_memo_slot(const sp_mar_rd *r, const void *p, int kind) {
+  uintptr_t h = ((uintptr_t)p >> 4) * 0x9E3779B97F4A7C15ULL ^ (uintptr_t)kind;
+  return (size_t)(h ^ (h >> 29)) & (size_t)(r->mk_tabsz - 1);
+}
+static int sp_mar_memo_find(const sp_mar_rd *r, const void *p, int kind) {
+  if (!r->mk_tabsz) return -1;
+  for (size_t at = sp_mar_memo_slot(r, p, kind);; at = (at + 1) & (size_t)(r->mk_tabsz - 1)) {
+    int e = r->mk_tab[at];
+    if (e < 0) return -1;
+    if (r->mk_src[e] == p && r->mk_kind[e] == kind) return e;
+  }
+}
+static void sp_mar_memo_index(sp_mar_rd *r, int e) {
+  size_t at = sp_mar_memo_slot(r, r->mk_src[e], r->mk_kind[e]);
+  while (r->mk_tab[at] >= 0) at = (at + 1) & (size_t)(r->mk_tabsz - 1);
+  r->mk_tab[at] = e;
+}
+void *sp_mar_memo_get(sp_RbVal v, int kind) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
+  void *dst = NULL;
+  SP_MAR_LOCK();
+  sp_mar_rd *r = sp_mar_active;
+  int e = r ? sp_mar_memo_find(r, v.v.p, kind) : -1;
+  if (e >= 0) { dst = r->mk_dst[e]; r->mk_uses[e]++; }
+  SP_MAR_UNLOCK();
+  return dst;
+}
+void *sp_mar_memo_put(sp_RbVal v, int kind, void *dst) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p || !dst) return dst;
+  SP_MAR_LOCK();
+  sp_mar_rd *r = sp_mar_active;
+  if (r) {
+    if (r->nmk == r->cmk) {
+      int nc = r->cmk ? r->cmk * 2 : 8;
+      void **ns = (void **)realloc(r->mk_src, sizeof(void *) * (size_t)nc);
+      if (ns) r->mk_src = ns;
+      void **nd = (void **)realloc(r->mk_dst, sizeof(void *) * (size_t)nc);
+      if (nd) r->mk_dst = nd;
+      int *nk = (int *)realloc(r->mk_kind, sizeof(int) * (size_t)nc);
+      if (nk) r->mk_kind = nk;
+      int *ni = (int *)realloc(r->mk_id, sizeof(int) * (size_t)nc);
+      if (ni) r->mk_id = ni;
+      int *nu = (int *)realloc(r->mk_uses, sizeof(int) * (size_t)nc);
+      if (nu) r->mk_uses = nu;
+      int *nt = (int *)malloc(sizeof(int) * (size_t)nc * 2);
+      if (!ns || !nd || !nk || !ni || !nu || !nt) { SP_MAR_UNLOCK(); sp_oom_die(); }
+      free(r->mk_tab); r->mk_tab = nt; r->mk_tabsz = nc * 2;
+      for (int t = 0; t < r->mk_tabsz; t++) r->mk_tab[t] = -1;
+      r->cmk = nc;
+      for (int e = 0; e < r->nmk; e++) sp_mar_memo_index(r, e);
+    }
+    /* the container's place in the object-link table: it was registered
+       before its elements, so the scan back is no longer than its build */
+    int id = r->nobj - 1;
+    while (id >= 0 && !(r->objs[id].tag == SP_TAG_OBJ && r->objs[id].v.p == v.v.p)) id--;
+    int e = r->nmk++;
+    r->mk_src[e] = v.v.p; r->mk_dst[e] = dst; r->mk_kind[e] = kind;
+    r->mk_id[e] = id; r->mk_uses[e] = 1;
+    sp_mar_memo_index(r, e);
+  }
+  SP_MAR_UNLOCK();
+  return dst;
 }
 sp_RbVal sp_marshal_load(const char *s, sp_int len) {
   /* The whole parse reads out of this buffer, and every object it builds
@@ -750,6 +1168,7 @@ sp_RbVal sp_marshal_load(const char *s, sp_int len) {
     rd = r;
     if (r->len >= 2) r->pos = 2;  /* skip the 4.8 version header */
     sp_RbVal v = sp_mar_r(r);
+    sp_mar_memo_check(r);
     sp_exc_disarm();
     sp_mar_rd_done(r);
     return v;

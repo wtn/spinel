@@ -18,13 +18,15 @@
 #
 # Tags read as Psych's ToRuby reads them. A tag naming a class (!ruby/object,
 # !ruby/regexp, !!set, a timestamp...) asks the class loader first, so an
-# unpermitted class raises DisallowedClass as in Psych. Not here, raised as
-# NotImplementedError where a program reaches them: building such an object
-# once the load permits its class (a Date or Time included) or under
-# unsafe_load, an Encoding (!ruby/encoding), an ordered map (!!omap),
-# `freeze: true`, dumping a value Psych would tag (a Range, a program's own
-# object), and a collection as a mapping key in a dump. Psych.parse and
-# the event and node APIs (Psych::Nodes, Psych::Handler) are not provided.
+# unpermitted class raises DisallowedClass as in Psych. Timestamps load as
+# Time (and dates as Date when `date` is required) once permitted or under
+# unsafe_load. Not here, raised as NotImplementedError where a program reaches
+# them: loading a Date without `require "date"`, building another tagged
+# class once permitted or under unsafe_load, an Encoding (!ruby/encoding), an
+# ordered map (!!omap), `freeze: true`, dumping a value Psych would tag (a
+# Date, Time, Range, a program's own object), and a collection as a mapping
+# key in a dump. Psych.parse and the event and node APIs (Psych::Nodes,
+# Psych::Handler) are not provided.
 
 module Psych
   VERSION = "5.3.1"
@@ -110,10 +112,52 @@ module Psych
     # Struct, a program's own class): the class loader's answer for a class
     # the load does not permit, and NotImplementedError for one it does,
     # since this package builds only Strings, numbers, Symbols, true, false,
-    # nil, Arrays and Hashes.
+    # nil, Time, Date (when `date` is required), Arrays and Hashes.
     def build_class(name)
       raise DisallowedClass.new("load", name) unless permits?(name)
       raise NotImplementedError, "loading a #{name} from YAML is not supported in Spinel's psych"
+    end
+
+    # Psych::ScalarScanner#parse_time: UTC for 'Z', local at the same epoch
+    # when no offset is written, or Time.new with the parsed UTC offset.
+    def parse_time(string)
+      date, time = string.split(/[Tt]|\s+/, 2)
+      yy, m, dd = date.match(/^(-?\d{4})-(\d{1,2})-(\d{1,2})/).captures.map { |x| x.to_i }
+      md = time.match(/(\d+:\d+:\d+)(?:\.(\d*))?\s*(Z|[-+]\d+(:\d\d)?)?/)
+      hh, mm, ss = md[1].split(":").map { |x| x.to_i }
+      return string if hh == 24 && (mm != 0 || ss != 0)
+      fstr = md[2]
+      nsec = fstr && !fstr.empty? ? fstr[0, 9].ljust(9, "0").to_i : 0
+
+      zone = md[3]
+      if zone == "Z" || !zone
+        t = Time.utc(yy, m, dd, hh, mm, ss)
+        t = t + Rational(nsec, 1_000_000_000) if nsec > 0
+        return zone ? t : t.getlocal
+      end
+
+      tz = zone.match(/^([+\-]?\d{1,2}):?(\d{1,2})?$/).captures.compact.map { |digit| Integer(digit, 10) }
+      offset = tz[0] * 3600
+      if offset < 0
+        offset -= (tz[1] || 0) * 60
+      else
+        offset += (tz[1] || 0) * 60
+      end
+
+      t = Time.new(yy, m, dd, hh, mm, ss, offset)
+      nsec > 0 ? t + Rational(nsec, 1_000_000_000) : t
+    rescue ArgumentError
+      string
+    end
+
+    def parse_date(string)
+      if defined?(Date) && defined?(Date::GREGORIAN)
+        Date.strptime(string, "%F", Date::GREGORIAN)
+      else
+        raise NotImplementedError, 'YAML dates (Date) require `require "date"` in Spinel\'s psych'
+      end
+    rescue ArgumentError
+      string
     end
 
     def tokenize(string)
@@ -134,11 +178,11 @@ module Psych
       elsif string.match?(TIME_RE)
         return :sp_time if @for_dump
         raise DisallowedClass.new("load", "Time") unless permits?("Time")
-        raise NotImplementedError, "YAML timestamps (Time) are not supported in Spinel's psych"
+        parse_time(string)
       elsif string.match?(DATE_RE)
         return :sp_date if @for_dump
         raise DisallowedClass.new("load", "Date") unless permits?("Date")
-        raise NotImplementedError, "YAML dates (Date) are not supported in Spinel's psych"
+        parse_date(string)
       elsif string.match?(/^\+?\.inf$/i)
         Float::INFINITY
       elsif string.match?(/^-\.inf$/i)
@@ -192,6 +236,7 @@ module Psych
       @aliases = aliases
       @symbolize_names = symbolize_names
       @anchors = {}
+      @early_anchor = nil
     end
 
     # The line breaks, as libyaml's YAML 1.1 reading has them: CR LF, CR,
@@ -421,6 +466,9 @@ module Psych
         end
         skip_space
       end
+      # an untagged collection is its anchor's from the start, so an alias
+      # inside it (`&1 [a, *1]`) is the collection itself, as in Psych
+      @early_anchor = same_collection_tag?(tag) ? anchor : nil
       value =
         if eol?
           skip_to_content
@@ -433,6 +481,7 @@ module Psych
             # properties on the line of an implicit key are the key's own
             # (`&a key: v`, `! '': v`): the mapping starts at them
             @i = pstart
+            @early_anchor = nil
             return parse_block_mapping(pcol)
           else
             parse_tagged(tag, parent, false)
@@ -440,9 +489,27 @@ module Psych
         else
           parse_tagged(tag, parent, true)
         end
+      @early_anchor = nil
       value = apply_tag(tag, value) if tag
       @anchors[anchor] = value if anchor
       value
+    end
+
+    # Does the tag leave the collection it is on as it is (none, !!seq or
+    # !!map)? Then the collection is the node's value from the start.
+    def same_collection_tag?(tag)
+      return true if tag.nil?
+      t = expand_tag(tag)
+      t == "tag:yaml.org,2002:seq" || t == "tag:yaml.org,2002:map"
+    end
+
+    # The collection just begun takes the anchor its properties named
+    # (parse_properties), before its entries are read.
+    def claim_anchor(v)
+      a = @early_anchor
+      return unless a
+      @early_anchor = nil
+      @anchors[a] = v
     end
 
     def block_node_or_nil(parent)
@@ -667,6 +734,7 @@ module Psych
 
     def parse_block_mapping(indent)
       h = {}
+      claim_anchor(h)
       start_line = @line
       start_col = col
       loop do
@@ -759,6 +827,7 @@ module Psych
     # which the next key ends; any other sequence ends only by dedenting.
     def parse_block_sequence(indent, indentless = false)
       a = []
+      claim_anchor(a)
       start_line = @line
       start_col = col
       loop do
@@ -1079,6 +1148,8 @@ module Psych
           word.start_with?("&") ? (anchor = word[1..]) : (tag = word)
           flow_space
         end
+        # (as in parse_properties: the collection takes the anchor at once)
+        @early_anchor = same_collection_tag?(tag) ? anchor : nil
         v =
           if tag.nil?
             parse_flow_node(depth)
@@ -1087,6 +1158,7 @@ module Psych
           else
             apply_tag(tag, [:sp_tagged_text, flow_scalar_text])
           end
+        @early_anchor = nil
         @anchors[anchor] = v if anchor
         return v
       end
@@ -1112,6 +1184,7 @@ module Psych
       c = col
       @i += 1
       a = []
+      claim_anchor(a)
       loop do
         flow_space
         if byte == 93
@@ -1144,6 +1217,7 @@ module Psych
       c = col
       @i += 1
       h = {}
+      claim_anchor(h)
       loop do
         flow_space
         if byte == 125

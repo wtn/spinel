@@ -61,6 +61,20 @@ typedef struct sp_Exception_s {
                                  was given, which #message answers itself
                                  (sp_exc_attach_msg). Read the message
                                  through sp_exc_message / sp_exc_msg_text. */
+  const struct sp_raise_site_s *raise_site;
+                              /* a release build's rescued exception: the frame
+                                 of its raise point (sp_raise_site_t, static
+                                 data), which its backtrace is made of when it is
+                                 first read (sp_exc_backtrace), and kept after,
+                                 as the mark of a backtrace a raise made
+                                 (sp_exc_bt_from_raise); NULL for one never
+                                 rescued, or given its backtrace by
+                                 #set_backtrace */
+  sp_RbVal bt_locs;           /* #backtrace_locations' Array, made on the first
+                                 call and answered again by the next, as CRuby
+                                 keeps it (packages/backtrace_locations);
+                                 valid when has_bt_locs */
+  sp_bool has_bt_locs;
 } sp_Exception;
 /* The message of a class method's super that finds no method
    (sp_raise_super_nomethod): CRuby builds its text from the receiving class
@@ -90,11 +104,17 @@ extern void (*sp_user_exc_ivinit_fn)(void *);
 /* Copies the ivars the runtime's map holds for one exception onto another
    (Exception#exception(msg) is a copy), once the program can write one. */
 extern void (*sp_exc_bivar_copy_fn)(void *from, void *to);
+/* The ivar named ivar (with its @) of an exception, where the program can
+   set it: a field of its class of the program's, or the runtime's map
+   (instance_variable_set). 1 with its value in *out, 0 where it is not
+   set. LoadError#path reads @path through it. */
+extern int (*sp_exc_ivar_get_fn)(void *e, const char *ivar, sp_RbVal *out);
 /* The modules a class includes, NULL-terminated, or NULL for none. Ruby's type
    hierarchy is not a chain -- `rescue IO::WaitReadable` and `e.is_a?(Retryable)`
    both ask about a MODULE, which a single-parent walk cannot answer. Same shape
    as the parent hook: a builtin table plus a per-program hook. */
 extern const char *const *(*sp_user_exc_modules_fn)(const char *);
+extern int (*sp_user_exc_mod_match_fn)(const char *, const char *);
 const char *const *sp_exc_modules_of_name(const char *cls);
 /* CRuby aliases some exception classes to one object (Errno::EWOULDBLOCK IS
    Errno::EAGAIN). Names cannot express identity, so both sides of a match are
@@ -120,6 +140,7 @@ static inline int sp_exc_is_cls(const sp_Exception *e, int tid, const char *name
   }
   return sp_exc_cls_matches(e->cls_name, name);
 }
+sp_bool sp_exc_acc_gated_name(const char *acc);
 sp_bool sp_exc_has_acc(sp_Exception *e, const char *acc);   /* has the class-gated accessor */
 int sp_exc_nearest_cls(const char *raised, const char *const *targets, int n);
 SP_COLD void sp_exc_acc_gate_slow(sp_Exception *e, int tid, const char *cls, const char *acc);
@@ -179,6 +200,16 @@ sp_bool sp_exc_eq(sp_Exception *a, sp_Exception *b);
  * and is updated in place. Returns the boxed value so chained assignments
  * (`e = e.set_backtrace(bt)`) work. */
 sp_RbVal sp_Exception_set_backtrace(sp_Exception *e, sp_StrArray *bt);
+/* A release build's backtrace of the last raise: its raise point's frame
+   (sp_raise_site_t, sp_alloc.h), or an empty Array for a point that stored
+   none */
+sp_StrArray *sp_raise_site_trace(void);
+/* Exception#backtrace: the stored one, made from the raise point's frame on
+   the first read (sp_Exception.raise_site), or NULL for none */
+sp_StrArray *sp_exc_backtrace(sp_Exception *e);
+/* set by sp_exc_backtrace_arg for an Array of Thread::Backtrace::Location,
+   taken by the #set_backtrace it is given to */
+extern SP_TLS int sp_exc_bt_arg_locations;
 
 /* --debug: each line of block code, by the C function it was compiled into,
    with how many blocks deep it is, so a backtrace frame there reads
@@ -239,6 +270,16 @@ sp_RbVal sp_exc_error_code_acc(sp_Exception *e);   /* Socket::ResolutionError#er
 SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
 sp_RbVal sp_exc_parse_line_acc(sp_Exception *e);     /* JSON::ParserError#line */
 sp_RbVal sp_exc_parse_column_acc(sp_Exception *e);   /* JSON::ParserError#column */
+sp_RbVal sp_exc_enc_acc(sp_Exception *e, int which);   /* the readers of the Encoding conversion errors */
+sp_RbVal sp_exc_enc_src_name_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_dst_name_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_src_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_dst_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_char_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_bytes_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_readagain_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_incomplete_acc(sp_Exception *e);
+
 enum { SP_SYSERR_NONE, SP_SYSERR_NUM, SP_SYSERR_BASE, SP_SYSERR_BARE };
 int sp_syserr_kind(const char *cls, sp_int *num);   /* where cls stands in the SystemCallError family */
 const char *sp_syserr_text(int has_num, sp_int num, const char *func, const char *msg);
@@ -258,6 +299,7 @@ int sp_exc_name_slot(const char *n, const char *const *keys, int stride,
 sp_RbVal sp_exc_name_acc(sp_Exception *e);
 sp_RbVal sp_exc_key_acc(sp_Exception *e);
 sp_RbVal sp_exc_receiver_acc(sp_Exception *e);
+sp_RbVal sp_exc_matchee_acc(sp_Exception *e);
 sp_RbVal sp_exc_args_acc(sp_Exception *e);
 sp_RbVal sp_exc_path_acc(sp_Exception *e);   /* LoadError#path */
 sp_bool sp_exc_private_call_acc(sp_Exception *e);

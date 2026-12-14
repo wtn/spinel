@@ -106,9 +106,16 @@ int an_range_step_rat(Compiler *c, int id, int infer);
 int an_def_value_used(const NodeTable *nt, const int *par, int v);
 int *an_parent_map(const NodeTable *nt);
 /* the per-arm facts (analyze_arm.c, #7483) */
-typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *types; } ArmFact;
+typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *types;
+  /* A binding has up to three slots. Its first type is kind. */
+  int bound;
+  TyKind second, third, accumulator;
+  struct ArmInput { int read; TyKind type; } *inputs;
+  int ninputs;
+} ArmFact;
 void an_arm_facts(Compiler *c);
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind);
+void arm_facts_free(Compiler *c);
 
 /* The nil fact (analyze_nil.c, #7444): whether an object-typed value, or a
    builtin one held as a pointer (nil_fact_tracked), may be nil, decided once
@@ -144,19 +151,37 @@ void an_const_presence(Compiler *c);
    every read (analyze_const.c). */
 int an_const_read_finds(Compiler *c, int id, const char *name);
 int const_has_flag(const LocalVar *lv);
-typedef struct { const LocalVar *presence; int autoload, class_presence; } ConstReadEffect;
+typedef struct { const LocalVar *presence; int class_presence; } ConstReadEffect;
 /* Does a constant read with this effect run nothing of its own: no autoload,
    no presence check that can raise NameError, no class-presence check? The
    one answer the value-position predicates ask (poly_inert, the order
    record's walk_value_only, the String operand binder, the read's prefix).
    A path's parent is asked separately. */
 static inline int an_const_effect_runs_nothing(ConstReadEffect e) {
-  return !e.presence && !e.autoload && !e.class_presence;
+  return !e.presence && !e.class_presence;
 }
 int an_class_needs_presence(Compiler *c, int ci);
 int an_class_presence_is_read(const Compiler *c, int ci);
 int an_class_presence_write(Compiler *c, int id);
 ConstReadEffect an_const_read_effect(Compiler *c, int id);
+/* Do the segments of constant / constant path node v all resolve at compile
+   time? Those with a presence flag (a segment whose assignment a read can
+   precede, LocalVar.const_early, is defined only once it has run) have their
+   keys put in early (at most cap), in the order the path is walked, and are
+   counted in the answer; -1 when a segment does not resolve, more have a flag
+   than fit, or the path is no plain one. */
+int an_const_path_keys(Compiler *c, int v, const char **early, int cap, int *reads);
+/* Can a read of constant (path) node id raise NameError: a segment does not
+   resolve at compile time or may be read before its assignment
+   (an_const_path_keys), a segment of a path names a private constant
+   (const_path_is_private), a top-level one through a class
+   (const_path_misses_toplevel) or one the scope the load record settles
+   holds none of (elab_path_names_none), or the read checks a presence flag
+   (an_const_read_effect: also a constant whose value never returns, which
+   only inference shows)? 1 for any other node. The one answer for the raise
+   facts, the defined? fold and the desugars before inference, which read
+   the same facts less the inferred one. */
+int an_const_read_may_raise(Compiler *c, int id);
 int an_const_read_keeps_class(Compiler *c, int id);
 int an_const_read_is_value(Compiler *c, int id);
 /* The program's files (analyze_program.c, #9898):
@@ -168,7 +193,6 @@ void prog_settle_files(Compiler *c);
 /* Is node in a required file prog_settle_files dropped, as no live require
    reaches it? */
 int prog_node_in_dropped_file(Compiler *c, int node);
-void prog_refuse_order(Compiler *c);
 int prog_is_top_scope(const Compiler *c, const Scope *s);
 int prog_is_root(const Compiler *c, int id);
 int prog_is_root_stmts(const Compiler *c, int st);
@@ -191,12 +215,13 @@ int require_is_computed(const NodeTable *nt, int id);
 int prog_load_path_seeded(const NodeTable *nt);
 void prog_top_stmts(const Compiler *c, void (*fn)(void *ud, int stmt), void *ud);
 int *prog_top_seq(const Compiler *c, int *n, int **file);
-void prog_visit_files(const Compiler *c, void (*fn)(void *ud, int node, int file), void *ud);
-/* Does node a run before node b, as the program runs its files
-   (analyze_program.c)? PROG_UNKNOWN where no order is known: a file loaded
-   only from a method, a condition or a block, against another file. */
+/* Order verdicts returned by elab_order / elab_cmp / prog_cmp_run:
+   PROG_UNKNOWN where no order is known (e.g. a file loaded only from a
+   method, condition, or block, against another file). Note that elab_order
+   falls back to node-ID order (PROG_BEFORE / PROG_AFTER) when either node
+   has no placement or both share a statement, which breaks ties rather than
+   establishing a proven execution order. */
 enum { PROG_BEFORE = -1, PROG_SAME = 0, PROG_AFTER = 1, PROG_UNKNOWN = 2 };
-int prog_order(Compiler *c, int a, int b);
 void prog_sort(Compiler *c, int *v, int n, const int *node_of);
 int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader);   /* program order in the record's run order: BEGIN first */
 /* The load-phase record (analyze_elab.c, #9898): where each statement of
@@ -224,10 +249,9 @@ int elab_in_method_body(Compiler *c, int node);
 int elab_cmp(LoadPoint a, LoadPoint b);
 int elab_order(Compiler *c, int a, int b);
 void elab_top_place(Compiler *c, int node, int *file, int *rank);
+int elab_map_builds(const Compiler *c);
 long long elab_sort_key(Compiler *c, int node);
 int elab_check_on(Compiler *c);
-void elab_check_order(Compiler *c, const char *reader, int a, int b, int now);
-void elab_check_sort(Compiler *c, const int *now, const int *rec, int n, const int *node_of);
 void elab_dump(Compiler *c, FILE *out);
 void elab_free(Compiler *c);
 void elab_note_const_writes(Compiler *c);   /* the source's constant writes, before any pass */
@@ -429,9 +453,20 @@ int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_obje
    hook (`inherited`, `included`, `method_added`, ...) is asked as the
    singleton method it is: sg = 1. */
 int elab_method_at(Compiler *c, int cls, const char *name, int sg, LoadPoint p, const LrDef **out);
+/* while the walk records: does the record hold a def or a definer form of `name` (a def, an alias, an attr form, a
+   define_method) a method body makes as that body's version (lr_body_held), one that may act on the class side of
+   class cls (-1: any)? Such a version is in no history yet, so elab_method_at answers past it; a body that ran before
+   the point may have replaced the method it answers */
+int elab_name_body_held(Compiler *c, const char *name, int cls);
+/* does a call of `name` on class cls at p meet an undef first on the class side: the class's own singleton, its
+   extends' (a mixin's undef stops the lookup, as in CRuby), then its superclasses'? 0 also where the record cannot
+   tell, or for p with no point */
+int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt);   /* may stmt, run, make a def of name (a statement a macro's run leaves as written) */
 /* ...and whether the program gives cls's instance side a method `name` of its own at p, or through a prepend: what shadows the class's own core method (an ancestor's, a Numeric's or Object's, does not, nor an include's); ELAB_YES also for one removed, ELAB_UNKNOWN for one that may not have run (under a condition) */
 int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
+int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
+int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after);
 /* ...and whether cls's instance side reaches a method `name` at p from its own part of the lookup: its prepends, its own entries (a visibility change of the name too) and its includes, not its superclass; ELAB_YES also for one removed */
 int elab_reached_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* may a call at p run on cls: on its class object (sg) once a header has
@@ -517,6 +552,15 @@ int elab_self_value_at(Compiler *c, int node);
    that is not sure: a name the walk reads by itself (elab_block_when), one
    the program takes away somewhere, a statement that may run again. */
 int elab_block_never_runs(Compiler *c, int call, int cls);
+/* Fold a class-body `unless method_defined?(:m)` / `unless public_method_defined?(:m)`
+   statement deferred by desugar_def_unless_method_defined, at its execution point
+   during the scope walk (after class-body macros, mixins, undefs and visibility
+   changes ahead of it have been recorded). Returns the replacement statement node
+   (first spliced statement of the `unless` body when absent, first spliced
+   statement of a nonempty `else` branch when present, or a `NilNode` when the
+   selected branch is absent/empty), or -1 to leave the guard dynamic for version
+   cells. */
+int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls);
 /* Has module cls's singleton class been made where node at runs, which
    CRuby makes on the first of its makers (is_singleton_class_maker, a def
    on the singleton, `class << m`, an instance or class variable write), or
@@ -536,6 +580,10 @@ int elab_singleton_made(Compiler *c, int cls, int at, const char *own);
    into a core class (Object, Kernel, Module, ...), or one into a receiver
    the record does not hold as a class */
 int elab_module_on_singleton_chain(Compiler *c, int cls);
+/* May module mod be on class host's singleton ancestor chain (core host
+   modules like Kernel/Object/Module/Class, an unresolved/dynamic singleton
+   mixin anywhere, or an extend/singleton prepend on host or a superclass)? */
+int elab_module_on_class_singleton_chain(Compiler *c, int host, int mod);
 /* What a reflection on class cls at call id (from the first statement of
    its window, elab_call_window) cannot answer as the load's end does: of
    `kinds`, each whose every contributor the record cannot prove ran for
@@ -556,6 +604,8 @@ int elab_module_on_singleton_chain(Compiler *c, int cls);
    window), while none of the epochs of what it reads has moved. */
 enum { ELAB_GAIN_METHODS = 1, ELAB_GAIN_INHERITED = 2, ELAB_GAIN_CONSTS = 4, ELAB_GAIN_CVARS = 8 };
 unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int keep);
+/* every mixin the record holds of cls and its ancestors ran for sure before call id's window (analyze_elab.c) */
+int elab_class_mixins_before(Compiler *c, int cls, int id);
 /* the class whose body is node's lexical scope (cref), which owns a
    constant node writes: a class or module body's; a class builder's block
    keeps the scope it is written in. -1 for main's top level; -2 in a
@@ -570,6 +620,8 @@ int elab_cvar_cref_at(Compiler *c, int node);
    module's histories: defs, define_methods, attrs, aliases, module_function
    copies, undefs and removes (not visibility changes) */
 int elab_method_versions(Compiler *c, const char *name);
+/* ...does one of them on cls's instance side lookup, not a visibility change, stand after p or unordered against it? */
+int elab_method_recorded_after(Compiler *c, int cls, const char *name, LoadPoint p);
 /* ...the i-th name the record holds versions of, in no order; NULL past the last */
 const char *elab_version_name(Compiler *c, int i);
 /* may a call of `name` reach a replaced version: does some class's (or
@@ -581,6 +633,11 @@ int elab_method_replaced(Compiler *c, const char *name);
    do the methods its versions give have more than one visibility (a
    module's private one and a class's public one)? */
 int elab_method_vis_varies(Compiler *c, const char *name);
+/* ...is every entry of `name` a def or a visibility word that runs whenever
+   the program does (on a straight-line path, under no condition, not cut
+   short by a raise, in no body), so that the record's answer at a point is
+   the visibility there? */
+int elab_method_vis_words_sure(Compiler *c, const char *name);
 /* ...does a visibility word of `name` stand under a condition the run decides, with a write that keeps the name's
    visibility cell (lr_vis_cellable), so that a call and a reader read that cell? The name's one def is versioned for
    it alone: a face entry over the def, whose arm tests the cell. Of the instance side's histories: a class method's
@@ -613,6 +670,7 @@ int elab_body_word(Compiler *c, int id, int *cls);
    an instance method; on side 1 every one does (an extended module's words
    reach the class side) */
 int elab_method_body_word(Compiler *c, const char *name, int sg);
+int elab_class_body_word(Compiler *c, int cls, int sg, const char *name, int desc);
 /* ...or a visibility word that may change `name` the record does not
    place (LrDef.unplaced) or holds no entry of (a word or a section in a
    method body or a block that is no version of it), whose change no query
@@ -711,10 +769,21 @@ int elab_body_def(Compiler *c, int node);
    class and side it defines on in *cls and *sg; -1 where the record holds it
    as no version */
 int elab_body_call_version(Compiler *c, int call, int *cls, int *sg);
+/* All target classes (in tgts[0..cap)) where method-body definer/remove/undef
+   `call` holds a recorded body version; sets *sg and returns target count. */
+int elab_body_call_targets(Compiler *c, int call, int *tgts, int cap, int *sg);
+int elab_body_word_targets(Compiler *c, int word, int *tgts, int cap, int *sg);
 /* Did a method-body include/prepend call get compiled with link-cell guards
    (lr_body_mixins + register_includes/register_prepends)? */
 int elab_body_mixin_guarded(Compiler *c, int call);
+/* Did a method-body `extend` call get compiled with class-side link-cell
+   guards (lr_body_extends + register_extends)? */
+int elab_body_extend_guarded(Compiler *c, int call);
+/* The scope filed for body alias `call` (NK_AliasMethodNode or alias_method), 0 for none. */
+int elab_body_alias_scope(Compiler *c, int call);
 int elab_body_call_owner(Compiler *c, int call);   /* does every run of the body's definer call define on one class and side */
+int elab_body_call_per_class(Compiler *c, int call);   /* ...or a define_method/define_singleton_method in a class method on the class each run is on, its environment kept per class */
+int cplan_dsm_memo(Compiler *c, int id);   /* a define_singleton_method replacing the module method it stands in, run per class (call_plan.c) */
 /* The define_method call whose block makes self an object where node
    stands, with no class body, eval block (or the spliced value of one),
    def or define_singleton_method's block between (lr_body_frame), or -1. Read from the tree alone (the
@@ -769,6 +838,10 @@ int elab_mixin_certain_kernel(Compiler *c, int ref);
 /* Does mixin m run only under a condition: its statement's (elab_point_may), or its own inside the statement (LrMixin.may)? */
 int elab_mixin_may(Compiler *c, const LrMixin *m);
 int elab_mixin_may_not_run(const LrMixin *m);   /* under a condition, after one that decides, or in a reopening that may run after an object of the class exists */
+/* Can the ancestors of class cls be asked before mixin m has run: one under a condition, or an include or prepend in a
+   body that did not make cls (a reopening, `K.include(M)`), which a query on cls itself (`K.ancestors`, `K < M`) can
+   run ahead of with no object of cls */
+int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m);
 /* Does the lookup of instance method nm on cls, from node, meet an include or prepend that may not run where its
    statement does (LrMixin.may: behind a part of its statement that may raise first) in a module that cls or a
    superclass mixes in, whose module brings nm, ahead of a def of the class that surely ran (lr_class_def_sure)? (One
@@ -937,9 +1010,10 @@ void elab_call_meet(Compiler *c, int id, int cls, const char *name, int sg, int 
    to elab_call_meet), into out[0..cap): elab_method_span's answer, or
    ELAB_SPAN_NO_WINDOW for a call with no window. elab_call_meet asks it
    after its answer at the point (elab_method_at). The call plan asks it
-   itself in three places: cplan_window_version, which has no answer at the
-   point, and user_new_at and capture_live_at, whose answer there is
-   elab_call_method's, not elab_method_at's. */
+   itself where it needs no answer at the point (cplan_window_version and
+   the absence tests beside it: a hook, an initialize, a class method a
+   call makes) or where its answer there is elab_call_method's, not
+   elab_method_at's (capture_live_at). */
 enum { ELAB_SPAN_NO_WINDOW = -3 };
 int elab_call_span(Compiler *c, int id, int cls, const char *name, int sg, int open, ElabWindow *w, const LrDef **out, int cap);
 /* does the program reach the version made at def node `def` on cls's
@@ -1003,9 +1077,10 @@ int elab_history_holds_scope(Compiler *c, int cls, int sg, const char *name, int
 /* ...and whether it holds a def or define_method in a body the walk does
    not place (LrDef.unplaced: a class body in a lambda or a proc), of which
    no version is made, or one the compiler made no method scope of
-   (LrDef.scope 0: `K.define_method(:m) { }` in a block): 1, else 0 (also
-   with no record) */
-int elab_history_unplaced_def(Compiler *c, int cls, int sg, const char *name);
+   (LrDef.scope 0: `K.define_method(:m) { }` in a block), or with removals
+   an undef or a remove_method in such a body, which no window sees: 1,
+   else 0 (also with no record) */
+int elab_history_unplaced(Compiler *c, int cls, int sg, const char *name, int removals);
 /* ...and whether main's history of `name` and Object's are one entry of
    Object's method table, each holding a version (a top-level def and a
    reopening of Object's): their versions write one cell, and a call on main
@@ -1025,7 +1100,7 @@ int elab_physical_version_vis(Compiler *c, const ElabVersion *ev);
    visibility in *node, *vis, and in *elem the element of the word that names it; 2 for a word whose entry applies only
    where the names of the word ahead of it the run's cells decide are present, LR_MAY_GATE), 0 for another entry, -1 past
    the last. */
-int elab_version_word(Compiler *c, const ElabVersion *ev, int i, int *node, int *vis, int *elem);
+int elab_version_word(Compiler *c, const ElabVersion *ev, int i, int *node, int *vis, int *elem, int *only);
 /* ...and whether Object's own history of `name` (its reopenings' defs, not
    main's top-level ones) holds a live version at p: ELAB_YES, ELAB_NO, or
    ELAB_UNKNOWN where the record cannot say */
@@ -1061,9 +1136,6 @@ int elab_runs_unseen(Compiler *c);
    of a computed name with arguments or a block may also be one of them, as
    its name may be a definer's; LoadRecord.names_any is the two together */
 int elab_defines_unreadable(Compiler *c, int *sends);
-int elab_autoload_read(Compiler *c, int id);
-int elab_autoload_scope_open(Compiler *c, int id);
-int elab_autoload_file_defines(Compiler *c, int slot, int file);
 /* may a version of `name` run outside its interval: does the program name
    the method by a Symbol or a String, name or make methods by computed
    names, or run code the record has not seen? */
@@ -1073,7 +1145,8 @@ int elab_version_captured(Compiler *c, const char *name);
 int an_written_call(const Compiler *c, int id);
 /* does a Symbol or a String literal of the program spell `name`, but node except? With runs, only one that may
    run the method, in the program's own code (an_written_call): an argument of a presence query (respond_to?,
-   method_defined? and its kin, is_method_presence_name_query), which answers without running it, is none */
+   method_defined? and its kin, is_method_presence_name_query), which answers without running it, is none; at runs 2
+   neither is an attribute declaration's or a visibility call's argument, which defines or restricts the method */
 int elab_name_spelled(Compiler *c, const char *name, int except, int runs);
 /* is module mod in the ancestors of cls (of its singleton when sg) at p? */
 int elab_mixed_at(Compiler *c, int cls, int sg, int mod, LoadPoint p);
@@ -1081,6 +1154,7 @@ int elab_mixed_at(Compiler *c, int cls, int sg, int mod, LoadPoint p);
    completed before p, on every path? (a constant: one the top level writes,
    Object's) */
 int elab_written_before(Compiler *c, ElabVar kind, const char *name, LoadPoint p);
+int elab_written_ever(Compiler *c, ElabVar kind, const char *name);
 /* a write a pass adds after the record: stmt, a statement of the load
    phase that writes a global or main's instance variable */
 void elab_record_write(Compiler *c, int stmt);
@@ -1093,6 +1167,12 @@ int elab_form_runs(Compiler *c, int node);
    cannot read (a computed one, a send of a definition form, an eval of a
    String)? Yes too while the record is not being made. */
 int elab_names_method(Compiler *c, const char *name);
+/* the kinds a walk for `return` asks the jump fact (vp_first_jump): VJ_RETURN,
+   with VJ_BLOCKS_AS_PROCS when the program defines a method by a name whose
+   builtin binds its literal block's `return` (block_return_binder_names, as
+   elab_names_method reads them): such a call's block may be one a method of
+   the program's yields, a proc's, which binds none */
+unsigned elab_return_jumps(Compiler *c);
 /* adds a method the compiler makes for the program to that set */
 void elab_names_add(Compiler *c, const char *name);
 /* the bodies cls runs, in the order they run, each as the tree has it now
@@ -1105,14 +1185,16 @@ const LrOpen *elab_class_bodies(Compiler *c, int cls, int *n);
    in index order, then every other body in the order they run. A class's own bodies are in run order either way; the
    interleaving of classes orders only what the passes make. The caller
    frees the array. */
-typedef struct { int cls, body; } ElabBody;
+typedef struct { int cls, body, only_stmt; } ElabBody;
 ElabBody *elab_all_bodies(Compiler *c, int *n);
 int *elab_foreign_mixin_bodies(Compiler *c, int cls, int *n);   /* the singleton frames' lists of cls's record-taken mixins */
-int elab_foreign_mixin_open(Compiler *c, int cls, int body);   /* the frame of cls's mixins taken from another body's list body, -1 */
+int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt);   /* the frame of cls's mixins taken from another body's list body, -1 */
 /* the mixins run on cls (-1: main's, at a file's top level), one per
    module, in the order they run: `include A, B` as `include B` then
    `include A`, A nearest; *n their number */
 const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
+int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt);   /* first index in elab_class_mixins(c, cls) with node == stmt, or -1 */
+int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx);     /* next index after idx with the same statement node, or -1 */
 int elab_method_cond_accessor(Compiler *c, const char *name);   /* does a history of name hold one (elab_hist_cond_accessor)? */
 int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
 int elab_conditional_mixin_list(Compiler *c, const LrMixin *m);   /* the list a conditional include or prepend runs in, inside its body; -1 */
@@ -1147,6 +1229,12 @@ int elab_const_at(Compiler *c, int node, const char *name, LoadPoint p, const Lr
    own (Math::PI) is no write, and is the caller's to rule out
    (elab_scopes_hold_builtin_consts). */
 int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d);
+/* Does a send of a name the run gives have to raise NotImplementedError
+   where it reaches remove_const, const_set or an eval of a String? The
+   record leaves such a send out of a constant's finality (lr_final_index),
+   so where a constant may be taken as bound once, those calls, which could
+   change it, are refused at run time (emit_dynamic_send). */
+int elab_dsend_guards_consts(Compiler *c);
 /* May a class or module whose body holds node (lexically), or an ancestor
    of one, hold a builtin's own constants (Math's PI, Process's Status),
    which neither the record nor elab_const_written_only_by sees? Also 1
@@ -1209,6 +1297,9 @@ int elab_header_class(const Compiler *c, int node, int *owner, const char **leaf
    asked of the compiler: nt_key_name, where the readers move from the name
    the header was stamped with to the class it opened (#10793). */
 const char *key_name(const Compiler *c, int n);
+/* Does the program define `===` on Class or Module, which every `K === v`
+   with K a class calls (analyze_desugar.c)? */
+int class_case_eq_defined(Compiler *c, int pred);
 /* ...and the class a class builder's write opens (`X = Struct.new(:a) do`,
    `k = Data.define(:a) do`), -1 for a write no builder made a class at */
 int elab_builder_class(Compiler *c, int node);
@@ -1350,11 +1441,16 @@ void elab_absent_aliases(Compiler *c);
    caller frees the array. Any other accessor of a history no def is in
    stays its class's slot or field alone. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
+/* Method-body alias / alias_method versions (LrDef.body > 0) whose target resolved to a fixed
+   program method and whose scope is not yet linked; *n of them, caller frees the array. */
+ElabEntry *elab_body_aliases(Compiler *c, int *n);
 /* ...is entry e of them one of a history that mixes accessors and defs (a
    def replaces it: Scope.attr_version), not a body's accessor alone, whose
    method is the name's own? */
 int elab_attr_mixed(Compiler *c, const ElabEntry *e);
 void elab_attr_scope(Compiler *c, const ElabEntry *e, int scope);
+int elab_copy_attr_origin(Compiler *c, const ElabEntry *ce, ElabEntry *out);
+void elab_copy_set_scope(Compiler *c, const ElabEntry *ce, int scope);
 /* is accessor entry e (elab_replaced_attrs) the only kind of version its history holds: no def replaces it, and it is
    a method of its own because a method body's word sets its class side's visibility? */
 int elab_attr_lone(Compiler *c, const ElabEntry *e);
@@ -1515,6 +1611,9 @@ void an_pure_read_begin(void);
 /* pin one node against infer_type recording its answer; returns the previous pin */
 int an_pin_node(int id);
 void an_pure_read_end(void);
+/* Read a recorded arm, or measure an unrecorded signature under
+   the current view without publishing it as a fact about the site. */
+TyKind an_read_builtin_arm(Compiler *c, int id, int omit_block);
 
 /* String#lines' argument shapes besides none: (sep), (chomp: ...) and
    (sep, chomp: ...), sep a String -- what a boxed receiver takes the
@@ -1593,6 +1692,42 @@ TyKind block_next_value_ntype(const Compiler *c, int node);
 TyKind block_value_join_ty(Compiler *c, int body, TyKind tail);
 int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
+/* The slots a block reads under an iteration arm, resolved through the
+   original Ruby names. An indexed reduction can bind two leaves. */
+typedef struct {
+  LocalVar *slot[3];
+  TyKind type[3], saved[3];
+  int changed;
+  /* A numeric element narrowed from a box retains its nil bit. */
+  int nullable_element, saved_nullable;
+} ArmBinding;
+LocalVar *tap_empty_array_slot(Compiler *c, int block, int recv);
+ArmBinding tap_binding(Compiler *c, int block, TyKind receiver);
+ArmBinding filter_binding(Compiler *c, int block, TyKind receiver);
+ArmBinding iteration_binding(Compiler *c, int block, TyKind kind);
+ArmBinding element_binding(Compiler *c, int block, int recv);
+ArmBinding comparator_binding(Compiler *c, int block, TyKind elem);
+ArmBinding boxed_merge_binding(Compiler *c, int block);
+ArmBinding hash_block_binding(Compiler *c, int block, TyKind hash_ty, int solo_mode);
+ArmBinding int_elem_binding(Compiler *c, int block, int count);
+/* Install or restore the same slots in analysis and its scoped view. */
+void arm_bind_slots(const ArmBinding *binding, int restore);
+ArmBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
+ArmBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem);
+TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail);
+TyKind fold_probe(Compiler *c, int block, TyKind acc, TyKind elem, int indexed, const int *bb, int bn);
+/* A recorded fact is borrowed. A synthetic arm, or an independent
+   check, uses a temporary result owned by this read. */
+typedef struct { ArmFact fact; int owned; } ArmRead;
+ArmRead arm_read(Compiler *c, int block, TyKind kind, const ArmBinding *binding,
+                 const int *body, int n);
+ArmRead iteration_read(Compiler *c, int block, TyKind kind, int pair);
+void arm_read_release(ArmRead *read);
+typedef struct {
+  TyKind acc;
+  int empty_array, empty_hash, boxed_string;
+} FoldSeed;
+FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind elem, int indexed);
 int fold_seed_slot_has_no_nil(TyKind t);
 int fold_block_may_answer_nil(Compiler *c, int blk);
 TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKind elem, unsigned *num);
@@ -1604,14 +1739,21 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
 int range_enum_redispatch(Compiler *c, int id);
 int hash_enum_redispatch(Compiler *c, int id);
 int an_reopen_owner(Compiler *c, int id, int cn);   /* a builtin class reopen's method of the call's name, or -1 */
+int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name);
 int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end node, else -1 */
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
+int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up to Float::INFINITY, for Range#each */
+int range_lit_int_end(Compiler *c, int recv);      /* a literal with an Integer end: a walk of it stops inside the word */
+int range_lit_ends_pending(Compiler *c, int recv); /* a literal with an end untyped yet or an object: maybe no Integer Range (2: endless) */
+int range_lit_int_span(Compiler *c, int recv);     /* ...with an Integer begin: -1 if not, else whether exclusive */
 int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed);
 
-/* True if `node` (a block body / statements subtree) contains a top-level
-   `break` that binds to the enclosing block -- i.e. not captured by a nested
-   loop or block-bearing call. */
-int block_has_top_break(Compiler *c, int node);
+/* A `break v` that leaves the loop whose body (or predicate) is `root`. */
+int loop_has_valued_break(Compiler *c, int root);
+int loop_answers_nil(Compiler *c, int v);
+/* A rescue modifier's nil-typed try that answers its nil on some path
+   (analyze_infer.c): one of its value positions does. */
+int rescue_try_answers_nil(Compiler *c, int e);
 /* A `while true` / `until false` with no break of its own: it never
    completes normally, so it answers no value. */
 int loop_never_completes(Compiler *c, int node);
@@ -1649,9 +1791,11 @@ int face_active(void);
    types while an arm is emitted, 0 outside the emission */
 int view_depth(void);
 void an_face_push(int node, TyKind kind);
+void an_retype_push(int node, TyKind kind);   /* a pin that is no face (a Range subclass instance as its Range) */
 void an_face_pop(void);
 int an_face_pinned(int node);
 int view_face_top(int *node, TyKind *kind);   /* codegen_view.c */
+int view_face_top_is_retype(void);            /* codegen_view.c: the top face only retypes its node */
 /* Name of a block's idx-th required parameter, or NULL. */
 const char *block_param_name(Compiler *c, int block, int idx);
 int native_call_ret_plain_num(Compiler *c, int v);   /* a native method declared :int / :float */
@@ -1743,13 +1887,20 @@ int an_each_collector_arm(Compiler *c, int id);   /* an `each { }` a collector's
 int an_block_in_collector_arm(Compiler *c, int id); /* its block also runs as a proc beside the inline walk */
 int an_blockless_chunk_raises(Compiler *c, int id);   /* a blockless chunk_while / slice_when: ArgumentError */
 int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose blockless Enumerator holds its receiver */
+int an_bang_enum_consumed(Compiler *c, int id);   /* ... the receiver of `.with_index { }`, `.each { }` or `.size` */
 int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntactic test) */
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
 int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc);
 int an_user_recv_defines_method(Compiler *c, const char *name);
+/* `<boxed>.binding.receiver` keeps the ordinary dispatch where a class of the
+   program has a `binding` of its own: the fused read answers a Proc's
+   alone (proc_binding_selves) */
+int an_proc_binding_poly_user(Compiler *c);
 /* obj.methods / public_methods / singleton_methods on an instance of `cid`
    fold to a static symbol list */
 int an_object_methods_listable(Compiler *c, int id, int cid, const char *name);
+int an_blank_slate_kernel(Compiler *c, int cid);   /* class cid below `< BasicObject`: 1 Kernel surely in its chain, 0 surely not, -1 neither or no such class */
+int an_ivar_reflection_spelled(Compiler *c);   /* a computed name may be an ivar reflection's: the program spells one */
 int an_object_methods_all_arg(Compiler *c, int cid, int argc, const int *argv);
 int an_poly_object_methods_listable(Compiler *c, int id, const char *name, int argc, const int *argv);   /* a boxed receiver's list, per class it can hold */
 /* obj.methods / public_methods on a builtin value: the core class it lists as */
@@ -1763,8 +1914,9 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
 int ie_implicit_self_class(Compiler *c, int id);
 int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int *out, int max,
                          const char **need);
-int *ie_body_retype(Compiler *c, int body, int cls);
-void ie_body_restore(Compiler *c, int *snap);
+typedef struct { int *snapshot; int poly_else; } IeBody;
+IeBody ie_body_retype(Compiler *c, int body, int cls, int fallback);
+void ie_body_restore(Compiler *c, IeBody state);
 
 /* instance_exec keyword-arg helpers: the call's trailing KeywordHashNode (or
    -1), and the value node bound to a keyword name within it (or -1). */
@@ -1900,6 +2052,7 @@ typedef struct {
 } KwPlan;
 /* The positional layout of one call into one callee (arg_layout, codegen_fold.c):
    decided once, read by each binder that walks the parameters. */
+#define ARG_LAYOUT_INLINE 16
 typedef struct {
   int kwh, pos_argc;    /* the trailing keyword hash (-1) and the positionals ahead of it */
   int kwh_slot;         /* the parameter the hash binds as a positional (kwh_positional_slot) */
@@ -1913,6 +2066,8 @@ typedef struct {
   int n;
   ArgFrom *from;        /* per parameter */
   int *arg;             /* ARG_NODE: the argv index; ARG_ELEM: the element index */
+  ArgFrom from_inline[ARG_LAYOUT_INLINE];
+  int arg_inline[ARG_LAYOUT_INLINE];
 } ArgLayout;
 void arg_layout(Compiler *c, Scope *m, const int *argv, int pos_argc, int kwh, int inlined,
                 ArgLayout *L);
