@@ -1117,6 +1117,8 @@ int cplan_nil_program_served(Compiler *c, int id) {
      Integer, as a Queue's size beside NilClass#size) */
   if (g_promote_mode && want.kind == RK_SCALAR && want.as_ty == TY_INT &&
       repr_method_ret_ty(&c->scopes[mi]) == TY_POLY) return 1;
+  /* (an Integer slot that may be nil is not the method's plain Integer) */
+  if (repr_opt_producer(c, id)) return 0;
   return nil_method_result_fits(&c->scopes[mi], want);
 }
 
