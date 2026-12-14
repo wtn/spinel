@@ -35607,12 +35607,27 @@ static int alias_builtin_forwarder(NodeTable *nt, int s, const char *nw, const c
    alias_of_builtin naming the builtin's, so a call on a receiver known to
    be of the primitive still names the builtin's directly
    (desugar_builtin_alias_calls). 1 when *repl stands in s's place. */
-static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int s, int n0, int *repl) {
+static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, int s, int n0, int *repl) {
   const char *nw = NULL, *od = NULL;
   alias_pair_names(nt, s, &nw, &od);
   if (!nw || !od || strchr(nw, '#') || sp_streq(nw, od)) return 0;
   int ar = 0;
-  if (!builtin_method_arity(cls, od, &ar) || ar > 8 || alias_class_defines(nt, cls, od, n0)) return 0;
+  if (!builtin_method_arity(cls, od, &ar) || ar > 8) return 0;
+  /* (the class defining the name itself after the alias leaves the alias the builtin's: a method of the class's
+     own defined before it is what the alias copies) */
+  if (alias_class_defines(nt, cls, od, n0)) {
+    /* (the other primitives keep the captured-alias renaming of their own) */
+    if (!sp_streq(cls, "Time") || alias_class_defines_upto(nt, cls, od, n0, body, k)) return 0;
+    /* (only a def of the name after the alias: another alias of it is a chain the alias resolution reads) */
+    int nb = 0; const int *bs = nt_arr(nt, body, "body", &nb);
+    for (int q = 0; q < nb; q++) {
+      const char *n2 = NULL, *o2 = NULL;
+      if (nt_kind(nt, bs[q]) != NK_AliasMethodNode && nt_kind(nt, bs[q]) != NK_CallNode) continue;
+      alias_pair_names(nt, bs[q], &n2, &o2);
+      if (n2 && sp_streq(n2, od)) return 0;
+    }
+    if (!(isalpha((unsigned char)od[0]) || od[0] == '_')) return 0;
+  }
   char odc[256]; snprintf(odc, sizeof odc, "%s", od);
   int fd = alias_builtin_forwarder(nt, s, nw, odc, ar, n0);
   nt_node_set_str(nt, fd, "alias_of_builtin", odc);
@@ -35687,7 +35702,7 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
   if (!prim && class_def_super(nt, m) < 0) return 0;
   int k = lower_stmt_at(nt, lc, id), repl = -1, add = -1;
   if (k < 0) return 0;
-  int did = prim ? prim_alias_rewrite_stmt(nt, cls, id, nt->count, &repl)
+  int did = prim ? prim_alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl)
                  : alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl, &add);
   if (!did) return 0;
   int n = 0; const int *st = nt_arr(nt, lc->body, "body", &n);
