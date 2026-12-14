@@ -29952,6 +29952,11 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     /* (a Range arm keeps the owners' test for its other arm: an Array's own
        minmax beside a reopening of Enumerable's answers before it) */
     if (wo_arm) own_arm = 0;
+    /* a super lowered onto the builtin (lower_builtin_supers) is the module's method past the class's own, whatever the
+       receiver is: no arm keeps a class's method of the name, which the super is called from */
+    if (nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id)) {
+      ndef = 0; wo_nd = 0; range_arm = scal_arm = wo_arm = own_arm = cls_arm = 0;
+    }
     /* A boxed receiver an OpenStruct can reach reads the member of the name
        when the value is one (ostruct_member_read), as CRuby's OpenStruct,
        which has no Enumerable, answers it. The Range arm's shape:
