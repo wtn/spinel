@@ -6398,6 +6398,18 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
            (`[Hash.new(4), 0]`): left unknown, the array took an Integer
            element and the build failed */
         if (node_is_container_elem(c, id)) { *out = TY_POLY_POLY_HASH; return 1; }
+        /* ...and the last value of a block (`via { Hash.new(0) }`): the
+           method that yields it answers it, with no use of its own here */
+        {
+          int nbk = 0;
+          NT_FOREACH_KIND(nt, NK_BlockNode, bk) {
+            int bb = nt_ref(nt, bk, "body");
+            if (bb < 0 || nt_kind(nt, bb) != NK_StatementsNode) continue;
+            int bn = 0; const int *bbb = nt_arr(nt, bb, "body", &bn);
+            if (bbb && bn > 0 && bbb[bn - 1] == id) nbk = 1;
+          }
+          if (nbk) { *out = TY_POLY_POLY_HASH; return 1; }
+        }
         /* ...and a Hash.new that is a method's VALUE has no receiver use of
            its own either, so it stayed unknown and the method emitted as
            void: `def mk = Hash.new(0)` answered nothing, and every call on
