@@ -19705,6 +19705,20 @@ int desugar_value_callable_forwards(Compiler *c) {
         continue;
       }
     }
+    /* `loop(&q)` and `x.tap(&q)` of a callable that may be nil: tested at run time, the blockless call where it
+       is nil (loop's Enumerator) */
+    if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && !nt_int(nt, blk, "fwd_nil_tested", 0) &&
+        infer_type(c, ex) == TY_POLY && nt_ref(nt, id, "arguments") < 0) {
+      const char *bn = nt_str(nt, id, "name");
+      int brecv = nt_ref(nt, id, "receiver");
+      const char *exn2 = nt_str(nt, ex, "name");
+      if (bn && exn2 && strncmp(exn2, "__tproc_", 8) != 0 && strncmp(exn2, "__tpconv_", 9) != 0 &&
+          (brecv < 0 && sp_streq(bn, "loop")) &&
+          fwd_nil_test_kept_forward(c, id, blk)) {
+        changed = 1;
+        continue;
+      }
+    }
     /* An anonymous `&` (`def each(&) = @items.each(&)`) forwards the method's
        own block, which the inline path splices at every caller: the method
        is marked yielding, and the builtin loop that consumes the forward
