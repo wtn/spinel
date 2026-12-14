@@ -1059,6 +1059,8 @@ int block_param_rebind_len(const NodeTable *nt, int body);
    back from the poly copy. */
 typedef struct { int recv, box, used; } CgFaceLive;
 extern CgFaceLive g_face_live;
+/* the call whose boxed Hash face (emit_poly_face_call) boxes its blockless Enumerator itself */
+extern int g_face_hash_boxes_id;
 #define g_face_live_recv (g_face_live.recv)
 #define g_face_live_box  (g_face_live.box)
 #define g_face_live_used (g_face_live.used)
