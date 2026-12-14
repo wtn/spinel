@@ -1752,6 +1752,32 @@ void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
   }
   emit_strbuf_value(c, v, b);
 }
+static int strbuf_text_is_box_nil(const char *s);
+/* A conditional `(c ? a : b)` whose two arms are each a text strbuf_text_is_box_nil accepts (both raise: `msg.call` on a String, where the
+   dispatch split on the classes with a method_missing). The `?` and its `:` are the first at depth 0 outside a
+   string; an arm with a conditional of its own is not matched. */
+static int strbuf_ternary_box_nil(const char *s, size_t n) {
+  int depth = 0, in_str = 0;
+  size_t q = 0, col = 0;
+  for (size_t i = 0; i < n; i++) {
+    char ch = s[i];
+    if (in_str) {
+      if (ch == '\\' && i + 1 < n) { i++; continue; }
+      if (ch == in_str) in_str = 0;
+      continue;
+    }
+    if (ch == '"' || ch == '\'') { in_str = ch; continue; }
+    if (ch == '(' || ch == '{' || ch == '[') depth++;
+    else if (ch == ')' || ch == '}' || ch == ']') depth--;
+    else if (depth == 0 && ch == '?' && i + 1 < n && s[i + 1] == ' ') { if (q) return 0; q = i; }
+    else if (depth == 0 && ch == ':' && q && !col && s[i - 1] == ' ' && i + 1 < n && s[i + 1] == ' ') col = i;
+  }
+  if (!q || !col) return 0;
+  char *a = strndup(s + q + 1, col - q - 1), *b = strndup(s + col + 1, n - col - 1);
+  int ok = strbuf_text_is_box_nil(a) && strbuf_text_is_box_nil(b);
+  free(a); free(b);
+  return ok;
+}
 /* True when emitted C expression text s produces sp_box_nil() as its own
    value (a bare sp_box_nil(), a GCC statement expression ending in
    `sp_box_nil(); })`, or a parenthesized comma expression ending in
@@ -1766,6 +1792,7 @@ static int strbuf_text_is_box_nil(const char *s) {
   if (n >= sizeof sfx2 - 1 && s[0] == '(' && s[1] == '{' &&
       memcmp(s + n - (sizeof sfx2 - 1), sfx2, sizeof sfx2 - 1) == 0)
     return 1;
+  if (strbuf_ternary_box_nil(s, n)) return 1;
   while (n >= 2 && s[0] == '(' && s[n - 1] == ')') {
     int depth = 0, closed_early = 0, in_str = 0;
     for (size_t i = 0; i < n; i++) {
@@ -1787,6 +1814,7 @@ static int strbuf_text_is_box_nil(const char *s) {
     while (n > 0 && (*s == ' ' || *s == '\t' || *s == '\n')) { s++; n--; }
     while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\n')) n--;
     if (n == 12 && memcmp(s, "sp_box_nil()", 12) == 0) return 1;
+    if (strbuf_ternary_box_nil(s, n)) return 1;
   }
   /* a conditional `(c) ? (a) : (b)` whose two arms are nil, as the missing-method split of a call that raises in
      both arms writes it */

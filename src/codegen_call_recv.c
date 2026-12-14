@@ -17902,9 +17902,19 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (!arm) {
     /* String/Symbol transforms registered in builtin_ops.c (stage 1): skip
        when a user class owns the name so a member/method wins via dispatch. */
-    if (!user_defines_or_reads(c, name) && emit_builtin_op_stage(c, id, recv, rt, name, 1, b)) {
-      *out = 1;
-      return 1;
+    if (!user_defines_or_reads(c, name)) {
+      /* a String row answers a call typed boxed (an arm of a send's
+         block split, widened with its sibling) as its box */
+      const BuiltinOp *row = cplan_builtin_op_row(c, id, rt, name, 1, NULL);
+      int box_row = row && row->result == TY_STRING && !bop_returns_handle(row) && repr_of(c, id).kind == RK_BOXED;
+      Buf rb; memset(&rb, 0, sizeof rb);
+      if (emit_builtin_op_stage(c, id, recv, rt, name, 1, box_row ? &rb : b)) {
+        if (box_row) emit_boxed_text(c, TY_STRING, rb.p ? rb.p : "NULL", b);
+        free(rb.p);
+        *out = 1;
+        return 1;
+      }
+      free(rb.p);
     }
     return 0;
   }
