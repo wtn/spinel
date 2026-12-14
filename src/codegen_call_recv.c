@@ -17012,7 +17012,10 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
   CgFaceLive sv_fl = g_face_live;
   int live_ok = kind == PF_ARRAY && (flags & PF_MUT) && box && has_blk;
   g_face_live = (CgFaceLive){ live_ok ? recv : -1, live_ok ? box : 0, 0 };
+  int sv_fhb = g_face_hash_boxes_id;
+  if (kind == PF_HASH) g_face_hash_boxes_id = id;
   emit_call(c, id, &cb);
+  g_face_hash_boxes_id = sv_fhb;
   int went_live = live_ok && g_face_live.used;
   g_face_live = sv_fl;
   /* the typed emitter worked on the bytes of a String box, which the

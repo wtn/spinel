@@ -1738,6 +1738,7 @@ int proc_lost_yield_enter(Compiler *c, int outer_block, Scope *bs) {
 /* The CallNode id currently being emitted as the inner (unwrapped) call of its
    own break wrapper, so the wrapper is not re-entered recursively. */
 CgFaceLive g_face_live = { .recv = -1 };
+int g_face_hash_boxes_id = -1;
 /* The TyKind of the slot g_result_var names, so a tail value can be checked
    against it (a diverging call may carry an unrelated C type). */
 /* Non-lambda proc `return` support. While emitting a method that owns a
