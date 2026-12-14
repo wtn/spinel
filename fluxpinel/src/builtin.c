@@ -1407,6 +1407,27 @@ static int fx_builtin_call_0(sp_RbVal recv, const char *name, int argc, sp_RbVal
                              sp_RbVal *out);
 static int fx_is_orange(sp_RbVal r);   /* iter.c */
 
+/* x.to_json(*args) once the json package is loaded: the package writes it as
+   JSON.__to_json_call(x, own, *args) where spinel compiles the call (the
+   desugar of to_json). A value or an object of the program that has no
+   to_json of its own is written by the generator of the package. */
+static int fx_json_to_json(sp_RbVal recv, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  sp_RbVal json;
+  if (!fx_const_lookup(L.object, sp_sym_intern("JSON"), &json) || !fx_class_value(json)) return 0;
+  if (!fx_find_smethod(fx_class_value(json), sp_sym_intern("__to_json_call"))) return 0;
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(recv);
+  int kw = argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash;
+  sp_RbVal args[argc + 2];
+  args[0] = recv;
+  args[1] = sp_box_nil();
+  for (int i = 0; i < argc; i++) args[i + 2] = argv[i];
+  for (int i = 0; i < argc + 2; i++) _sp_gc_root_push((void **)((uintptr_t)&args[i] | (uintptr_t)1));
+  if (kw) L.kwhash = argv[argc - 1].v.p;
+  *out = fx_send_b(json, "__to_json_call", argc + 2, args, NULL);
+  return 1;
+}
+
 /* A Range of objects as an index of a String or of an Array (`s[a..b]`,
    byteslice): the ends convert by to_int first, in the order of the ends,
    and the method takes the Range of Integers, as CRuby reads the ends
@@ -1664,6 +1685,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
     return out;
   if (blk && priv) fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
   fx_prelude_gap(name, argc, argv);
+  if (!strcmp(name, "to_json") && fx_json_to_json(recv, argc, argv, &out)) return out;
   if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
   FxClass *rk = recv.tag == SP_TAG_CLASS ? fx_class_value(recv) : NULL;
   fx_trace_missing(rk ? sp_sprintf("%s.", rk->name) : sp_sprintf("%s#", sp_poly_class_name(recv)), name, argc);
