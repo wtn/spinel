@@ -1240,38 +1240,64 @@ static __attribute__((noreturn)) void fx_const_wrong_name(const char *s) {
   sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", s));
 }
 
-/* Module#const_get and const_defined?: each segment of a path is read in
-   the module the segment before it names. The first segment reads the
-   ancestors of the receiver and Object (inherit), the later ones the
-   ancestors of their module but not Object, as for A::B. With defined, a
-   missing constant is 0 and an autoload constant is not loaded. */
-static int fx_const_walk(const FxClass *scope, const char *path, int is_sym, int inherit, int defined, sp_RbVal *out) {
+/* A constant name: an uppercase ASCII letter (or any byte of a multibyte character), then letters, digits and
+   underscores */
+static int fx_const_name_ok(const char *s, size_t n) {
+  if (!n || !(isupper((unsigned char)s[0]) || (unsigned char)s[0] >= 0x80)) return 0;
+  for (size_t i = 1; i < n; i++)
+    if (!isalnum((unsigned char)s[i]) && s[i] != '_' && (unsigned char)s[i] < 0x80) return 0;
+  return 1;
+}
+
+/* Module#const_get, const_defined? and const_source_location: each segment of a path is read in the module the
+   segment before it names. The first segment reads the ancestors of the receiver and Object (inherit), the later
+   ones the ancestors of their module but not Object, as for A::B. The path is cut as CRuby cuts it: a leading ::
+   (with a name after it) starts at Object, a single colon, an empty segment and a trailing :: name the whole path
+   in the NameError, and a segment that is no constant name names itself. With defined, a missing constant is 0
+   and an autoload constant is not loaded. With stop_last the last segment is not read: its module is in *ls, its
+   name in *lsym and whether it is the first segment in *lfirst. */
+static int fx_const_walk_x(const FxClass *scope, const char *path, int is_sym, int inherit, int defined, sp_RbVal *out,
+                           int stop_last, const FxClass **ls, sp_sym *lsym, int *lfirst) {
   const char *p = path;
   int load = !defined;
-  if (!is_sym && p[0] == ':' && p[1] == ':') { scope = L.object; p += 2; }
+  size_t plen = strlen(path);
+  if (!plen) fx_const_wrong_name(path);
+  if (!is_sym && plen > 2 && p[0] == ':' && p[1] == ':') { scope = L.object; p += 2; }
   int first = 1;
+  sp_RbVal prev = sp_box_nil();
+  int have_prev = 0;
   for (;;) {
     const char *e = p;
-    while (*e && !(e[0] == ':' && e[1] == ':')) e++;
+    while (*e && *e != ':') e++;
     size_t len = (size_t)(e - p);
-    if (!len || (is_sym && *e)) fx_const_wrong_name(path);
+    if (!len) fx_const_wrong_name(path);
+    int more = *e == ':';
+    if (more && (e[1] != ':' || !e[2] || is_sym)) fx_const_wrong_name(path);
+    if (have_prev) {
+      scope = fx_class_value(prev);
+      if (!scope) sp_raise_cls("TypeError", sp_sprintf("%s does not refer to class/module", path));
+    }
     const char *seg = sp_sprintf("%.*s", (int)len, p);
-    if (!isupper((unsigned char)seg[0])) fx_const_wrong_name(seg);
+    if (!fx_const_name_ok(seg, len)) fx_const_wrong_name(seg);
     sp_sym s = sp_sym_intern(seg);
     sp_RbVal v;
+    if (stop_last && !more) { *ls = scope; *lsym = s; *lfirst = first; return 1; }
     int ok = !inherit ? fx_const_own_read(scope, s, &v, load)
                       : fx_const_in(scope, s, &v, first || scope == L.object, load);
     if (!ok) {
       if (defined) return 0;
       fx_const_missing(scope, s);
     }
-    if (!*e) { *out = v; return 1; }
-    const FxClass *next = fx_class_value(v);
-    if (!next) sp_raise_cls("TypeError", sp_sprintf("%s does not refer to class/module", path));
-    scope = next;
+    if (!more) { *out = v; return 1; }
+    prev = v;
+    have_prev = 1;
     p = e + 2;
     first = 0;
   }
+}
+
+static int fx_const_walk(const FxClass *scope, const char *path, int is_sym, int inherit, int defined, sp_RbVal *out) {
+  return fx_const_walk_x(scope, path, is_sym, inherit, defined, out, 0, NULL, NULL, NULL);
 }
 
 static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is_sym, int inherit) {
@@ -3034,7 +3060,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   /* const_set(name, value): a constant name starts with a capital */
   if (argc == 2 && !strcmp(name, "const_set")) {
     const char *cn = fx_const_name_arg(argv[0], 1);
-    if (!isupper((unsigned char)cn[0])) sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", cn));
+    if (!fx_const_name_ok(cn, strlen(cn))) fx_const_wrong_name(cn);
     fx_const_set(kc, sp_sym_intern(cn), argv[1]);
     *out = argv[1];
     return 1;
@@ -3052,15 +3078,26 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
      where the program made the constant; an empty Array for a constant
      with no place in the program (a builtin class); nil for no constant */
   if ((argc == 1 || argc == 2) && !strcmp(name, "const_source_location")) {
-    sp_sym s = sp_sym_intern(fx_const_name_arg(argv[0], 0));
+    const char *cn = fx_const_name_arg(argv[0], 0);
     int inherit = argc == 1 || sp_poly_truthy(argv[1]);
-    const FxClass *anc[128];
-    int n = inherit ? fx_ancestors(kc, anc, 128) : 1;
-    if (!inherit) anc[0] = kc;
-    const FxConst *found = NULL;
-    for (int i = 0; i < n && !found; i++) found = fx_const_find((FxClass *)anc[i], s, 0);
+    const FxClass *ls = kc;
+    sp_sym s;
+    int first;
     sp_RbVal v;
-    if (!found && !(inherit ? fx_const_scoped_peek(kc, s, &v) : 0)) { *out = sp_box_nil(); return 1; }
+    if (!fx_const_walk_x(kc, cn, argv[0].tag == SP_TAG_SYM, inherit, 1, &v, 1, &ls, &s, &first)) {
+      *out = sp_box_nil();
+      return 1;
+    }
+    const FxClass *anc[128];
+    int n = inherit ? fx_ancestors(ls, anc, 128) : 1;
+    if (!inherit) anc[0] = ls;
+    const FxConst *found = NULL;
+    for (int i = 0; i < n && !found; i++)
+      if (first || ls == L.object || anc[i] != L.object) found = fx_const_find((FxClass *)anc[i], s, 0);
+    if (!found && !(inherit && (first || ls == L.object) ? fx_const_scoped_peek(ls, s, &v) : 0)) {
+      *out = sp_box_nil();
+      return 1;
+    }
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     if (found && found->at) {
