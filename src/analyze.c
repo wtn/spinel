@@ -43362,10 +43362,13 @@ static void super_spread_by_length(Compiler *c, int id, const int *range) {
   }
 }
 /* A reopened Array, Hash or Range, whose Enumerable is the builtin's own: a super in its method reaches a method the program adds to Enumerable */
-static int super_site_enum_builtin(Compiler *c, int cid) {
+int super_site_enum_builtin(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses) return 0;
   const char *n = c->classes[cid].name;
-  return n && is_builtin_reopen(n) && (sp_streq(n, "Array") || sp_streq(n, "Hash") || sp_streq(n, "Range"));
+  if (n && is_builtin_reopen(n) && (sp_streq(n, "Array") || sp_streq(n, "Hash") || sp_streq(n, "Range"))) return 1;
+  /* (or a program class below one of the three: its super goes up the chain to the builtin's Enumerable) */
+  int bp = class_builtin_parent(c, cid);
+  return bp != 0 && (bp == builtin_class_id("Array") || bp == builtin_class_id("Hash") || bp == builtin_class_id("Range"));
 }
 /* Each `super` the call plan finds no method of the program's for, whose
    builtin owner has a call path from a program object's self

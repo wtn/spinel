@@ -170,6 +170,7 @@ int builtin_count_refused_boxed(Compiler *c, int id);
 int io_library_count_refused(Compiler *c, int id, const struct BuiltinOp *op, const char *name);
 int is_handler_proc_block(Compiler *c, int id);
 int builtin_class_id(const char *name);
+int super_site_enum_builtin(Compiler *c, int cid);   /* analyze.c: a reopened Array, Hash or Range, or a program class below one */
 int class_is_prim_reopen(Compiler *c, int k);
 int stdlib_name_from_source(const char *n);
 int builtin_class_parent_id(int id);
