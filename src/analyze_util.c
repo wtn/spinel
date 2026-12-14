@@ -6048,6 +6048,8 @@ static int fwd_block_guarded(Compiler *c, int id) {
   return 0;
 }
 static int bp_callers_callable(Compiler *c, int mi, int depth);
+static int local_binders_named_first(Compiler *c, const char *name);
+static int local_binders_named_next(int id);
 /* Is the block call id hands (blk its block node) none, a literal block, or
    a `&x` whose x is a Proc or nil (a Symbol, a lambda, a local of those
    types, or a block parameter of a method whose own callers pass those)? */
@@ -6076,17 +6078,14 @@ static int bp_block_callable(Compiler *c, int id, int blk, int depth) {
   const char *ln = nt_str(nt, ex, "name");
   if (!ls || !ln) return 0;
   for (int i = 0; i < ls->nparams; i++) if (ls->pnames[i] && sp_streq(ls->pnames[i], ln)) return 0;
-  const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableTargetNode,
-                          NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
   int saw = 0;
-  for (int i = 0; i < 5; i++)
-    for (int w = comp_kind_first(c, wk[i]); w >= 0; w = comp_kind_next(c, w)) {
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, ln) || comp_scope_of(c, w) != ls) continue;
-      int bv = i == 0 && write_is_body_stmt(c, w) ? bp_value(c, nt_ref(nt, w, "value")) : BP_ANY;
-      if (bv != BP_WITH && bv != BP_WITHOUT) return 0;
-      saw = 1;
-    }
+  for (int w = local_binders_named_first(c, ln); w >= 0; w = local_binders_named_next(w)) {
+    NodeKind k = nt_kind(nt, w);
+    if (!nt_is_lvar_write_kind(k) || comp_scope_of(c, w) != ls) continue;
+    int bv = k == NK_LocalVariableWriteNode && write_is_body_stmt(c, w) ? bp_value(c, nt_ref(nt, w, "value")) : BP_ANY;
+    if (bv != BP_WITH && bv != BP_WITHOUT) return 0;
+    saw = 1;
+  }
   return saw;
 }
 /* Does every call that enters method mi hand it no block, a literal block
@@ -6158,14 +6157,9 @@ int an_block_param_callers_callable(Compiler *c, const Scope *s) {
 /* (analyze.h) */
 int an_block_param_written(Compiler *c, const Scope *s, const char *xn) {
   const NodeTable *nt = c->nt;
-  const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableTargetNode,
-                          NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
   if (!s || !xn) return 0;
-  for (int i = 0; i < 5; i++)
-    for (int w = comp_kind_first(c, wk[i]); w >= 0; w = comp_kind_next(c, w)) {
-      const char *wn = nt_str(nt, w, "name");
-      if (wn && sp_streq(wn, xn) && comp_scope_of(c, w) == s) return 1;
-    }
+  for (int w = local_binders_named_first(c, xn); w >= 0; w = local_binders_named_next(w))
+    if (nt_is_lvar_write_kind(nt_kind(nt, w)) && comp_scope_of(c, w) == s) return 1;
   return 0;
 }
 /* (analyze.h) A `&b` of the method's own block parameter is the caller's
@@ -7905,6 +7899,53 @@ int call_user_yield_mi(Compiler *c, int id) {
   return mi;
 }
 
+/* The nodes that bind or write a local of each name (a parameter, a block
+   local, a local write of any kind), ascending, rebuilt as the writes
+   above are. A Range-typed local read checked every node of the program
+   for them (local_sole_range_node_x), once per read the inference and the
+   emitter ask about. */
+static ANameHash g_lb_names;
+static int *g_lb_first, *g_lb_next, g_lb_cap;
+static const NodeTable *g_lb_nt;
+static unsigned g_lb_ver, g_lb_kver;
+static int g_lb_cnt = -1;
+static int local_binders_named_first(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  if (!name) return -1;
+  if (g_lb_nt != nt || g_lb_ver != nt->version || g_lb_kver != nt->kind_retype_ver || g_lb_cnt != nt->count) {
+    anh_free(&g_lb_names); memset(&g_lb_names, 0, sizeof g_lb_names);
+    free(g_lb_first); free(g_lb_next);
+    g_lb_cap = 64;
+    g_lb_first = sp_xmalloc(sizeof(int) * (size_t)g_lb_cap);
+    g_lb_next = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
+    int *last = sp_xmalloc(sizeof(int) * (size_t)g_lb_cap);
+    for (int id = 0; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (!nt_is_param_kind(k) && k != NK_BlockLocalVariableNode && !nt_is_lvar_write_kind(k)) continue;
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm) continue;
+      g_lb_next[id] = -1;
+      int x = anh_find(&g_lb_names, nm);
+      if (x < 0) {
+        anh_add(&g_lb_names, nm); x = g_lb_names.n - 1;
+        if (x >= g_lb_cap) {
+          g_lb_cap *= 2;
+          g_lb_first = sp_xrealloc(g_lb_first, sizeof(int) * (size_t)g_lb_cap);
+          last = sp_xrealloc(last, sizeof(int) * (size_t)g_lb_cap);
+        }
+        g_lb_first[x] = id;
+      }
+      else g_lb_next[last[x]] = id;
+      last[x] = id;
+    }
+    free(last);
+    g_lb_nt = nt; g_lb_ver = nt->version; g_lb_kver = nt->kind_retype_ver; g_lb_cnt = nt->count;
+  }
+  int x = anh_find(&g_lb_names, name);
+  return x >= 0 ? g_lb_first[x] : -1;
+}
+static int local_binders_named_next(int id) { return (id >= 0 && id < g_lb_cnt) ? g_lb_next[id] : -1; }
+
 /* The RangeNode behind a TY_RANGE local-variable read, when the local has
    exactly one write anywhere in the program (a plain LocalVariableWriteNode
    in the read's own scope) and that write's value is a (possibly
@@ -7935,13 +7976,9 @@ static int local_sole_range_node_x(Compiler *c, int recv, int pure, int scoped) 
   if (!vn) return -1;
   Scope *sc = comp_scope_of(c, recv);
   int val = -1;
-  for (int w = 0; w < nt->count; w++) {
+  for (int w = local_binders_named_first(c, vn); w >= 0; w = local_binders_named_next(w)) {
     NodeKind k = nt_kind(nt, w);
     int binds = nt_is_param_kind(k) || k == NK_BlockLocalVariableNode;
-    if (!binds && !nt_is_lvar_write_kind(k))
-      continue;
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(wn, vn)) continue;
     if (binds) {
       Scope *bs = comp_scope_of(c, w), *s = sc;
       for (int up = 0; s && up <= c->nscopes; up++) {
