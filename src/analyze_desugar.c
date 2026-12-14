@@ -16357,7 +16357,8 @@ int desugar_value_callable_forwards(Compiler *c) {
            unless the program reopens Array with the method. Another
            boxed receiver's call is rewritten as it was before. */
         if (crt != TY_POLY) continue;
-        if (!anon && !nt_safe_nav(nt, id) && an_reopen_owner(c, id, CORE_ARRAY) < 0 &&
+        /* (the method's own block too, `def anon(r, &) = r.sort(&)`: both arms forward it) */
+        if (!nt_safe_nav(nt, id) && an_reopen_owner(c, id, CORE_ARRAY) < 0 &&
             fwd_branch_on_array_recv(c, id, recv)) {
           changed = 1;
           continue;
