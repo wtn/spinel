@@ -1528,6 +1528,12 @@ extern sp_Argv sp_argv;
 #else
 sp_Argv sp_argv;   /* type in sp_argf.h; storage here, populated by main() */
 #endif
+/* the answers sp_poly_responds_builtin_ex remembers by class id and Symbol (lib/sp_poly_cold.c) */
+#ifdef SPINEL_EXT_HOST
+extern volatile uint64_t sp_responds_memo[256];
+#else
+volatile uint64_t sp_responds_memo[256];
+#endif
 /* ARGV as the general Array (sp_argf.h), in lib/sp_poly_cold.c */
 sp_PolyArray *sp_get_ARGV_poly(void);
 static const char *sp_program_name = SPL("");
