@@ -134,8 +134,11 @@ static int fx_rs_index(const char *const *list, const char *mn) {
    instance of the builtin class cls has (singleton 0), or that the class
    or module cls itself has (singleton 1): from the row of cls, else the
    first row of an ancestor (a superclass for a singleton method) that has
-   the method. 0 for no row. */
-static int fx_rs_arity(const char *cls, const char *mn, int singleton, int *arity, const char **params) {
+   the method. owner is the name of the class or module that has it, and
+   own_sing_out is 1 when it is a singleton method of that class. 0 for no
+   row. */
+static int fx_rs_arity(const char *cls, const char *mn, int singleton, int *arity, const char **params,
+                       const char **owner, int *own_sing_out) {
   const FxRespondRow *row = fx_rs_row(cls);
   if (!row) return 0;
   const FxRespondRow *rows[132];
@@ -157,6 +160,8 @@ static int fx_rs_arity(const char *cls, const char *mn, int singleton, int *arit
     int own_sing = singleton && i < n - 1;
     *arity = (own_sing ? r->sing_arity : r->inst_arity)[at];
     *params = (own_sing ? r->sing_params : r->inst_params)[at];
+    if (owner) *owner = r->name;
+    if (own_sing_out) *own_sing_out = own_sing;
     return 1;
   }
   return 0;

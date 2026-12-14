@@ -1909,8 +1909,21 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
 
 /* The class or module that owns the method: of the program, else the one
    that gave an UnboundMethod, else the class of the receiver. */
+static FxClass *fx_meta_of(FxClass *k);
+static int fx_builtin_arity(const FxMethodValue *mv, int *arity, const char **params, const char **owner, int *own_sing);
+
 static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
   if (mv->m) return mv->m->owner;
+  /* a builtin method: the class or module of CRuby that has it (Comparable
+     for between?, Enumerable for each_slice), or its singleton class */
+  {
+    int a, os = 0;
+    const char *ps, *ow = NULL;
+    if (fx_builtin_arity(mv, &a, &ps, &ow, &os) && ow) {
+      FxClass *k = fx_builtin(ow);
+      if (k) return os ? fx_meta_of(k) : k;
+    }
+  }
   if (mv->klass) return mv->klass;
   /* a private method of Kernel (puts, format, require) that the class of
      the receiver does not replace */
@@ -1927,7 +1940,7 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
 /* Whether v can be the receiver of a method of k (UnboundMethod#bind):
    any value for Kernel, Object and BasicObject, else an instance of k. */
 static int fx_method_value_bindable(sp_RbVal v, const FxClass *k) {
-  if (k == L.object || !strcmp(k->name, "Kernel") || !strcmp(k->name, "BasicObject")) return 1;
+  if (k == L.object || k->is_module || !strcmp(k->name, "BasicObject")) return 1;
   return fx_is_a(v, k);
 }
 
@@ -1958,35 +1971,44 @@ static const FxBlock *fx_method_value_block(sp_RbVal v) {
    from the table of CRuby (responds.c): the builtin class of a value, or
    the builtin classes and modules that a class of the program inherits,
    includes or extends. 0 when the table has no row. */
-static FX_ANC_FN int fx_builtin_arity(const FxMethodValue *mv, int *arity, const char **params) {
+static FX_ANC_FN int fx_builtin_arity(const FxMethodValue *mv, int *arity, const char **params, const char **owner,
+                                      int *own_sing) {
   const char *mn = sp_sym_to_s(mv->name);
   const FxClass *anc[128];
-  if (mv->bm.unbound) {
+  const FxClass *ck = mv->recv.tag == SP_TAG_CLASS && !mv->bm.unbound ? fx_class_value(mv->recv) : NULL;
+  if (mv->bm.unbound && mv->klass && mv->klass->singleton && mv->klass->attached) ck = mv->klass->attached;
+  if (mv->bm.unbound && !ck) {
     const FxClass *k = mv->klass;
     if (!k) return 0;
     int n = fx_ancestors(k, anc, 128);
     for (int i = 0; i < n; i++)
-      if (anc[i]->cls_id < 0 && fx_rs_arity(anc[i]->name, mn, 0, arity, params)) return 1;
+      if (anc[i]->cls_id < 0 && fx_rs_arity(anc[i]->name, mn, 0, arity, params, owner, own_sing)) return 1;
     return 0;
   }
-  if (mv->recv.tag == SP_TAG_CLASS) {
-    const FxClass *k = fx_class_value(mv->recv);
+  if (ck || mv->recv.tag == SP_TAG_CLASS) {
+    const FxClass *k = ck ? ck : fx_class_value(mv->recv);
     if (!k) return 0;
     /* a builtin module that k or a superclass extends (E.extend(Enumerable)) */
     const FxClass *mod = fx_rs_meta_module(k, mn);
-    if (mod) return fx_rs_arity(mod->name, mn, 0, arity, params);
+    if (mod) return fx_rs_arity(mod->name, mn, 0, arity, params, owner, own_sing);
     /* the singleton methods of a builtin class or of its builtin superclass */
     for (const FxClass *c = k; c; c = c->super)
-      if (c->cls_id < 0 && fx_rs_arity(c->name, mn, 1, arity, params)) return 1;
-    return fx_rs_arity(k->is_module ? "Module" : "Class", mn, 0, arity, params);
+      if (c->cls_id < 0 && fx_rs_arity(c->name, mn, 1, arity, params, owner, own_sing)) return 1;
+    return fx_rs_arity(k->is_module ? "Module" : "Class", mn, 0, arity, params, owner, own_sing);
   }
   if (fx_is_fx_object(mv->recv)) {
     int n = fx_ancestors(fx_class_of(mv->recv), anc, 128);
     for (int i = 0; i < n; i++)
-      if (anc[i]->cls_id < 0 && fx_rs_arity(anc[i]->name, mn, 0, arity, params)) return 1;
+      if (anc[i]->cls_id < 0 && fx_rs_arity(anc[i]->name, mn, 0, arity, params, owner, own_sing)) return 1;
     return 0;
   }
-  return fx_rs_arity(sp_poly_class_name(mv->recv), mn, 0, arity, params);
+  if (fx_rs_arity(sp_poly_class_name(mv->recv), mn, 0, arity, params, owner, own_sing)) return 1;
+  /* an instance of a subclass of a builtin class (class Sub < String) */
+  const FxClass *kc = fx_class_of(mv->recv);
+  int n = kc && kc->cls_id >= 0 ? fx_ancestors(kc, anc, 128) : 0;
+  for (int i = 0; i < n; i++)
+    if (anc[i]->cls_id < 0 && fx_rs_arity(anc[i]->name, mn, 0, arity, params, owner, own_sing)) return 1;
+  return 0;
 }
 
 static int fx_method_value_arity(const FxMethodValue *mv) {
@@ -1994,7 +2016,9 @@ static int fx_method_value_arity(const FxMethodValue *mv) {
   if (!m) {
     int a;
     const char *ps;
-    return fx_builtin_arity(mv, &a, &ps) ? a : -1;
+    const char *ow;
+    int os;
+    return fx_builtin_arity(mv, &a, &ps, &ow, &os) ? a : -1;
   }
   switch (m->kind) {
   case FX_M_DEF: return fx_params_arity(m->def->parameters, 1);
@@ -2188,7 +2212,9 @@ static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
   if (!m) {
     int ar;
     const char *ps;
-    if (fx_builtin_arity(mv, &ar, &ps)) {
+    const char *ow;
+    int os;
+    if (fx_builtin_arity(mv, &ar, &ps, &ow, &os)) {
       /* "req opt:n rest": the kind, and a name after a colon */
       for (const char *p = ps; *p;) {
         const char *e = p + strcspn(p, " ");
