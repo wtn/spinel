@@ -43418,6 +43418,13 @@ static void lower_builtin_supers(Compiler *c) {
     int ecopy = (int)nt_int(nt, id, "enum_copy", -1);
     int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && (comp_enum_reaches(c, st->class_id) || super_site_enum_builtin(c, st->class_id, id, mname)) &&
                      (ecopy >= 0 || core_method_vis("Enumerable", mname, 0, NULL) == 1);   /* (not is_array_enum_method's Array-only extras: join) */
+    /* (a reopened Array, Hash or Range whose each the program defines: Enumerable's method iterates that each, which the
+       builtin's own call does not, so the super stays) */
+    if (enum_super && ecopy < 0 && st->class_id >= 0 && c->classes[st->class_id].name &&
+        is_builtin_reopen(c->classes[st->class_id].name)) {
+      int et = call_target(c, id, st->class_id, "each", CT_METHODS, NULL);
+      if (et >= 0 && c->scopes[et].class_id == st->class_id) enum_super = 0;
+    }
     if (path == BSP_NONE && !enum_super) continue;
     int blk = nt_ref(nt, id, "block");
     int kfn = path == BSP_KERNEL;
@@ -43428,7 +43435,9 @@ static void lower_builtin_supers(Compiler *c) {
     int bare = k == NK_ForwardingSuperNode || (path == BSP_OBJECT && (sh & SAS_BARE));
     int args = bare ? super_zsuper_args(c, id, s, par0, enum_super || path == BSP_ARRAY || k == NK_SuperNode) : nt_ref(nt, id, "arguments");
     /* (a splat into Enumerable's definition, which takes none, has no route that spreads it yet: the super stays) */
-    if (enum_super && ((bare && args < 0) || (sh & (SAS_KW | SAS_SPLAT)))) continue;
+    /* (a builtin's own call takes a splat as the spread of its counts; min and max answer an element for no count and an
+       Array for one, which the spread's arms do not join in one type yet: the super stays) */
+    if (enum_super && ((bare && args < 0 && ecopy >= 0) || (sh & (SAS_KW | SAS_SPLAT) && (ecopy >= 0 || sp_streq(mname, "min") || sp_streq(mname, "max"))))) continue;
     if (bare && args < 0) {
       /* (an Array subclass's was refused before, for every such parameter list; the other families keep the
          emission they had, which the corpus answers right for a `to_json(...)` prepended to Array) */

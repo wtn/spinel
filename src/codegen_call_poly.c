@@ -393,7 +393,8 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     int ncand9 = 0;
     for (int k = 0; k < c->nclasses; k++)
       if (comp_poly_arm_defines_n(c, k, name, argc)) ncand9++;
-    if (ncand9 == 0) {
+    /* (the builtin's own call, a super's lowered, reaches no method of the program's) */
+    if (ncand9 == 0 || cplan_builtin_call(c, id)) {
       emit_poly_sum_seed(c, recv, argv[0], b);
       return 1;
     }
