@@ -6913,6 +6913,13 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
     buf_puts(b, "sp_poly_to_poly_array(self)");
     return;
   }
+  /* ...inlined at a program subclass's site (a super from the subclass's method), where self is the subclass's
+     object in a temp: its box is the boxed self the method holds */
+  if (nt_int(c->nt, id, "enum_super_self", 0) && g_self && g_emitting_class_id >= 0 && repr_of(c, id).kind == RK_BOXED &&
+      !(sp_streq(g_self, "self") && is_builtin_reopen(c->classes[g_emitting_class_id].name))) {
+    emit_boxed_text(c, ty_object(g_emitting_class_id), g_self, b);
+    return;
+  }
   if (repr_self_shared(c, id)) {
     emit_strbuf_slot_read(0, g_self, b);
     return;
