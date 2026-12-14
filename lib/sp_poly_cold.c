@@ -19275,6 +19275,16 @@ sp_Enumerator *sp_Enumerator_entries_enum(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   return sp_Enumerator_new_from(sp_box_poly_array(sp_Enumerator_to_a(e)));
 }
+/* v.each_cons(n, &blk) / v.each_slice(n, &blk): the windows run through blk and v answered; a nil blk answers the Enumerator */
+sp_RbVal sp_poly_regroup_blk(sp_RbVal v, sp_int n, sp_bool cons, sp_Proc *blk) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
+  sp_Enumerator *e = sp_poly_regroup(v, n, cons); SP_GC_ROOT(e);
+  sp_RbVal ev = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+  if (!blk) return ev;
+  SP_GC_ROOT_RBVAL(ev);
+  (void)sp_poly_enum_proc(ev, SP_PENUM_EACH, blk);
+  return v;
+}
 sp_Enumerator *sp_Enumerator_regroup(sp_Enumerator *e, sp_int n, sp_bool cons) {
   if (n < 1) sp_raise_cls("ArgumentError", cons ? "invalid size" : "invalid slice size");
   /* (one over a String handle groups its items again at each walk) */

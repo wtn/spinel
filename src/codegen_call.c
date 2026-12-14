@@ -23045,6 +23045,22 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     { const char *fpn = nt_str(nt, id, "name");
       int fpb = nt_call_block_arg(nt, id);
       const char *fpop = fpn ? poly_enum_op_for(fpn) : NULL;
+      /* `v.each_cons(n, &f)` / `v.each_slice(n, &f)` on a boxed receiver: the windows as the driver walks them,
+         or the Enumerator where the callable is nil */
+      if (fpn && recv >= 0 && grt == TY_POLY && fpb >= 0 && argc == 1 && (sp_streq(fpn, "each_cons") || sp_streq(fpn, "each_slice")) &&
+          !user_defines_or_reads(c, fpn) && resolve_forwarded_block(c, fpb) == fpb) {
+        Buf wp; memset(&wp, 0, sizeof wp);
+        if (emit_forwarded_proc_arg(c, fpb, &wp)) {
+          Buf wr, wn; memset(&wr, 0, sizeof wr); memset(&wn, 0, sizeof wn);
+          emit_boxed(c, recv, &wr); emit_int_expr(c, argv[0], &wn);
+          int wt = ++g_tmp, wv = ++g_tmp;
+          buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); sp_poly_regroup_blk(_t%d, %s, %d, _t%d); })",
+                     wv, wr.p ? wr.p : "sp_box_nil()", wv, wt, wp.p ? wp.p : "NULL", wt, wv, wn.p ? wn.p : "0", sp_streq(fpn, "each_cons"), wt);
+          free(wr.p); free(wn.p); free(wp.p);
+          return 1;
+        }
+        free(wp.p);
+      }
       if (fpop && recv >= 0 && (grt == TY_POLY || fwd_typed_ary_to_driver(c, id)) && fpb >= 0) {
         Buf fpp; memset(&fpp, 0, sizeof fpp);
         /* a `&blk` forwarding the block of an inlined body is its caller's:
