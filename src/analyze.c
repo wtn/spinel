@@ -16271,6 +16271,30 @@ static int desugar_to_enum(Compiler *c) {
       changed = 1;
       continue;
     }
+    /* a method the program defines in Enumerable (`module Enumerable; def pairs`) on an Array, Hash or
+       Range: the blockless `recv.pairs`, taking the name's shared copy (enum_send_copy_take), whose
+       `return to_enum(:pairs, <its parameters>) unless block_given?` answers the Enumerator (an_enum_own_guarded) */
+    if (recv >= 0 && szb < 0 && (ary || ty_is_hash(rt) || rt == TY_RANGE)) {
+      int ek = comp_builtin_class_named(c, "Enumerable");
+      if (ek >= 0 && an_enum_own_guarded(m) && call_target(c, id, ek, m, CT_METHODS, NULL) >= 0) {
+        int ac; const int *av = nt_call_args(nt, id, &ac);
+        int *rest = NULL;
+        if (ac > 1) {
+          rest = sp_xmalloc(sizeof(int) * (size_t)(ac - 1));
+          for (int j = 1; j < ac; j++) rest[j - 1] = av[j];
+        }
+        nt_node_set_str(nt, id, "name", m);
+        int newargs = ast_args(nt, rest, ac > 1 ? ac - 1 : 0);
+        nt_node_set_ref(nt, id, "arguments", newargs);
+        if (has_block) nt_node_set_ref(nt, id, "block", -1);
+        comp_grow_node_arrays(c);
+        c->nscope[newargs] = c->nscope[id];
+        free(rest);
+        enum_send_copy_take(nt, id);
+        changed = 1;
+        continue;
+      }
+    }
     /* else: unresolved/unsupported receiver -- leave for a later iteration or a
        downstream loud reject. */
   }
