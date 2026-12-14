@@ -2680,6 +2680,68 @@ spinel: 1 refusal, nothing written
 == test/reject/object_method_ivar_native_slot.rb [promote] rc=1
 spinel: test/reject/object_method_ivar_native_slot.rb:4: unsupported instance variable write to a receiver without a writable slot: node N (CallNode `instance_variable_set`) recv=SelfNode/ty49 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_after_singleton_def.rb [default] rc=1
+spinel: test/reject/object_new_extend_after_singleton_def.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_after_singleton_def.rb [promote] rc=1
+spinel: test/reject/object_new_extend_after_singleton_def.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_alias_instance_exec.rb [default] rc=1
+spinel: test/reject/object_new_extend_alias_instance_exec.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_alias_instance_exec.rb [promote] rc=1
+spinel: test/reject/object_new_extend_alias_instance_exec.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_module_with_include.rb [default] rc=1
+spinel: test/reject/object_new_extend_module_with_include.rb:12: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_module_with_include.rb [promote] rc=1
+spinel: test/reject/object_new_extend_module_with_include.rb:12: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_module_with_prepend.rb [default] rc=1
+spinel: test/reject/object_new_extend_module_with_prepend.rb:12: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_module_with_prepend.rb [promote] rc=1
+spinel: test/reject/object_new_extend_module_with_prepend.rb:12: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_passed_instance_exec.rb [default] rc=1
+spinel: test/reject/object_new_extend_passed_instance_exec.rb:6: Object#singleton_class is not supported by AOT compilation: it is the gateway to a per-object method table, which direct C calls have no room for -- the same limit as define_singleton_method. Define methods in the class body instead (see docs/limitations.md)
+spinel: test/reject/object_new_extend_passed_instance_exec.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/object_new_extend_passed_instance_exec.rb [promote] rc=1
+spinel: test/reject/object_new_extend_passed_instance_exec.rb:6: Object#singleton_class is not supported by AOT compilation: it is the gateway to a per-object method table, which direct C calls have no room for -- the same limit as define_singleton_method. Define methods in the class body instead (see docs/limitations.md)
+spinel: test/reject/object_new_extend_passed_instance_exec.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/object_new_extend_then_define_singleton_method.rb [default] rc=1
+spinel: test/reject/object_new_extend_then_define_singleton_method.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_then_define_singleton_method.rb [promote] rc=1
+spinel: test/reject/object_new_extend_then_define_singleton_method.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_then_instance_exec.rb [default] rc=1
+spinel: test/reject/object_new_extend_then_instance_exec.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_then_instance_exec.rb [promote] rc=1
+spinel: test/reject/object_new_extend_then_instance_exec.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_then_singleton_class.rb [default] rc=1
+spinel: test/reject/object_new_extend_then_singleton_class.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_then_singleton_class.rb [promote] rc=1
+spinel: test/reject/object_new_extend_then_singleton_class.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_then_singleton_def.rb [default] rc=1
+spinel: test/reject/object_new_extend_then_singleton_def.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_then_singleton_def.rb [promote] rc=1
+spinel: test/reject/object_new_extend_then_singleton_def.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_twice.rb [default] rc=1
+spinel: test/reject/object_new_extend_twice.rb:10: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/object_new_extend_twice.rb [promote] rc=1
+spinel: test/reject/object_new_extend_twice.rb:10: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/object_receiver_include_alias.rb [default] rc=1
 spinel: test/reject/object_receiver_include_alias.rb:8: Object.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class Object ... end` (see docs/limitations.md)
 spinel: 1 refusal, nothing written

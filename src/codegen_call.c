@@ -22530,7 +22530,8 @@ int call_misses_enum_each(Compiler *c, int id) {
     static const char *const lazy[] = { "chunk", "chunk_while", "slice_when", "slice_before", "slice_after", "lazy", NULL };
     static const char *const eager[] = { "to_a", "entries", "first", "min", "max", "minmax", "sum", "count", "include?",
       "member?", "sort", "tally", "none?", "any?", "all?", "one?", "to_h", "to_set", "uniq", "inject", "reduce", NULL };
-    if (!builtin_enumerable_arity(name, &ar)) return 0;
+    /* (each_with_object is CRuby's Enumerable's and in no builtin table) */
+    if (!builtin_enumerable_arity(name, &ar) && core_method_vis("Enumerable", name, 0, NULL) != 1) return 0;
     if (nt_ref(nt, id, "block") >= 0 ? str_in(name, lazy) : !str_in(name, eager)) return 0;
     /* (an argument CRuby reads before each runs changes the result:
        `first(0)` is [], `first(-1)` and `each_slice(0) { }` an
@@ -22548,7 +22549,12 @@ int call_misses_enum_each(Compiler *c, int id) {
      method spliced for an instance of the class) */
   if (!ms || ms->is_cmethod || ms->class_id < 0) return 0;
   if (ms->class_id != ci && class_def_is_class(nt, c->classes[ms->class_id].def_node)) return 0;
-  if (!comp_enum_reaches(c, ci)) return 0;
+  /* (or an object's own class, which an extend of Enumerable made) */
+  int reaches = comp_enum_reaches(c, ci);
+  for (int x = ci, n = 0; !reaches && x >= 0 && n < c->nclasses && c->classes[x].is_singleton_of; x = c->classes[x].parent, n++)
+    for (int i = 0; i < c->classes[x].nincluded_mods && !reaches; i++)
+      reaches = c->classes[x].included_mods[i] == comp_core_class(c, CORE_ENUMERABLE);
+  if (!reaches) return 0;
   /* (a subclass's instance runs the method too; the load record proves the
      three names absent, an attr form, an alias or a define_method among
      its entries) */
@@ -22558,7 +22564,16 @@ int call_misses_enum_each(Compiler *c, int id) {
     if (j != ci && !is_descendant(c, j, ci)) continue;
     for (int t = -1; t < 0 || takes[t]; t++) {
       const char *nm = t < 0 ? name : takes[t];
-      if (call_target(c, id, j, nm, 0, NULL) >= 0 || elab_method_at(c, j, nm, 0, lp, NULL) != ELAB_NO) return 0;
+      if (call_target(c, id, j, nm, 0, NULL) >= 0) return 0;
+      /* (an object's own class is none the load record has: the record of the class it is of, or for an
+         Object.new the program's Object) */
+      int of = j;
+      if (c->classes[j].is_singleton_of) {
+        of = c->classes[j].is_singleton_of - 1;
+        if (c->object_standin && of == c->object_standin - 1) of = comp_core_class(c, CORE_OBJECT);
+        if (of < 0) continue;
+      }
+      if (elab_method_at(c, of, nm, 0, lp, NULL) != ELAB_NO) return 0;
     }
   }
   return 1;
