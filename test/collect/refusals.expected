@@ -2091,13 +2091,13 @@ spinel: test/reject/feature_hook_reinclude_direct_cond.rb:8: a mixin hook that m
 == test/reject/feature_hook_reinclude_direct_cond.rb [promote] rc=1
 spinel: test/reject/feature_hook_reinclude_direct_cond.rb:8: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
 == test/reject/feature_hook_reinclude_send_always.rb [default] rc=1
-spinel: test/reject/feature_hook_reinclude_send_always.rb:6: a mixin from inside a mixin hook (send, a block, a list of modules) that fires another feature hook is not expanded
+spinel: test/reject/feature_hook_reinclude_send_always.rb:6: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
 == test/reject/feature_hook_reinclude_send_always.rb [promote] rc=1
-spinel: test/reject/feature_hook_reinclude_send_always.rb:6: a mixin from inside a mixin hook (send, a block, a list of modules) that fires another feature hook is not expanded
+spinel: test/reject/feature_hook_reinclude_send_always.rb:6: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
 == test/reject/feature_hook_reinclude_send_cond.rb [default] rc=1
-spinel: test/reject/feature_hook_reinclude_send_cond.rb:8: a mixin from inside a mixin hook (send, a block, a list of modules) that fires another feature hook is not expanded
+spinel: test/reject/feature_hook_reinclude_send_cond.rb:8: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
 == test/reject/feature_hook_reinclude_send_cond.rb [promote] rc=1
-spinel: test/reject/feature_hook_reinclude_send_cond.rb:8: a mixin from inside a mixin hook (send, a block, a list of modules) that fires another feature hook is not expanded
+spinel: test/reject/feature_hook_reinclude_send_cond.rb:8: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
 == test/reject/ffi_lib_runtime_candidate.rb [default] rc=1
 spinel: test/reject/ffi_lib_runtime_candidate.rb:8: `ffi_lib` expects a compile-time string (a literal, adjacent literals, String#+, __dir__, or File.expand_path of those), or an Array of them
 == test/reject/ffi_lib_runtime_candidate.rb [promote] rc=1
@@ -2598,6 +2598,10 @@ spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_override_module_eval.rb [promote] rc=1
 spinel: test/reject/mixin_class_methods_block_override_module_eval.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
+== test/reject/mixin_hook_class_eval_block_mixed.rb [default] rc=1
+spinel: test/reject/mixin_hook_class_eval_block_mixed.rb:7: a mixin in a class_eval block beside other statements does not run the module's mixin hook here; write the include in the class body
+== test/reject/mixin_hook_class_eval_block_mixed.rb [promote] rc=1
+spinel: test/reject/mixin_hook_class_eval_block_mixed.rb:7: a mixin in a class_eval block beside other statements does not run the module's mixin hook here; write the include in the class body
 == test/reject/module_function_after_a_block_passed_on_that_redefines.rb [default] rc=1
 spinel: test/reject/module_function_after_a_block_passed_on_that_redefines.rb:13: M.item: a module_function that runs after the load (in a method, a block or a lambda), where more than one def of the method may be live, is not supported
 == test/reject/module_function_after_a_block_passed_on_that_redefines.rb [promote] rc=1

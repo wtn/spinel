@@ -1,4 +1,4 @@
-# spinel: reject-unsupported: a mixin from inside a mixin hook
+# spinel: reject-unsupported: a mixin hook that mixes its module
 # ... the same without the condition: CRuby raises SystemStackError.
 module Feature
   def self.append_features(base)
