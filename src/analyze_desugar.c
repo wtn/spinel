@@ -12179,6 +12179,18 @@ static int dsend_self_answers(Compiler *c, int id, int cls, const char *name, un
   MethodLookup ml; memset(&ml, 0, sizeof ml);
   return call_target(c, id, cls, name, flags, &ml) >= 0 || ml.unsure;
 }
+/* Is self in a method of Delegator, a class below it or a module it includes? Its Kernel copy has no private
+   method, so a computed send of a name Kernel has privately reaches method_missing, and the target's method. */
+static int dsend_self_in_delegator(Compiler *c, int id) {
+  Scope *sc = comp_scope_of(c, id);
+  int k = sc ? sc->class_id : -1;
+  if (k < 0 || k >= c->nclasses || sc->is_cmethod) return 0;
+  for (int d = 0; d < c->nclasses; d++) {
+    if (!c->classes[d].name || !sp_streq(c->classes[d].name, "Delegator")) continue;
+    if (d == k || is_descendant(c, k, d) || cplan_caller_includes_module(c, d, k)) return 1;
+  }
+  return 0;
+}
 static int dsend_self_may_define(Compiler *c, int id, const char *name) {
   if (dsend_self_answers(c, id, -1, name, CT_TOP)) return 1;
   Scope *sc = comp_scope_of(c, id);
@@ -13190,7 +13202,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          below would make the bare call: Kernel's are private. Its arm
          raises the NoMethodError CRuby's does, emit_dynamic_send_arm) */
       int kpriv = sp_streq(nm, "public_send") && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name &&
-                  (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) && !dsend_self_may_define(c, id, use[k]);
+                  (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) && !dsend_self_may_define(c, id, use[k]) &&
+                  !dsend_self_in_delegator(c, id);
       /* (an arm with no argument has no arguments
          node, as the literal call it stands for has none: the String
          routes ask for the absence of one, and an empty node made a reader
@@ -13212,7 +13225,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          send raised NoMethodError for a function CRuby's send runs */
       int kbare = !kpriv && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name &&
                   (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) &&
-                  !dsend_self_may_define(c, id, use[k]);
+                  !dsend_self_may_define(c, id, use[k]) && !dsend_self_in_delegator(c, id);
       nt_node_set_ref(nt, call, "receiver", kbare ? -1 : recv);
       if (kpriv) nt_node_set_int(nt, call, "dsend_kernel_priv", 1);
       /* (the self a receiverless send was given is the arm's too: the bare call it stands for, whose self's
