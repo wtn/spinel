@@ -22091,6 +22091,25 @@ int lr_hook_body_copies(const NodeTable *nt, int dn, int hb, const char *param, 
 int lr_hook_has_super(const NodeTable *nt, int hb) { return lr_node_has_super(nt, hb); }
 
 enum { LR_HOOK_DEPTH_MAX = 64 };
+/* The fire depth of the statement a hook's body made: its nodes carry the depth of the fire that spliced them
+   (0 for the program's own), so a hook that mixes its module in again, directly, counts each round */
+static NtWalkAction lr_hook_gen_mark_cb(const NodeTable *nt, int id, int parent, void *ud) {
+  (void)parent;
+  const int *g = ud;
+  nt_node_set_int((NodeTable *)nt, id, "hook_gen", g[0]);
+  nt_node_set_int((NodeTable *)nt, id, "hook_mod", g[1]);
+  return NT_WALK_CONTINUE;
+}
+static void lr_hook_gen_mark(NodeTable *nt, int root, int gen, int mod) {
+  int g[2] = { gen, mod };
+  nt_walk_preorder(nt, root, lr_hook_gen_mark_cb, g);
+}
+static void lr_hook_inner_refuse(Compiler *c, int node) {
+  unsupported_feature(c, node, "a mixin from inside a mixin hook (send, a block, a list of modules) that fires another feature hook is not expanded");
+}
+static void lr_hook_refuse(Compiler *c, int node) {
+  unsupported_feature(c, node, "a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)");
+}
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
@@ -22116,8 +22135,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   if (feat) {
     int depth = 0;
     for (int e = v->cls; e >= 0 && e < c->nclasses && depth <= LR_HOOK_DEPTH_MAX; e = c->classes[e].enclosing_class) depth++;
-    if (depth > LR_HOOK_DEPTH_MAX)
-      unsupported_feature(c, node, "a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)");
+    if (depth > LR_HOOK_DEPTH_MAX || nt_int(nt, node, "hook_gen", 0) >= LR_HOOK_DEPTH_MAX) lr_hook_refuse(c, node);
   }
   int is_main = v->cls == LR_MAIN;
   int main_ext = is_main && v->mix - 1 == LR_EXTEND;
@@ -22201,6 +22219,9 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
          (self_hook || sclass_hook ? lr_hook_super_live(c, v->mod, v->name, p) : lr_feat_ext_super_live(c, v->mod, v->name, dn, p))) ||
         !lr_feat_list_ok(c, hb, param)) {
       if (hb >= 0 && param && target_cls >= 0) lr_feat_scan_unproven_deps(r, nt, hb, target_cls, node, param);
+      /* (a mixin a hook's own body makes would run this hook in CRuby: left out, the count of runs is wrong) */
+      if (nt_int(nt, node, "hook_gen", 0) > 0 && nt_int(nt, node, "hook_mod", -1) == v->mod &&
+          elab_method_at(c, v->mod, v->name, 1, p, NULL) != ELAB_NO) lr_hook_inner_refuse(c, node);
       return 0;
     }
   }
@@ -22223,6 +22244,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   }
   int clone = nt_clone_subtree(nt, hb);
   if (clone < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  lr_hook_gen_mark(nt, clone, nt_int(nt, node, "hook_gen", 0) + 1, v->mod);
   /* (a statement that mixes in several modules fires their hooks in turn,
      the last module's first, before the walk records any: a guard of one may
      ask after another's include, so only a lone module's hook is folded;
