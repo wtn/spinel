@@ -9272,7 +9272,8 @@ int infer_write_types(Compiler *c) {
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *lv = &c->scopes[s].locals[i];
       if (lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
-      if ((TyKind)lv->gc_root != lv->type) changed = 1;
+      if ((TyKind)lv->gc_root != lv->type && !(lv->forgot_ty && (TyKind)lv->forgot_ty == lv->type)) changed = 1;
+      lv->forgot_ty = 0;
     }
   comp_touch_count = comp_lv_touch_count = NULL;
   { int restored = 0;

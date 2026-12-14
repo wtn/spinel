@@ -27803,6 +27803,7 @@ static void forget_local_types(Scope *s) {
   for (int i = 0; i < s->nlocals; i++) {
     LocalVar *l = &s->locals[i];
     if (l->is_param || l->is_block_param || l->rbs_seeded) continue;
+    if (!l->forgot_ty) l->forgot_ty = (int)l->type;
     lv_set_type(l, TY_UNKNOWN); l->gc_root = (int)TY_UNKNOWN;
   }
 }

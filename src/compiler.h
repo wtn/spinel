@@ -207,6 +207,7 @@ typedef struct {
   SlotWhy why;      /* how `type` came to be untyped, if it is */
   int last_src;     /* the node whose value last set `type` while it was concrete; -1 = none */
   int gc_root;      /* scratch during analysis; rooting is type-derived in codegen */
+  int forgot_ty;    /* the type a fold's forget_local_types dropped: infer_write_types' sweep does not count landing on it again as a change */
   int is_param;     /* declared as a method parameter (C function param) */
   int is_block_param; /* bound by a block; typed by block-param inference */
   SP_TY_FIELD int proc_ret;    /* when type==TY_PROC: the proc's body return type (TyKind),
