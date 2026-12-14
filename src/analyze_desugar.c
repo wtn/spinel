@@ -4661,7 +4661,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
        makes the literal form. ObjectSpace is left to the NameError: a call on
        its value is a compile-time refusal, and a method called on the result
        has an arm per builtin read. */
-    else if (sp_streq(nm, "const_get") && !(rci >= 0 && class_below_object(c, rci)) && nrest == 0 &&
+    else if (sp_streq(nm, "const_get") && !(rci >= 0 && class_below_object(c, rci)) && nrest <= 1 &&
              nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_NONE) {
       int nw = 0; while (comp_wellknown_const_at(nw)) nw++;
       int nb = 0; while (builtin_class_at(nb)) nb++;
@@ -4676,7 +4676,20 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
         if (!dup) cand[ncand++] = (char *)wn;
       }
     }
+    /* a class below BasicObject sees BasicObject's own name alone */
+    if (sp_streq(nm, "const_get") && rci >= 0 && class_below_object(c, rci) && nrest <= 1) {
+      int dup = 0;
+      for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], "BasicObject");
+      if (!dup) {
+        cand = sp_xrealloc(cand, sizeof(char *) * (size_t)(ncand + 1));
+        cand[ncand++] = (char *)"BasicObject";
+      }
+    }
     if (ncand == 0) continue;
+    /* a receiver known only at run time may be a class below BasicObject, which sees no builtin name but its own */
+    int blank_recv = 0;
+    if (sp_streq(nm, "const_get") && rci < 0 && nt_kind(nt, recv) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, recv)))
+      for (int k = 0; k < c->nclasses && !blank_recv; k++) blank_recv = c->classes[k].name && class_below_object(c, k);
     int base = nt->count;
     int nextra = bstart ? bstart[nbase] : 0;
     int *arms = sp_xmalloc(sizeof(int) * (size_t)(ncand + nextra));
@@ -4690,10 +4703,11 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
          looks the name up as its class does, and that arm is on the class:
          on self, a literal name some class below writes is not resolved
          here (const_get_recv_class_for) */
-      if (k >= nbase && sp_streq(nm, "const_get")) {
+      if (k >= nbase && sp_streq(nm, "const_get") && nrest == 0) {
         int rd = nt_new_node(nt, "ConstantReadNode"); if (rd < 0) break;
         nt_node_set_str(nt, rd, "name", cand[k]);
         nt_node_set_int(nt, rd, "root_anchored", 1);   /* Object's X, whatever the call's scope holds */
+        if (blank_recv && !sp_streq(cand[k], "BasicObject")) nt_node_set_str(nt, rd, "dyn_arm_not_blank", "1");
         arms[narm++] = rd;
         continue;
       }
@@ -4732,6 +4746,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
         nt_node_set_int(nt, call, "dyn_arm", 1);
         nt_node_set_ref(nt, call, "arguments", na);
         nt_node_set_ref(nt, call, "block", -1);
+        if (blank_recv && k >= nbase && !sp_streq(cand[k], "BasicObject")) nt_node_set_str(nt, call, "dyn_arm_not_blank", "1");
         if (q < nb) {
           char bt[32];
           snprintf(bt, sizeof bt, "%d", bk[bstart[k] + q]);

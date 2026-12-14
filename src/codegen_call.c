@@ -6391,6 +6391,14 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
      site on `self` with the same arms calls that function */
   Buf sv = {0, 0, 0};
   if (rvk == NK_SelfNode && rk >= 0 && repr_as_ty(c, recv) == TY_CLASS) emit_expr(c, recv, &sv);
+  /* a class value receiver whose arms are left out for a class below BasicObject (dyn_arm_not_blank) is held too */
+  int not_blank = 0;
+  for (int k = 0; k < narm && !not_blank; k++) not_blank = nt_str(nt, arms[k], "dyn_arm_not_blank") != NULL;
+  if (!sv.p && not_blank && recv >= 0 && rvk != NK_SelfNode) {
+    TyKind rt0 = repr_as_ty(c, recv);
+    if (rt0 == TY_CLASS) emit_expr(c, recv, &sv);
+    else if (rt0 == TY_POLY) { buf_puts(&sv, "sp_unbox_class("); emit_boxed(c, recv, &sv); buf_puts(&sv, ")"); }
+  }
   int ts = -1;
   if (sv.p) { ts = ++g_tmp; buf_printf(b, "sp_Class _t%d = %s; ", ts, sv.p); }
   const char *memo = sv.p ? "\001self" : rvk == NK_SelfNode ? NULL : (rnm ? rnm : "");
@@ -6431,6 +6439,10 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
       /* an arm on a class below self's answers when self is it or below it */
       const char *bl = ts >= 0 ? nt_str(nt, arm, "dyn_arm_below") : NULL;
       if (bl) buf_printf(b, " && sp_class_le(_t%d, (sp_Class){%d})", ts, atoi(bl));
+      if (ts >= 0 && nt_str(nt, arm, "dyn_arm_not_blank"))
+        for (int bk = 0; bk < c->nclasses; bk++)
+          if (c->classes[bk].name && class_below_object(c, bk))
+            buf_printf(b, " && (sp_class_sclass_p(_t%d) || !sp_class_le(_t%d, (sp_Class){%d}))", ts, ts, bk);
       buf_puts(b, ") { ");
       if (pre.p && pre.len) buf_puts(b, pre.p);
       buf_printf(b, "_t%d = ", tr);
