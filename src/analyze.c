@@ -9414,6 +9414,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
          .call { }`, takes the name's shared copy, as a send's arm does; the
          blockless lane keeps the builtin's Enumerator) */
       enum_send_copy_take(nt, bcall);
+      nt_node_set_int(nt, call, "bam_enum_call", 1);   /* (the blockless lane of a wrapper of an Enumerable name) */
       enum_send_copy_take_own(nt, call);
       int pred = ast_lvar_read(nt, "__bam_b");
       int ts = ast_stmts(nt, &bcall, 1), es = ast_stmts(nt, &call, 1);
