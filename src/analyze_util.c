@@ -10679,6 +10679,199 @@ static int md_site_runs(Compiler *c, const int *par, int n, LoadPoint before_p, 
   *def = owner;
   return 2;
 }
+/* The class a def of a program class's method_missing, respond_to_missing? or respond_to? is written in (its path
+   name), NULL for any other def. Ruby calls such a def on an instance of the class or of a subclass, and on no other
+   object. */
+static const char *md_mm_class(const NodeTable *nt, const int *par, int d) {
+  const char *dn = nt_str(nt, d, "name");
+  if (!dn || !(sp_streq(dn, "method_missing") || sp_streq(dn, "respond_to_missing?") || sp_streq(dn, "respond_to?"))) return NULL;
+  if (nt_ref(nt, d, "receiver") >= 0) return NULL;
+  int up = par[d], cls = up >= 0 && nt_kind(nt, up) == NK_StatementsNode ? par[up] : -1;
+  if (cls < 0 || nt_kind(nt, cls) != NK_ClassNode || nt_ref(nt, cls, "body") != up) return NULL;
+  int cp = class_def_path(nt, cls);
+  const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  return cn && !md_const_rebound(nt, cn) ? cn : NULL;
+}
+/* May a `new` or `allocate` call make an instance of the class cn or of a subclass of it (a receiver the walk of the
+   program's headers cannot tell is one)? */
+static int md_class_named_elsewhere(const NodeTable *nt, const int *par, const char *cn) {
+  static const char *const reflect[] = { "const_get", "constants", "const_missing", "const_source_location", "load", "eval",
+                                         "instance_eval", "class_eval", "module_eval", "constantize", "safe_constantize", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    for (int i = 0; nm && reflect[i]; i++) if (sp_streq(nm, reflect[i])) return 1;
+  }
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, k ? NK_ConstantPathNode : NK_ConstantReadNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      int up = par[id];
+      if (nm && sp_streq(nm, cn) && !(up >= 0 && nt_kind(nt, up) == NK_ClassNode && nt_ref(nt, up, "constant_path") == id)) return 1;
+    }
+  return 0;
+}
+static int md_new_may_make(const NodeTable *nt, const int *par, int call, const char *cn) {
+  int r = nt_ref(nt, call, "receiver");
+  if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) return md_class_named_elsewhere(nt, par, cn);
+  const char *rn = nt_str(nt, r, "name");
+  if (!rn || sp_streq(rn, "Class")) return 1;
+  for (int depth = 0; depth < 64; depth++) {
+    if (sp_streq(rn, cn)) return 1;
+    const char *next;
+    if (md_core_name(rn)) return 0;
+    if (md_header_super(nt, rn, &next) <= 0) return 1;
+    if (!next) return 0;
+    rn = next;
+  }
+  return 1;
+}
+/* May the class object cn (a leaf name), or an object of it, be reached by a site that runs before the guard at
+   before_p: a reference to cn or to a class below it (`X.new`, `X[...]`, a constant read), a `new`, `allocate` or `[]`
+   in cn's own body, self passed as an argument in cn's own body, or a reflective lookup of a constant anywhere
+   (const_get, load, Marshal.load)? A class the program names nowhere before the guard has none there, so a send of a
+   name the run computes cannot change it. */
+static int md_def_not_called_before(Compiler *c, const int *par, int n, LoadPoint before_p);
+static int g_md_reach_stack[64], g_md_reach_n;
+/* (a def's body that holds a reference: may the def have been called? A def already being asked is taken as called) */
+static int md_reach_def_called(Compiler *c, const int *par, int id, LoadPoint before_p) {
+  int def = -1;
+  md_site_runs(c, par, id, before_p, &def);
+  if (def < 0 || g_md_reach_n >= 64) return 1;
+  for (int i = 0; i < g_md_reach_n; i++) if (g_md_reach_stack[i] == def) return 1;
+  g_md_reach_stack[g_md_reach_n++] = def;
+  int called = !md_def_not_called_before(c, par, id, before_p);
+  g_md_reach_n--;
+  return called;
+}
+static int md_class_reached_before(Compiler *c, const int *par, const char *cn, LoadPoint before_p) {
+  const NodeTable *nt = c->nt;
+  /* (a def of a core class or of Object, BasicObject, Kernel, Module, Class, Comparable or Enumerable runs on a value of
+     any class of the program, a class reference among them: every object is an Object) */
+  if (md_core_name(cn) || sp_streq(cn, "Object") || sp_streq(cn, "BasicObject") || sp_streq(cn, "Kernel") ||
+      sp_streq(cn, "Module") || sp_streq(cn, "Class") || sp_streq(cn, "Comparable") || sp_streq(cn, "Enumerable")) return 1;
+  static const char *const reflect[] = { "const_get", "constants", "const_missing",
+                                         "const_source_location", "_load", NULL };
+  static const char *const loaders[] = { "load", "restore", "unsafe_load", "unsafe_load_file", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int refl = 0;
+    for (int i = 0; nm && reflect[i]; i++) refl |= sp_streq(nm, reflect[i]);
+    int r = nt_ref(nt, id, "receiver");
+    const char *rn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
+    /* (Marshal's `load` makes any class's objects; YAML's and Psych's only `unsafe_load`) */
+    if (rn && sp_streq(rn, "Marshal")) refl |= nm && (sp_streq(nm, "load") || sp_streq(nm, "restore"));
+    else if (rn && (sp_streq(rn, "YAML") || sp_streq(rn, "Psych")))
+      refl |= nm && (sp_streq(nm, "unsafe_load") || sp_streq(nm, "unsafe_load_file"));
+    (void)loaders;
+    int def = -1, rr = refl ? md_site_runs(c, par, id, before_p, &def) : 0;
+    if (rr == 1 || (rr == 2 && md_reach_def_called(c, par, id, before_p))) return 1;
+  }
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, k ? NK_ConstantPathNode : NK_ConstantReadNode, id) {
+      const char *rn = nt_str(nt, id, "name");
+      int up = par[id];
+      /* (a class's own header, and the superclass of another's: a class declared, no object of it made) */
+      if (!rn || (up >= 0 && nt_kind(nt, up) == NK_ClassNode && (nt_ref(nt, up, "constant_path") == id || nt_ref(nt, up, "superclass") == id))) continue;
+      int related = 0;
+      for (int depth = 0; depth < 64 && !related; depth++) {
+        if (sp_streq(rn, cn)) { related = 1; break; }
+        const char *next;
+        if (md_core_name(rn)) break;
+        int hs = md_header_super(nt, rn, &next);
+        if (hs <= 0) { related = hs < 0; break; }
+        if (!next) break;
+        rn = next;
+      }
+      int def = -1;
+      int rr = related ? md_site_runs(c, par, id, before_p, &def) : 0;
+      if (rr == 1 || (rr == 2 && md_reach_def_called(c, par, id, before_p))) return 1;
+    }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int in = 0;
+    for (int a = par[id]; a >= 0 && !in; a = par[a]) {
+      if (nt_kind(nt, a) != NK_ClassNode) continue;
+      int cp = class_def_path(nt, a);
+      const char *kn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      in = kn && sp_streq(kn, cn);
+    }
+    if (!in) continue;
+    int hit = 0;
+    int r = nt_ref(nt, id, "receiver");
+    if (nm && (sp_streq(nm, "new") || sp_streq(nm, "allocate") || sp_streq(nm, "[]")) && (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))))
+      hit = 1;
+    int ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    for (int i = 0; i < ac; i++) hit |= nt_kind(nt, av[i]) == NK_SelfNode;
+    int def = -1;
+    int rr = hit ? md_site_runs(c, par, id, before_p, &def) : 0;
+    if (rr == 1 || (rr == 2 && md_reach_def_called(c, par, id, before_p))) return 1;
+  }
+  return 0;
+}
+/* May def d have a receiver to be called on where the load has reached before_p? A def of a class: an object of it (or
+   the class, for a `def self.`) the program reaches before the guard (md_class_reached_before). 1 for a def of any other
+   owner (Object's, main's, a module's). */
+static int md_owner_reached_before(Compiler *c, const int *par, int d, LoadPoint before_p) {
+  const NodeTable *nt = c->nt;
+  int up = par[d], own = up >= 0 && nt_kind(nt, up) == NK_StatementsNode ? par[up] : -1;
+  if (own < 0 || nt_ref(nt, own, "body") != up) return 1;
+  if (nt_kind(nt, own) == NK_ModuleNode) {
+    /* (a module's def: on an object of a class that includes it in its own body, or one that extends or includes it
+       another way, which is not told) */
+    int mp = nt_ref(nt, own, "constant_path");
+    const char *mn = mp >= 0 ? nt_str(nt, mp, "name") : NULL;
+    if (!mn || md_const_rebound(nt, mn)) return 1;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm || !(sp_streq(nm, "include") || sp_streq(nm, "prepend") || sp_streq(nm, "extend") ||
+                   sp_streq(nm, "include_module") || sp_streq(nm, "append_features"))) continue;
+      int ac = 0, names = 0;
+      const int *av = nt_call_args(nt, id, &ac);
+      for (int i = 0; i < ac; i++) {
+        if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) return 1;
+        const char *an = nt_str(nt, av[i], "name");
+        names |= an && sp_streq(an, mn);
+      }
+      if (!names) continue;
+      int st = par[id], k = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? par[st] : -1;
+      if (nt_ref(nt, id, "receiver") >= 0 || sp_streq(nm, "extend") || k < 0 || nt_kind(nt, k) != NK_ClassNode ||
+          nt_ref(nt, k, "body") != st) return 1;
+      int kp = class_def_path(nt, k);
+      const char *kn = kp >= 0 ? nt_str(nt, kp, "name") : NULL;
+      if (!kn || md_class_reached_before(c, par, kn, before_p)) return 1;
+    }
+    return 0;
+  }
+  if (nt_kind(nt, own) != NK_ClassNode) return 1;
+  int cp = class_def_path(nt, own);
+  const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  return !cn || md_const_rebound(nt, cn) || md_class_reached_before(c, par, cn, before_p);
+}
+/* Is node n a send of a name the run computes whose receiver can be the class target (its ruby name) only where a site
+   before the guard reaches it (md_class_reached_before)? Not a def written in the class's own body. */
+static int md_send_cannot_reach(Compiler *c, const int *par, int n, const char *target, LoadPoint before_p) {
+  if (!target || !*target) return 0;
+  const NodeTable *nt = c->nt;
+  const char *leaf = strrchr(target, ':');
+  leaf = leaf ? leaf + 1 : target;
+  /* (a class below a core class or Object has its singleton and instance methods changed through those: any send reaches) */
+  { const char *cur = leaf;
+    for (int depth = 0; depth < 64; depth++) {
+      const char *next;
+      if (md_core_name(cur)) return 0;
+      if (md_header_super(nt, cur, &next) <= 0) return 0;
+      if (!next) break;
+      cur = next;
+    }
+  }
+  for (int a = par[n]; a >= 0; a = par[a]) {
+    if (nt_kind(nt, a) != NK_ClassNode) continue;
+    int cp = class_def_path(nt, a);
+    const char *kn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (kn && sp_streq(kn, leaf)) return 0;
+  }
+  return !md_class_reached_before(c, par, leaf, before_p);
+}
 /* Can the def that node n stands in not have been called before the guard
    at before_p? A def's body runs only where something calls the def's name:
    a call of the name, a Symbol or String of the name (a send, a Method, an
@@ -10694,13 +10887,15 @@ static int md_def_not_called_before(Compiler *c, const int *par, int n, LoadPoin
   int d0 = -1;
   if (md_site_runs(c, par, n, before_p, &d0) != 2) return 0;
   const char *dn = nt_str(nt, d0, "name");
-  if (md_def_ruby_calls(nt, par, d0)) return 0;
+  if (md_def_ruby_calls(nt, par, d0) && !md_mm_class(nt, par, d0)) return 0;
   /* (a program's own at_exit may run its block at once) */
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (sp_streq(nt_str(nt, d, "name") ? nt_str(nt, d, "name") : "", "at_exit")) return 0;
   NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (sp_streq(nt_str(nt, y, "value") ? nt_str(nt, y, "value") : "", "at_exit")) return 0;
   /* (the sites of the program, each with when it runs and the name it calls; -1: a name the run computes) */
   typedef struct { int node, runs, def; const char *name, *via; } Site;   /* (via: the alias whose call this is) */
   Site *st = NULL; int ns = 0, cap = 0;
+  /* (a send of a name the run computes calls the def only on a receiver of its class: none reached before the guard) */
+  int no_obj = !md_owner_reached_before(c, par, d0, before_p);
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     const char *nm = NULL;
@@ -10735,6 +10930,22 @@ static int md_def_not_called_before(Compiler *c, const int *par, int n, LoadPoin
         }
       }
       if (is_code_eval_name(nm) && ac >= 1) any = 1;
+      /* (`new` and `allocate` make an object Ruby calls method_missing, respond_to_missing? and respond_to? on, of the class
+         whose def it is: a site of those names where the receiver may be that class or a subclass) */
+      if (sp_streq(nm, "new") || sp_streq(nm, "allocate")) {
+        static const char *const mm_names[] = { "method_missing", "respond_to_missing?", "respond_to?" };
+        NT_FOREACH_KIND(nt, NK_DefNode, md) {
+          const char *mc = md_mm_class(nt, par, md);
+          if (!mc || !md_new_may_make(nt, par, id, mc)) continue;
+          int mdef = -1, mruns = md_site_runs(c, par, id, before_p, &mdef);
+          if (!mruns) break;
+          if (ns == cap) { cap = cap ? 2 * cap : 256; st = sp_xrealloc(st, sizeof *st * (size_t)cap); }
+          char key[300];
+          snprintf(key, sizeof key, "%s@%s", nt_str(nt, md, "name"), mc);
+          st[ns++] = (Site){ id, mruns, mdef, sp_xstrdup(key) };
+          (void)mm_names;
+        }
+      }
       if (sp_streq(nm, "to_proc")) any = 1;   /* (a Symbol's, of a name the run made) */
       /* (`alias_method :new, :old`: a call of new is a call of old) */
       if (sp_streq(nm, "alias_method") && ac == 2) {
@@ -10795,6 +11006,7 @@ static int md_def_not_called_before(Compiler *c, const int *par, int n, LoadPoin
     }
     else continue;
     if (!any && !nm) continue;   /* (a Symbol or String of a name may be sent: `o.public_send(:m)`) */
+    if (any && no_obj && !(k == NK_CallNode && nm && is_code_eval_name(nm)) && k != NK_XStringNode && k != NK_InterpolatedXStringNode) continue;
     if (k == NK_CallNode && !any && sp_streq(nm, "at_exit")) continue;   /* (its block's sites are their own) */
     int def = -1, runs = md_site_runs(c, par, id, before_p, &def);
     if (!runs) continue;
@@ -10810,7 +11022,10 @@ static int md_def_not_called_before(Compiler *c, const int *par, int n, LoadPoin
       Site *s = &st[i];
       if (s->runs == 2) {
         const char *on = nt_str(nt, s->def, "name");
-        if (!md_def_ruby_calls(nt, par, s->def) && sp_strint_get(&called, on, 0) == 0) continue;
+        const char *mmc = md_mm_class(nt, par, s->def);
+        char mkey[300];
+        if (mmc) snprintf(mkey, sizeof mkey, "%s@%s", on, mmc);
+        if ((!md_def_ruby_calls(nt, par, s->def) || mmc) && sp_strint_get(&called, on, 0) == 0 && (!mmc || sp_strint_get(&called, mkey, 0) == 0)) continue;
         s->runs = 1;
       }
       if (s->runs == 4) {
@@ -10856,7 +11071,8 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
     if (!nm || sp_streq(nm, m) || (pred && sp_streq(nm, pred))) return 1;
   }
   /* (but in a def nothing can have called before the guard, md_def_not_called_before) */
-#define MD_PENDING(call) { if (!md_def_not_called_before(c, par, call, before_p)) return 1; continue; }
+#define MD_PENDING(call) { if (!md_def_not_called_before(c, par, call, before_p)) { return 1; } continue; }
+#define MD_PENDING_SEND(call) { if (md_send_cannot_reach(c, par, call, target, before_p)) continue; MD_PENDING(call); }
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
     const char *cn = nt_str(nt, call, "name");
     if (!cn || !md_in_deferred_body_before(c, nt, par, call, before_p)) continue;
@@ -10868,7 +11084,7 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
       MD_PENDING(call);
     if (is_send_family(cn)) {
       if (md_send_on_plain_instance(nt, par, call)) continue;
-      if (ac < 1) MD_PENDING(call);
+      if (ac < 1) MD_PENDING_SEND(call);
       NodeKind ak = nt_kind(nt, av[0]);
       const char *sn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
                      : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
@@ -10879,13 +11095,13 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
       if (ak == NK_InterpolatedStringNode || ak == NK_InterpolatedSymbolNode) {
         int blk = nt_ref(nt, call, "block");
         int has_blk_arg = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode;
-        if (md_interp_send_may_hit(nt, av[0], av + 1, ac - 1, has_blk_arg, m, base, pred)) MD_PENDING(call);
+        if (md_interp_send_may_hit(nt, av[0], av + 1, ac - 1, has_blk_arg, m, base, pred)) MD_PENDING_SEND(call);
         continue;
       }
       /* (a name the run time gives with nothing else, `t.send(m)`: no mutator above changes a method given no
          argument and no block, md_mutator_may_hit) */
       if (ac == 1 && nt_ref(nt, call, "block") < 0) continue;
-      MD_PENDING(call);
+      MD_PENDING_SEND(call);
     }
     if (md_extend_of_hook_param(nt, par, call)) continue;
     if (md_mutator_may_hit(nt, cn, av, ac, m, base, pred) &&
@@ -10893,6 +11109,7 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
       MD_PENDING(call);
   }
 #undef MD_PENDING
+#undef MD_PENDING_SEND
   return 0;
 }
 
