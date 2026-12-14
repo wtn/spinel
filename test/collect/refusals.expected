@@ -140,6 +140,14 @@ spinel: test/collect/inline_depth_after_refusals.rb:401: unsupported call: node 
 spinel: test/collect/inline_depth_after_refusals.rb:407: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
 spinel: test/collect/inline_depth_after_refusals.rb:413: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
 spinel: 66 refusals, nothing written
+== test/reject/alias_across_files_one_require_may_not_run.rb [default] rc=1
+spinel: test/fixtures/alias_file_done/core.rb:4: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_across_files_one_require_may_not_run.rb [promote] rc=1
+spinel: test/fixtures/alias_file_done/core.rb:4: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_across_files_that_require_each_other.rb [default] rc=1
+spinel: test/fixtures/alias_file_done/core_cycle.rb:6: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_across_files_that_require_each_other.rb [promote] rc=1
+spinel: test/fixtures/alias_file_done/core_cycle.rb:6: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_of_extended_super_behind_redef_two_modules.rb [default] rc=1
 spinel: test/reject/alias_of_extended_super_behind_redef_two_modules.rb:16: B.n: alias of an inherited class method whose `super` reaches a module the class extends, behind a later definition of the name, is not supported; see docs/limitations.md
 == test/reject/alias_of_extended_super_behind_redef_two_modules.rb [promote] rc=1

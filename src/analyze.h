@@ -248,6 +248,7 @@ LoadPoint elab_point_done(Compiler *c, int node);
 int elab_in_method_body(Compiler *c, int node);
 int elab_cmp(LoadPoint a, LoadPoint b);
 int elab_order(Compiler *c, int a, int b);
+int elab_file_done_before(Compiler *c, int a, int b);   /* a's file has run to its end before b runs: b's file requires it for sure ahead of b, and no require leads back */
 void elab_top_place(Compiler *c, int node, int *file, int *rank);
 int elab_map_builds(const Compiler *c);
 long long elab_sort_key(Compiler *c, int node);
