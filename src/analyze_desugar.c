@@ -36661,12 +36661,31 @@ static int alias_fwd_builtin(const char *cls) {
     if (sp_streq(cls, names[i])) return 1;
   return 0;
 }
-static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int s, int n0, int *repl) {
+static int prim_alias_call_passes_on(const NodeTable *nt, int id);
+/* Does each call of `name` pass ar positional arguments (any count for ar < 0), with no keyword, splat or block
+   argument? */
+static int alias_calls_fit(const NodeTable *nt, const char *name, int ar, int n0) {
+  for (int u = 0; u < n0; u++) {
+    if (nt_kind(nt, u) != NK_CallNode || !sp_streq(nt_str(nt, u, "name"), name)) continue;
+    int ac = 0; const int *av = nt_call_args(nt, u, &ac);
+    if ((ar >= 0 && ac != ar) || prim_alias_call_passes_on(nt, u)) return 0;
+    for (int a = 0; a < ac; a++) if (nt_kind(nt, av[a]) == NK_KeywordHashNode) return 0;
+  }
+  return 1;
+}
+static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, int s, int n0, int *repl) {
   const char *nw = NULL, *od = NULL;
   alias_pair_names(nt, s, &nw, &od);
   if (!nw || !od || strchr(nw, '#') || sp_streq(nw, od)) return 0;
   int ar = 0;
-  if (!builtin_method_arity(cls, od, &ar) || ar > 8 || alias_class_defines(nt, cls, od, n0)) return 0;
+  if (!builtin_method_arity(cls, od, &ar) || ar > 8) return 0;
+  /* (a class that defines the name after the alias, `alias_method :plus_y, :+` then `alias_method :+, :plus_x`,
+     takes the forwarder too: its call is the builtin's; one defined before the alias is the class's own. Not
+     Integer's, whose reopened methods are lowered per representation, a Bigint one too, nor one a call passes
+     another count or a keyword: the forwarder takes the builtin's fixed count) */
+  if (alias_class_defines(nt, cls, od, n0) && (sp_streq(cls, "Integer") || alias_class_defines_upto(nt, cls, od, n0, body, k) ||
+                                              !alias_calls_fit(nt, nw, ar, n0)))
+    return 0;
   char odc[256]; snprintf(odc, sizeof odc, "%s", od);
   int fd = alias_builtin_forwarder(nt, s, nw, odc, ar, n0);
   nt_node_set_str(nt, fd, "alias_of_builtin", odc);
@@ -36740,7 +36759,7 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
   if (!prim && class_def_super(nt, m) < 0) return 0;
   int k = lower_stmt_at(nt, lc, id), repl = -1, add = -1;
   if (k < 0) return 0;
-  int did = prim ? prim_alias_rewrite_stmt(nt, cls, id, nt->count, &repl)
+  int did = prim ? prim_alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl)
                  : alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl, &add);
   if (!did) return 0;
   int n = 0; const int *st = nt_arr(nt, lc->body, "body", &n);
