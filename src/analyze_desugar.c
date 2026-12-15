@@ -6305,6 +6305,11 @@ int desugar_hash_iter_with_index(Compiler *c) {
                   sp_streq(m, "min_by") || sp_streq(m, "max_by") || sp_streq(m, "flat_map") ||
                   sp_streq(m, "collect_concat") || sp_streq(m, "find") || sp_streq(m, "detect") ||
                   sp_streq(m, "find_index")));
+    /* (a boxed source a method of the program may take the call of -- a
+       method_missing that sends it on without its block -- keeps the
+       chain: the block fused into that call is dropped there) */
+    if (single && !transform && st == TY_POLY && an_user_defines_method(c, "method_missing") &&
+        !an_name_binder_free(c, m)) single = 0;
     if (!pair && !single) continue;
     if (sp_streq(nm, "each")) {
       /* h.transform_values.each { } -> h.transform_values { } */
