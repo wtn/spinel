@@ -19,3 +19,10 @@ p((1..).each_slice(2) { |s| break s if s[0] > 4 })
 p((1..).each_cons(2) { |s| break s if s[0] > 4 })
 p((1..).each_entry { |x| break x if x > 4 })
 p((1..).any? { |x| break 5 if x > 2; false })
+p((1..).map { |x| break x if x > 3; x })
+p((1..).collect { |x| break x * 2 if x > 3; x })
+p((1..).filter_map { |x| break x * 5 if x > 2; x })
+
+# a block with only a rest parameter gets the element in it
+(1..3).each { |*x| p x }
+(1..).each { |*x| p x; break if x[0] > 1 }

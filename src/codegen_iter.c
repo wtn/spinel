@@ -6014,7 +6014,9 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     int g0 = 0, wl0 = 0;
     char lbl0[32] = "";
     if (open0) { wl0 = ++g_tmp; snprintf(lbl0, sizeof lbl0, "_wl%d", wl0); emit_indent(b, indent); buf_printf(b, "sp_int _t%d;\n", ti0); }
-    if (!open0 && range_lit_int_span(c, recv) >= 0) {
+    const char *rest0 = block_rest_name(c, block);
+    int has_rest0 = rest0 && *rest0;
+    if (!open0 && !has_rest0 && range_lit_int_span(c, recv) >= 0) {
       /* one with an Integer begin counts its passes, which a block loop's
          region takes in runs (emit_int_count_walk_head) */
       char cnt[48], from[48];
@@ -6029,6 +6031,7 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
       emit_indent(b, indent);
       if (open0) g0 = emit_range_walk_head_at(b, indent, v, 0, f, s, l, lbl0, ne);
       else emit_range_walk_head(b, indent, v, 1, f, s, l, ne);
+      if (has_rest0) emit_iter_bind_rest(c, block, 0, TY_INT, v, b, indent + 1);
     }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");

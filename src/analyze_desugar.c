@@ -29190,11 +29190,8 @@ int desugar_enum_walk_calls(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    /* (an endless literal Range walks `each` the same way: a break leaves the helper; the map helpers read the
-       element as nil there) */
-    if (infer_type(c, recv) != TY_ENUMERATOR &&
-        !(!stepped && infer_type(c, recv) == TY_RANGE && range_lit_endless(c, recv) && !sp_streq(hn, "__enumw_map") &&
-          !sp_streq(hn, "__enumw_filter_map"))) continue;
+    /* (an endless literal Range walks `each` the same way: a break leaves the helper) */
+    if (infer_type(c, recv) != TY_ENUMERATOR && !(!stepped && infer_type(c, recv) == TY_RANGE && range_lit_endless(c, recv))) continue;
     /* (not a Symbol's proc made a block, whose call takes a step's values
        its own way, nor a name the program gives Enumerator itself) */
     if (stepped && (nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") ||
