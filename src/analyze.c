@@ -1197,6 +1197,30 @@ static int cr_live_admitted(CrLive *lv, int k, const char *nm) {
   return anh_has(lv->adm, key) || (!lv->held_v[k] && anh_has(lv->dyn, nm));
 }
 
+/* Can a program run a method of its Enumerable reopening through the module's own scope: a Struct class
+   includes Enumerable with no copy of the program's methods, and an UnboundMethod of the module is bound to a
+   receiver at run time. Without either, each receiver class that can reach the name has its own method or a copy. */
+static int cr_enum_module_scope_runs(Compiler *c) {
+  static const NodeTable *seen_nt; static int seen_n = -1, seen_v;
+  const NodeTable *nt = c->nt;
+  if (seen_nt == nt && seen_n == nt->count) return seen_v;
+  int v = 0;
+  for (int id = 0; id < nt->count && !v; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    if (sp_streq(nm, "instance_method") || sp_streq(nm, "public_instance_method") || sp_streq(nm, "bind") ||
+        sp_streq(nm, "bind_call")) { v = 1; break; }
+    int rc = nt_ref(nt, id, "receiver");
+    if (rc >= 0 && sp_streq(nm, "new") && nt_is_const_ref_kind(nt_kind(nt, rc))) {
+      const char *rn = nt_kind(nt, rc) == NK_ConstantReadNode ? nt_str(nt, rc, "name") : NULL;
+      if (rn && sp_streq(rn, "Struct")) v = 1;
+    }
+  }
+  seen_nt = nt; seen_n = nt->count; seen_v = v;
+  return v;
+}
+
 /* Reach scope t, or hold it for its class: a singleton method until a call
    that can run it (bound: a call resolved to it, once its class is named),
    an instance method until an instance can exist */
@@ -1205,6 +1229,13 @@ static void cr_live_reach_as(CrLive *lv, int t, int bound) {
   Scope *sc = &c->scopes[t];
   if (sc->reachable) return;
   int k = sc->class_id;
+  /* a method of the program's own Enumerable reopening is a body for the classes that include it and for the
+     copies a call on a builtin receiver is given (desugar_builtin_enum_calls): the module's own scope has no self
+     to run with, and a receiver whose class has its own method of the name never reaches it */
+  if (k >= 0 && k < c->nclasses && !sc->is_cmethod && !sc->is_include_copy && !sc->is_prepend_copy && !sc->origin_module_ci &&
+      c->classes[k].name && sp_streq(c->classes[k].name, "Enumerable") && comp_class_is_module(c, &c->classes[k]) &&
+      sc->name && !sc->is_proc_form && !cr_enum_module_scope_runs(c))
+    return;
   if (k >= 0 && k < c->nclasses && lv->pend_c[k] != -2) {
     /* a copy the compiler made of a singleton method (an inherited or
        included copy `__inc 0 m`, a proc form `m#pf`) runs for the calls the
