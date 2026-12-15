@@ -28865,6 +28865,14 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
           comp_method_in_chain(c, ty_object_class(rt), name, NULL) < 0 &&
           comp_method_in_class(c, obj, name) >= 0) return 1;
     }
+    /* ...and, with no block, on an object of a program class: nil, which the call may be given for it, runs the
+       Object method through the clone (emit_nil_program_call) */
+    if (recv >= 0 && asker && asker->class_id >= 0) {
+      TyKind rt = infer_type(c, recv);
+      int obj = comp_core_class(c, CORE_OBJECT);
+      if (obj >= 0 && asker->class_id == obj && ty_is_object(rt) && ty_object_class(rt) != obj &&
+          comp_method_in_class(c, obj, name) == (int)(asker - c->scopes)) return 1;
+    }
   }
   return 0;
 }
