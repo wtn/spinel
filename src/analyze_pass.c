@@ -5867,12 +5867,12 @@ static int array_push_reopened(Compiler *c, int id, const char *nm) {
 static int store_recv_passes_value(Compiler *c, int recv);
 /* The positions at which some yield of the def of scope q passes its self (`def tap2; yield self; self; end`: bit 0) */
 /* Not a walk of every yield per ask: tap_param_recv asks every scope at every store receiver, most of a Rails program's analysis */
-static unsigned *g_yso;   /* per scope: bit i, a yield passes self as argument i */
-static int g_yso_cap, g_yso_count, g_yso_nscopes;
+static unsigned *g_yso, *g_ylit;   /* per scope: bit i, a yield passes self (g_yso), an Array or Hash literal (g_ylit) as argument i */
+static int g_yso_cap, g_ylit_cap, g_yso_count, g_yso_nscopes;
 static const NodeTable *g_yso_nt;
 static unsigned long g_yso_edits;
 static unsigned g_yso_ver, g_yso_gen, g_yso_sedit, g_yso_rewrites;
-static int *g_yso_list, g_yso_nlist, g_yso_lcap;   /* the scopes with a bit set, ascending */
+static int *g_yso_list, g_yso_nlist, g_yso_lcap;   /* the scopes with a bit of either set, ascending */
 static void yields_self_index(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (g_yso_nt == nt && g_yso_ver == nt->version && g_yso_edits == nt->edits && g_yso_count == nt->count &&
@@ -5884,18 +5884,24 @@ static void yields_self_index(Compiler *c) {
   g_yso_rewrites = c->nscope_rewrites;
   SP_VEC_ENSURE(g_yso, g_yso_cap, c->nscopes, 256);
   memset(g_yso, 0, sizeof *g_yso * (size_t)c->nscopes);
+  SP_VEC_ENSURE(g_ylit, g_ylit_cap, c->nscopes, 256);
+  memset(g_ylit, 0, sizeof *g_ylit * (size_t)c->nscopes);
   NT_FOREACH_KIND(nt, NK_YieldNode, y) {
     Scope *ys = comp_scope_of(c, y);
     if (!ys) continue;
     int a = nt_ref(nt, y, "arguments"), an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     int yi = (int)(ys - c->scopes);
-    for (int i = 0; i < an && i < 32; i++)
-      if (nt_kind(nt, av[i]) == NK_SelfNode) g_yso[yi] |= 1u << i;
+    /* (the positions ahead of a splat: one after it depends on the splat's size) */
+    for (int i = 0; i < an && i < 32 && nt_kind(nt, av[i]) != NK_SplatNode; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      if (ak == NK_SelfNode) g_yso[yi] |= 1u << i;
+      else if (ak == NK_ArrayNode || ak == NK_HashNode) g_ylit[yi] |= 1u << i;
+    }
   }
   g_yso_nlist = 0;
   for (int q = 0; q < c->nscopes; q++)
-    if (g_yso[q]) {
+    if (g_yso[q] || g_ylit[q]) {
       SP_VEC_ENSURE(g_yso_list, g_yso_lcap, g_yso_nlist + 1, 64);
       g_yso_list[g_yso_nlist++] = q;
     }
@@ -5953,6 +5959,48 @@ static int tap_param_recv(Compiler *c, int recv) {
     }
   }
   return found < 0 ? -1 : found;
+}
+/* The Array and Hash literals a program's method yields at the position of the block parameter the read `recv` is,
+   when nothing assigns the parameter: `def m = yield([])` with `m { |a| a << :s }` fills the literal as `[] << :s`
+   does. The count put in out[0..cap). */
+static int tap_param_literals(Compiler *c, int recv, int *out, int cap) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, recv, "name");
+  Scope *sc = comp_scope_of(c, recv);
+  if (!nm || !sc || cap <= 0 || comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return 0;
+  yields_self_index(c);
+  int n = 0;
+  for (int qi = 0; qi < g_yso_nlist; qi++) {
+    int q = g_yso_list[qi];
+    /* (a proc-form clone, `m#pf`, yields through its proc: its calls are its source's) */
+    const Scope *qs = &c->scopes[q];
+    int src = qs->is_proc_form && qs->pf_source > 0 ? qs->pf_source - 1 : q;
+    const char *dn = c->scopes[src].name;
+    unsigned mask = dn && qs->def_node >= 0 && (qs->yields || src != q) ? g_ylit[q] : 0, at = 0;
+    if (!mask) continue;
+    for (int k = an_calls_named_first(c, dn); k >= 0; k = an_calls_named_next(k)) {
+      int blk = nt_ref(nt, k, "block");
+      if (nt_kind(nt, k) != NK_CallNode || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || comp_scope_of(c, blk) != sc) continue;
+      for (int i = 0; i < 32; i++) {
+        const char *pn = mask >> i & 1 ? block_param_name(c, blk, i) : NULL;
+        if (pn && sp_streq(pn, nm)) at |= 1u << i;
+      }
+    }
+    if (!at) continue;
+    NT_FOREACH_KIND(nt, NK_YieldNode, y) {
+      if (comp_scope_of(c, y) != &c->scopes[q]) continue;
+      int a = nt_ref(nt, y, "arguments"), an = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      for (int i = 0; i < an && i < 32 && nt_kind(nt, av[i]) != NK_SplatNode; i++) {
+        NodeKind ak = nt_kind(nt, av[i]);
+        if (!(at >> i & 1) || (ak != NK_ArrayNode && ak != NK_HashNode)) continue;
+        int dup = 0;
+        for (int j = 0; j < n; j++) dup |= out[j] == av[i];
+        if (!dup && n < cap) out[n++] = av[i];
+      }
+    }
+  }
+  return n;
 }
 /* The container a store's receiver names: a parenthesized sequence stores
    into its value, the last statement's (`(log << :d; a).push(x)` fills a as
@@ -6034,6 +6082,8 @@ static int push_escape_widen(Compiler *c, int id, int recv, int is_push, TyKind 
      for a value of a kind the run time decides too (widen_local_array_stores) */
   if (rt == TY_POLY)
     return push_widens_arrays(c->nt, id, vt) ? widen_boxed_array_sources(c, recv, vt, 0) : 0;
+  /* (an empty Array literal inference left without an element type is built as the empty Integer Array) */
+  if (rt == TY_UNKNOWN && nt_kind(c->nt, recv) == NK_ArrayNode && node_is_empty_container(c, recv)) rt = TY_INT_ARRAY;
   if (vt == TY_POLY || !ty_is_array(rt) || rt == TY_POLY_ARRAY || ty_is_ptr_array(rt)) return 0;
   TyKind el = ty_array_elem(rt);
   if (el == vt || !push_widens_arrays(c->nt, id, vt)) return 0;
@@ -7197,78 +7247,30 @@ static int boxed_call_idx_widen(Compiler *c, int id, int recv, int is_push, int 
   return push_widens_arrays(c->nt, id, el) ? widen_boxed_array_sources(c, recv, el, 0) : 0;
 }
 
-static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb, int *fb, IvarWriteIndex ivw_ix) {
-  int changed = 0, any = 0;
-  if (++vk_round == 0) vk_round = 1;
-  /* the walks the stores start share what they found unchanged, until a
-     store reports a change (widen_boxed_array_sources) */
-  wbas_share_begin(&changed, &any);
-  /* Fold container usage into the local type so an empty `[]` / `{}` gets
-     its element / key+value type from how it is filled. `a << x` /
-     `a.push(x)` / `a[i] = x` (int key) -> array; `h[k] = v` / `h[k] op= v`
-     (string key) -> hash. Part of the recompute frame so it survives reset. */
-  static struct {
-    const NodeTable *nt;
-    NtStamp st;
-    int count, has_arysub;
-    unsigned long edits;
-    int *ids;
-    int n, cap;
-  } iwcu_cache;
-  if (iwcu_cache.nt != nt || iwcu_cache.has_arysub != c->has_arysub ||
-      !nt_stamp_holds(nt, iwcu_cache.st, 0) || nt->count < iwcu_cache.count ||
-      (nt->edits - iwcu_cache.edits) != 2u * (unsigned)(nt->count - iwcu_cache.count)) {
-    iwcu_cache.n = 0;
-    for (int id = 0; id < nt->count; id++) {
-      NodeKind k = nt_kind(nt, id);
-      if (k == NK_NONE) continue;
-      int keep = (k == NK_IndexOperatorWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode);
-      if (!keep && k == NK_CallNode) {
-        const char *nm = nt_str(nt, id, "name");
-        if (nm && (sp_streq(nm, "push") || sp_streq(nm, "append") || sp_streq(nm, "<<") ||
-                   is_prepend_alias(nm) || sp_streq(nm, "insert") || sp_streq(nm, "concat") ||
-                   sp_streq(nm, "replace") || sp_streq(nm, "default_proc=") ||
-                   sp_streq(nm, "[]=") || sp_streq(nm, "store") || is_hash_default_setter(nm) ||
-                   is_hash_merge_bang(nm) || sp_streq(nm, "fill") || is_map_bang_alias(nm) ||
-                   sp_streq(nm, "fetch") || sp_streq(nm, "[]") ||
-                   map_bang_with_index_array(nt, id) >= 0 ||
-                   (c->has_arysub && (comp_arysub_answer(c, id, 1) & BOPF_COPY_CLASS))))
-          keep = 1;
-      }
-      if (!keep) continue;
-      SP_VEC_ENSURE(iwcu_cache.ids, iwcu_cache.cap, iwcu_cache.n + 1, 256);
-      iwcu_cache.ids[iwcu_cache.n++] = id;
-    }
-    iwcu_cache.nt = nt;
-    iwcu_cache.st = nt_stamp(nt);
-    iwcu_cache.count = nt->count;
-    iwcu_cache.edits = nt->edits;
-    iwcu_cache.has_arysub = c->has_arysub;
+/* The containers a store's receiver names: store_recv_target's, then the literals a block parameter stands for (tap_param_literals) */
+static int store_recv_targets(Compiler *c, int recv, int *out, int cap) {
+  out[0] = store_recv_target(c, recv);
+  int r1 = nt_paren_single(c->nt, recv), n = 1;
+  if (nt_kind(c->nt, r1) == NK_LocalVariableReadNode) {
+    int lit[4], nl = tap_param_literals(c, r1, lit, 4);
+    for (int i = 0; i < nl && n < cap; i++) if (lit[i] != out[0]) out[n++] = lit[i];
   }
-  else if (nt->count > iwcu_cache.count) {
-    iwcu_cache.st = nt_stamp(nt);
-    iwcu_cache.count = nt->count;
-    iwcu_cache.edits = nt->edits;
-  }
-  for (int ci = 0; ci < iwcu_cache.n; ci++, wbas_share_step(&changed, &any)) {
-    int id = iwcu_cache.ids[ci];
-    const char *ty = nt_type(nt, id);
-    NodeKind ty_k = nt_kind(nt, id);
-    if (!ty || (nt_int(nt, id, "dyn_arm", 0) && !dyn_arm_boxed_local(c, id))) continue;
-    IwcuStore st;
-    if (!iwcu_classify_write(c, nt, &ivw_ix, id, ty_k, &st, &changed)) continue;
-    int recv = st.recv, kt = st.kt, vt = st.vt;
-    int is_push = st.is_push, is_idx_write = st.is_idx_write, is_splice = st.is_splice;
-    int is_fill = st.is_fill, fill_alt = st.fill_alt;
-    BoxedSt bx = st.bx;
-    int concat_scalar = st.concat_scalar, splice_arr = st.splice_arr, is_merge = st.is_merge;
-    const int *elem_argv = st.elem_argv, *cat_argv = st.cat_argv;
-    int elem_from = st.elem_from, elem_an = st.elem_an, elem_splat_index = st.elem_splat_index;
-    int cat_an = st.cat_an, knode = st.knode, vnode = st.vnode;
-    if (recv < 0) continue;
-    /* the container the receiver names (store_recv_target) */
-    int recv0 = recv;  /* as written, for widen_nested_literals */
-    recv = store_recv_target(c, recv);
+  return n;
+}
+/* One store of infer_write_container_usage into recv, a container its receiver stands for (store_recv_targets) */
+static int iwcu_store(Compiler *c, const NodeTable *nt, int nfb, int *fb, IvarWriteIndex *ivw_ix, int id, const char *ty,
+                      NodeKind ty_k, const IwcuStore *st, int recv0, int recv) {
+  int changed = 0;
+  (void)ty; (void)ty_k;
+  int kt = st->kt, vt = st->vt;
+  int is_push = st->is_push, is_idx_write = st->is_idx_write, is_splice = st->is_splice;
+  int is_fill = st->is_fill, fill_alt = st->fill_alt;
+  BoxedSt bx = st->bx;
+  int concat_scalar = st->concat_scalar, splice_arr = st->splice_arr, is_merge = st->is_merge;
+  const int *elem_argv = st->elem_argv, *cat_argv = st->cat_argv;
+  int elem_from = st->elem_from, elem_an = st->elem_an, elem_splat_index = st->elem_splat_index;
+  int cat_an = st->cat_an, knode = st->knode, vnode = st->vnode;
+  do {
     NodeKind rk = nt_kind(nt, recv);
     if (rk == NK_LocalVariableWriteNode) rk = NK_LocalVariableReadNode;
     else if (rk == NK_InstanceVariableWriteNode) rk = NK_InstanceVariableReadNode;
@@ -7601,19 +7603,19 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       if (ivar_cls_id < 0) ivar_cls_id = c->toplevel_class;
       if (ivar_cls_id < 0) continue;
       TyKind ivt = (TyKind)vt;
-      slot = ivar_evidence_slot(c, &ivw_ix, ivar_cls_id, inm, is_push, &ivt);
+      slot = ivar_evidence_slot(c, ivw_ix, ivar_cls_id, inm, is_push, &ivt);
       if (!slot) continue;
       vt = ivt;
       if (*slot == TY_POLY && is_push && push_widens_arrays(nt, id, (TyKind)vt) && !concat_scalar)
-        changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, (TyKind)vt);
+        changed |= widen_boxed_ivar_array_sources(c, ivw_ix, ivar_cls_id, inm, (TyKind)vt);
       /* ...and so does a splice, a fill or a map! (`@a.map! { |e|
          F.new(e) }`): the run-time write-back re-lays a typed Array for a
          single element store, but not for these */
       if (*slot == TY_POLY && !is_push && is_idx_write && is_splice && !concat_scalar &&
           push_widens_arrays(nt, id, splice_store_elem(1, (TyKind)vt)))
-        changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, splice_store_elem(1, (TyKind)vt));
+        changed |= widen_boxed_ivar_array_sources(c, ivw_ix, ivar_cls_id, inm, splice_store_elem(1, (TyKind)vt));
       if (*slot == TY_POLY && is_idx_write && !is_push && !is_splice && kt != TY_UNKNOWN && vt != TY_UNKNOWN)
-        changed |= widen_boxed_ivar_hash_sources(c, &ivw_ix, ivar_cls_id, inm, (TyKind)kt, (TyKind)vt);
+        changed |= widen_boxed_ivar_hash_sources(c, ivw_ix, ivar_cls_id, inm, (TyKind)kt, (TyKind)vt);
       watch_nm = inm;
       watch_cls = ivar_cls_id;
     }
@@ -7887,14 +7889,14 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
              slot that is still settling (`@q = nil` before `@q = Queue.new`)
              reads UNKNOWN. */
           if (!ty_is_array(ci2->ivar_types[iv2]) &&
-              !ivar_has_array_write(c, &ivw_ix, tcls[ti], tiv[ti])) {
+              !ivar_has_array_write(c, ivw_ix, tcls[ti], tiv[ti])) {
             /* a subclass's slot reads UNKNOWN when only its superclass
                writes the ivar: that class's writes say what it holds */
             int arr = 0;
             for (int pk = c->classes[tcls[ti]].parent; pk >= 0 && !arr; pk = c->classes[pk].parent) {
               int piv = comp_ivar_index(&c->classes[pk], tiv[ti]);
               arr = piv >= 0 && (ty_is_array(c->classes[pk].ivar_types[piv]) ||
-                                 ivar_has_array_write(c, &ivw_ix, pk, tiv[ti]));
+                                 ivar_has_array_write(c, ivw_ix, pk, tiv[ti]));
             }
             if (!arr) continue;
           }
@@ -7903,7 +7905,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
            ivar's own writes decide what it holds, and a typeless slot keeps
            whatever they decide. */
         else if (!ty_is_hash(ci2->ivar_types[iv2]) && !ty_is_array(ci2->ivar_types[iv2])) continue;
-        TyRef tslot = ivar_evidence_slot(c, &ivw_ix, tcls[ti], tiv[ti], is_push, &tvt);
+        TyRef tslot = ivar_evidence_slot(c, ivw_ix, tcls[ti], tiv[ti], is_push, &tvt);
         if (!tslot) continue;
         TyKind tbefore = *tslot;
         /* A boxed value is exempt, as it is for an array element: the typed
@@ -7923,11 +7925,11 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         if (!is_push && ty_is_hash(tbefore) &&
             (*tslot != tbefore || (!fits && kt != TY_UNKNOWN && tvt != TY_UNKNOWN))) {
           ty_ref_set(c, tslot, TY_POLY_POLY_HASH);
-          widen_ivar_hash_literals(c, &ivw_ix, tcls[ti], tiv[ti]);
+          widen_ivar_hash_literals(c, ivw_ix, tcls[ti], tiv[ti]);
         }
         if (*tslot != tbefore) changed = 1;
         if (tbefore != TY_POLY_ARRAY && *tslot == TY_POLY_ARRAY)
-          changed |= widen_ivar_array_params(c, &ivw_ix, tcls[ti], tiv[ti]);
+          changed |= widen_ivar_array_params(c, ivw_ix, tcls[ti], tiv[ti]);
       }
       free(tcls); free(tiv);
       continue;
@@ -7984,9 +7986,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         before != TY_POLY_POLY_HASH &&
         ((!fits && kt != TY_UNKNOWN && vt != TY_UNKNOWN) ||
          (ty_is_hash(*slot) && ty_hash_key(*slot) != ty_hash_key(before)) ||
-         (*slot != before && ivar_has_param_write(c, &ivw_ix, watch_cls, watch_nm)))) {
+         (*slot != before && ivar_has_param_write(c, ivw_ix, watch_cls, watch_nm)))) {
       ty_ref_set(c, slot, TY_POLY_POLY_HASH);
-      widen_ivar_hash_literals(c, &ivw_ix, watch_cls, watch_nm);
+      widen_ivar_hash_literals(c, ivw_ix, watch_cls, watch_nm);
       changed = 1;
       continue;
     }
@@ -7999,9 +8001,79 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       else wbas_touch();
     }
     if (watch_nm && before != TY_POLY_ARRAY && *slot == TY_POLY_ARRAY)
-      changed |= widen_ivar_array_params(c, &ivw_ix, watch_cls, watch_nm);
+      changed |= widen_ivar_array_params(c, ivw_ix, watch_cls, watch_nm);
     if (watch_nm && !is_push && !is_splice && ty_is_hash(before) && ty_is_hash(*slot) && *slot != before)
-      changed |= retype_ivar_empty_hash_literals(c, &ivw_ix, watch_cls, watch_nm, *slot);
+      changed |= retype_ivar_empty_hash_literals(c, ivw_ix, watch_cls, watch_nm, *slot);
+  } while (0);
+  return changed;
+}
+
+static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb, int *fb, IvarWriteIndex ivw_ix) {
+  int changed = 0, any = 0;
+  if (++vk_round == 0) vk_round = 1;
+  /* the walks the stores start share what they found unchanged, until a
+     store reports a change (widen_boxed_array_sources) */
+  wbas_share_begin(&changed, &any);
+  /* Fold container usage into the local type so an empty `[]` / `{}` gets
+     its element / key+value type from how it is filled. `a << x` /
+     `a.push(x)` / `a[i] = x` (int key) -> array; `h[k] = v` / `h[k] op= v`
+     (string key) -> hash. Part of the recompute frame so it survives reset. */
+  static struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count, has_arysub;
+    unsigned long edits;
+    int *ids;
+    int n, cap;
+  } iwcu_cache;
+  if (iwcu_cache.nt != nt || iwcu_cache.has_arysub != c->has_arysub ||
+      !nt_stamp_holds(nt, iwcu_cache.st, 0) || nt->count < iwcu_cache.count ||
+      (nt->edits - iwcu_cache.edits) != 2u * (unsigned)(nt->count - iwcu_cache.count)) {
+    iwcu_cache.n = 0;
+    for (int id = 0; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (k == NK_NONE) continue;
+      int keep = (k == NK_IndexOperatorWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode);
+      if (!keep && k == NK_CallNode) {
+        const char *nm = nt_str(nt, id, "name");
+        if (nm && (sp_streq(nm, "push") || sp_streq(nm, "append") || sp_streq(nm, "<<") ||
+                   is_prepend_alias(nm) || sp_streq(nm, "insert") || sp_streq(nm, "concat") ||
+                   sp_streq(nm, "replace") || sp_streq(nm, "default_proc=") ||
+                   sp_streq(nm, "[]=") || sp_streq(nm, "store") || is_hash_default_setter(nm) ||
+                   is_hash_merge_bang(nm) || sp_streq(nm, "fill") || is_map_bang_alias(nm) ||
+                   sp_streq(nm, "fetch") || sp_streq(nm, "[]") ||
+                   map_bang_with_index_array(nt, id) >= 0 ||
+                   (c->has_arysub && (comp_arysub_answer(c, id, 1) & BOPF_COPY_CLASS))))
+          keep = 1;
+      }
+      if (!keep) continue;
+      SP_VEC_ENSURE(iwcu_cache.ids, iwcu_cache.cap, iwcu_cache.n + 1, 256);
+      iwcu_cache.ids[iwcu_cache.n++] = id;
+    }
+    iwcu_cache.nt = nt;
+    iwcu_cache.st = nt_stamp(nt);
+    iwcu_cache.count = nt->count;
+    iwcu_cache.edits = nt->edits;
+    iwcu_cache.has_arysub = c->has_arysub;
+  }
+  else if (nt->count > iwcu_cache.count) {
+    iwcu_cache.st = nt_stamp(nt);
+    iwcu_cache.count = nt->count;
+    iwcu_cache.edits = nt->edits;
+  }
+  for (int ci = 0; ci < iwcu_cache.n; ci++, wbas_share_step(&changed, &any)) {
+    int id = iwcu_cache.ids[ci];
+    const char *ty = nt_type(nt, id);
+    NodeKind ty_k = nt_kind(nt, id);
+    if (!ty || (nt_int(nt, id, "dyn_arm", 0) && !dyn_arm_boxed_local(c, id))) continue;
+    IwcuStore st;
+    if (!iwcu_classify_write(c, nt, &ivw_ix, id, ty_k, &st, &changed)) continue;
+    int recv = st.recv;
+    if (recv < 0) continue;
+    /* the container the receiver names (store_recv_target) */
+    int recv0 = recv;  /* as written, for widen_nested_literals */
+    int tg[4], ntg = store_recv_targets(c, recv, tg, 4);
+    for (int ti = 0; ti < ntg; ti++) changed |= iwcu_store(c, nt, nfb, fb, &ivw_ix, id, ty, ty_k, &st, recv0, tg[ti]);
   }
   wbas_share_end();
   return changed | any;
@@ -13906,6 +13978,8 @@ int proc_lit_carrier(Compiler *c, int v, int lit) {
    went into a String-keyed Hash as a NULL String. Returns 1 on a change. */
 static int widen_call_recv_hash(Compiler *c, int recv, TyKind kt, TyKind vt) {
   TyKind rt = infer_type(c, recv);
+  /* (an empty Hash literal of no known kind is built as the String-keyed general Hash) */
+  if (rt == TY_UNKNOWN && nt_kind(c->nt, recv) == NK_HashNode && node_is_empty_container(c, recv)) rt = TY_STR_POLY_HASH;
   if (!ty_is_hash(rt) || rt == TY_POLY_POLY_HASH || kt == TY_UNKNOWN || vt == TY_UNKNOWN) return 0;
   /* (a boxed value is exempt, as for an ivar's Hash: the typed setter
      converts it at run time, #651) */

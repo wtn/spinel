@@ -3718,7 +3718,7 @@ void emit_proc_arg_boxed(Compiler *c, TyKind at, const char *tn, int hold, Buf *
 }
 /* The type a proc call publishes an argument as. An empty Array literal
    inference left without an element type emits as the empty Integer Array
-   it starts as, so it is published as that, not as a nil in an sp_int. */
+   it starts as, so it is published as that, not as a nil in an sp_int; an empty Hash literal likewise. */
 static TyKind proc_arg_ty(Compiler *c, int a, int *out_h) {
   if (out_h) *out_h = 0;
   /* a write (through parentheses) whose slot holds the shared handle
@@ -3734,6 +3734,9 @@ static TyKind proc_arg_ty(Compiler *c, int a, int *out_h) {
   TyKind t = r.as_ty;
   if (t == TY_UNKNOWN && nt_kind(c->nt, a) == NK_ArrayNode && node_is_empty_container(c, a))
     return TY_INT_ARRAY;
+  /* (an empty Hash literal of no known kind is built as the String-keyed general Hash, emit_array_hash_literal_expr) */
+  if (t == TY_UNKNOWN && nt_kind(c->nt, a) == NK_HashNode && node_is_empty_container(c, a))
+    return TY_STR_POLY_HASH;
   return t;
 }
 
