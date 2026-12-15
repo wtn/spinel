@@ -20920,8 +20920,9 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       range_endless_collector_name(name) && range_lit_endless_each(c, recv)) {
     int te = ++g_tmp, tr = ++g_tmp;
     buf_printf(b, "({ sp_Range _t%d = ", tr); emit_expr(c, recv, b);
-    buf_printf(b, "; sp_Enumerator *_t%d = sp_range_endless_step(sp_box_int(_t%d.first), sp_box_int(1)); "
-                  "sp_enum_with_src(_t%d, sp_box_range(_t%d), SPL(\"%s\")); })", te, tr, te, tr, name);
+    buf_printf(b, "; sp_Enumerator *_t%d = sp_range_endless_step(sp_box_int(_t%d.first), sp_box_int(1)); ", te, tr);
+    if (sp_streq(name, "each_with_index")) buf_printf(b, "SP_GC_ROOT(_t%d); _t%d = sp_Enumerator_with_index(_t%d, 0); ", te, te, te);
+    buf_printf(b, "sp_enum_with_src(_t%d, sp_box_range(_t%d), SPL(\"%s\")); })", te, tr, name);
     return 1;
   }
   /* A blockless map or selecting call there is the same snapshot under its

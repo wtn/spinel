@@ -30981,6 +30981,11 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
                      sp_streq(name, "member?"));
     /* (a program's Enumerable method of a name Range has none of, sum,
        answers the Range) */
+    /* a blockless collector, each_entry or each_with_index of an endless
+       literal Range is the Enumerator that walks it as it is read, which
+       its own emitter makes (range_endless_collector_name) */
+    if (rt == TY_RANGE && nt_ref(nt, id, "block") < 0 && nt_ref(nt, id, "arguments") < 0 &&
+        range_endless_collector_name(name) && range_lit_endless_each(c, recv)) continue;
     if (range_own && nt_ref(nt, id, "block") < 0 &&
         !(an_enum_prog_method(c, name) && !builtin_method_known("Range", name))) continue;
     /* the Range arm of a boxed receiver's minmax (range_arm below), and the

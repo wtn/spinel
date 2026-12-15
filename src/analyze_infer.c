@@ -2853,10 +2853,12 @@ int range_lit_endless(Compiler *c, int recv) { return range_lit_endless_x(c, rec
 /* the same for Range#each, which walks an Integer begin up to Float::INFINITY
    as it does an endless one (a step would yield Floats) */
 int range_lit_endless_each(Compiler *c, int recv) { return range_lit_endless_x(c, recv, 1); }
-/* the blockless collectors that read an endless Range as an Enumerator
-   labeled with the method (`(1..).map.size`) */
+/* the blockless methods that read an endless Range as an Enumerator
+   labeled with the method (`(1..).map.size`, `(1..).each_with_index`) */
 int range_endless_collector_name(const char *n) {
-  return n && (is_map_alias(n) || sp_streq(n, "select") || sp_streq(n, "filter") || sp_streq(n, "reject"));
+  return n && (is_map_alias(n) || sp_streq(n, "select") || sp_streq(n, "filter") || sp_streq(n, "reject") ||
+               sp_streq(n, "filter_map") || sp_streq(n, "flat_map") || sp_streq(n, "collect_concat") ||
+               sp_streq(n, "each_entry") || sp_streq(n, "each_with_index"));
 }
 /* A literal Range with an Integer end, written as the receiver or held by a
    local whose only assignment it is: a walk of it stops inside the word.
