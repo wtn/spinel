@@ -2200,10 +2200,30 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/include_module_from_expression.rb:9: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/include_module_from_expression.rb [promote] rc=1
 spinel: test/reject/include_module_from_expression.rb:9: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/included_hook_cycle.rb [default] rc=1
+spinel: test/reject/included_hook_cycle.rb:6: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
+== test/reject/included_hook_cycle.rb [promote] rc=1
+spinel: test/reject/included_hook_cycle.rb:6: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
+== test/reject/included_hook_list_each.rb [default] rc=1
+spinel: test/reject/included_hook_list_each.rb:7: a mixin of a module a block parameter holds, inside a mixin hook, is not supported (the mixin is resolved at compile time)
+== test/reject/included_hook_list_each.rb [promote] rc=1
+spinel: test/reject/included_hook_list_each.rb:7: a mixin of a module a block parameter holds, inside a mixin hook, is not supported (the mixin is resolved at compile time)
+== test/reject/included_hook_list_send.rb [default] rc=1
+spinel: test/reject/included_hook_list_send.rb:5: a mixin of a module a block parameter holds, inside a mixin hook, is not supported (the mixin is resolved at compile time)
+== test/reject/included_hook_list_send.rb [promote] rc=1
+spinel: test/reject/included_hook_list_send.rb:5: a mixin of a module a block parameter holds, inside a mixin hook, is not supported (the mixin is resolved at compile time)
 == test/reject/included_hook_return_in_define_method_args.rb [default] rc=1
 spinel: test/reject/included_hook_return_in_define_method_args.rb:9: Module#define_method in a method body with a Proc or a Method for its body is not supported (see docs/limitations.md)
 == test/reject/included_hook_return_in_define_method_args.rb [promote] rc=1
 spinel: test/reject/included_hook_return_in_define_method_args.rb:9: Module#define_method in a method body with a Proc or a Method for its body is not supported (see docs/limitations.md)
+== test/reject/included_hook_self_include.rb [default] rc=1
+spinel: test/reject/included_hook_self_include.rb:5: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
+== test/reject/included_hook_self_include.rb [promote] rc=1
+spinel: test/reject/included_hook_self_include.rb:5: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
+== test/reject/included_hook_self_include_cond.rb [default] rc=1
+spinel: test/reject/included_hook_self_include_cond.rb:7: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
+== test/reject/included_hook_self_include_cond.rb [promote] rc=1
+spinel: test/reject/included_hook_self_include_cond.rb:7: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
 == test/reject/inherited_alias_computed_define_method_redefined.rb [default] rc=1
 spinel: test/reject/inherited_alias_computed_define_method_redefined.rb:7: B#n: alias of an inherited method that A defines again after it is not supported; see docs/limitations.md
 == test/reject/inherited_alias_computed_define_method_redefined.rb [promote] rc=1
