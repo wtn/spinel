@@ -445,6 +445,8 @@ static sp_RbVal fx_yield(const FxBlock *b, int argc, sp_RbVal *argv);
 static sp_RbVal fx_block_proc(const FxBlock *b);
 static __attribute__((noreturn)) void fx_arity_error(int argc, int nreq, int nopt, int rest);
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+static int fx_range_size_open(sp_RbVal r, sp_RbVal *out);
+static int fx_blockless_enum(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
 static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
@@ -618,6 +620,9 @@ static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv);
 static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk);
 static int fx_toenum_size(sp_RbVal r, sp_RbVal *out);
 static int fx_enum_derived_size(sp_RbVal r, sp_RbVal *out);
+static int fx_toenum_with(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+static sp_RbVal fx_loop(const FxBlock *blk);
+static sp_RbVal fx_to_enum_sized(sp_RbVal recv, const char *meth, int argc, sp_RbVal *argv, int sz);
 static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
 static void fx_sched_end(void);
 static sp_RbVal fx_fork(const FxBlock *blk);   /* process.c: Kernel#fork and Process.fork */

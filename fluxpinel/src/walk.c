@@ -1881,6 +1881,11 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
   /* proc and lambda with no block */
   if (!blk && argc == 0 && (!strcmp(name, "proc") || !strcmp(name, "lambda")))
     sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
+  /* loop with no block: an Enumerator of the loop, of the size Infinity */
+  if (!blk && argc == 0 && !strcmp(name, "loop")) {
+    *out = fx_to_enum_sized(f->self, "loop", 0, NULL, 2);
+    return 1;
+  }
   if (!blk) return 0;
   if (argc == 0 && (!strcmp(name, "proc") || !strcmp(name, "lambda"))) {
     /* a break in the Proc of a literal has no call to end */
