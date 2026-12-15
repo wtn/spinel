@@ -1280,10 +1280,13 @@ static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is
   return v;
 }
 
-/* The name argument of const_get, const_defined? and const_set: a Symbol or
-   a String, else CRuby's TypeError. */
+static sp_RbVal fx_to_str_arg(sp_RbVal v);
+
+/* The name argument of const_get, const_defined?, const_set and const_source_location: a Symbol, a String, or the
+   String that the to_str of a program object answers, else CRuby's TypeError. */
 static const char *fx_const_name_arg(sp_RbVal v, int for_set) {
   if (v.tag == SP_TAG_SYM) return sp_sym_to_s((sp_sym)v.v.i);
+  if (fx_is_fx_object(v) && fx_find_method(fx_lookup_class(v), sp_sym_intern("to_str"))) v = fx_to_str_arg(v);
   if (fx_is_string(v)) return sp_poly_recv_s(v, "const_get");
   if (for_set) sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(v)));
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
@@ -3049,7 +3052,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
      where the program made the constant; an empty Array for a constant
      with no place in the program (a builtin class); nil for no constant */
   if ((argc == 1 || argc == 2) && !strcmp(name, "const_source_location")) {
-    sp_sym s = sp_sym_intern(fx_name_arg(argv[0]));
+    sp_sym s = sp_sym_intern(fx_const_name_arg(argv[0], 0));
     int inherit = argc == 1 || sp_poly_truthy(argv[1]);
     const FxClass *anc[128];
     int n = inherit ? fx_ancestors(kc, anc, 128) : 1;
