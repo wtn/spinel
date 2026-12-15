@@ -11002,6 +11002,26 @@ static int mod_in_root_ancestors(Compiler *c, int ci, const char *mod) {
   int rs = root ? builtin_core_class_slot(root) : -1, ms = builtin_core_class_slot(mod);
   return rs >= 0 && ms >= 0 && builtin_core_is_a(rs, ms);
 }
+/* The conditional includes of module mod in its own bodies, for class ci that includes mod: each module's copies in
+   ci are guarded by a cell written where mod's include runs */
+static void include_module_cond_includes(Compiler *c, int ci, int mod) {
+  int nmx = 0;
+  const LrMixin *mx = elab_class_mixins(c, mod, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    const LrMixin *m = &mx[i];
+    if (m->kind != LR_INCLUDE || !(m->cond || m->may) || m->node < 0) continue;
+    int x = elab_mixin_module(c, m), list = elab_conditional_mixin_list(c, m);
+    if (x < 0 || x >= c->nclasses || x == ci || !comp_class_is_module(c, &c->classes[x]) || list < 0 ||
+        !list_has_stmt(c->nt, list, m->node) || mixin_already_brought(c, ci, x, LR_INCLUDE, c->classes[ci].included_mods,
+                                                                     c->classes[ci].nincluded_mods, NULL, -1))
+      continue;
+    int *cells = sp_xcalloc((size_t)c->nclasses, sizeof(int));
+    include_module_methods(c, ci, x, 1, 0, cells, m->node);
+    for (int k = 0; k < c->nclasses; k++)
+      if (cells[k]) prepend_cell_write_at(c, m->node, list, m->node, cells[k], 1);
+    free(cells);
+  }
+}
 void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
   const NodeTable *nt = c->nt;
   /* (a core class's or module's reopening keeps its includes as they were:
@@ -11103,6 +11123,7 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
       if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
       continue;
     }
+    if (!mx[j].conditional && !core && !comp_class_is_module(c, &c->classes[ci])) include_module_cond_includes(c, ci, mod_id);
     int *cells = guard ? sp_xcalloc((size_t)c->nclasses, sizeof(int)) : NULL;
     int s0 = c->nscopes;
     int plain = (here && !guard) || unplaced;
