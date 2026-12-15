@@ -36040,6 +36040,17 @@ static int alias_size_forwarder_like(NodeTable *nt, int like, const char *nw, co
   return d;
 }
 
+/* The counts lo..hi of the arguments a builtin of Hash, Array or String takes, where the count varies
+   (builtin_method_arity has one): its alias's forwarder calls it by the splat's size */
+static int alias_var_count(const char *root, const char *meth, int *lo, int *hi) {
+  static const struct { const char *root, *meth; int lo, hi; } rows[] = {
+    { "Hash", "fetch", 1, 2 }, { "Array", "fetch", 1, 2 },
+    { "String", "index", 1, 2 }, { "String", "slice", 1, 2 }, { NULL, NULL, 0, 0 } };
+  for (int i = 0; rows[i].root; i++)
+    if (sp_streq(root, rows[i].root) && sp_streq(meth, rows[i].meth)) { *lo = rows[i].lo; *hi = rows[i].hi; return 1; }
+  return 0;
+}
+
 /* An alias of an inherited method in a subclass that does not define it
    becomes a method of its own, which self-dispatch from an inherited method
    reaches: `alias nw od` turns into a hidden alias `nw#inherited` of od --
@@ -36779,8 +36790,9 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
   int rooted = alias_builtin_rooted(nt, cls, odc, n0), ar = -1;
   const char *root = rooted ? alias_builtin_root(nt, cls, odc, n0) : NULL;
   if (!root || !builtin_method_arity(root, odc, &ar) || ar > 8) ar = -1;
-  if (ar < 0 && root && sp_streq(root, "Hash") && sp_streq(odc, "fetch"))
-    *add = alias_size_forwarder_like(nt, s, nwc, hid, 1, 2);
+  int vlo = 0, vhi = 0;
+  if (ar < 0 && root && alias_var_count(root, odc, &vlo, &vhi))
+    *add = alias_size_forwarder_like(nt, s, nwc, hid, vlo, vhi);
   else
     *add = alias_forwarder_like(nt, s, nwc, hid, ar);
   if (rooted) {
