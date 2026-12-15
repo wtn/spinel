@@ -28670,6 +28670,8 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     yes = !(own >= 0 && cplan_undef_at(c, id, own, qm) == 1);
     resolved = 1;
   }
+  /* (an alias a reopened Enumerable makes of a method it does not define, a public method of the receiver) */
+  if (!resolved && recv >= 0 && enum_alias_bare_responds(c, qm, rt)) { resolved = 1; yes = 1; }
   if (!resolved && recv >= 0 &&
       (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE)) return rto;
   if (!resolved && recv >= 0 && rt == TY_ENUMERATOR && cplan_is_enum_cursor_name(qm)) return rto;

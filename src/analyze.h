@@ -1619,6 +1619,7 @@ TyKind infer_type(Compiler *c, int id);
    Used by rt_probe_answer (analyze_desugar.c) for a respond_to? probe on
    one of these names, which the one-shot rewrites that actually type
    them never reach (K-026 cause A). */
+int enum_alias_bare_responds(Compiler *c, const char *name, TyKind rt);   /* is name an alias a `module Enumerable` body makes with no def to copy, and rt a receiver with Enumerable behind it? */
 int rt_probe_answer(Compiler *c, int id, int *yes);   /* the respond_to? probes' answer: 1 when a probe types or a builtin receiver has the name (*yes); 0 where none was synthesized */
 int enum_unrename(NodeTable *nt, int id);
 /* empty infer_type's memo of earlier queries' answers: the start or end of

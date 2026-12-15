@@ -7775,6 +7775,8 @@ int desugar_kernel_fn_aliases(Compiler *c) {
              kfa_top_statement(nt, par, up))
       snprintf(owc, sizeof owc, "%s", kfa_body_name(nt, up));
     else continue;
+    /* (`module Enumerable; alias hid select` aliases Enumerable#select, the module's own method) */
+    if (!sp_streq(owc, "Object") && !sp_streq(owc, "Kernel") && core_method_vis(owc, odc, 0, NULL) > 0) continue;
     int first_decl = nt_kind(nt, up) != NK_ProgramNode && kfa_alias_first_declared(nt, par, s, up);
     KfaAlias ka = { nwc, owc, {0}, 0 };
     if (kfa_program_names(nt, odc, s) || !kfa_collect_owners(nt, par, s, &ka) || kfa_owned(&ka, owc)) continue;
@@ -28200,6 +28202,10 @@ int an_enum_prog_method(Compiler *c, const char *nm) {
    has no def to copy for a builtin receiver. */
 static char **g_enum_alias_bare = NULL;
 static int g_enum_alias_bare_n = 0;
+static int enum_alias_bare_named(const char *nm) {
+  for (int i = 0; nm && i < g_enum_alias_bare_n; i++) if (sp_streq(g_enum_alias_bare[i], nm)) return 1;
+  return 0;
+}
 static void enum_alias_bare_add(const char *nm) {
   for (int i = 0; i < g_enum_alias_bare_n; i++) if (sp_streq(g_enum_alias_bare[i], nm)) return;
   g_enum_alias_bare = sp_xrealloc(g_enum_alias_bare, sizeof(char *) * (size_t)(g_enum_alias_bare_n + 1));
@@ -31285,8 +31291,20 @@ int enum_unrename(NodeTable *nt, int id) {
    which is the question respond_to? actually asks -- does the TYPE have
    this method -- not whether this one analysis-only probe happens to
    have been rewritten. */
+static int enum_alias_bare_named(const char *nm);
+/* See analyze.h. A name a `module Enumerable` body aliases with no def to copy (g_enum_alias_bare) is a method of
+   each class with Enumerable behind it. */
+int enum_alias_bare_responds(Compiler *c, const char *name, TyKind rt) {
+  if (!enum_alias_bare_named(name) || an_enum_prog_method(c, name)) return 0;
+  int en = comp_core_class(c, CORE_ENUMERABLE);
+  if (en >= 0 && cplan_method_vis(c, -1, en, name, 0, NULL) != SP_VIS_PUBLIC) return 0;
+  if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ||
+      rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE || rt == TY_ENUMERATOR) return 1;
+  return ty_is_object(rt) && an_class_includes_enumerable(c, ty_object_class(rt));
+}
 static int enum_builtin_responds(Compiler *c, int id, const char *name, TyKind rt) {
   if (!name) return 0;
+  if (enum_alias_bare_responds(c, name, rt)) return 1;
   if ((sp_streq(name, "transform_keys!") || sp_streq(name, "transform_values!")) && ty_is_hash(rt)) return 1;
   if (builtin_enum_name_index(name) < 0) return 0;
   if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
@@ -31433,7 +31451,8 @@ static void enum_alias_bare_refuse(Compiler *c) {
     if (an_enum_prog_method(c, nm)) continue;
     for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
       int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-      if (recv < 0 || nt_int(nt, id, "enum_alias_refused", 0)) continue;
+      /* (a respond_to? probe, desugar_respond_to_probe, runs nothing: enum_builtin_responds answers it) */
+      if (recv < 0 || nt_int(nt, id, "enum_alias_refused", 0) || nt_int(nt, id, "rt_probe", 0)) continue;
       TyKind rt = infer_type(c, recv);
       int cn = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH :
                (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) ? CORE_RANGE :
