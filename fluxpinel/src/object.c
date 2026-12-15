@@ -2259,7 +2259,16 @@ static FxFrame *fx_vis_frame(FxFrame *f) {
 /* The visibility of a method that frame f defines. A definition through
    a receiver (f is NULL) is public. */
 static int fx_scope_vis(FxFrame *f) {
-  return f ? fx_vis_frame(f)->vis : FX_VIS_PUBLIC;
+  if (!f) return FX_VIS_PUBLIC;
+  FxFrame *vf = fx_vis_frame(f);
+  /* private, public or protected with no names inside a method of the class sets the default of the
+     class body, which shares the lexical scope with the method (CRuby's cref) */
+  FxClass *k = !vf->method && vf->self.tag == SP_TAG_CLASS ? fx_class_value(vf->self) : NULL;
+  if (k && k->pending_vis && vf->cref == k) {
+    vf->vis = k->pending_vis - 1;
+    k->pending_vis = 0;
+  }
+  return vf->vis;
 }
 
 static void fx_define_vis(FxClass *k, FxMethod *m, int singleton, int vis) {
@@ -2872,7 +2881,9 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     int vis = name[1] == 'u' ? FX_VIS_PUBLIC : name[2] == 'i' ? FX_VIS_PRIVATE : FX_VIS_PROTECTED;
     int cm = strchr(name, '_') != NULL;
     if (argc == 0 && !cm && f) {
-      fx_vis_frame(f)->vis = vis;
+      FxFrame *vf = fx_vis_frame(f);
+      if (vf->method && vf->cref == k) k->pending_vis = vis + 1;
+      else { vf->vis = vis; k->pending_vis = 0; }
       if (f->singleton_defs == 2) f->singleton_defs = 0;
     }
     fx_set_vis_args(k, cm || meta || (f && f->singleton_defs == 1), vis, argc, argv);
