@@ -3031,7 +3031,8 @@ INLINE_RBS_PARITY := methods attrs association identity_reopen identity_collide 
 INLINE_RBS_CHECKS := false_positives ignored_symlink ignored_errors warnings syntax_error syntax_error_multiline syntax_error_rbs two_annotations precedence_agree precedence_disagree precedence_module_function reader_pin_precedence reader_pin_conflicts stray_rb override_family check_false off_switch \
                      placements duplicate_reopen_agree duplicate_reopen_disagree duplicate_nilable precedence_objarray duplicate_rbs_decl \
                      redefine_unannotated redefine_unannotated_req redefine_define_method redefine_class_eval redefine_ignored redefine_refused mixin_contradicted analyzer_warnings dump_ast_malformed \
-                     contradiction_inline contradiction_io_new objarray_boxed desugared_warnings self_types_agree sclass_receiver_def uncalled_method
+                     contradiction_inline contradiction_io_new objarray_boxed desugared_warnings self_types_agree sclass_receiver_def uncalled_method \
+                     boxed_seed_contradicted
 INLINE_RBS_PARITY += flag_types self_types optional_on_rest
 INLINE_RBS_PARITY += type_variables
 INLINE_RBS_PARITY += singleton_class_defs
@@ -3459,6 +3460,21 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	contradiction_io_new) \
 	if $(SPINEL) $(IRB)/contradiction_io_new.rb -c --no-line-map -o "$$tmp/c.c" >"$$tmp/c.err" 2>&1; then echo "inline-rbs-test: FAIL (a program class passed to an IO annotation compiled)"; ok=0; \
 	else grep -q "contradiction_io_new.rb:16: inline RBS annotation contradicted: parameter io of initialize is declared IO at [^ ]*contradiction_io_new.rb:9 but this call passes Other" "$$tmp/c.err" || { echo "inline-rbs-test: FAIL (an IO annotation a program class contradicts was not reported as the annotation's)"; sed -n 1,5p "$$tmp/c.err"; ok=0; }; fi; \
+	;; \
+	boxed_seed_contradicted) \
+	for fl in "" --strict-rbs; do \
+	  $(SPINEL) $(IRB)/boxed_seed_ok.rb $$fl -c --no-line-map -o "$$tmp/b.c" >"$$tmp/b.err" 2>&1 || { echo "inline-rbs-test: FAIL (boxed_seed_ok $$fl: a subclass value or a builtin value in a boxed seed slot was refused)"; sed -n 1,5p "$$tmp/b.err"; ok=0; }; \
+	  if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/b.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/bx" 2>/dev/null; then \
+	    "$$tmp/bx" > "$$tmp/bx.out" 2>"$$tmp/bx.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL (boxed_seed_ok $$fl exited $$rc; CRuby exits 0)"; ok=0; }; \
+	    cmp -s "$$tmp/bx.out" $(IRB)/boxed_seed_ok.expected || { echo "inline-rbs-test: FAIL (boxed_seed_ok $$fl output differs from CRuby)"; ok=0; }; \
+	  else echo "inline-rbs-test: FAIL (boxed_seed_ok $$fl: C did not compile)"; ok=0; fi; \
+	  if $(SPINEL) $(IRB)/boxed_seed_return.rb $$fl -c --no-line-map -o "$$tmp/b.c" >"$$tmp/b.err" 2>&1; then echo "inline-rbs-test: FAIL (boxed_seed_return $$fl compiled)"; ok=0; fi; \
+	  grep -q -e 'boxed_seed_return.rb:7: .*inline RBS annotation contradicted: give is declared to return String at .*boxed_seed_return.rb:6 but this returns Integer' "$$tmp/b.err" || { echo "inline-rbs-test: FAIL (boxed_seed_return $$fl: an Integer from a boxed String return seed was not refused)"; sed -n 1,5p "$$tmp/b.err"; ok=0; }; \
+	  if $(SPINEL) $(IRB)/boxed_seed_ivar.rb $$fl -c --no-line-map -o "$$tmp/b.c" >"$$tmp/b.err" 2>&1; then echo "inline-rbs-test: FAIL (boxed_seed_ivar $$fl compiled)"; ok=0; fi; \
+	  grep -q -e 'boxed_seed_ivar.rb:10: .*inline RBS annotation contradicted: @s is declared String at .*boxed_seed_ivar.rb:7 but this assigns Integer' "$$tmp/b.err" || { echo "inline-rbs-test: FAIL (boxed_seed_ivar $$fl: an Integer into a boxed String ivar seed was not refused)"; sed -n 1,5p "$$tmp/b.err"; ok=0; }; \
+	done; \
+	if $(SPINEL) $(IRB)/boxed_seed_param.rb --strict-rbs -c --no-line-map -o "$$tmp/b.c" >"$$tmp/b.err" 2>&1; then echo "inline-rbs-test: FAIL (boxed_seed_param compiled)"; ok=0; fi; \
+	grep -q -e 'boxed_seed_param.rb:10: --strict-rbs: inline RBS annotation contradicted: parameter s of take_string is declared String at .*boxed_seed_param.rb:6 but this call passes Integer' "$$tmp/b.err" || { echo "inline-rbs-test: FAIL (boxed_seed_param: an Integer into a boxed String parameter seed was not refused)"; sed -n 1,5p "$$tmp/b.err"; ok=0; }; \
 	;; \
 	objarray_boxed) \
 	$(SPINEL) $(IRB)/objarray_boxed.rb -c --no-line-map -o "$$tmp/o.c" 2>"$$tmp/o.err" || { echo "inline-rbs-test: FAIL (objarray_boxed did not compile)"; sed -n 1,3p "$$tmp/o.err"; ok=0; }; \
