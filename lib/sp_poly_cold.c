@@ -3308,6 +3308,8 @@ int sp_process_open_redirect_array(sp_RbVal v, int slot, int *owned) {
   return sp_process_open_redirect_flags(sp_rbval_string_bytes(path), flags, (int)perm.v.i, slot, owned);
 }
 static void sp_process_past_std_push(sp_PolyArray *a, int dst, int kind, sp_int src, sp_RbVal path, int flags, int perm) {
+  if (dst >= sp_process_dup_floor) sp_process_dup_floor = dst + 1;
+  if (kind == 0 && src >= sp_process_dup_floor && src < 0x7fffffff) sp_process_dup_floor = (int)src + 1;
   sp_PolyArray_push(a, sp_box_int(dst));
   sp_PolyArray_push(a, sp_box_int(kind));
   sp_PolyArray_push(a, sp_box_int(src));
@@ -3329,6 +3331,7 @@ static void sp_process_past_std_push(sp_PolyArray *a, int dst, int kind, sp_int 
    no such key. */
 sp_RbVal sp_process_redirect_past_std(sp_RbVal opts) {
   SP_GC_ROOT_RBVAL(opts);
+  sp_process_dup_floor = 3;
   if (sp_json_kind(opts) != 2) return sp_box_nil();
   sp_PolyArray *a = NULL;
   SP_GC_ROOT(a);
@@ -3337,6 +3340,11 @@ sp_RbVal sp_process_redirect_past_std(sp_RbVal opts) {
     sp_poly_hash_pair(opts, j, &key, &value);
     SP_GC_ROOT_RBVAL(key);
     SP_GC_ROOT_RBVAL(value);
+    /* (a number past 2 for a standard slot, `err: 3`, is a descriptor of this process that is open, and a copy must not take it) */
+    if (value.tag == SP_TAG_INT && value.v.i > 2 && value.v.i < 0x7fffffff) {
+      if (fcntl((int)value.v.i, F_GETFD) < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+      if (value.v.i >= sp_process_dup_floor) sp_process_dup_floor = (int)value.v.i + 1;
+    }
     int group = sp_rbval_is_array(key);
     sp_int members = group ? sp_poly_length(key) : 1;
     int first = -1;   /* the descriptor of the child the later members dup */
