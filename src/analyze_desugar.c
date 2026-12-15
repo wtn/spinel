@@ -30620,7 +30620,17 @@ static int enum_reopen_alias_owns(Compiler *c, int id, int cn) {
   for (int i = 0; i < ci->naliases; i++)
     if (!ci->alias_sg[i] && sp_streq(ci->alias_new[i], name)) ai = i;
   if (ai < 0 || ci->alias_builtin[ai]) return 0;
-  return an_reopen_owner_named(c, id, cn, ci->alias_old[ai]) >= 0;
+  /* (through the reopen's aliases of aliases: `alias bar foo; alias baz bar` owns baz by foo's def) */
+  const char *old = ci->alias_old[ai];
+  for (int hop = 0; hop < 16; hop++) {
+    if (an_reopen_owner_named(c, id, cn, old) >= 0) return 1;
+    int nx = -1;
+    for (int i = 0; i < ci->naliases; i++)
+      if (!ci->alias_sg[i] && sp_streq(ci->alias_new[i], old)) nx = i;
+    if (nx < 0 || ci->alias_builtin[nx]) return 0;
+    old = ci->alias_old[nx];
+  }
+  return 0;
 }
 
 /* A call, on an Array, a Hash, a Range or an Enumerator, of a name a
@@ -30640,7 +30650,9 @@ static void enum_alias_bare_refuse(Compiler *c) {
       int cn = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH :
                (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) ? CORE_RANGE :
                rt == TY_ENUMERATOR ? CORE_ENUMERATOR : -1;
-      if (cn < 0 || an_reopen_owner(c, id, cn) >= 0 || enum_reopen_alias_owns(c, id, cn)) continue;
+      /* (a method the receiver's class has of its own, Array#size, is not Enumerable's) */
+      if (cn < 0 || an_reopen_owner(c, id, cn) >= 0 || enum_reopen_alias_owns(c, id, cn) ||
+          enum_recv_class_owns(c, id, rt, nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm)) continue;
       nt_node_set_int(nt, id, "enum_alias_refused", 1);
       unsupported_feature_collect(c, id, "an alias in a reopened Enumerable of a method the same body does not define, "
                                          "called on an Array, a Hash, a Range or an Enumerator, is not supported");
