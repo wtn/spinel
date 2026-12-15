@@ -3,6 +3,9 @@
 # in a blocking call that waits for that thread. It runs on main, whether it
 # was queued before the call began or after.
 ENV["SPINEL_WORKERS"] = "2"   # one helper, under any outside setting
+# (SPINEL_PLACE_SIBLINGS above 1 puts main's first thread on main's worker,
+# where its blocking call holds main until the call returns)
+ENV["SPINEL_PLACE_SIBLINGS"] = "1"
 module C
   ffi_source <<~S
     #include <unistd.h>
