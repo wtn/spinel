@@ -261,6 +261,7 @@ void elab_free(Compiler *c);
 void elab_note_const_writes(Compiler *c);   /* the source's constant writes, before any pass */
 void elab_note_spliced_const_write(Compiler *c, int node);   /* ...and one a form of the walk splices in (#10791) */
 int elab_source_writes_const(Compiler *c, const char *name, int top);   /* ...one of them writes `name` (top: where the top level finds it) */
+int elab_source_writes_const_owned(Compiler *c, const char *name, int (*may_own)(void *ctx, const char *leaf), void *ctx);   /* ...in a class may_own does not rule out */
 int elab_source_values_const(Compiler *c, const char *name);   /* ...one of them gives `name` a value (`K = e.class`), not a class or module header */
 int elab_source_const_opaque(Compiler *c, const char *name);   /* ...one of them gives `name` a value that no constant spells (`K = e.class`), not an alias of a constant or `Class.new(C)` */
 int elab_const_names_open(Compiler *c);   /* may a failed constant lookup be answered or a name be added unseen: a const_missing however defined, a const_set or autoload of a computed name (what elab_const_path_fails declines on)? */

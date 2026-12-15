@@ -927,12 +927,125 @@ static int prog_top_stmt_of(const Compiler *c, const int *parent, int id) {
   return id >= 0 && parent[id] >= 0 ? id : -1;
 }
 
+static const char *prog_const_leaf(const NodeTable *nt, int n);
+/* Does local variable lv, read at node at, hold only a module a `Module.new`
+   or `Class.new` of no argument makes (or nil): each write of its name in the
+   enclosing def (or file) is one of those, and no parameter has the name?
+   (`mod ||= Module.new; target.prepend(mod)`) */
+static int prog_local_holds_new_module(const NodeTable *nt, const int *parent, int at, const char *lv) {
+  int scope = parent[at];
+  while (scope >= 0 && nt_kind(nt, scope) != NK_DefNode && parent[scope] >= 0) scope = parent[scope];
+  int writes = 0;
+  for (int u = 0; u < nt->count; u++) {
+    NodeKind k = nt_kind(nt, u);
+    if (!nt_is_lvar_write_kind(k) && !nt_is_param_kind(k)) continue;
+    const char *nm = nt_str(nt, u, "name");
+    if (!nm || !sp_streq(nm, lv)) continue;
+    int a = u;
+    while (a >= 0 && a != scope && (a == u || nt_kind(nt, a) != NK_DefNode)) a = parent[a];
+    if (a != scope) continue;   /* (another def's local, or another file's) */
+    if (nt_is_param_kind(k) || (k != NK_LocalVariableWriteNode && k != NK_LocalVariableOrWriteNode)) return 0;
+    int v = nt_ref(nt, u, "value"), ac = 0;
+    if (v >= 0 && nt_kind(nt, v) == NK_NilNode) continue;
+    if (v < 0 || nt_kind(nt, v) != NK_CallNode || !sp_streq(nt_str(nt, v, "name"), "new")) return 0;
+    int rv = nt_ref(nt, v, "receiver");
+    const char *rn = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL;
+    call_args(nt, v, &ac);
+    if (!rn || (!sp_streq(rn, "Module") && !sp_streq(rn, "Class")) || ac) return 0;
+    writes++;
+  }
+  return writes > 0;
+}
+/* May leaf, written by a constant write that is no header, be the module
+   named target: a write's value is target, an alias that may be it (to a
+   bound), or an expression other than `Class.new`, `Module.new`,
+   `Struct.new` or `Data.define` (`G = Gem`, `G = mod_for(x)`)? */
+static int prog_leaf_may_alias(const NodeTable *nt, const char *leaf, const char *target, int depth) {
+  for (int pass = 0; pass < 2; pass++) {
+    NT_FOREACH_KIND(nt, pass ? NK_ConstantPathWriteNode : NK_ConstantWriteNode, w) {
+      int t = pass ? nt_ref(nt, w, "target") : -1;
+      const char *wn = pass ? (t >= 0 ? prog_const_leaf(nt, t) : NULL) : nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, leaf)) continue;
+      int v = nt_ref(nt, w, "value");
+      const char *vl = v >= 0 ? prog_const_leaf(nt, v) : NULL;
+      if (vl) {
+        if (sp_streq(vl, target) || depth <= 0 || (!sp_streq(vl, leaf) && prog_leaf_may_alias(nt, vl, target, depth - 1))) return 1;
+        continue;
+      }
+      if (v >= 0 && nt_kind(nt, v) == NK_CallNode) {
+        int rv = nt_ref(nt, v, "receiver");
+        const char *cn = nt_str(nt, v, "name"), *rn = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL;
+        if (cn && rn && ((sp_streq(cn, "new") && (sp_streq(rn, "Class") || sp_streq(rn, "Module") || sp_streq(rn, "Struct"))) ||
+                         (sp_streq(cn, "define") && sp_streq(rn, "Data"))))
+          continue;
+      }
+      return 1;
+    }
+  }
+  return 0;
+}
+/* Is leaf a superclass or a mixin's constant (include, prepend, extend)
+   anywhere in the program, or is one of those an alias (prog_leaf_may_alias)
+   or given by another expression, whose lookup may then reach constants
+   set in leaf?
+   A `self` in a class or module body is that header (`extend self`), and
+   a literal or a local of a new module (prog_local_holds_new_module) is
+   none. */
+static int prog_leaf_may_be_ancestor(const NodeTable *nt, const int *parent, const char *leaf) {
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int sc = nt_ref(nt, k, "superclass");
+    const char *sl = sc >= 0 ? prog_const_leaf(nt, sc) : NULL;
+    if (sc >= 0 && (!sl || sp_streq(sl, leaf) || prog_leaf_may_alias(nt, sl, leaf, 8))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, m) {
+    const char *mn = nt_str(nt, m, "name");
+    if (!mn || !is_mixin_call(mn)) continue;
+    int an = 0;
+    const int *av = call_args(nt, m, &an);
+    for (int j = 0; j < an; j++) {
+      const char *l = prog_const_leaf(nt, av[j]);
+      /* (a literal is no module: `@plurals.prepend([rule, replacement])` is Array#prepend) */
+      NodeKind ak = nt_kind(nt, av[j]);
+      if (ak == NK_ArrayNode || ak == NK_HashNode || ak == NK_StringNode || ak == NK_InterpolatedStringNode ||
+          ak == NK_SymbolNode || ak == NK_IntegerNode || ak == NK_FloatNode || ak == NK_NilNode || ak == NK_TrueNode ||
+          ak == NK_FalseNode || ak == NK_RegularExpressionNode || ak == NK_RangeNode)
+        continue;
+      if (!l && ak == NK_LocalVariableReadNode && prog_local_holds_new_module(nt, parent, av[j], nt_str(nt, av[j], "name")))
+        continue;
+      if (!l && ak == NK_SelfNode) {
+        int a = parent[m];
+        while (a >= 0 && !nt_is_callable_kind(nt_kind(nt, a)) && !nt_is_module_body_kind(nt_kind(nt, a))) a = parent[a];
+        if (a >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, a))) l = prog_const_leaf(nt, nt_ref(nt, a, "constant_path"));
+      }
+      if (!l || sp_streq(l, leaf) || prog_leaf_may_alias(nt, l, leaf, 8)) return 1;
+    }
+  }
+  return 0;
+}
+typedef struct { const NodeTable *nt; const int *parent; int rc; } ProgRescueOwnCtx;
+/* May a constant set in the class named leaf be found by rescue clause
+   rc's lookup: its lexical scopes, then the ancestors of the innermost,
+   which end in Object, Kernel and BasicObject? */
+static int prog_rescue_may_own(void *vctx, const char *leaf) {
+  const ProgRescueOwnCtx *x = vctx;
+  if (!leaf || is_object_class_name(leaf) || sp_streq(leaf, "Kernel") || sp_streq(leaf, "BasicObject")) return 1;
+  for (int a = x->parent[x->rc]; a >= 0; a = x->parent[a]) {
+    if (!nt_is_class_or_mod_kind(nt_kind(x->nt, a))) continue;
+    const char *hl = prog_const_leaf(x->nt, nt_ref(x->nt, a, "constant_path"));
+    if (!hl || sp_streq(hl, leaf)) return 1;
+  }
+  return prog_leaf_may_be_ancestor(x->nt, x->parent, leaf);
+}
 /* May a constant write of the program give name nm another class where
    rescue clause rc looks it up? From the top level (a file's, or a method's
    or a block's there), one in Object (elab_source_writes_const); from a
-   class or module body, which also looks in its own ancestors, any. */
+   class or module body, one in a class of its lexical scopes or that may be
+   an ancestor (prog_rescue_may_own): `module Gem; class LoadError` is
+   found from `module Gem` or a class that includes Gem. */
 static int prog_rescue_name_written(Compiler *c, const int *parent, int rc, const char *nm) {
-  return elab_source_writes_const(c, nm, elab_lexical_header(c->nt, parent, rc) < 0);
+  if (elab_lexical_header(c->nt, parent, rc) < 0) return elab_source_writes_const(c, nm, 1);
+  ProgRescueOwnCtx x = { c->nt, parent, rc };
+  return elab_source_writes_const_owned(c, nm, prog_rescue_may_own, &x);
 }
 
 /* What rescue clause rc names (prog_note_rescues): PROG_RC_LOAD when one
@@ -1452,7 +1565,6 @@ static void prog_note_rescues(Compiler *c) {
    send/const_set calls elsewhere in the program, and also recognises a
    require after earlier statements in the begin, a subsequent rescue
    clause, or a clause with retry. */
-static const char *prog_const_leaf(const NodeTable *nt, int n);
 /* The module a const_set call writes into, by its header's leaf name: its
    constant receiver's, or for one on self, the class or module whose body
    (or `def self.` method there) runs it. NULL where that may be another

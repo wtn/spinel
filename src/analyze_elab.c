@@ -23747,6 +23747,30 @@ int elab_source_writes_const(Compiler *c, const char *name, int top) {
   return lr_call_writes_const_in_tree(r, nt, par, name, top);
 }
 
+/* Does the source write constant `name` in a class that may_own (with ctx)
+   does not rule out? may_own takes the leaf of the class a write is in:
+   NULL for a write at the top level, by `::X`, in a singleton class's body,
+   or in a class named by another form or by a name a write other than a
+   header gives (`G = Gem; class G`). An unlowered const_set of the name
+   counts whatever its receiver. */
+int elab_source_writes_const_owned(Compiler *c, const char *name, int (*may_own)(void *ctx, const char *leaf), void *ctx) {
+  LoadRecord *r = lr_get(c);
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
+    int w = r->srcw[i].node, p = lr_write_path(nt, w), cp = -1;
+    if (p >= 0) cp = nt_ref(nt, p, "parent");
+    else {
+      int a = elab_lexical_header(nt, par, w);
+      if (a >= 0 && nt_kind(nt, a) != NK_SingletonClassNode) cp = nt_ref(nt, a, "constant_path");
+    }
+    const char *own = cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp)) ? lr_written_name(nt, cp) : NULL;
+    if (own && lr_srcw_next(r, nt, own, -1, 1) >= 0) own = NULL;
+    if (may_own(ctx, own)) return 1;
+  }
+  return lr_call_writes_const_in_tree(r, nt, par, name, 0);
+}
+
 /* Does the source give `name` a value that no constant spells: a write other than a header whose value is not a
    constant (`E = PKeyError`: that constant's own writes asked in turn, to a bound), nor `Class.new` or
    `Class.new(C)` of one? A class made of constants alone is below the classes the program names, so below
