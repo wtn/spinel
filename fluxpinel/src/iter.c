@@ -1130,7 +1130,7 @@ static int fx_range_step(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     if (ig) {
       if (ig->nobeg) sp_raise_cls("ArgumentError", "#step iteration for beginless ranges is meaningless");
       fr = sp_frange_new_o((sp_float)ig->first, ig->noend ? HUGE_VAL : ig->fe ? ig->fend : (sp_float)ig->last,
-                           ig->excl, ig->noend ? SP_FRANGE_NO_END : 0);
+                           ig->excl, ig->noend && !ig->fe ? SP_FRANGE_NO_END : 0);
     } else {
       fr = *(const sp_FloatRange *)r.v.p;
     }
