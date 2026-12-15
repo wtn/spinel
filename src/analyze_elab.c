@@ -25151,8 +25151,8 @@ int elab_conditional_mixin_list(Compiler *c, const LrMixin *m) {
   }
   const LrStmt *s = lr_stmt_of(elab_fresh(c), m->node);
   int frame;
-  if (!s || s->region < 0 || s->kept || !(s->fmay || s->bmay || s->fpartial)) return -1;
-  if (s->fpartial && (s->rep < 0 || elab_in_unplaced_block(c, m->node))) return -1;
+  if (!s || s->region < 0 || !(s->fmay || s->bmay || s->fpartial)) return -1;
+  if (s->fpartial && (s->rep < 0)) return -1;
   int list = elab_stmt_list(c, m->node, &frame);
   return list >= 0 && frame == m->open ? list : -1;
 }
