@@ -16580,21 +16580,6 @@ int desugar_value_callable_forwards(Compiler *c) {
     else {
       arity = ty_block_yield(rt, name, pty, 4);
       if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, anon, pty);
-      /* a Range's chunk_while and slice_when run over its items, as its
-         Array's do (materialized on this path either way): the receiver
-         becomes `recv.to_a`, whose forward the Array's arm makes */
-      if (arity < 1 && rt == TY_RANGE && name &&
-          (sp_streq(name, "chunk_while") || sp_streq(name, "slice_when")) && nt_ref(nt, id, "arguments") < 0 &&
-          !recv_may_reach_program_method(c, id, rt, name)) {
-        int ta = ast_call(nt, recv, "to_a", -1);
-        if (ta >= 0) {
-          comp_grow_node_arrays(c);
-          c->nscope[ta] = c->nscope[id];
-          nt_node_set_ref(nt, id, "receiver", ta);
-          changed = 1;
-        }
-        continue;
-      }
       if (arity < 1) continue;  /* not a context-free iterator (or recv unresolved) */
       if (fwd_own_block_to_inplace_iter(c, id, anon, ex, rt, name)) continue;
     }
@@ -17493,6 +17478,11 @@ int desugar_enumerable_via_to_a(Compiler *c) {
       if (rn7 >= 0 && nt_kind(nt, rn7) == NK_RangeNode &&
           nt_ref(nt, rn7, "right") < 0) continue;
     }
+    /* A Range's chunk_while and slice_when with a block walk it through
+       builtins/enumerable.rb's helper (desugar_range_chunk), not its member
+       Array, which an endless Range has none of */
+    if (rt == TY_RANGE && nt_ref(nt, id, "block") >= 0 && (sp_streq(nm, "chunk_while") || sp_streq(nm, "slice_when")) &&
+        !an_user_defines_method(c, nm)) continue;
     /* Only where the call found no arm at all. A form that IS wired -- a
        blockless each_slice answering an Enumerator, say -- has a type, and
        rerouting it through to_a would answer an Array instead. */
@@ -22061,6 +22051,77 @@ static int bi_program_calls_late(const NodeTable *nt, int n0) {
   return late;
 }
 
+/* chunk_while and slice_when with a block (literal or `&b`) and no
+   argument on a Range: builtins/enumerable.rb's __chunk_stream, which runs
+   a small Integer Range on its member Array and walks any other as its
+   consumer pulls. The Range route built the member Array up front, which
+   an endless Range has none of ("cannot convert endless range to an
+   array"), a large one costs its whole size for `.first`, and a Float
+   Range raised NoMethodError where CRuby's walk raises TypeError. A boxed
+   receiver read from a local, with a block passed from a local, is split
+   on `is_a?(Range)`: the helper for a Range, the call as written for the
+   rest. Not where the program defines a method of either name. In the
+   fixpoint, ahead of desugar_value_callable_forwards and
+   desugar_builtin_enum_calls, which makes the helper's call. */
+static int range_chunk_flag(NodeTable *nt, int like, const char *nm) {
+  int flag = fwd_new_node_like(nt, like, sp_streq(nm, "slice_when") ? "TrueNode" : "FalseNode");
+  int args = fwd_new_node_like(nt, like, "ArgumentsNode");
+  nt_node_set_arr(nt, args, "arguments", &flag, 1);
+  return args;
+}
+int desugar_range_chunk(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  static const char *const names[] = { "chunk_while", "slice_when", NULL };
+  for (int k = 0; names[k]; k++) if (an_user_defines_method(c, names[k])) return 0;
+  for (int k = 0; names[k]; k++)
+    for (int id = an_calls_named_first(c, names[k]); id >= 0 && id < n0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm || !sp_streq(nm, names[k]) || nt_int(nt, id, "range_chunk_kept", 0)) continue;
+      int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+      int an = 0;
+      if (nt_ref(nt, id, "arguments") >= 0) nt_arr(nt, nt_ref(nt, id, "arguments"), "arguments", &an);
+      if (blk < 0 || recv < 0 || an > 0) continue;
+      TyKind rt = infer_type(c, recv);
+      if (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_OBJ_RANGE) {
+        int base = nt->count;
+        nt_node_set_ref(nt, id, "arguments", range_chunk_flag(nt, id, nm));
+        nt_node_set_str(nt, id, "name", "__chunk_stream");
+        enum_send_copy_take(nt, id);   /* (desugar_builtins' shared copy of the helper) */
+        comp_stamp_scope_from(c, base, id);
+        changed = 1;
+        continue;
+      }
+      /* a boxed value that may be a Range: a local read, and a block passed from a local */
+      if (rt != TY_POLY || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+      int bx = nt_ref(nt, blk, "expression");
+      if (bx < 0 || nt_kind(nt, bx) != NK_LocalVariableReadNode) continue;
+      const int *par = nt_parents(nt);
+      int pid = par ? par[id] : -1;
+      if (pid < 0) continue;
+      int base = nt->count;
+      int kept = nt_clone_subtree(nt, id);
+      nt_node_set_int(nt, kept, "range_chunk_kept", 1);
+      int rng = ast_const_read(nt, "Range");
+      int isa = ast_call(nt, nt_new_local_of(nt, "LocalVariableReadNode", recv), "is_a?", ast_args(nt, &rng, 1));
+      nt_mark_builtin_call(nt, isa);
+      nt_node_set_ref(nt, id, "arguments", range_chunk_flag(nt, id, nm));
+      nt_node_set_str(nt, id, "name", "__chunk_stream");
+      enum_send_copy_take(nt, id);
+      int kel = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, kel, "statements", ast_stmts(nt, &kept, 1));
+      int ifn = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, ifn, "predicate", isa);
+      nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &id, 1));
+      nt_node_set_ref(nt, ifn, "subsequent", kel);
+      nt_replace_child(nt, pid, id, ast_paren(nt, ast_stmts(nt, &ifn, 1)));
+      comp_grow_node_arrays(c);
+      for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+      changed = 1;
+    }
+  return changed;
+}
 int desugar_builtins(Compiler *c) {
   if (g_enum_keep) { nt_free(g_enum_keep); g_enum_keep = NULL; }
   if (sp_builtin_enum_names_n == 0) return 0;
@@ -22293,10 +22354,20 @@ int desugar_builtins(Compiler *c) {
       if (al) v = al->target;   /* `:collect_concat` is flat_map's (enum_send_copy_take) */
       if (v && builtin_enum_name_index(v) >= 0 && !anh_has(&spelled, v)) anh_add(&spelled, v);
     }
-  if (late)
+  /* desugar_range_chunk writes `range.__chunk_stream(...)` in the fixpoint for a chunk_while or slice_when with a
+     block: that name takes the shared copy too, where the program has such a call */
+  int chunk_bi = builtin_enum_name_index("__chunk_stream"), chunk_late = 0;
+  for (int id = 0; chunk_bi >= 0 && id < own_lo && !chunk_late; id++) {
+    if (in_generic[id] || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") < 0) continue;
+    const char *cn = nt_str(nt, id, "name");
+    chunk_late = cn && (sp_streq(cn, "chunk_while") || sp_streq(cn, "slice_when"));
+  }
+  if (late || chunk_late)
     for (int bi = 0; bi < sp_builtin_enum_names_n; bi++) {
       if (gdef[bi] < 0 || g_enum_send_copy[bi] >= 0) continue;
-      if (late == 1 && bi < nbuiltin && !anh_has(&spelled, sp_builtin_enum_names[bi])) continue;
+      int chunk_copy = chunk_late && bi == chunk_bi;
+      if (!late && !chunk_copy) continue;
+      if (!chunk_copy && late == 1 && bi < nbuiltin && !anh_has(&spelled, sp_builtin_enum_names[bi])) continue;
       int cbase = nt->count;
       int copy = nt_clone_subtree(nt, gdef[bi]);
       if (copy < 0) break;
