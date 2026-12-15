@@ -238,6 +238,8 @@ typedef struct {
   int rbs_seeded;   /* param type pinned from an --rbs advisory seed: the
                        fixpoint must not widen it (see apply_rbs_seeds) */
   unsigned char rbs_nilable; /* (params) that seed was RBS's nilable form (`Mutex?`) */
+  TyKind rbs_box_decl; /* (params) the seed's Hash, Array or String type when a subclass value boxed the
+                       slot (seed_slot_type); --strict-rbs judges the values against it */
   TyKind rbs_decl_type; /* original type declared by an --rbs / inline RBS
                        signature for this parameter, preserved even if
                        param_seed_holds drops rbs_seeded (for --strict-rbs) */
@@ -815,6 +817,8 @@ typedef struct {
   TyKind ret_rbs_type; /* original return type declared by an --rbs / inline RBS
                           signature, preserved if ret_seed_holds drops the pin
                           or infer_return_types widens it (for --strict-rbs) */
+  TyKind ret_rbs_box_decl; /* the seed's Hash, Array or String return type when a subclass
+                          value boxed the return (seed_slot_type), for --strict-rbs */
   int ret_rbs_box_held; /* a box reached that container seed while the
                           fixpoint ran and the seed held: the settled types
                           decide (ret_seed_holds, an_settle_seed_boxes) */
@@ -1018,6 +1022,8 @@ typedef struct {
   char **rbs_orig_ivars;       /* ivars explicitly declared on this class by RBS */
   TyKind *rbs_orig_ivar_types; /* declared TyKinds, kept if a pin drops (--strict-rbs) */
   unsigned char *rbs_orig_ivar_cls; /* 1: the class object's variable; 0: an instance's */
+  TyKind *rbs_orig_ivar_box_decl; /* the seed's Hash, Array or String type when a subclass value
+                                     boxed the ivar (seed_slot_type), else TY_UNKNOWN (--strict-rbs) */
   int n_rbs_orig_ivars, c_rbs_orig_ivars;
   int ivar_box_held;    /* a box reached one of those container pins while the
                            fixpoint ran and the pin held: the settled types

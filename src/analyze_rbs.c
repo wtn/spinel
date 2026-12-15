@@ -531,11 +531,12 @@ static void class_unpin_ivar_nilable(ClassInfo *ci, const char *name) {
    still judge assignments and layout drops after a pin gives way. cls says
    whose variable it is: the class object's (a class-method reader's
    return) or an instance's, two variables that share the name. */
-static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t, int cls) {
+static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t, int cls, TyKind box_decl) {
   if (!ci || !name || t == TY_UNKNOWN) return;
   for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
     if (sp_streq(ci->rbs_orig_ivars[i], name) && !ci->rbs_orig_ivar_cls[i] == !cls) {
       ci->rbs_orig_ivar_types[i] = t;
+      ci->rbs_orig_ivar_box_decl[i] = box_decl;
       return;
     }
   }
@@ -544,10 +545,12 @@ static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t, int
     ci->rbs_orig_ivars = sp_xrealloc(ci->rbs_orig_ivars, sizeof(char *) * (size_t)nc);
     ci->rbs_orig_ivar_types = sp_xrealloc(ci->rbs_orig_ivar_types, sizeof(TyKind) * (size_t)nc);
     ci->rbs_orig_ivar_cls = sp_xrealloc(ci->rbs_orig_ivar_cls, (size_t)nc);
+    ci->rbs_orig_ivar_box_decl = sp_xrealloc(ci->rbs_orig_ivar_box_decl, sizeof(TyKind) * (size_t)nc);
     ci->c_rbs_orig_ivars = nc;
   }
   ci->rbs_orig_ivars[ci->n_rbs_orig_ivars] = sp_xstrdup(name);
   ci->rbs_orig_ivar_cls[ci->n_rbs_orig_ivars] = cls ? 1 : 0;
+  ci->rbs_orig_ivar_box_decl[ci->n_rbs_orig_ivars] = box_decl;
   ci->rbs_orig_ivar_types[ci->n_rbs_orig_ivars++] = t;
 }
 
@@ -560,6 +563,25 @@ static TyKind class_rbs_orig_ivar_type(const Compiler *c, int cid, const char *n
     for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
       if (sp_streq(ci->rbs_orig_ivars[i], name) && (cls < 0 || !ci->rbs_orig_ivar_cls[i] == !cls)) {
         if (decl_cid) *decl_cid = k;
+        return ci->rbs_orig_ivar_types[i];
+      }
+    }
+  }
+  if (decl_cid) *decl_cid = -1;
+  return TY_UNKNOWN;
+}
+
+/* The type --strict-rbs judges a write of the ivar against: the declared one, or for a slot a subclass value
+   boxed (seed_slot_type) the seed's Hash, Array or String type, with *boxed set. */
+static TyKind class_rbs_strict_ivar_type(const Compiler *c, int cid, const char *name, int cls, int *decl_cid,
+                                         int *boxed) {
+  *boxed = 0;
+  for (int k = cid; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
+      if (sp_streq(ci->rbs_orig_ivars[i], name) && (cls < 0 || !ci->rbs_orig_ivar_cls[i] == !cls)) {
+        if (decl_cid) *decl_cid = k;
+        if (ci->rbs_orig_ivar_box_decl[i] != TY_UNKNOWN) { *boxed = 1; return ci->rbs_orig_ivar_box_decl[i]; }
         return ci->rbs_orig_ivar_types[i];
       }
     }
@@ -1175,10 +1197,12 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
                          const char *where, const char *head, int from_rbs, int replay) {
   if (!s) return;
   int ret_nilable = 0;
-  TyKind rt = seed_slot_type(c, parse_seed_type(c, ret_tok, &ret_nilable, NULL), s, -2, NULL);
+  TyKind rt0 = parse_seed_type(c, ret_tok, &ret_nilable, NULL);
+  TyKind rt = seed_slot_type(c, rt0, s, -2, NULL);
   if (rt != TY_UNKNOWN && seed_ret_contradicts_class_body(c, s, rt, 1)) rt = TY_UNKNOWN;
   if (rt != TY_UNKNOWN) {
     scope_set_ret(s, rt); s->ret_rbs_seeded = 1; s->ret_rbs_type = rt;
+    s->ret_rbs_box_decl = rt != rt0 ? rt0 : TY_UNKNOWN;
     /* `String?` is as nilable as `Integer?`: a bare `const char *` slot
        carries nil as NULL, so the seed has to record it or the implicit
        nil arm returns the empty string instead (#4250). */
@@ -1216,7 +1240,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
             ivar_set_type(ci, idx, rt);
             class_pin_ivar(ci, ivn);
             if (ret_nilable) class_pin_ivar_nilable(ci, ivn);
-            class_record_rbs_ivar(ci, ivn, rt, s->is_cmethod);
+            class_record_rbs_ivar(ci, ivn, rt, s->is_cmethod, TY_UNKNOWN);
             if (!from_rbs) {
               inline_pin_record(c, NULL, s->class_id, ivn, ret_tok, NULL, where, head);
             }
@@ -1254,6 +1278,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
       if (lv) {
         if (box_kind) lv->rbs_box = box_kind;
         lv_set_type(lv, pt); lv->rbs_seeded = 1; lv->rbs_type = pt; lv->rbs_decl_type = pt;
+        lv->rbs_box_decl = pt != pt0 && !nil_param ? pt0 : TY_UNKNOWN;
         lv->rbs_nilable = (unsigned char)(param_nilable != 0);
         if (nil_param) lv->nil_only = 1;
         /* a nilable int parameter can hold nil like any other: mark it so
@@ -1439,7 +1464,8 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
   char ivq[300];
   snprintf(ivq, sizeof ivq, "%s%s", a1[0] == '@' ? "" : "@", a1);
   int t_nilable = 0;
-  TyKind t = (oac >= 0 || nreq) ? TY_UNKNOWN : seed_slot_type(c, parse_seed_type(c, a2, &t_nilable, NULL), NULL, -1, ivq);
+  TyKind t0 = (oac >= 0 || nreq) ? TY_UNKNOWN : parse_seed_type(c, a2, &t_nilable, NULL);
+  TyKind t = t0 == TY_UNKNOWN ? TY_UNKNOWN : seed_slot_type(c, t0, NULL, -1, ivq);
   if (oac >= 0 || nreq) {   /* a request for narrow_object_arrays, not a pin */
     char ivn[300];
     snprintf(ivn, sizeof ivn, "%s%s", a1[0] == '@' ? "" : "@", a1);
@@ -1481,7 +1507,7 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
        parent's `@io: IO?`, an IO staying a typed slot either way) */
     if (t_nilable) class_pin_ivar_nilable(ci, ivn);
     else class_unpin_ivar_nilable(ci, ivn);
-    class_record_rbs_ivar(ci, ivn, t, 0);
+    class_record_rbs_ivar(ci, ivn, t, 0, t != t0 ? t0 : TY_UNKNOWN);
     seed_ivar_literals_untyped(c, cur_ci, ivn, t);
   }
 }
@@ -2702,8 +2728,10 @@ static int strict_rbs_val_fits(Compiler *c, int node, TyKind slot, TyKind val,
     int cv = ty_object_class(val);
     if (cv >= 0 && cv < c->nclasses) {
       if ((ty_is_string(slot)) && comp_ary_is_str(c, cv)) return 1;
-      if (slot == TY_POLY_ARRAY && comp_ary_is_array_proper(c, cv)) return 1;
-      if (slot == TY_POLY_POLY_HASH && comp_ary_is_hash(c, cv)) return 1;
+      /* (a program subclass of Array or Hash reaches a seed of its builtin as the boxed slot
+         seed_slot_type makes, whatever the declared elements) */
+      if (ty_is_array(slot) && comp_ary_is_array_proper(c, cv)) return 1;
+      if (ty_is_hash(slot) && comp_ary_is_hash(c, cv)) return 1;
       if (slot == TY_TIME && comp_ary_is_time(c, cv)) return 1;
     }
   }
@@ -2852,7 +2880,8 @@ static void strict_rbs_check_ivars(Compiler *c) {
       int decl_cid = -1;
       /* (a write in a class method or in the class body is to the class
          object's variable) */
-      TyKind decl = class_rbs_orig_ivar_type(c, cid, nm, sc->name ? sc->is_cmethod : 1, &decl_cid);
+      int boxed = 0;
+      TyKind decl = class_rbs_strict_ivar_type(c, cid, nm, sc->name ? sc->is_cmethod : 1, &decl_cid, &boxed);
       if (ty_is_untyped(decl)) continue;
       ClassInfo *ci = &c->classes[cid];
       int iv = comp_ivar_index(ci, nm);
@@ -2867,7 +2896,8 @@ static void strict_rbs_check_ivars(Compiler *c) {
       }
       if (strict_rbs_is_empty_container(c, v, decl)) continue;
       TyKind val = infer_type(c, v);
-      int dropped = !strict_rbs_slot_equiv(decl, ci->ivar_types[iv]);
+      /* (a slot a subclass value boxed holds any value of the builtin's family by design) */
+      int dropped = !boxed && !strict_rbs_slot_equiv(decl, ci->ivar_types[iv]);
       if (!strict_rbs_val_fits(c, v, decl, val, 0, dropped))
         strict_rbs_report_ivar_write(c, id, cid, decl_cid, nm, decl, val,
                                      &reported, &nreported, &marks, &nmarks);
@@ -2896,11 +2926,12 @@ static void strict_rbs_check_ivars(Compiler *c) {
         }
         if (cid >= 0) {
           int decl_cid = -1;
-          TyKind decl = class_rbs_orig_ivar_type(c, cid, ivn, wside, &decl_cid);
+          int boxed = 0;
+          TyKind decl = class_rbs_strict_ivar_type(c, cid, ivn, wside, &decl_cid, &boxed);
           if (!ty_is_untyped(decl) && !strict_rbs_is_empty_container(c, argv[0], decl)) {
             ClassInfo *ci = &c->classes[cid];
             int iv = comp_ivar_index(ci, ivn);
-            int dropped = iv >= 0 && !strict_rbs_slot_equiv(decl, ci->ivar_types[iv]);
+            int dropped = !boxed && iv >= 0 && !strict_rbs_slot_equiv(decl, ci->ivar_types[iv]);
             TyKind val = infer_type(c, argv[0]);
             if (!strict_rbs_val_fits(c, argv[0], decl, val, 0, dropped))
               strict_rbs_report_ivar_write(c, argv[0], cid, decl_cid, ivn, decl, val,
@@ -2917,12 +2948,13 @@ static void strict_rbs_check_ivars(Compiler *c) {
           for (int a = 0; a < cls->nmembers; a++) {
             const char *ivn = cls->ivars[a];
             int decl_cid = -1;
-            TyKind decl = class_rbs_orig_ivar_type(c, rc, ivn, 0, &decl_cid);
+            int boxed = 0;
+            TyKind decl = class_rbs_strict_ivar_type(c, rc, ivn, 0, &decl_cid, &boxed);
             if (ty_is_untyped(decl)) continue;
             int vnode = kwh >= 0 ? seed_kwarg_value(nt, kwh, ivn + 1) : (a < an ? argv[a] : -1);
             if (vnode < 0 || nt_kind(nt, vnode) == NK_SplatNode ||
                 strict_rbs_is_empty_container(c, vnode, decl)) continue;
-            int dropped = !strict_rbs_slot_equiv(decl, cls->ivar_types[a]);
+            int dropped = !boxed && !strict_rbs_slot_equiv(decl, cls->ivar_types[a]);
             TyKind val = infer_type(c, vnode);
             if (!strict_rbs_val_fits(c, vnode, decl, val, 0, dropped))
               strict_rbs_report_ivar_write(c, vnode, rc, decl_cid, ivn, decl, val,
@@ -3004,15 +3036,17 @@ static void strict_rbs_check_returns(Compiler *c) {
   char _sn1[192], _sn2[192];
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
-    if (ty_is_untyped(sc->ret_rbs_type) ||
+    /* (a return a subclass value boxed is judged against the seed's own type) */
+    int boxed = sc->ret_rbs_box_decl != TY_UNKNOWN;
+    if ((!boxed && ty_is_untyped(sc->ret_rbs_type)) ||
         sc->body < 0 || !sc->reachable)
       continue;
     if (sc->class_id >= 0 && sc->name) {
       int eff = call_target(c, -1, sc->class_id, sc->name, sc->is_cmethod ? CT_CMETHOD : 0, NULL);
       if (eff >= 0 && eff != s) continue;
     }
-    TyKind decl = sc->ret_rbs_type;
-    int dropped = !strict_rbs_slot_equiv(decl, sc->ret);
+    TyKind decl = boxed ? sc->ret_rbs_box_decl : sc->ret_rbs_type;
+    int dropped = !boxed && !strict_rbs_slot_equiv(decl, sc->ret);
     int sites[64]; unsigned reach[64]; int nsites = 0;
     int narrow[64];
     seed_ret_branch_sites(nt, sc->body, sites, reach, &nsites, 64);
@@ -3129,10 +3163,12 @@ static void strict_rbs_check_calls(Compiler *c) {
         a = seed_kwarg_value(nt, L.kw.kwh, m->pnames[i]);
       if (a < 0 || nt_kind(nt, a) == NK_BlockArgumentNode || nt_kind(nt, a) == NK_SplatNode) continue;
       LocalVar *lv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
-      if (!lv || ty_is_untyped(lv->rbs_decl_type)) continue;
-      TyKind decl = lv->rbs_decl_type;
+      /* (a parameter a subclass value boxed is judged against the seed's own type) */
+      int boxed = lv && lv->rbs_box_decl != TY_UNKNOWN;
+      if (!lv || (!boxed && ty_is_untyped(lv->rbs_decl_type))) continue;
+      TyKind decl = boxed ? lv->rbs_box_decl : lv->rbs_decl_type;
       if (strict_rbs_is_empty_container(c, a, decl)) continue;
-      int dropped = !strict_rbs_slot_equiv(decl, lv->type);
+      int dropped = !boxed && !strict_rbs_slot_equiv(decl, lv->type);
       TyKind val = infer_type(c, a);
       int via_mi = -1, via_pi = -1;
       if (val == TY_POLY && !dropped) {
@@ -3193,9 +3229,10 @@ static void strict_rbs_check_calls(Compiler *c) {
     for (int i = 0; i < m->nparams; i++) {
       if (i == m->rest_idx || i == m->kwrest_idx || !m->pnames[i]) continue;
       LocalVar *lv = scope_local(m, m->pnames[i]);
-      if (!lv || ty_is_untyped(lv->rbs_decl_type)) continue;
-      TyKind decl = lv->rbs_decl_type;
-      int dropped = !strict_rbs_slot_equiv(decl, lv->type);
+      int boxed = lv && lv->rbs_box_decl != TY_UNKNOWN;
+      if (!lv || (!boxed && ty_is_untyped(lv->rbs_decl_type))) continue;
+      TyKind decl = boxed ? lv->rbs_box_decl : lv->rbs_decl_type;
+      int dropped = !boxed && !strict_rbs_slot_equiv(decl, lv->type);
       int dv = m->pdefault ? m->pdefault[i] : -1;
       if (dv >= 0 && !strict_rbs_is_empty_container(c, dv, decl)) {
         TyKind dval = infer_type(c, dv);
@@ -3252,6 +3289,19 @@ static int seed_entry_arm_takes(Compiler *c, int e, int mi, int i, TyKind val) {
   return 0;
 }
 
+/* Does val contradict decl, the seed's type of a slot a program subclass value boxed? A subclass of the builtin is
+   what the box is for. */
+static int seed_box_contradicts(Compiler *c, TyKind decl, TyKind val, int is_ret) {
+  if (ty_is_object(val)) {
+    int cv = ty_object_class(val);
+    if (cv >= 0 && cv < c->nclasses &&
+        ((ty_is_string(decl) && comp_ary_is_str(c, cv)) || (ty_is_array(decl) && comp_ary_is_array_proper(c, cv)) ||
+         (ty_is_hash(decl) && comp_ary_is_hash(c, cv))))
+      return 0;
+  }
+  return seed_contradicts(c, decl, val, is_ret);
+}
+
 void check_seed_contradictions(Compiler *c) {
   if (g_opt_strict_rbs) { check_strict_rbs_contradictions(c); return; }
   const NodeTable *nt = c->nt;
@@ -3270,6 +3320,10 @@ void check_seed_contradictions(Compiler *c) {
     int iv = comp_ivar_index(ci, nm);
     if (iv < 0) continue;
     TyKind slot = ci->ivar_types[iv];
+    /* (a slot a subclass value boxed holds the seed's own type) */
+    int boxed = 0;
+    TyKind box_decl = class_rbs_strict_ivar_type(c, cid, nm, sc->name ? sc->is_cmethod : 1, NULL, &boxed);
+    if (boxed) slot = box_decl;
     /* `@a = @b = nil` assigns @a the nil at the bottom of the chain, not
        @b's slot type: the write's value is what was written */
     for (int d = 0; d < 32; d++) {
@@ -3286,7 +3340,7 @@ void check_seed_contradictions(Compiler *c) {
        the general Array it is converted into, as an inferred one is: the
        copy is the only Array there is */
     if (slot == TY_POLY_ARRAY && ty_is_prim_array(val) && is_fresh_array(c, v)) continue;
-    if (!seed_contradicts(c, slot, val, 0)) continue;
+    if (boxed ? !seed_box_contradicts(c, slot, val, 0) : !seed_contradicts(c, slot, val, 0)) continue;
     int ln  = (int)nt_int(nt, id, "node_line", 0);
     int fid = (int)nt_int(nt, id, "node_file", 0);
     const char *file = nt_file_path(nt, fid);
@@ -3348,6 +3402,8 @@ void check_seed_contradictions(Compiler *c) {
       if (eff >= 0 && eff != s) continue;
     }
     TyKind slot = sc->ret;
+    /* (a return a subclass value boxed is judged against the seed's own type) */
+    TyKind box_decl = sc->ret_rbs_box_decl;
     /* every value the method can answer with: the body's tail, and each
        explicit return inside this scope -- a conditional one branch at a time */
     int sites[64]; unsigned reach[64]; int nsites = 0;
@@ -3424,7 +3480,7 @@ void check_seed_contradictions(Compiler *c) {
          String parameter is never a user class K, and the return does not
          run for it (#3259's narrowing, judged here as there) */
       TyKind val = narrow[k] >= 0 ? ty_object(narrow[k]) : infer_type(c, sites[k]);
-      if (!seed_contradicts(c, slot, val, 1)) continue;
+      if (box_decl != TY_UNKNOWN ? !seed_box_contradicts(c, box_decl, val, 1) : !seed_contradicts(c, slot, val, 1)) continue;
       int ln  = (int)nt_int(nt, sites[k], "node_line", 0);
       int fid = (int)nt_int(nt, sites[k], "node_file", 0);
       const char *file = nt_file_path(nt, fid);
@@ -3444,7 +3500,7 @@ void check_seed_contradictions(Compiler *c) {
                 "and the value is placed in it rather than converted.\n"
                 "  Fix the annotation or the body.\n",
                 pos, cn ? cn : "", cn ? "#" : "", sc->name ? sc->name : "?",
-                seed_ty_name_into(c, slot, _sn1, sizeof _sn1), by,
+                seed_ty_name_into(c, box_decl != TY_UNKNOWN ? box_decl : slot, _sn1, sizeof _sn1), by,
                 seed_ty_name_into(c, val, _sn2, sizeof _sn2));
       else
         fprintf(stderr,
@@ -3454,7 +3510,7 @@ void check_seed_contradictions(Compiler *c) {
                 "and the value is placed in it rather than converted.\n"
                 "  Fix the signature or the body.\n",
                 pos, cn ? cn : "", cn ? "#" : "", sc->name ? sc->name : "?",
-                seed_ty_name_into(c, slot, _sn1, sizeof _sn1),
+                seed_ty_name_into(c, box_decl != TY_UNKNOWN ? box_decl : slot, _sn1, sizeof _sn1),
                 seed_ty_name_into(c, val, _sn2, sizeof _sn2));
       if (!collect_mode()) exit(1);
       rbs_state(c)->seed_bad = 1;
