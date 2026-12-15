@@ -1830,7 +1830,8 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
    and `h[:k].map.each { }` reported "undefined method 'each' for unknown". */
 int poly_blockless_enum_name(const char *name) {
   return is_map_alias(name) || sp_streq(name, "select") ||
-         sp_streq(name, "filter") || sp_streq(name, "find_all") || sp_streq(name, "reject");
+         sp_streq(name, "filter") || sp_streq(name, "find_all") || sp_streq(name, "reject") ||
+         sp_streq(name, "min_by") || sp_streq(name, "max_by");
 }
 
 /* Boxed (poly) receivers: the run of poly-face arms of infer_call */
