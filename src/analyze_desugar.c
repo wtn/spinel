@@ -6396,6 +6396,20 @@ int desugar_hash_iter_with_index(Compiler *c) {
     if (wn > (sp_streq(nm, "with_index") ? 1 : 0)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    /* `(1..).map.with_index { }` calls its block for each member and has no
+       result to collect, only a break or a raise ends it: the walk of
+       `(1..).each.with_index { }` */
+    if (sp_streq(nm, "with_index")) {
+      int er = nt_ref(nt, id, "receiver");
+      const char *en = er >= 0 && nt_kind(nt, er) == NK_CallNode ? nt_str(nt, er, "name") : NULL;
+      if (en && (is_map_alias(en) || sp_streq(en, "select") || sp_streq(en, "filter") || sp_streq(en, "reject")) &&
+          nt_ref(nt, er, "block") < 0 && nt_ref(nt, er, "arguments") < 0 && nt_ref(nt, er, "receiver") >= 0 &&
+          range_lit_endless_each(c, nt_ref(nt, er, "receiver")) && !an_user_defines_or_reads(c, en)) {
+        nt_node_set_str(nt, er, "name", "each");
+        changed = 1;
+        continue;
+      }
+    }
     int body = nt_ref(nt, blk, "body");
     if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) continue;
     if (vp_first_jump(nt, body, VJ_BREAK | VJ_REDO) >= 0) continue;
