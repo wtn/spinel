@@ -23543,6 +23543,7 @@ static int fwd_takes_anything_name(const char *name) {
   return sp_streq(name, "call") || sp_streq(name, "send") || sp_streq(name, "__send__") ||
          sp_streq(name, "public_send") || sp_streq(name, "instance_exec");
 }
+static int fwd_super_only_builtin(FwdCtx *fx, int def, const char *name);
 static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
   const NodeTable *nt = fx->nt;
   const char *name = is_super ? nt_str(nt, def, "name") : nt_str(nt, call, "name");
@@ -23589,7 +23590,13 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
       if (holder < 0 || nt_kind(nt, holder) != NK_ModuleNode) return -1;
       return fwd_module_super_shape(fx, holder, name);
     }
-    return fwd_class_method_shape(fx, elab_header_class(fx->c, cls, NULL, NULL), 0, name);
+    int sh = fwd_class_method_shape(fx, elab_header_class(fx->c, cls, NULL, NULL), 0, name);
+    /* (a super into a builtin's method whose callers pass different counts takes `(*, **, &)`, the channels the
+       callers use, as a bare super from a rest does; Object's methods keep the __fwd_N model) */
+    if (sh == -1 && !builtin_object_method_known(name) && !fwd_takes_anything_name(name) && !is_initialize_name(name) &&
+        !is_method_missing_name(name) && fwd_fixed_call_arity(nt, name) == -1 && fwd_super_only_builtin(fx, def, name))
+      return 1 | (any_call_passes_keywords(nt, name) ? 2 : 0) | (any_call_passes_block(nt, name) ? 4 : 0);
+    return sh;
   }
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
     if (nt_ref(nt, def, "receiver") < 0 || cls < 0) return -1;
