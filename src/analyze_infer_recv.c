@@ -1831,7 +1831,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
 int poly_blockless_enum_name(const char *name) {
   return is_map_alias(name) || sp_streq(name, "select") ||
          sp_streq(name, "filter") || sp_streq(name, "find_all") || sp_streq(name, "reject") ||
-         sp_streq(name, "min_by") || sp_streq(name, "max_by");
+         sp_streq(name, "min_by") || sp_streq(name, "max_by") || sp_streq(name, "minmax_by");
 }
 
 /* Boxed (poly) receivers: the run of poly-face arms of infer_call */
@@ -2253,7 +2253,8 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      stayed unresolved and every chained method reported "for unknown" (#3584).
      `reverse_each` is the same Enumerator over the elements reversed, and
      stayed unresolved the same way. */
-  if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+  if (recv >= 0 && rt == TY_POLY && (argc == 0 || (argc == 1 && (sp_streq(name, "min_by") || sp_streq(name, "max_by")))) &&
+      nt_ref(nt, id, "block") < 0 &&
       (is_each_walk(name) ||
        /* `v&.select` keeps the boxed answer, which holds the nil a nil
           receiver gives: an Enumerator slot reads it back as one */
