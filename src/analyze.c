@@ -29618,6 +29618,14 @@ static int pf_method_obj(Compiler *c, const char *name) {
 
 /* (asker: the scope asking, a copy a module's method made in Object under its hidden name, which Object holds
    as the name's method as a copy under the real name does) */
+static int pf_alias_of_asker(Compiler *c, const char *name, const Scope *asker) {
+  if (!asker || asker->class_id < 0 || asker->is_cmethod || !asker->name) return 0;
+  const ClassInfo *cls = &c->classes[asker->class_id];
+  for (int i = 0; i < cls->naliases; i++)
+    if (cls->alias_old[i] && cls->alias_new[i] && sp_streq(cls->alias_old[i], asker->name) &&
+        sp_streq(cls->alias_new[i], name) && !(cls->alias_sg && cls->alias_sg[i])) return 1;
+  return 0;
+}
 static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   const NodeTable *nt = c->nt;
   if (pf_method_obj(c, name)) return 1;
@@ -29638,6 +29646,10 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
     if (!nm || !sp_streq(nm, name)) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv >= 0 && infer_type(c, recv) == TY_POLY) return 1;
+    /* an alias of a builtin class's reopened method (`alias tap3 tap2` in
+       Object), called on a builtin receiver: the call reaches the clone */
+    if (recv >= 0 && pf_alias_of_asker(c, name, asker) && !ty_is_object(infer_type(c, recv)) &&
+        infer_type(c, recv) != TY_UNKNOWN && is_builtin_reopen(c->classes[asker->class_id].name)) return 1;
     /* a program exception class's method on a receiver typed as a generic
        exception (`rescue => e`) is reached through the boxed dispatch
        exc_user_method_name re-enters, which calls the clone; an unused one
