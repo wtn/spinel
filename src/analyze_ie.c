@@ -1809,7 +1809,16 @@ void proc_binding_selves(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0, n0 = nt->count;
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "receiver") ||
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name")) continue;
+    /* `<p>.binding.eval("proc { |m| $~ = m }")` (the parser's backref_setter) */
+    if (nt_int(nt, id, "backref_setter", 0)) {
+      int b = nt_ref(nt, id, "receiver");
+      if (b < 0 || nt_kind(nt, nt_ref(nt, b, "receiver")) == NK_SelfNode) continue;
+      nt_node_set_int(nt, b, "proc_binding", 1);
+      any = 1;
+      continue;
+    }
+    if (!sp_streq(nt_str(nt, id, "name"), "receiver") ||
         nt_ref(nt, id, "arguments") >= 0 || nt_ref(nt, id, "block") >= 0) continue;
     int b = nt_ref(nt, id, "receiver");
     if (b < 0 || nt_kind(nt, b) != NK_CallNode || !nt_str(nt, b, "name") || !sp_streq(nt_str(nt, b, "name"), "binding") ||
@@ -1828,9 +1837,10 @@ void proc_binding_selves(Compiler *c) {
     int lit = k == NK_LambdaNode ? id : k == NK_CallNode ? nt_ref(nt, id, "block") : -1;
     if (lit < 0 || (nt_kind(nt, lit) != NK_LambdaNode && nt_kind(nt, lit) != NK_BlockNode) ||
         nt_ref(nt, lit, "binding_self") >= 0) continue;
-    /* (the parser's block for `&:name` is Symbol#to_proc's, no block of
-       the program's: its proc keeps no self, and the read raises) */
-    if (nt_int(nt, lit, "sym_proc_block", 0)) continue;
+    /* (the parser's block for `&:name`, and the lambda `:name.to_proc` is
+       written as, are Symbol#to_proc's, no block of the program's: its proc
+       keeps no self, and the read raises) */
+    if (nt_int(nt, lit, "sym_proc_block", 0) || nt_int(nt, id, "stp_arity", 0)) continue;
     int sn = ie_rself_new_self(c, lit);
     if (sn < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     nt_node_set_ref(nt, lit, "binding_self", sn);

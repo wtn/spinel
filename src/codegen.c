@@ -12608,8 +12608,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* A body that reads or writes $~ does so in the frame it was made in,
      whichever method calls it: it records that frame (sp_re_home) and
      switches to it on entry (sp_re_lex_enter), in a program that reads the
-     registers at all */
-  int re_lex = g_reads_match_regs && (subtree_reads_match_regs(c, body) || subtree_performs_match(c, body));
+     registers at all; each body does in a program with a backref_setter,
+     whose setter writes that frame */
+  int re_lex = g_reads_match_regs && (g_backref_setters || subtree_reads_match_regs(c, body) || subtree_performs_match(c, body));
   /* a lambda whose body can top-level-break returns that value: box the ret */
   if (is_lambda && vp_first_jump(c->nt, body, VJ_BREAK) >= 0) ret = TY_POLY;
   /* A lambda with an early `return <e>` (possibly non-local, inside a nested
@@ -13604,8 +13605,11 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_brkhome = %s;\n", pid, brk_home_var); }
       if (re_lex) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_rehome = sp_re_home();\n", pid); }
     }
+    /* the $~ frame, on the Proc, for a backref_setter (sp_proc_backref_setter) */
+    if (re_lex && g_backref_setters) buf_puts(b, "sp_proc_rehome(");
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, _capv_%s, _proc_cap_scan_%s, %d, %s, %d, %s)",
                pid, pid, pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);
+    if (re_lex && g_backref_setters) buf_printf(b, ", _capv_%s->_rehome)", pid);
   }
   if (bself >= 0) {
     Buf st; memset(&st, 0, sizeof st);
@@ -25634,6 +25638,7 @@ static void scan_prologue_features(Compiler *c) {
          sp_poly_cmp falls back to comparing symbols by id -- `constants.sort`
          would come out in intern order rather than by name (#2674). */
       if (sp_streq(nm, "last_match")) g_reads_match_regs = 1;
+      if (nt_int(nt, i, "backref_setter", 0)) g_reads_match_regs = g_backref_setters = 1;
       if (is_symbol_conversion(nm) ||
           sp_streq(nm, "constants") || sp_streq(nm, "members") ||
           is_instance_method_list(nm) ||

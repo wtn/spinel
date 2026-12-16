@@ -1298,6 +1298,7 @@ typedef struct {
   int uses_symbols, uses_marshal, uses_program_name, uses_regex, uses_argv, writes_rs, uses_ors;
   int uses_threads, uses_thread_current, uses_finalizers, uses_traps, uses_ensure;
   int reads_match_regs;
+  int backref_setters;   /* a `<p>.binding.eval("proc { |m| $~ = m }")` (backref_setter) */
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
   int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
@@ -1329,6 +1330,7 @@ static inline void cg_prog_flags_reset(void) {
 #define g_uses_traps              (g_cgp.uses_traps)
 #define g_uses_ensure             (g_cgp.uses_ensure)
 #define g_reads_match_regs        (g_cgp.reads_match_regs)
+#define g_backref_setters         (g_cgp.backref_setters)
 #define g_emit_sym_rt             (g_cgp.emit_sym_rt)
 #define g_tu_poly_values          (g_cgp.tu_poly_values)
 #define g_emit_class_names        (g_cgp.emit_class_names)

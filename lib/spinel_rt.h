@@ -13298,6 +13298,10 @@ sp_RbVal sp_poly_source_location(sp_RbVal v);
    The boxed form answers by its class. */
 sp_RbVal sp_proc_binding_receiver(sp_Proc *p);
 sp_RbVal sp_poly_binding_receiver(sp_RbVal v);
+/* `<p>.binding.eval("proc { |m| $~ = m }")`: the Proc that sets $~ in
+   the frame p's block was made in */
+sp_Proc *sp_proc_backref_setter(sp_Proc *p);
+sp_Proc *sp_poly_backref_setter(sp_RbVal v);
 /* #parameters from the list the bind site stamped (sp_BoundMethod.params):
    [kind] or [kind, name] per entry */
 sp_PolyArray *sp_bm_parameters(sp_BoundMethod *m);
