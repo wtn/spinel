@@ -1066,6 +1066,52 @@ static void emit_call_flags(int id, const pm_node_t *node) {
   if (PM_NODE_FLAG_P(node, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE)) emit_int(id, "attr_write", 1);
   if (PM_NODE_FLAG_P(node, PM_CALL_NODE_FLAGS_VARIABLE_CALL)) emit_int(id, "vcall", 1);
 }
+/* `<p>.binding.eval("proc { |m| $~ = m }")`: the literal is exactly a proc
+   of one parameter whose body assigns it to $~ (ActiveSupport's
+   set_block_back_references). Marked backref_setter on the eval call
+   (proc_binding_selves). */
+static int sp_backref_setter_text(const pm_string_t *s) {
+  pm_parser_t ep;
+  sp_pm_parser_init(&ep, (const char *)pm_string_source(s), pm_string_length(s), NULL);
+  pm_node_t *r = pm_parse(&ep);
+  int ok = 0;
+  const pm_statements_node_t *st = ep.error_list.size == 0 && PM_NODE_TYPE(r) == PM_PROGRAM_NODE
+    ? ((const pm_program_node_t *)r)->statements : NULL;
+  const pm_node_t *call = st && st->body.size == 1 ? st->body.nodes[0] : NULL;
+  const pm_call_node_t *cn = call && PM_NODE_TYPE(call) == PM_CALL_NODE ? (const pm_call_node_t *)call : NULL;
+  const pm_block_node_t *blk = cn && !cn->receiver && !cn->arguments && sp_pm_name_is(&ep, cn->name, "proc") &&
+    cn->block && PM_NODE_TYPE(cn->block) == PM_BLOCK_NODE ? (const pm_block_node_t *)cn->block : NULL;
+  const pm_block_parameters_node_t *bp = blk && blk->parameters && PM_NODE_TYPE(blk->parameters) == PM_BLOCK_PARAMETERS_NODE
+    ? (const pm_block_parameters_node_t *)blk->parameters : NULL;
+  const pm_parameters_node_t *ps = bp && bp->locals.size == 0 ? bp->parameters : NULL;
+  if (ps && ps->requireds.size == 1 && ps->optionals.size == 0 && !ps->rest && ps->posts.size == 0 &&
+      ps->keywords.size == 0 && !ps->keyword_rest && !ps->block &&
+      PM_NODE_TYPE(ps->requireds.nodes[0]) == PM_REQUIRED_PARAMETER_NODE && blk->body &&
+      PM_NODE_TYPE(blk->body) == PM_STATEMENTS_NODE) {
+    const pm_statements_node_t *bs = (const pm_statements_node_t *)blk->body;
+    const pm_node_t *w = bs->body.size == 1 ? bs->body.nodes[0] : NULL;
+    if (w && PM_NODE_TYPE(w) == PM_GLOBAL_VARIABLE_WRITE_NODE &&
+        sp_pm_name_is(&ep, ((const pm_global_variable_write_node_t *)w)->name, "$~")) {
+      const pm_node_t *v = ((const pm_global_variable_write_node_t *)w)->value;
+      ok = v && PM_NODE_TYPE(v) == PM_LOCAL_VARIABLE_READ_NODE &&
+           ((const pm_local_variable_read_node_t *)v)->depth == 0 &&
+           ((const pm_local_variable_read_node_t *)v)->name == ((const pm_required_parameter_node_t *)ps->requireds.nodes[0])->name;
+    }
+  }
+  pm_node_destroy(&ep, r);
+  pm_parser_free(&ep);
+  return ok;
+}
+static int sp_backref_setter_call(const pm_call_node_t *n) {
+  if (!sp_pm_name_is(g_parser, n->name, "eval") || n->block || !n->arguments || n->arguments->arguments.size != 1) return 0;
+  const pm_node_t *b = n->receiver, *a = n->arguments->arguments.nodes[0];
+  if (!b || PM_NODE_TYPE(b) != PM_CALL_NODE || PM_NODE_TYPE(a) != PM_STRING_NODE) return 0;
+  /* (`p&.binding&.eval(...)` takes the ordinary calls, nil-safe) */
+  if (PM_NODE_FLAG_P((const pm_node_t *)n, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) || PM_NODE_FLAG_P(b, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION)) return 0;
+  const pm_call_node_t *bc = (const pm_call_node_t *)b;
+  if (!sp_pm_name_is(g_parser, bc->name, "binding") || !bc->receiver || bc->arguments || bc->block) return 0;
+  return sp_backref_setter_text(&((const pm_string_node_t *)a)->unescaped);
+}
 static void emit_index_write_fields(int id, const pm_node_t *node, pm_node_t *receiver,
                                     pm_arguments_node_t *arguments, pm_node_t *value) {
   emit_ref(id, "receiver", receiver);
@@ -2723,6 +2769,7 @@ static int flatten_node(const pm_node_t *node) {
     R("arguments", n->arguments);
     R("block", n->block);
     emit_call_flags(id, node);
+    if (sp_backref_setter_call(n)) I("backref_setter", 1);
     /* `__dir__` in a required file is that file's directory: carry the file
        for the compile-time folds, which otherwise see only the entry script */
     if (!n->receiver && !n->arguments && sp_pm_name_is(g_parser, n->name, "__dir__")) {

@@ -17808,6 +17808,46 @@ sp_RbVal sp_poly_binding_receiver(sp_RbVal v) {
   return sp_raise_nomethod(sp_nomethod_msg("binding", v));
 }
 
+/* `<p>.binding.eval("proc { |m| $~ = m }")`: a Proc of one parameter that
+   assigns $~ in the frame p's block was made in, the home sp_proc_rehome
+   stamped (its capture; NULL for the outermost frame). A block that reads
+   no $~ has no home, and the assignment there is seen by no one: that
+   proc checks the argument's class in a frame of its own. */
+static void sp_proc_backref_scan(void *cap) { sp_gc_mark(cap); }
+static sp_int sp_proc_backref_run(void *cap, sp_int argc, int lex) {
+  sp_RbVal m = argc > 0 ? _sp_proc_poly_args[0] : sp_box_nil();
+  _sp_proc_kwpos = 0;
+  {
+    sp_re_frame f SP_CLEANUP(sp_re_frame_pop);
+    if (lex) sp_re_lex_enter(&f, (sp_re_home_box *)cap);
+    else sp_re_frame_push(&f);
+    sp_re_assign_last_match(m);
+  }
+  _sp_proc_poly_ret = m;
+  return 0;
+}
+static sp_int sp_proc_backref_set_fn(void *cap, sp_int argc, sp_int *args) { (void)args; return sp_proc_backref_run(cap, argc, 1); }
+static sp_int sp_proc_backref_check_fn(void *cap, sp_int argc, sp_int *args) { (void)args; return sp_proc_backref_run(cap, argc, 0); }
+sp_Proc *sp_proc_backref_setter(sp_Proc *p) {
+  if (!p) sp_raise_nomethod(sp_nomethod_msg("binding", sp_box_nil()));
+  if (!p->self_set && p->cap_scan != sp_method_proc_scan)
+    sp_raise_cls("ArgumentError", "Can't create Binding from C level Proc");
+  SP_GC_ROOT(p);   /* (its rehome, which the setter captures, lives while p does) */
+  void *home = p->rehome;
+  sp_Proc *r = sp_proc_new_meta(p->rehome_set ? (void *)sp_proc_backref_set_fn : (void *)sp_proc_backref_check_fn,
+                                home, home ? sp_proc_backref_scan : NULL, 1, FALSE, 0, NULL, NULL);
+  /* the literal's binding is p's: its self and its $~ frame */
+  r->self_rb = p->self_rb; r->self_set = p->self_set;
+  r->rehome = p->rehome; r->rehome_set = p->rehome_set;
+  return r;
+}
+sp_Proc *sp_poly_backref_setter(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC) return sp_proc_backref_setter((sp_Proc *)v.v.p);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_CURRY) sp_raise_cls("ArgumentError", "Can't create Binding from C level Proc");
+  sp_raise_nomethod(sp_nomethod_msg("binding", v));
+  return NULL;
+}
+
 sp_PolyArray *sp_bm_parameters(sp_BoundMethod *m) {
   SP_GC_ROOT(m);   /* `1.5.method(:round).parameters` hands over a Method nothing else holds */
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);

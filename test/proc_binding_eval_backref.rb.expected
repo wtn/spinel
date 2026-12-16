@@ -1,0 +1,18 @@
+"a"
+"a"
+"a"
+"a"
+[["a", "x"], "a"]
+"b"
+"c"
+"d"
+"e"
+nil
+ArgumentError: Can't create Binding from C level Proc
+TypeError: wrong argument type Integer (expected MatchData)
+ArgumentError: Can't create Binding from C level Proc
+"g"
+NoMethodError: private method 'binding' called for an instance of Integer
+"q"
+[true, "h"]
+MatchData

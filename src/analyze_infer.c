@@ -11382,6 +11382,16 @@ static TyKind infer_call_prelude(Compiler *c, int id) {
     if (pt == TY_PROC || (pt == TY_POLY && !an_proc_binding_poly_user(c)) || pt == TY_CURRY)
       return b == id ? pt : TY_POLY;
   }
+  /* `<p>.binding.eval("proc { |m| $~ = m }")`: the Proc that sets $~ in
+     the frame p was made in (sp_proc_backref_setter) */
+  if (nt_int(c->nt, id, "backref_setter", 0)) {
+    int b = nt_ref(c->nt, id, "receiver");
+    if (b >= 0 && nt_int(c->nt, b, "proc_binding", 0)) {
+      int pr = nt_ref(c->nt, b, "receiver");
+      TyKind pt = pr >= 0 ? infer_type(c, pr) : TY_UNKNOWN;
+      if (pt == TY_PROC || (pt == TY_POLY && !an_proc_binding_poly_user(c)) || pt == TY_CURRY) return TY_PROC;
+    }
+  }
   if (an_push_widens_fresh(c, id)) return TY_POLY_ARRAY;
   if (c->n_cext_extensions) {
     if (nt_int(c->nt, id, "cext_const_read", 0)) {

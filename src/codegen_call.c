@@ -27222,6 +27222,25 @@ static int emit_proc_binding_receiver(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
+/* `<p>.binding.eval("proc { |m| $~ = m }")` (backref_setter): a Proc that
+   sets $~ in the frame p's block was made in. A curry raises CRuby's
+   ArgumentError. A boxed p, where a class of the program has a `binding`
+   of its own, takes the ordinary dispatch (an_proc_binding_poly_user). */
+static int emit_proc_backref_setter(Compiler *c, int id, Buf *b) {
+  int bnd = nt_ref(c->nt, id, "receiver");
+  int pr = bnd >= 0 && nt_int(c->nt, bnd, "proc_binding", 0) ? nt_ref(c->nt, bnd, "receiver") : -1;
+  TyKind pt = pr >= 0 ? repr_of(c, pr).as_ty : TY_UNKNOWN;
+  if (pt == TY_POLY && an_proc_binding_poly_user(c)) return 0;
+  if (pt == TY_PROC) { buf_puts(b, "sp_proc_backref_setter("); emit_expr(c, pr, b); buf_puts(b, ")"); return 1; }
+  if (pt == TY_POLY) { buf_puts(b, "sp_poly_backref_setter("); emit_boxed(c, pr, b); buf_puts(b, ")"); return 1; }
+  if (pt == TY_CURRY) {
+    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, pr, b);
+    buf_puts(b, "); sp_raise_cls(\"ArgumentError\", \"Can't create Binding from C level Proc\"); (sp_Proc *)NULL; })");
+    return 1;
+  }
+  return 0;
+}
+
 /* A mixin call a documented limit would refuse, in a method only a send of
    a computed name can call (cplan_late_mixin_why): the NotImplementedError
    of the limit's text, raised where the call runs, into b in a slot of the
@@ -27284,6 +27303,7 @@ void emit_call(Compiler *c, int id, Buf *b) {
   }
   if (emit_core_class_aref_test(c, id, b)) return;
   if (nt_int(c->nt, id, "proc_binding_recv", 0) && emit_proc_binding_receiver(c, id, b)) return;
+  if (nt_int(c->nt, id, "backref_setter", 0) && emit_proc_backref_setter(c, id, b)) return;
   if (emit_call_fetch_default_first(c, id, b)) return;
   if (emit_call_env_box_read(c, id, b)) return;
   if (sp_streq(nt_str(c->nt, id, "name"), "===") &&
