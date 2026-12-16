@@ -4026,6 +4026,20 @@ static int lr_text_names(Compiler *c, int n) {
    it defines no name? The method's name, and the names of the methods that call it and of the aliases of either, are
    named by no call, no Symbol or String literal and no alias_method outside those methods (a computed send is the
    caller's concern: lr_names_take). */
+/* Is literal l the name argument of a builtin respond_to? or *method_defined?
+   query, which looks the method up and calls nothing? */
+static int lr_eval_query_arg(Compiler *c, const int *up, int np, int l) {
+  const NodeTable *nt = c->nt;
+  int as = l < np ? up[l] : -1, q = as >= 0 && as < np ? up[as] : -1;
+  if (as < 0 || nt_kind(nt, as) != NK_ArgumentsNode || q < 0 || nt_kind(nt, q) != NK_CallNode) return 0;
+  const char *qn = nt_str(nt, q, "name");
+  int ac = 0;
+  const int *av = nt_call_args(nt, q, &ac);
+  if (!qn || !is_method_presence_name_query(qn) || ac < 1 || av[0] != l || nt_ref(nt, q, "block") >= 0) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), qn)) return 0;
+  return 1;
+}
 static int lr_eval_uncalled(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   int np; const int *up = elab_node_parents(c, &np);
@@ -4075,6 +4089,7 @@ static int lr_eval_uncalled(Compiler *c, int n) {
         if (sp_streq(v, names[i])) {
           int pa = l < np ? up[l] : -1;
           if (pa >= 0 && nt_kind(nt, pa) == NK_AliasMethodNode) continue;
+          if (lr_eval_query_arg(c, up, np, l)) continue;
           return 0;
         }
     }
