@@ -11605,6 +11605,20 @@ int emit_inlined_param_target(Compiler *c, Scope *m, const char *pname,
   return 0;
 }
 
+/* A seeded Array or String taken boxed keeps the seed's contract in an inlined
+   copy as it does at the method's own entry: another class raises TypeError
+   once the arguments are bound (the entry's sp_rbs_need_box). */
+void emit_inlined_rbs_need_box(Compiler *c, Scope *m, int tag, Buf *b, int din) {
+  (void)c;
+  for (int i = 0; i < m->nparams; i++) {
+    LocalVar *pl = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+    if (!pl || !pl->rbs_box || pl->type != TY_POLY) continue;
+    emit_indent(b, din);
+    buf_printf(b, pl->is_cell ? "sp_rbs_need_box((*_cell__y%d_%s), %d);\n" : "sp_rbs_need_box(lv__y%d_%s, %d);\n",
+               tag, m->pnames[i], pl->rbs_box);
+  }
+}
+
 /* One inlined local's declaration. A local an inner block captures is reached
    through a heap CELL, and the body keeps that form when the method is inlined
    here -- so the cell is what this frame declares, under the same renamed name.

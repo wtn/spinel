@@ -581,6 +581,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     }
   }
   inl_dflt_leave(sv_dflt);
+  emit_inlined_rbs_need_box(c, m, tag, b, din);
   view_unbind(argov_saved);
   arg_layout_free(&L);
   /* the proc (proc_blk), the call-site code that runs after the arguments, as CRuby takes a block argument after them */
