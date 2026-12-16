@@ -759,24 +759,22 @@ static int ivw_index_first(const IvarWriteIndex *ix, const char *name) {
   return ix->head[ivw_hash(name) & (unsigned)(ix->cap - 1)];
 }
 
-/* Long-lived ivar-write index behind mark_empty_hash_key_ctx's write-site
-   lookups -- the ivar analogue of the compiler's local-write index
-   (comp_lvw_first_sc). The bucket key is the ivar
-   name, a syntactic property of the write node that is stable across the
-   frozen fixpoint (the defining class is confirmed by the caller per hit, so
-   scope re-homing needs no re-key). Rebuilt on node-table identity/growth, or a
-   scope-index epoch tick. */
+/* Long-lived ivar-write index behind mark_empty_hash_key_ctx and
+   nil_split_ivar_may_nil -- the ivar analogue of the compiler's local-write
+   index (comp_lvw_first_sc). The bucket key is the ivar name, a syntactic
+   property of the write node (the defining class is confirmed by the caller
+   per hit, so scope re-homing needs no re-key). Rebuilt on node-table
+   identity, growth, or version changes (which cover kind and name edits). */
 static IvarWriteIndex ivw_shared_ix;
 static const NodeTable *ivw_shared_nt = NULL;
 static int ivw_shared_ntc = -1;
-static unsigned ivw_shared_gen = 0;
+static unsigned ivw_shared_ver = 0;
 int ivw_shared_first(Compiler *c, const char *name) {
-  unsigned gen = comp_scope_index_gen();
-  if (!comp_scope_index_is_frozen() ||
-      ivw_shared_nt != c->nt || ivw_shared_ntc != c->nt->count || ivw_shared_gen != gen) {
+  const NodeTable *nt = c->nt;
+  if (ivw_shared_nt != nt || ivw_shared_ntc != nt->count || ivw_shared_ver != nt->version) {
     if (ivw_shared_nt) ivw_index_free(&ivw_shared_ix);
     ivw_index_build(c, &ivw_shared_ix);
-    ivw_shared_nt = c->nt; ivw_shared_ntc = c->nt->count; ivw_shared_gen = gen;
+    ivw_shared_nt = nt; ivw_shared_ntc = nt->count; ivw_shared_ver = nt->version;
   }
   return ivw_index_first(&ivw_shared_ix, name);
 }
@@ -10831,10 +10829,17 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
     for (int call = pi < 0 ? -1 : resume != -2 ? resume : an_calls_named_first(c, clp_call_name(sc));
          call >= 0;
          call = an_calls_named_next(call)) {
-      int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX), hit = 0;
-      if (cplan_entries_typed(c, call) || (nt_ < 0 && cplan_targets_unsettled())) out->typed = 1;
-      for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
-      if (!hit) continue;
+      int hit = 0;
+      if (cplan_entries_typed(c, call)) {
+        int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX);
+        out->typed = 1;
+        for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
+      }
+      else {
+        hit = cplan_targets_has(c, call, si);
+        if (hit < 0 && cplan_targets_unsettled()) out->typed = 1;
+      }
+      if (hit <= 0) continue;
       int an; const int *av = nt_call_args(nt, call, &an);
       int from = cla_layout_arg(c, call, si, sc, av, an, pi);
       if (from >= 0 && from < an) container_hand_on(c, av[from], NULL, NULL, out, depth);
@@ -21487,9 +21492,8 @@ int infer_for_index(Compiler *c) {
       LocalVar *lv = scope_local_intern(isc, vn);
       lv->is_block_param = 1;  /* iteration-bound: survives the write-types reset */
       et = for_local_other_writes(c, lv, vn, et);
-      /* (a String index the share rule made the handle is that String
-         already: resetting it each round kept the fixpoint from settling,
-         as infer_catch_block_params says) */
+      /* A String index held by its handle already has the required type.
+         Resetting it each round prevents convergence. */
       if (lv_is_handle_of(c, lv, et)) continue;
       if (lv->type != et) { lv_set_type(lv, et); changed = 1; }
     }
@@ -23281,6 +23285,22 @@ static int ie_class_answers_bare(Compiler *c, int root, const char *nm, int rci)
   return 0;
 }
 
+/* May a receiver other than main have its own method nm: a builtin class's,
+   or one a class of the program (not Object) defines? */
+static int ie_poly_may_own(Compiler *c, const char *nm) {
+  if (builtin_method_known_any(nm) || builtin_some_class_answers_ahead_of(nm, "Object")) return 1;
+  int obj = comp_core_class(c, CORE_OBJECT);
+  for (int k = 0; k < c->nscopes; k++) {
+    const Scope *s = &c->scopes[k];
+    if (s->name && sp_streq(s->name, nm) && s->class_id >= 0 && s->class_id != obj && !s->is_cmethod) return 1;
+  }
+  return 0;
+}
+/* Does nm name a writer (`x=`, not `==` and the like)? */
+static int ie_name_is_setter(const char *nm) {
+  size_t n = strlen(nm);
+  return n >= 2 && nm[n - 1] == '=' && nm[n - 2] != '=' && nm[n - 2] != '!' && nm[n - 2] != '<' && nm[n - 2] != '>';
+}
 static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int rci, int depth) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (root < 0 || root >= nt->count || depth > 200) return 0;
@@ -23319,6 +23339,36 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
       nt_set_self_receiver(nt, root, sn);
       changed = 1;
     }
+    /* a receiver whose class the run time knows, one that may have a method
+       of the name besides main's top-level def (an exception's message):
+       `send(:m, ...)` on it binds the receiver's own and else the def */
+    /* (`self.m` written so is the same call: the def is private, which a
+       self receiver reaches, and the dispatch on the boxed self has no arm
+       for Object's methods) */
+    else if (nm && !cls && rci == -2 && top_obj && !nt_int(nt, root, "rself_maker", 0) &&
+             ((nt_ref(nt, root, "receiver") < 0 && ie_poly_may_own(c, nm)) ||
+              (nt_kind(nt, nt_ref(nt, root, "receiver")) == NK_SelfNode &&
+               nt_ref(nt, root, "receiver") < c->parsed_nodes && !ie_name_is_setter(nm) &&
+               nt_ref(nt, root, "block") < 0 && !nt_int(nt, root, "ie_sent", 0)))) {
+      int sn = nt_new_node(nt, "SelfNode"), sym = nt_new_node(nt, "SymbolNode");
+      if (sn < 0 || sym < 0) return 0;
+      int ac = 0; const int *av = nt_call_args(nt, root, &ac);
+      int *nv = sp_xcalloc((size_t)ac + 1, sizeof *nv);
+      nv[0] = sym;
+      for (int i = 0; i < ac; i++) nv[i + 1] = av[i];
+      int na = ast_args(nt, nv, ac + 1);
+      free(nv);
+      comp_grow_node_arrays(c);
+      c->nscope[sn] = c->nscope[sym] = c->nscope[na] = c->nscope[root];
+      nt_node_set_int(nt, sn, "ie_self", 1);
+      nt_node_set_str(nt, sym, "value", nm);
+      nt_set_self_receiver(nt, root, sn);
+      nt_node_set_str(nt, root, "name", "send");
+      nt_node_set_int(nt, root, "ie_sent", 1);   /* (a send of a literal name turned back into `self.m` stays so) */
+      nt_node_set_ref(nt, root, "arguments", na);
+      nt_set_vcall(nt, root, 0);
+      changed = 1;
+    }
     if (nm && (is_instance_eval_family(nm))) skip = nt_ref(nt, root, "block");
   }
   int nr = nt_num_refs(nt, root);
@@ -23335,6 +23385,44 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
 }
 static int ie_subtree_self_calls(Compiler *c, int root, const char *cls, int depth) {
   return ie_subtree_self_calls_cls(c, root, cls, -2, depth);
+}
+/* The ivar reads and writes of an instance_eval block on an exception, as
+   instance_variable_get / _set on the rebound self: an exception's ivars
+   (a program subclass's @extra) live in the runtime's ivar map. 1 when it
+   rewrote one; an op-write (`@x += 1`) is left to the codegen path. */
+static int ie_exc_ivars(Compiler *c, int n, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0 || depth > 200) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_scope_owner_kind(k) || k == NK_BlockNode) return 0;
+  int changed = 0;
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) changed |= ie_exc_ivars(c, nt_ref_at(nt, n, i), depth + 1);
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) { changed |= ie_exc_ivars(c, ids[j], depth + 1); ids = nt_arr_at(nt, n, i, &m); }
+  }
+  if (k != NK_InstanceVariableReadNode && k != NK_InstanceVariableWriteNode) return changed;
+  const char *iv = nt_str(nt, n, "name");
+  if (!iv) return changed;
+  char *name = sp_xstrdup(iv);
+  int value = k == NK_InstanceVariableWriteNode ? nt_ref(nt, n, "value") : -1;
+  int sn = nt_new_node(nt, "SelfNode"), sym = nt_new_node(nt, "SymbolNode"), args = nt_new_node(nt, "ArgumentsNode");
+  if (sn < 0 || sym < 0 || args < 0) { free(name); return changed; }
+  comp_grow_node_arrays(c);
+  c->nscope[sn] = c->nscope[sym] = c->nscope[args] = c->nscope[n];
+  nt_node_set_int(nt, sn, "ie_self", 1);
+  nt_node_set_str(nt, sym, "value", name);
+  int av[2] = { sym, value };
+  nt_node_set_arr(nt, args, "arguments", av, value >= 0 ? 2 : 1);
+  if (value >= 0) c->bivar_table = 1;
+  nt_node_set_type(nt, n, "CallNode");
+  nt_node_set_str(nt, n, "name", value >= 0 ? "instance_variable_set" : "instance_variable_get");
+  nt_node_set_ref(nt, n, "receiver", sn);
+  nt_node_set_ref(nt, n, "arguments", args);
+  nt_node_set_ref(nt, n, "block", -1);
+  nt_set_vcall(nt, n, 0);
+  free(name);
+  return 1;
 }
 
 /* The block of Class.new or Module.new is a class body by now: a
@@ -23655,7 +23743,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
        unresolved receiver may still become one */
     if (!(rt == TY_STRING || rt == TY_INT || rt == TY_FLOAT || rt == TY_SYMBOL ||
           rt == TY_BOOL || rt == TY_RANGE || rt == TY_TIME || rt == TY_REGEX ||
-          rt == TY_COMPLEX || rt == TY_RATIONAL ||
+          rt == TY_COMPLEX || rt == TY_RATIONAL || rt == TY_EXCEPTION ||
           ty_is_array(rt) || ty_is_hash(rt))) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
@@ -23667,6 +23755,10 @@ int desugar_instance_eval_builtin(Compiler *c) {
        and refuses a write (emit_call's non-object instance_exec). Still give
        receiverless calls a `self` receiver so they dispatch on the rebound
        self rather than main. */
+    if (rt == TY_EXCEPTION) {
+      changed |= ie_exc_ivars(c, body, 0);
+      changed |= ie_exc_ivars(c, nt_ref(nt, blk, "parameters"), 0);
+    }
     if (an_subtree_has_ivar(nt, nt_ref(nt, blk, "parameters"), 0) || an_subtree_has_ivar(nt, body, 0)) {
       changed |= ie_subtree_self_calls(c, body, NULL, 0);
       continue;
@@ -31298,6 +31390,12 @@ static void cr_collect_implied(Compiler *c, const NodeTable *nt, int id, char **
   IcCall buf[64], *calls = buf;
   char cause[200];
   if (!c->ic || c->ic->scope < 0) return;
+  /* a call of a method of the program's converts an object it hands a String parameter through #to_str */
+  if (nt_kind(nt, id) == NK_CallNode && ic_defined(c, "to_str") && ic_call_converts_to_str(c, id)) {
+    if (g_dump_implicit) snprintf(cause, sizeof cause, "CallNode: an object into a String parameter of %s, line %d",
+                                  nt_str(nt, id, "name"), (int)nt_int(nt, id, "node_line", 0));
+    cr_mark_implied(c, out, n, cap, "to_str", 0, g_dump_implicit ? cause : NULL);
+  }
   int k = ic_node_calls(c, id, buf, 64);
   if (k == 0) return;
   /* a call that runs a method of the program's runs no builtin: its callbacks are the method's own */
@@ -33141,6 +33239,10 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(aw_next); free(aw_head);
   aw_next = aw_head = NULL;
   aw_nt = NULL; aw_ntc = -1; aw_buckets = 0; aw_gen = 0;
+
+  if (ivw_shared_nt) ivw_index_free(&ivw_shared_ix);
+  memset(&ivw_shared_ix, 0, sizeof ivw_shared_ix);
+  ivw_shared_nt = NULL; ivw_shared_ntc = -1; ivw_shared_ver = 0;
 
   ivn_reset(&ivn_w); ivn_reset(&ivn_a);
   ivn_all = 0; ivn_c = NULL; ivn_nt = NULL;

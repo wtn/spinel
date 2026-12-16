@@ -8843,7 +8843,7 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   if (sp_streq(name, "clear") && argc == 0) {
     NodeKind rvtc_k = nt_kind(nt, recv);
     int wb = (nt_is_lvar_or_ivar_read_kind(rvtc_k));
-    if (wb) { buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, " = "); }
+    if (wb) { buf_puts(b, "("); emit_recv_lvalue(c, recv, b); buf_puts(b, " = "); }
     buf_puts(b, "sp_poly_clear("); emit_expr(c, recv, b); buf_puts(b, ")");
     if (wb) buf_puts(b, ")");
     return 1;
@@ -10159,7 +10159,7 @@ static int emit_kernel_fn_whole_splat(Compiler *c, int kc, const char *name, int
   const int *args = nt_call_args(nt, kc, &argc);
   if (argc != 1) return 0;
   int lv = nt_ref(nt, args[0], "expression");
-  int slot = view_bind(lv, "_t%d", lt);
+  int slot = view_substitute_temp(lv, lt);
   Buf one; memset(&one, 0, sizeof one);
   Buf *sv_pre = g_pre, pre; memset(&pre, 0, sizeof pre);
   g_pre = &pre;
@@ -10983,6 +10983,9 @@ const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, vo
    jump or a label, a setjmp, a `_` name other than a temp, a frozen-literal
    guard (_fzl_) or the runtime's own (_sp_), or a #line directive unless
    line_ok. */
+/* (the generic entry's arms only: an emitter's local list there moves with
+   the arm, which is the whole function) */
+static int pd_allow_alocal;
 static int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out, char **tdecl_out, int *nt_out) {
   int cap = 64, nt = 0;
   int *tnum = sp_xmalloc(sizeof(int) * (size_t)cap);
@@ -11029,7 +11032,24 @@ static int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out
     if (!is_t) {
       int fzl = len > 5 && memcmp(w, "_fzl_", 5) == 0;
       int spn = len > 4 && (memcmp(w, "_sp_", 4) == 0 || memcmp(w, "_SP_", 4) == 0);
-      if (!fzl && !spn) { ok = 0; break; }
+      /* an emitter's own local list (`_a<n>`, `_a<n>_<k>`) the region
+         declares itself: `sp_RbVal _a4_0 = ...`, `sp_String *const _a6[] = ...` */
+      int al = 0;
+      if (!fzl && !spn && pd_allow_alocal && len > 2 && w[1] == 'a') {
+        al = 1;
+        for (size_t k = 2; k < len && al; k++) if (!((w[k] >= '0' && w[k] <= '9') || (w[k] == '_' && k > 2))) al = 0;
+        if (al) {
+          char dk[80]; int found = 0;
+          if (len < 60) {
+            for (int f = 0; f < 2 && !found; f++) {
+              int dl = snprintf(dk, sizeof dk, f ? " %.*s[] = " : " %.*s = ", (int)len, w);
+              found = memmem(r, rn, dk, (size_t)dl) != NULL;
+            }
+          }
+          al = found;
+        }
+      }
+      if (!fzl && !spn && !al) { ok = 0; break; }
       continue;
     }
     int num = atoi(w + 2);
@@ -11284,7 +11304,9 @@ static int bi_generic_fn(Compiler *c, const char *name, BuiltinEntry entry) {
     if (ok && one.p) {
       int ntm = 0, *tnum = NULL;
       char *tdecl = NULL;
+      pd_allow_alocal = 1;
       self_contained = pd_region_temps(one.p, one.len, 1, &tnum, &tdecl, &ntm);
+      pd_allow_alocal = 0;
       for (int k = 0; k < ntm && self_contained; k++)
         if (!tdecl[k] && tnum[k] != tv && tnum[k] != tr) self_contained = 0;
       free(tnum); free(tdecl);
@@ -13823,10 +13845,9 @@ static void emit_cmp_derived_eq(Compiler *c, int id, int recv, int arg, int ecid
      receiver held before its argument ran: such a receiver is read into a
      rooted temp first. */
   NodeKind rk = nt_kind(c->nt, recv);
-  int rt0 = -1;
   if (((rk == NK_InstanceVariableReadNode && subtree_may_reassign_state(c, arg)) ||
        (rk == NK_LocalVariableReadNode && operand_local_rebound_by(c, recv, arg))) &&
-      sscanf(selfb.p, "_t%d", &rt0) != 1) {
+      view_rendered_temp(recv, 0, selfb.p, NULL) < 0) {
     int ts = ++g_tmp;
     emit_indent(g_pre, g_indent);
     emit_ctype(c, rt, g_pre);
@@ -13838,9 +13859,9 @@ static void emit_cmp_derived_eq(Compiler *c, int id, int recv, int arg, int ecid
   }
   /* emit_cmp_self reads a local, an ivar or self in place; anything else it
      evaluates into a fresh `_tN`, which the dispatch then reads */
-  int t0 = g_tmp, tn = -1;
-  Buf argb = emit_cmp_self(c, arg, at, NULL);
-  int mark = sscanf(argb.p, "_t%d", &tn) == 1 && tn > t0 ? view_bind_temp(arg, tn) : -1;
+  int tn;
+  Buf argb = emit_cmp_self(c, arg, at, &tn);
+  int mark = tn >= 0 ? view_bind_temp(arg, tn) : -1;
   buf_puts(b, eq ? "(" : "(!(");
   if (ar.kind == RK_BOXED)
     buf_printf(b, "((%s).tag == SP_TAG_OBJ && (void *)(%s).v.p == (void *)(%s))", argb.p, argb.p, selfb.p);
@@ -15569,13 +15590,13 @@ static void emit_string_add_bytes(Compiler *c, int recv, int arg, Buf *b) {
       return;
     }
   }
-  /* (one-String mode: an operand that changes the left String in place,
-     `(o.a = s) + (s << "3")`, runs before the left's bytes are read; the
-     left is held as its handle) */
+  /* The argument may change the left String in place. Keep the receiver
+     alive and read its bytes only after the argument has run. */
   if (operand_may_change_string(c, arg)) {
     int ta = ++g_tmp, tb = ++g_tmp;
-    buf_printf(b, "({ sp_String *_t%d = sp_strface_h_bytes(", ta); emit_str_expr(c, recv, b);
-    buf_printf(b, "); SP_GC_ROOT(_t%d); const char *_t%d = ", ta, tb);
+    buf_printf(b, "({ sp_String *_t%d = ", ta);
+    emit_str_operand_handle(c, recv, 0, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = ", ta, tb);
     emit_str_expr(c, arg, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_str_plus(sp_strbuf_read(_t%d), _t%d); })", tb, ta, tb);
   }
@@ -24480,34 +24501,6 @@ int text_uses_tmp(const char *txt, int n) {
   return 0;
 }
 
-/* Does `txt` store into `_t<n>`, directly or through sp_strbuf_read, rather than
-   compare it with ==? Text inside a C string or character literal is a
-   program's data, not a store (`"_t1 = "` from a Ruby string), and
-   `lv_x_t1` is another name. */
-static int text_assigns_tmp(const char *txt, int n) {
-  if (!txt) return 0;
-  char want[24];
-  int wl = snprintf(want, sizeof want, "_t%d", n);
-  for (const char *q = txt; *q; q++) {
-    if (*q == '"' || *q == '\'') {
-      char quote = *q;
-      for (q++; *q && *q != quote; q++)
-        if (*q == '\\' && q[1]) q++;
-      if (!*q) break;
-      continue;
-    }
-    if (strncmp(q, want, (size_t)wl) != 0) continue;
-    if (q > txt && (q[-1] == '_' || (q[-1] >= '0' && q[-1] <= '9') ||
-                    (q[-1] >= 'a' && q[-1] <= 'z') || (q[-1] >= 'A' && q[-1] <= 'Z'))) continue;
-    const char *r = q + wl;
-    if (*r >= '0' && *r <= '9') continue;
-    if (q - txt >= 15 && strncmp(q - 15, "sp_strbuf_read(", 15) == 0 && *r == ')') r++;
-    while (*r == ' ') r++;
-    if (r[0] == '=' && r[1] != '=') return 1;
-  }
-  return 0;
-}
-
 /* the call node currently being rewritten for operand order (no re-entry) */
 static int g_operand_order_node = -1;
 /* See codegen_internal.h. */
@@ -24569,14 +24562,9 @@ static int text_is_raise_token(const char *txt) {
 /* Is this call a reader the emitter lowers to a plain field read -- an
    attr_reader or Struct member on a statically typed user object, with no
    `def` of the name winning over it? The same test the reader arm makes, so a
-   call this answers for really is `(recv)->iv_x`. *allocates is set when the
-   read builds a copy: a shared-handle String slot reads out as a fresh String
-   unless a mark hands out the handle or the live buffer. A NULL allocates
-   leaves the String marks unread (the operand-order record's walk, which
-   runs before they are final). */
-int call_is_field_read(Compiler *c, int id, int *allocates) {
+   call this answers for really is `(recv)->iv_x`. */
+int call_is_field_read(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (allocates) *allocates = 0;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
@@ -24591,16 +24579,13 @@ int call_is_field_read(Compiler *c, int id, int *allocates) {
   return 1;
 }
 
-/* See codegen_internal.h. The walk is the operand-order record's
-   (order_pure_walk); emission asks it with its two questions beside the
-   node's own shape: a node already run into a temp reads that temp, and a
-   field read that builds a copy allocates. */
+/* Emission can also read a node from a previously bound temp. */
 int subtree_is_pure_read(Compiler *c, int id) {
-  OrderWalk w = { view_ran_first, 1 };
+  OrderWalk w = { .ran = view_ran_first };
   return order_pure_walk(c, id, &w);
 }
 int subtree_code_is_pure_read(Compiler *c, int id) {
-  OrderWalk w = { NULL, 1 };
+  OrderWalk w = {0};
   return order_pure_walk(c, id, &w);
 }
 static int plain_is_attr_call(const char *nm) {
@@ -24855,9 +24840,8 @@ static int plain_calls_own(Compiler *c, int a) {
   if (a < 0) return 0;
   if (nt_kind(nt, a) == NK_CallNode) {
     const char *nm = nt_str(nt, a, "name");
-    int alloc = 0;
     if (!nm) return 1;
-    if (!plain_name_answer(c, nm, call_is_field_read(c, a, &alloc))) return 1;
+    if (!plain_name_answer(c, nm, call_is_field_read(c, a))) return 1;
     if (call_is_scalar_op(c, a) && !scalar_op_over_scalars(c, a)) return 1;
   }
   int nr = nt_num_refs(nt, a);
@@ -25767,10 +25751,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
        from an ivar it reads through boxed self. */
     int bsh = operand_binds_boxed_to_s(c, id, operand[i]) ||
               operand_binds_exc_msg(c, id, operand[i]) ||
-              /* (...and an Object method's `@x` through its boxed self that
-                 the mutator changes: its box's handle, strbuf_poly_ivar_get) */
-              (operand[i] == recv && !arg_ran_first(operand[i], 0) &&
-               strbuf_poly_ivar_get(c, operand[i]) && strbuf_poly_ivar_mutated(c, operand[i])) ||
+              (operand[i] == recv && !arg_ran_first(recv, 0) && repr_boxed_ivar_mutation(c, recv)) ||
               (repr_of(c, operand[i]).as_ty == TY_STRING &&
                !arg_ran_first(operand[i], 0) && repr_native_call_handle(c, operand[i]));
     /* (a splat's temp holds the Array it gathers, emit_splat_operand_array's
@@ -25896,8 +25877,8 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
   }
   Buf ob, call_pre; memset(&ob, 0, sizeof ob); memset(&call_pre, 0, sizeof call_pre);
   int tmp[nb];
-  int nraise = 0;
   if (ok) {
+    int first = g_n_argov;
     int held[nb], nh = 0;
     for (int i = 0; i < nb; i++) {
       if (copy[i]) {
@@ -25915,7 +25896,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
       tmp[i] = ++g_tmp;
       /* (a read that raises runs for that alone: the call keeps its own
          text, the raise its emitters fit to each slot) */
-      if (operand_raises(c, node[i])) { nraise++; continue; }
+      if (operand_raises(c, node[i])) continue;
       if (sh[i]) {
         ran_first_bind_read(node[i], tmp[i]);
         continue;
@@ -25945,20 +25926,16 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     g_pre = sv_call_pre;
     g_operand_order_node = saved_node;
     while (nh > 0) view_pop(c, held[--nh]);
-    view_unbind(g_n_argov - (nb - nraise));
-    if (text_is_raise_token(ob.p)) ok = 0;
-    /* An arm that stores back into its receiver -- a poly `[]=` splice
-       answering a new String, `@bytes = sp_poly_splice(@bytes, ...)` -- treats
-       the operand as its slot; bound, the store lands in the temp and the
-       ivar keeps the old value. */
+    /* A store to a trial temp would leave the original slot unchanged.
+       Reject the trial while its bindings are still visible. */
+    if (view_store_since(first) || text_is_raise_token(ob.p)) ok = 0;
+    view_unbind(first);
     for (int i = 0; i < nb && ok; i++) {
       int in_ob = text_uses_tmp(ob.p, tmp[i]);
       int in_cp = call_pre.p && text_uses_tmp(call_pre.p, tmp[i]);
-      int asgn = text_assigns_tmp(ob.p, tmp[i]) || (call_pre.p && text_assigns_tmp(call_pre.p, tmp[i]));
       if (copy[i]) {
         used[i] = in_ob || in_cp;
-        if (asgn) ok = 0;
-        else if (!used[i]) {
+        if (!used[i]) {
           /* If an OPA_HOLD String slot was not consumed via its temp, binding
              a later operand ahead of the call would run that operand before
              the arm reads this slot (e.g. a poly dispatch taking a handle). */
@@ -25970,7 +25947,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
         }
         continue;
       }
-      if ((!in_ob && !in_cp && !an_const_read_keeps_class(c, node[i]) && !operand_raises(c, node[i])) || asgn) ok = 0;
+      if (!in_ob && !in_cp && !an_const_read_keeps_class(c, node[i]) && !operand_raises(c, node[i])) ok = 0;
     }
     /* a single observable operand was bound only so a conversion would run
        after it; when this call converted nothing, the binding buys no order
@@ -26118,11 +26095,11 @@ static int format_method_is_own(Compiler *c, int cls, const char *nm) {
    a Hash with a default block may run it. */
 static int format_is_slot_read(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
-  int recv = nt_paren_single(c->nt, nt_ref(nt, v, "receiver")), alloc = 0;
+  int recv = nt_paren_single(c->nt, nt_ref(nt, v, "receiver"));
   if (recv < 0 || nt_ref(nt, v, "block") >= 0 || repr_as_ty(c, v) != TY_STRING ||
       !(expr_is_held_ref(c, recv) || nt_kind(nt, recv) == NK_GlobalVariableReadNode))
     return 0;
-  if (call_is_field_read(c, v, &alloc)) return !alloc;
+  if (call_is_field_read(c, v)) return 1;
   const char *nm = nt_str(nt, v, "name");
   TyKind rt = repr_as_ty(c, recv);
   int ac; const int *av = nt_call_args(nt, v, &ac);
@@ -27935,10 +27912,8 @@ void emit_call_held(Compiler *c, int id, Buf *b) {
   g_nd_call_id = nd_saved;
 }
 static void emit_call_held_body(Compiler *c, int id, Buf *b) {
-  /* equal? with a String on a side compares the identities
-     the String plan gives its operands (emit_str_equal). Asked before
-     anything of the call is emitted: an operand emitted for another arm and
-     dropped leaves its conversion hoisted ahead of the call, to run twice. */
+  /* Resolve String identity before emitting either operand. A discarded
+     arm could otherwise hoist a conversion and run it twice. */
   if (emit_str_equal(c, id, b)) return;
   if (emit_or_take_back(c, id, b, emit_at_without_array)) return;
   if (emit_or_take_back(c, id, b, emit_boxed_class_aref)) return;
@@ -28688,7 +28663,7 @@ void emit_adapter_arg_static(Compiler *c, int node, char kind, Buf *out) {
   TyKind at = repr_as_ty(c, node);
   if (kind == 's') {
     if (ty_is_string(at)) {
-      /* (one-String mode: the adapter takes the String's handle, the element) */
+      /* Pass the element handle directly to the adapter. */
       buf_puts(out, "(sp_int)(uintptr_t)");
       emit_strbuf_handle_of(c, node, out);
     }

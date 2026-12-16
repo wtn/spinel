@@ -572,11 +572,11 @@ static FxClass *fx_builtin(const char *name) {
      and Errno, whose classes (Errno::ENOENT) the runtime names: an id of
      its own below the table too */
   if (!id && (!strcmp(name, "Process") || !strcmp(name, "GC") || !strcmp(name, "Errno") || !strcmp(name, "Marshal") ||
-              !strcmp(name, "Fcntl"))) {
+              !strcmp(name, "Fcntl") || !strcmp(name, "File::Constants"))) {
     FxClass *c = fx_class_alloc(FX_EXC_CLS_BASE - L.nbuiltins, fx_name_dup(name), 1, NULL, NULL);
     fx_push_class(&L.builtins, &L.nbuiltins, &L.builtins_cap, c);
     if (name[0] == 'P') fx_process_consts(c);
-    if (name[0] == 'F') fx_fcntl_consts(c);
+    if (!strcmp(name, "Fcntl")) fx_fcntl_consts(c);
     if (name[0] == 'M') {
       fx_const_set(c, sp_sym_intern("MAJOR_VERSION"), sp_box_int(4));
       fx_const_set(c, sp_sym_intern("MINOR_VERSION"), sp_box_int(8));
@@ -605,6 +605,8 @@ static FxClass *fx_builtin(const char *name) {
   fx_push_class(&L.builtins, &L.nbuiltins, &L.builtins_cap, c);
   if (super) c->super = fx_builtin(super);
   if (mixin) fx_include_module(c, fx_builtin(mixin));
+  /* IO includes File::Constants, which comes before Enumerable */
+  if (!strcmp(name, "IO")) fx_include_module(c, fx_builtin("File::Constants"));
   return c;
 }
 
@@ -3001,6 +3003,12 @@ static sp_RbVal fx_define_proc_method(FxClass *k, int singleton, int vis, int ar
   return sp_box_sym(name);
 }
 
+/* CRuby names nil, true and false by their literal in this message. */
+static const char *fx_not_module_msg(sp_RbVal v, const FxClass *m) {
+  const char *n = m ? "Class" : v.tag == SP_TAG_NIL ? "nil" : v.tag == SP_TAG_BOOL ? (v.v.b ? "true" : "false") : sp_poly_class_name(v);
+  return sp_sprintf("wrong argument type %s (expected Module)", n);
+}
+
 /* The singleton class that extend of obj changes: that of a class is its
    metaclass. */
 static FxClass *fx_extend_target(sp_RbVal obj) {
@@ -3078,9 +3086,13 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   if (!strcmp(name, "extend") && argc >= 1 && !blk) {
     SP_GC_ROOT_RBVAL(r);
     FxClass *k = fx_singleton_of(r, 1);
+    for (int i = 0; i < argc; i++) {
+      FxClass *m = fx_class_value(argv[i]);
+      if (!m || !m->is_module)
+        sp_raise_cls("TypeError", fx_not_module_msg(argv[i], m));
+    }
     for (int i = argc - 1; i >= 0; i--) {
       FxClass *m = fx_class_value(argv[i]);
-      if (!m || !m->is_module) sp_raise_cls("TypeError", "wrong argument type (expected Module)");
       fx_extend_object(r, argv[i]);
       FxMethod *hook = fx_table_get(&m->smethods, sp_sym_intern("extended"));
       if (hook) fx_invoke(hook, argv[i], 1, &r);
@@ -3382,7 +3394,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     for (int i = 0; i < argc; i++) {
       FxClass *m = fx_class_value(argv[i]);
       if (!m || !m->is_module)
-        sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Module)", m ? "Class" : sp_poly_class_name(argv[i])));
+        sp_raise_cls("TypeError", fx_not_module_msg(argv[i], m));
     }
     for (int i = argc - 1; i >= 0; i--) {
       SP_GC_ROOT_RBVAL(r);

@@ -1542,6 +1542,9 @@ int lower_rows_check(const NodeTable *nt);   /* SPINEL_LOWER_ROWS_CHECK: the par
    (0 or 1) defs of that name: read ahead of the desugars, by absence. */
 int an_prog_never_gives(const char *nm, int defs);
 int an_prog_names_method(const char *nm);
+/* ...by a word that gives, takes away, renames or hides a method (an alias, an undef,
+   define_method, a visibility word), or names methods by a computed name at all */
+int an_prog_meta_names_method(const char *nm);
 /* May a Symbol or a String of the program run a method named `nm`? Read ahead of the desugars: unless the program
    names methods by a computed name (Compiler.names_by_value) or runs code the load record has not seen
    (elab_runs_unseen), only a Symbol that a by-name word takes as its argument or receiver (a send, a Method maker,
@@ -1595,6 +1598,7 @@ int an_send_name_is_computed(Compiler *c, int arg);
 /* Is scope si an iterator synth_struct_each generated, not a def? */
 int scope_is_struct_synth(Compiler *c, int si);
 int an_str_mutator_name(const char *nm);
+int an_str_changing_name(const char *nm);
 typedef struct { int unknown, n; TyKind ty[4]; } DynParams;
 void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out);
 /* The code under node may append to local vn in place, or hand it to a
@@ -1615,6 +1619,7 @@ TyKind infer_type(Compiler *c, int id);
    Used by rt_probe_answer (analyze_desugar.c) for a respond_to? probe on
    one of these names, which the one-shot rewrites that actually type
    them never reach (K-026 cause A). */
+int enum_alias_bare_responds(Compiler *c, const char *name, TyKind rt);   /* is name an alias a `module Enumerable` body makes with no def to copy, and rt a receiver with Enumerable behind it? */
 int rt_probe_answer(Compiler *c, int id, int *yes);   /* the respond_to? probes' answer: 1 when a probe types or a builtin receiver has the name (*yes); 0 where none was synthesized */
 int enum_unrename(NodeTable *nt, int id);
 /* empty infer_type's memo of earlier queries' answers: the start or end of
@@ -1767,6 +1772,9 @@ int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name);
 int an_rbs_range_may_end_float(Compiler *c);
 int an_rbs_range_result_uncertain(Compiler *c, const Scope *s);
 int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end node, else -1 */
+int an_frange_minmax_poly(Compiler *c, int recv);   /* its #minmax may pair an Integer bound with a Float */
+int an_frange_may_int(Compiler *c, int recv);   /* the Float Range recv holds may have an Integer bound (-Float::INFINITY..5) no literal shows */
+int an_range_may_fend(Compiler *c, int recv);   /* the Integer Range recv holds may keep a Float end (1..2.5, 1..Float::INFINITY) */
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
 int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up to Float::INFINITY, for Range#each */
 int range_lit_int_end(Compiler *c, int recv);      /* a literal with an Integer end: a walk of it stops inside the word */
@@ -1922,6 +1930,9 @@ int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose b
 int an_bang_enum_consumed(Compiler *c, int id);   /* ... the receiver of `.with_index { }`, `.each { }` or `.size` */
 int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntactic test) */
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
+int an_range_lit_may_open(Compiler *c, int rn);   /* a Range literal with a side that may be absent, nil or an infinite Float */
+int an_program_makes_open_range(Compiler *c);   /* the program may build an endless or beginless Integer Range */
+int an_poly_size_may_be_inf(Compiler *c, int recv);   /* a boxed receiver's size or count may be Infinity */
 int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc);
 int an_user_recv_defines_method(Compiler *c, const char *name);
 /* `<boxed>.binding.receiver` keeps the ordinary dispatch where a class of the
@@ -2130,12 +2141,8 @@ int std_stream_value_classes(Compiler *c, char *set);   /* classes the streams' 
 int std_stream_foreign_writer(Compiler *c);   /* an object warn cannot write to */
 int std_stream_bare_call_own(Compiler *c, int id, const char *nm);   /* bare nm reaches the program's own */
 int std_stream_io_frozen(Compiler *c);   /* the program calls freeze on an IO */
-/* The operation (StrhOp, builtin_names.h) call node `call` is on a String
-   Array, whose elements are handles, given the receiver's type rt:
-   STRH_NONE unless rt is TY_STR_ARRAY, the call's index is an Integer
-   (delete's needle a String), no argument is a splat, a keyword Hash or a
-   block argument, and no method of the program's own stands in for
-   Array's. */
+/* Builtin operation returning a stored String from a typed Array or
+   Hash (StrhOp, builtin_names.h). A reopening has its own result. */
 int strh_call_op(Compiler *c, int call, TyKind rt);
 int strh_var_read(const NodeTable *nt, int n);   /* a variable's read, whatever its kind of variable */
 int oa_args_plain(const NodeTable *nt, int id);

@@ -635,9 +635,13 @@ test-corpus: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TI
 # came from the cache), which clean-test-results leaves alone.
 TEST_TIME_DIR ?= build/test-times
 TEST_HEAVY_SECS ?= 15
+# Only the make scheduling the corpus needs to read the timing files.
+# test and test-corpus invoke these goals in a sub-make after cleanup.
+ifneq ($(filter test-run test-corpus-summary test-corpus-results,$(MAKECMDGOALS)),)
 TEST_HEAVY := $(patsubst $(TEST_TIME_DIR)/%,$(TEST_RESULT_DIR)/%,$(shell [ -d $(TEST_TIME_DIR) ] && \
   grep -rlE '^([0-9]{3,}|[0-9]{2})$$' $(TEST_TIME_DIR) 2>/dev/null | \
   while read -r f; do [ "$$(cat "$$f")" -ge $(TEST_HEAVY_SECS) ] && echo "$$f"; done))
+endif
 TEST_ALL_TARGETS := $(TEST_TARGETS) $(PKG_TEST_TARGETS)
 test-corpus-results: $(filter $(TEST_HEAVY),$(TEST_ALL_TARGETS)) $(filter-out $(TEST_HEAVY),$(TEST_ALL_TARGETS))
 # Batch the paths because absolute names for every stamp can exceed ARG_MAX.
@@ -3585,6 +3589,29 @@ result-cache-env-test:
 	if [ "$$other" != "$$base" ]; then echo "result-cache-env-test: FAIL (an unrelated variable changed the fingerprint)"; exit 1; fi; \
 	echo "result-cache-env-test: pass"
 gate-props: result-cache-env-test
+# The OpenSSL keg the Makefile finds with no brew on PATH (a `brew` that fails
+# stands in for that), among empty kegs under two scratch prefixes, a and b:
+# openssl@3, else the unversioned keg, else the last versioned one, else none.
+# CC=false fails the bare probe, so the search runs on every host. Each case
+# has a directory of its own: want CASE EXPECTED KEG...
+OPENSSL_PREFIX_TEST_DIR = build/openssl-prefix-test
+.PHONY: openssl-prefix-test
+openssl-prefix-test:
+	@d=$(CURDIR)/$(OPENSSL_PREFIX_TEST_DIR); mkdir -p $$d/bin && \
+	printf '#!/bin/sh\nexit 1\n' > $$d/bin/brew && chmod +x $$d/bin/brew && \
+	printf 'include Makefile\nopenssl-prefix-show:\n\t@echo "found:$$(OPENSSL_PREFIX)"\n' > $$d/show.mk && \
+	want() { c=$$d/$$1; w=$${2:+$$c/$$2}; shift 2; mkdir -p $$c/a/opt $$c/b/opt; \
+	  for k in "$$@"; do mkdir -p $$c/$$k; done; \
+	  got=$$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u TESTS PATH="$$d/bin:$$PATH" $(MAKE) -s -f $$d/show.mk \
+	    CC=false HOMEBREW_PREFIXES="$$c/a $$c/b" openssl-prefix-show 2>/dev/null); \
+	  if [ "$$got" != "found:$$w" ]; then echo "openssl-prefix-test: FAIL (kegs '$$*': $$got, want '$$w')"; exit 1; fi; }; \
+	want none "" && \
+	want three a/opt/openssl@3 a/opt/openssl@3 a/opt/openssl a/opt/openssl@4 && \
+	want three-second b/opt/openssl@3 a/opt/openssl@4 b/opt/openssl@3 && \
+	want plain a/opt/openssl a/opt/openssl a/opt/openssl@4 && \
+	want versioned b/opt/openssl@4 b/opt/openssl@1.1 b/opt/openssl@4 && \
+	echo "openssl-prefix-test: pass"
+gate-props: openssl-prefix-test
 # A `<test>.rb.opt` file beside a test names the C optimization flag it is
 # compiled with (`-O0`), for a test whose C is a shape the optimizer does not
 # finish: test/cmethod_chain_reachability.rb's 24-deep static-inline chain,
@@ -3635,6 +3662,8 @@ $(TEST_RESULT_DIR):
 # that has to reach a descriptor past FD_SETSIZE (io_select_high_fd, #4314)
 # cannot get there under a 1024 soft limit, and a shell that refuses the
 # raise leaves the test to fall back to whatever it can open.
+# Most outputs already match byte for byte with no stderr. Normalize CRLF
+# only on the slow path, which also needs the normalized files for diffs.
 define RUN_ONE_TEST
 @ulimit -n 4096 2>/dev/null || true; \
 tmpdir=$$(mktemp -d /tmp/spinel-test.XXXXXX); \
@@ -3650,8 +3679,10 @@ args=""; \
 if [ -f "$<.args" ]; then args=$$(cat "$<.args"); fi; \
 stdinf=/dev/null; \
 if [ -f "$<.stdin" ]; then stdinf="$<.stdin"; fi; \
-rm -f "$@.diff" "$@.cached" "$@.plan" "$@.err"; \
-t0=$$(date +%s); \
+for suffix in diff cached plan err; do \
+  if [ -e "$@.$$suffix" ] || [ -L "$@.$$suffix" ]; then rm -f "$@.diff" "$@.cached" "$@.plan" "$@.err"; break; fi; \
+done; \
+if [ -n "$${BASH_VERSION:-}" ] && [ -n "$${SECONDS:-}" ]; then t0=$$SECONDS; else t0=$$(date +%s); fi; \
 noexp=""; \
 case "$<" in test/*/*) ;; test/*) if [ ! -f "$<.expected" ]; then \
   noexp="$<: no $<.expected"; \
@@ -3659,7 +3690,10 @@ case "$<" in test/*/*) ;; test/*) if [ ! -f "$<.expected" ]; then \
 fi;; esac; \
 ckey=""; hit=0; own=0; \
 { $(SPINEL) "$<" $(SP_OV_FLAG) $(TEST_PLAN_CHECK) -c --no-line-map -o "$$cfile" 2>"$$tmpdir/sperr"; sprc=$$?; \
-  if [ -n "$(TEST_PLAN_CHECK)" ]; then { sed -n "/^plan-check:/s|^|$<: |p" "$$tmpdir/sperr"; \
+  if [ -n "$(TEST_PLAN_CHECK)" ]; then { \
+    while IFS= read -r line || [ -n "$${line:-}" ]; do \
+      case "$$line" in plan-check:*) printf '%s: %s\n' "$<" "$$line";; esac; \
+    done < "$$tmpdir/sperr"; \
     [ "$$sprc" -eq 0 ] || echo "$<: plan-check-exit: $$sprc"; } > "$@.plan"; fi; \
   [ "$$sprc" -eq 0 ]; } && \
 perl tools/test_c_metadata.pl < "$$cfile" > "$$tmpdir/cmeta" && \
@@ -3705,7 +3739,7 @@ perl tools/test_c_metadata.pl < "$$cfile" > "$$tmpdir/cmeta" && \
       *) cacheable=0; [ -z "$(TEST_SINGLE_INVOKE)" ] || pchuse="";; \
     esac; \
   done; \
-  if [ $$cacheable = 1 ] && [ -f "$<.expected" ]; then \
+  if [ "$${GATE_CACHE:-1}" != 0 ] && [ $$cacheable = 1 ] && [ -f "$<.expected" ]; then \
     $(RESULT_LOOKUP) "$$tmpdir/ckey" "$$tmpdir/chit" "$<" "$$cfile" \
       "$(RESULT_CACHE_FP)|$(RESULT_CACHE_HARNESS)|$(CC)|$(TEST_SINGLE_INVOKE)|$(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $$pchuse -Ilib|$$natobjs $$rtlib $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS)|$(TIMEOUT10)" \
       "$<.expected" "$<.err.expected" "$<.args" "$<.stdin" 2>/dev/null && hit=1; \
@@ -3733,24 +3767,31 @@ elif [ $$built -eq 0 ] && [ -n "$$noexp" ]; then \
   if [ -t 1 ]; then printf F; fi; \
 elif [ $$built -eq 0 ]; then \
   if [ -f "$<.expected" ]; then \
-    $(STRIP_CR) "$<.expected" >"$$exp.n"; \
+    exp_src="$<.expected"; \
   else \
+    exp_src="$$exp"; \
     $(TIMEOUT10) $(REF_RUBY) "$<" $$args <"$$stdinf" >"$$exp" 2>/dev/null; \
     ruby_rc=$$?; \
     if [ $$ruby_rc -ne 0 ] && [ "$(REF_RUBY)" != "ruby" ]; then \
       $(TIMEOUT10) ruby "$<" $$args <"$$stdinf" >"$$exp" 2>/dev/null; \
     fi; \
-    $(STRIP_CR) "$$exp" >"$$exp.n"; \
   fi; \
   $(TIMEOUT10) "$$bin" $$args <"$$stdinf" >"$$act" 2>"$$acterr"; run_rc=$$?; \
-  $(STRIP_CR) "$$act" >"$$act.n"; \
-  $(STRIP_CR) "$$acterr" >"$$acterr.n"; \
-  if [ -f "$<.err.expected" ]; then \
-    $(STRIP_CR) "$<.err.expected" >"$$experr.n"; \
+  matched=0; \
+  if [ "$$run_rc" -lt 129 ] && [ ! -f "$<.err.expected" ] && [ ! -s "$$acterr" ] && cmp -s "$$exp_src" "$$act"; then \
+    matched=1; \
   else \
-    : > "$$experr.n"; \
+    $(STRIP_CR) "$$exp_src" >"$$exp.n"; \
+    $(STRIP_CR) "$$act" >"$$act.n"; \
+    $(STRIP_CR) "$$acterr" >"$$acterr.n"; \
+    if [ -f "$<.err.expected" ]; then \
+      $(STRIP_CR) "$<.err.expected" >"$$experr.n"; \
+    else \
+      : > "$$experr.n"; \
+    fi; \
+    if cmp -s "$$exp.n" "$$act.n" && cmp -s "$$experr.n" "$$acterr.n" && [ "$$run_rc" -lt 129 ]; then matched=1; fi; \
   fi; \
-  if cmp -s "$$exp.n" "$$act.n" && cmp -s "$$experr.n" "$$acterr.n" && [ "$$run_rc" -lt 129 ]; then \
+  if [ $$matched = 1 ]; then \
     echo PASS > "$@"; \
     if [ -n "$$ckey" ]; then echo PASS | tools/result_cache.sh put "$$ckey"; fi; \
     if [ -t 1 ]; then printf .; fi; \
@@ -3769,7 +3810,10 @@ else \
   if [ -t 1 ]; then printf E; fi; \
 fi; \
 if [ $$own = 1 ]; then tools/result_cache.sh release "$$ckey"; fi; \
-if [ $$hit = 0 ]; then { [ -d $(TEST_TIME_DIR) ] || mkdir -p $(TEST_TIME_DIR); } && echo $$(($$(date +%s) - t0)) > $(TEST_TIME_DIR)/$(notdir $@); fi; \
+if [ $$hit = 0 ]; then \
+  if [ -n "$${BASH_VERSION:-}" ] && [ -n "$${SECONDS:-}" ]; then t1=$$SECONDS; else t1=$$(date +%s); fi; \
+  { [ -d $(TEST_TIME_DIR) ] || mkdir -p $(TEST_TIME_DIR); } && echo $$((t1 - t0)) > $(TEST_TIME_DIR)/$(notdir $@); \
+fi; \
 rm -f "$$cfile" "$$cfile.o"; \
 rm -rf "$$tmpdir"
 endef
