@@ -39933,9 +39933,15 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int str_any = variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
   if (variadic != 2 && !kfn_own && !splat_recv_is_builtin_literal(nt, id) && !cplan_builtin_call(c, id) &&
       !splat_recv_is_builtin_subclass(c, id, cnm)) {
+    int plain_str = recv >= 0 && infer_type(c, recv) == TY_STRING;
+    int core_str = comp_core_class(c, CORE_STRING);
     for (int si = 0; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];
       if (!s->name || !sp_streq(s->name, cnm)) continue;
+      /* (a String subclass's own method is not the one a plain String,
+         `to_str` in SafeBuffer's `def gsub(*, **)`, reaches) */
+      if (plain_str && s->class_id >= 0 && s->class_id != core_str && !s->is_cmethod &&
+          comp_super_bowner(c, s, cnm) && sp_streq(comp_super_bowner(c, s, cnm), "String")) continue;
       /* A constructor's receiver names its class: another class's own
          `def self.new` is not the one `Hash.new` reaches. */
       if (ctor >= 0 && splat_ctor_other_cnew(c, s, recv)) continue;
