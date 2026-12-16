@@ -32284,7 +32284,8 @@ int desugar_builtin_scalar_defs(Compiler *c) {
       for (int m = 0; m < odef_n[k]; m++)
         if (sp_streq(odef_name[k][m], cn0) && odef_def[k][m] >= 0) { bx = k; gd = odef_def[k][m]; break; }
     }
-    if (gd < 0) continue;
+    /* (a call that binds the builtin's own method, nt_mark_builtin_call, takes no copy of a reopen's) */
+    if (gd < 0 || nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY)) continue;
     /* a private or protected method's copy takes no call with an explicit
        receiver other than self (`__self` in a copy); with more than one
        version, the one the call picks answers (desugar_builtin_scalar_calls) */
@@ -36680,11 +36681,11 @@ static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int
   int ar = 0;
   if (!builtin_method_arity(cls, od, &ar) || ar > 8) return 0;
   /* (a class that defines the name after the alias, `alias_method :plus_y, :+` then `alias_method :+, :plus_x`,
-     takes the forwarder too: its call is the builtin's; one defined before the alias is the class's own. Not
-     Integer's, whose reopened methods are lowered per representation, a Bigint one too, nor one a call passes
-     another count or a keyword: the forwarder takes the builtin's fixed count) */
-  if (alias_class_defines(nt, cls, od, n0) && (sp_streq(cls, "Integer") || alias_class_defines_upto(nt, cls, od, n0, body, k) ||
-                                              !alias_calls_fit(nt, nw, ar, n0)))
+     takes the forwarder too: its call is the builtin's; one defined before the alias is the class's own. Not one
+     a call passes another count or a keyword: the forwarder takes the builtin's fixed count. Nor an Integer method
+     of no fixed count, inspect or to_s, whose splat forwarder has no Integer lowering) */
+  if (alias_class_defines(nt, cls, od, n0) && (alias_class_defines_upto(nt, cls, od, n0, body, k) ||
+                                              !alias_calls_fit(nt, nw, ar, n0) || (ar < 0 && sp_streq(cls, "Integer"))))
     return 0;
   char odc[256]; snprintf(odc, sizeof odc, "%s", od);
   int fd = alias_builtin_forwarder(nt, s, nw, odc, ar, n0);
