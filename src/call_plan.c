@@ -17363,6 +17363,7 @@ static const char *cplan_binding_what(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !sp_streq(nm, "binding")) return NULL;
+  if (an_bare_binding(nt, id)) return NULL;           /* a Binding of its self (proc_binding_selves) */
   if (nt_ref(nt, id, "receiver") >= 0) return NULL;             /* Kernel#binding is receiverless */
   int args = nt_ref(nt, id, "arguments");
   if (args >= 0) { int ac = 0; nt_arr(nt, args, "arguments", &ac); if (ac > 0) return NULL; }

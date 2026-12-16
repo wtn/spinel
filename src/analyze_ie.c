@@ -1820,6 +1820,25 @@ void proc_binding_selves(Compiler *c) {
     nt_node_set_int(nt, b, "proc_binding", 1);
     any = 1;
   }
+  /* Kernel#binding kept as a value (`binding` alone, or on self): a Binding
+     that carries the self it runs with, a SelfNode in its scope
+     (sp_binding_new); a class of the program's own `binding` takes the
+     ordinary call */
+  for (int id = 0; id < n0 && !an_user_recv_defines_method(c, "binding"); id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "binding") ||
+        nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "proc_binding", 0) || nt_ref(nt, id, "binding_self") >= 0) continue;
+    int r = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), ac = 0;
+    if (args >= 0) nt_arr(nt, args, "arguments", &ac);
+    if (ac || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) continue;
+    /* (`binding.eval(...)` stays refused: an AOT binary has no evaluator for its string) */
+    int up = nt_parents(nt)[id];
+    if (up >= 0 && nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id && nt_str(nt, up, "name") &&
+        sp_streq(nt_str(nt, up, "name"), "eval")) continue;
+    int sn = ie_rself_new_self(c, id);
+    if (sn < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    nt_node_set_ref(nt, id, "binding_self", sn);
+    nt_node_set_int(nt, id, "bare_binding", 1);
+  }
   if (!any) return;
   unsigned char *live = ie_live_nodes(nt);
   for (int id = 0; id < n0; id++) {

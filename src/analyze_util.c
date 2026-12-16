@@ -5806,6 +5806,16 @@ int an_user_recv_defines_method(Compiler *c, const char *name) {
 }
 /* See analyze.h. */
 int an_proc_binding_poly_user(Compiler *c) { return an_user_recv_defines_method(c, "binding"); }
+/* (a pass after the mark may make the call another, as the numbered
+   parameter's local_variable_get turns its `binding` into a `new`) */
+int an_bare_binding(const NodeTable *nt, int id) {
+  return nt_int(nt, id, "bare_binding", 0) && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "binding");
+}
+int an_program_makes_bindings(Compiler *c) {
+  for (int id = an_calls_named_first(c, "binding"); id >= 0; id = an_calls_named_next(id))
+    if (an_bare_binding(c->nt, id)) return 1;
+  return 0;
+}
 /* A call of merge!, update or fetch_values with no argument is a Hash or Array
    method only when the program defines no method of that name: with one (on
    Hash, Array, Object, a module they include or prepend, ...) or an alias to

@@ -27284,6 +27284,11 @@ void emit_call(Compiler *c, int id, Buf *b) {
   }
   if (emit_core_class_aref_test(c, id, b)) return;
   if (nt_int(c->nt, id, "proc_binding_recv", 0) && emit_proc_binding_receiver(c, id, b)) return;
+  /* Kernel#binding kept as a value: a Binding of the self it runs with (proc_binding_selves) */
+  if (an_bare_binding(c->nt, id)) {
+    buf_puts(b, "sp_binding_new("); emit_boxed(c, nt_ref(c->nt, id, "binding_self"), b); buf_puts(b, ")");
+    return;
+  }
   if (emit_call_fetch_default_first(c, id, b)) return;
   if (emit_call_env_box_read(c, id, b)) return;
   if (sp_streq(nt_str(c->nt, id, "name"), "===") &&

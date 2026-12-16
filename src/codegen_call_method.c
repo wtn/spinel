@@ -4485,7 +4485,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       /* #receiver is also an exception's, so take this arm only when the
          program builds Method objects at all and no user class owns the
          name (#3692) */
-      (!rm->needs_methods || an_program_builds_methods(c)) &&
+      (!rm->needs_methods || an_program_builds_methods(c) || (rm->op == POLY_MREAD_RECEIVER && an_program_makes_bindings(c))) &&
       /* #name also names a Class and an Encoding, #receiver an exception's:
          take this arm only where the result slot is the boxed one those other
          readings do not use */
@@ -4537,6 +4537,9 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
            id in its first field, which is how any boxed object names its
            class; a true or a false is the value its kind says it is */
         buf_printf(b, "sp_bm_receiver((sp_BoundMethod *)_t%d.v.p)", t);
+        /* a Binding's self (sp_binding_new) */
+        if (an_program_makes_bindings(c))
+          buf_printf(b, " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_BINDING ? ((sp_Binding *)_t%d.v.p)->self", t, t, t);
         break;
       default:
         break;

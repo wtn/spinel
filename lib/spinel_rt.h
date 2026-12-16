@@ -135,7 +135,7 @@ static inline void sp_builtin_cls_ids_distinct(int id) {
     case SP_BUILTIN_BIG_RATIONAL: case SP_BUILTIN_FLOAT_RANGE:
     case SP_BUILTIN_STR_RANGE: case SP_BUILTIN_OPENSTRUCT:
     case SP_BUILTIN_RANDOM: case SP_BUILTIN_ARGF: case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE:
-    case SP_BUILTIN_ENV: case SP_BUILTIN_RANGE_SUB:
+    case SP_BUILTIN_ENV: case SP_BUILTIN_RANGE_SUB: case SP_BUILTIN_BINDING:
     case SP_BUILTIN_PROCESS_STATUS:   /* agentwm/dvtm: Process.waitpid2's boxed
                                           return value, dispatches signaled?/exited?/
                                           termsig/... via runtime type tag. */
@@ -5523,6 +5523,8 @@ SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
 }
 SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   sp_exc_stage_recv(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BINDING)
+    sp_raise_cls("NotImplementedError", sp_sprintf("spinel: Binding#%s is not supported (an AOT binary has no local environment to reify; a Binding answers #receiver)", m));
   const char *d = sp_nomethod_recv_desc(v);
   if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
@@ -13291,6 +13293,10 @@ sp_RbVal sp_poly_source_location(sp_RbVal v);
    The boxed form answers by its class. */
 sp_RbVal sp_proc_binding_receiver(sp_Proc *p);
 sp_RbVal sp_poly_binding_receiver(sp_RbVal v);
+/* Kernel#binding as a value: the self it was made in, which #receiver
+   answers; its other methods raise NotImplementedError (sp_nomethod_msg) */
+typedef struct sp_Binding { sp_RbVal self; } sp_Binding;
+sp_RbVal sp_binding_new(sp_RbVal self);
 /* #parameters from the list the bind site stamped (sp_BoundMethod.params):
    [kind] or [kind, name] per entry */
 sp_PolyArray *sp_bm_parameters(sp_BoundMethod *m);

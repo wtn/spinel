@@ -755,6 +755,7 @@ void *sp_pl_realloc(void *p, size_t newn);   /* lib/sp_slab.c: a slab block know
    sp_box_obj puts the id of that kind (sp_rangesub_kind) in the box, so a
    boxed instance is a Range of one of the five kinds above. */
 #define SP_BUILTIN_RANGE_SUB     (-55)
+#define SP_BUILTIN_BINDING       (-56)  /* Kernel#binding (sp_Binding *): the self it was made in */
 int sp_rangesub_kind(void *p);
 #define SP_BUILTIN_YIELDER       (-49)  /* Enumerator::Yielder: the generator's
                                           block parameter as a VALUE, for a
