@@ -19486,6 +19486,13 @@ sp_PolyArray *sp_enum_hash_side(sp_RbVal h, int keyside) {
   }
   return r;
 }
+/* The Enumerator of a value with no each: CRuby builds it lazily and raises NoMethodError only once it is iterated */
+typedef struct { sp_RbVal recv; } sp_noeach_cap;
+static void sp_noeach_cap_scan(void *p) { sp_mark_rbval(((sp_noeach_cap *)p)->recv); }
+static void sp_noeach_gen(sp_Fiber *f) {
+  sp_noeach_cap *cap = (sp_noeach_cap *)f->user_data;
+  sp_raise_cls("NoMethodError", sp_nomethod_msg("each", cap->recv));
+}
 sp_Enumerator *sp_poly_enum_for_each(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && v.v.p) {
     if (v.cls_id == SP_BUILTIN_ENUMERATOR) return (sp_Enumerator *)v.v.p;
@@ -19493,8 +19500,11 @@ sp_Enumerator *sp_poly_enum_for_each(sp_RbVal v) { v = sp_arr_res(v);
         v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE)
       return sp_Enumerator_new_from(v);
   }
-  sp_raise_cls("NoMethodError", sp_nomethod_msg("each", v));
-  return NULL;
+  SP_GC_ROOT_RBVAL(v);
+  sp_noeach_cap *cap = (sp_noeach_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_noeach_cap_scan);
+  cap->recv = v;
+  SP_GC_ROOT(cap);
+  return sp_Enumerator_new_gen(sp_noeach_gen, cap, sp_box_nil());
 }
 sp_Enumerator *sp_poly_blockless_enum(sp_RbVal v, const char *m, sp_bool hash_filter) {
   if (v.tag != SP_TAG_OBJ || !v.v.p || v.cls_id == SP_BUILTIN_STRBUF)
