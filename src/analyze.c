@@ -44313,6 +44313,58 @@ static void mark_enum_super(NodeTable *nt, int n, const char *mn) {
   nt_node_set_int(nt, n, "enum_super", 1);
 }
 
+/* Super id from a method of scope s with a `**` and no keywords, into String's method mname (owner), one that takes no
+   keyword: the `**` passed as CRuby passes it to such a method, nothing for an empty Hash and the Hash
+   as the last positional argument for any other, `*(kw.empty? ? [] : [kw])`, which the spread on the length takes.
+   A bare super is spelled as a call (super_zsuper_args) first. 1 when it rewrote. */
+static int super_kwrest_as_positional(Compiler *c, int id, Scope *s, const int *par, const char *owner, const char *mname) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
+  int kwr = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1;
+  /* (a C method's facts list no keyword even where it takes some, String#encode's: the String methods known to take
+     none) */
+  static const char *const kw_free[] = { "sub", "sub!", "gsub", "gsub!", "tr", "tr!", "tr_s", "tr_s!", NULL };
+  if (kwr < 0 || nt_kind(nt, kwr) != NK_KeywordRestParameterNode || (nt_arr(nt, pn, "keywords", &kn), kn) ||
+      !owner || !mname || !sp_streq(owner, "String") || !str_in(mname, kw_free) ||
+      !builtin_method_params(owner, mname, NULL) || builtin_method_hands_keywords(owner, mname))
+    return 0;
+  const char *kname = nt_str(nt, kwr, "name") ? nt_str(nt, kwr, "name") : "__anon_kwrest";
+  int bare = nt_kind(nt, id) == NK_ForwardingSuperNode;
+  int args = bare ? super_zsuper_args(c, id, s, par, 1) : nt_ref(nt, id, "arguments"), n = 0, en = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+  int kh = nt_argv_kwh(nt, av, n);
+  const int *el = kh >= 0 ? nt_arr(nt, kh, "elements", &en) : NULL;
+  if (!el || en != 1 || nt_kind(nt, el[0]) != NK_AssocSplatNode || n > 64) return 0;
+  int v = nt_ref(nt, el[0], "value");
+  const char *vn = v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
+  if (v >= 0 && !(vn && sp_streq(vn, kname))) return 0;
+  int ids[64];
+  memcpy(ids, av, sizeof(int) * (size_t)n);
+  int none = arysub_node(c, "ArrayNode", id), one = arysub_node(c, "ArrayNode", id), sp = arysub_node(c, "SplatNode", id);
+  if (none < 0 || one < 0 || sp < 0) return 0;
+  int rd = zsuper_read(c, id, kname);
+  nt_node_set_arr(nt, one, "elements", &rd, 1);
+  int base = nt->count;
+  int test = sd_bcall(nt, "empty?", zsuper_read(c, id, kname), NULL, 0);
+  int tail = sd_if(nt, test, none, one);
+  /* (a `*` just before it takes the tail as one list, `*(rest + tail)`: a list literal of splats does not spread) */
+  int rs = n >= 2 && nt_kind(nt, ids[n - 2]) == NK_SplatNode ? ids[n - 2] : -1;
+  if (rs >= 0) {
+    int rx = nt_ref(nt, rs, "expression");
+    if (rx < 0) rx = zsuper_read(c, id, "__anon_rest");
+    tail = sd_bcall(nt, "+", rx, &tail, 1);
+  }
+  nt_node_set_ref(nt, sp, "expression", tail);
+  comp_stamp_scope_from(c, base, id);
+  if (rs >= 0) n--;
+  ids[n - 1] = sp;
+  int na = arysub_args(c, id, ids, n);
+  if (na < 0) return 0;
+  if (bare) nt_node_set_type(nt, id, "SuperNode");
+  nt_node_set_ref(nt, id, "arguments", na);
+  return 1;
+}
+
 /* Each `super` the call plan finds no method of the program's for, whose
    builtin owner has a call path from a program object's self
    (CallPlan.bpath), is the builtin's own call on self: its name, with
@@ -44359,6 +44411,11 @@ static void lower_builtin_supers(Compiler *c) {
     /* (a `super(...)` that passes what a bare super does, SAS_BARE, is spelled as one: the slots the calls' arity gave
        the `...`, the keywords among them, and the block, lower_super_call's) */
     unsigned sh = cplan_super_args_shape(c, id, s);
+    if ((sh & SAS_KW) && (path == BSP_OBJECT || path == BSP_ARRAY) && !s->is_cmethod &&
+        super_kwrest_as_positional(c, id, s, par0, sp.bowner, mname)) {
+      k = nt_kind(nt, id);
+      sh = cplan_super_args_shape(c, id, s);
+    }
     int bare = k == NK_ForwardingSuperNode || (path == BSP_OBJECT && (sh & SAS_BARE));
     int args = bare ? super_zsuper_args(c, id, s, par0, enum_super || path == BSP_ARRAY || k == NK_SuperNode) : nt_ref(nt, id, "arguments");
     /* (a splat into Enumerable's definition, which takes none, has no route that spreads it yet: the super stays) */
