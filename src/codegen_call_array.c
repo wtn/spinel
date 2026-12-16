@@ -3258,7 +3258,7 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
     int tc = ++g_tmp;
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d);\n", tc, tc);
-    return view_bind(n, "(_t%d = sp_strbuf_read_own(_t%d))", tc, t);
+    return view_bind(n, "sp_strbuf_read_own_at(&_t%d, _t%d)", tc, t);
   }
   /* a Range subclass instance's Range: boxed under its kind's id, which the
      instance says (sp_box_obj), so the call is a boxed Range's */
