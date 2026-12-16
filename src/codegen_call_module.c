@@ -101,6 +101,7 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       "          sp_process_spawn_fail(_t%d, \"ArgumentError\", \"wrong exec redirect\"); "
       "        } "
       "      }\nelse if (_fdv.tag == SP_TAG_INT) { "
+      "        sp_process_fd_past_check(_fdv, _t%d, \"wrong exec redirect\"); "
       "        sp_PolyArray_push(_t%d, sp_box_int((int)_fdv.v.i)); "
       "      }\nelse { "
       "        sp_process_spawn_fail(_t%d, \"ArgumentError\", \"wrong exec redirect\"); "
@@ -145,6 +146,7 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       town,
       topts,
       topts,
+      town,
       town,
       topts,
       town,
