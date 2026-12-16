@@ -6187,6 +6187,13 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        diverge from CRuby with no signal). Mirrors the value-position read of an
        unresolved constant. The raise expression is int-typed, so an ivar slot
        assigned from it still compiles. */
+    /* a `Hash.new` no use narrowed is built as emit_boxed builds it where its
+       value is boxed: read for its effect, or as a block's value, it has
+       no other form */
+    if (cn && sp_streq(cn, "Hash") && repr_of(c, id).untyped && nt_ref(nt, id, "block") < 0) {
+      emit_boxed(c, id, b);
+      { *out = 1; return 1; }
+    }
     if (cn) {
       TyKind nret = repr_as_ty(c, id);
       const char *ndflt = (is_scalar_ret(nret) && nret != TY_UNKNOWN)
