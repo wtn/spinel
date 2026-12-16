@@ -2931,6 +2931,11 @@ static inline const char *sp_strbuf_read_own(sp_String *h) {
   if (h && SP_UNLIKELY(sp_String_is_frozen(h))) return sp_String_cstr(h);
   return h ? sp_str_concat(sp_String_cstr(h), (&("\xff")[1])) : NULL;
 }
+/* ...into the rooted slot *at, which a read named twice in one expression
+   (a String subclass instance's String face) writes through a call */
+static inline const char *sp_strbuf_read_own_at(const char **at, sp_String *h) {
+  return *at = sp_strbuf_read_own(h);
+}
 /* each_codepoint / codepoints with a block: NULL when the String is
    single-byte at the call (binary, or every byte 7-bit), which CRuby walks
    byte by byte over its current contents as each_byte does; otherwise the

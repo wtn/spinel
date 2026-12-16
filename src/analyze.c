@@ -39580,6 +39580,27 @@ int desugar_builtin_kwsplat_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* The `**h`, or literal keywords that name a key the builtin does not take, of call id, a lowered super's call into
+   a builtin of one keyword (kwb_rows), bound as desugar_builtin_kwsplat_at binds a written call's: that row ran
+   before the super was a call, and leaves a call of a name the program defines */
+static void kwb_bind_lowered(Compiler *c, int id, const char *mname, Scope *sc) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int row = nt_kind(nt, id) == NK_CallNode && kwb_is(nt_str(nt, id, "name"), mname) ? kwb_row(mname) : -1;
+  int an = row >= 0 ? nt_ref(nt, id, "arguments") : -1, n = 0, en = 0, args[16], lit = -1;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+  if (n < 1 || n > 16 || nt_argv_kwh(nt, av, n) < 0) return;
+  for (int i = 0; i < n; i++) args[i] = av[i];
+  int base = nt->count;
+  const int *el = nt_arr(nt, args[n - 1], "elements", &en);
+  if (en == 1 && nt_kind(nt, el[0]) == NK_AssocSplatNode && nt_ref(nt, el[0], "value") >= 0)
+    args[n - 1] = kwb_explicit(nt, kwb_rows[row][1], kwb_rows[row][2], nt_ref(nt, el[0], "value"), sc);
+  else if ((lit = kwb_unknown_literal(nt, row, args[n - 1])) >= 0)
+    args[n - 1] = kwb_explicit(nt, kwb_rows[row][1], kwb_rows[row][2], lit, sc);
+  else return;
+  nt_node_set_arr(nt, an, "arguments", args, n);
+  comp_stamp_scope_from(c, base, id);
+}
+
 static void desugar_begin_args(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -44387,6 +44408,8 @@ static void lower_builtin_supers(Compiler *c) {
                                     (path == BSP_OBJECT && !(elems && sp_streq(mn, "sum")) && !object_method_reads_block(mn)));
     lower_super_call(c, id, s, mn, prep_init ? 1 : 0, args, blk, kfn, own_blk_only);
     c->scopes[st->idx].super_lowered = 1;
+    /* (the call, or each arm of its split on block_given?, binds the one keyword of the builtin it reaches) */
+    for (int n = id, m1 = nt->count; n < m1; n = n == id ? pre : n + 1) kwb_bind_lowered(c, n, mn, s);
     int m0 = nt->count;
     /* (the call, or for sum, which takes the method's block, each arm of its split on block_given?) */
     for (int n = id; elems && n < m0; n = n == id ? pre : n + 1) {
