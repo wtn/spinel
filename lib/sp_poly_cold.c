@@ -3170,18 +3170,10 @@ static int sp_process_redirect_slot(sp_RbVal key) {
   return strcmp(name, "in") == 0 ? 0 : strcmp(name, "out") == 0 ? 1 :
          strcmp(name, "err") == 0 ? 2 : -1;
 }
-/* A descriptor number is a C int: one past it raises CRuby's RangeError
-   before the number is narrowed (`3 => 0x100000001` would name 1). A
-   Bignum is past it wherever sp_int ends (on a 32-bit machine 0x100000001
-   is one already), and raises the same, with its own digits. */
-void sp_process_fd_range_box(sp_RbVal v) {
-  if (v.tag != SP_TAG_BIGINT) return;
-  const char *d = sp_bigint_to_s((sp_Bigint *)v.v.p);
-  sp_raise_cls("RangeError", sp_sprintf("integer %s too %s to convert to 'int'", d, d[0] == '-' ? "small" : "big"));
-}
-/* An Integer past a C int as a redirect value: CRuby's RangeError within its Fixnum range (-2**62 to 2**62 - 1) and
-   ArgumentError beyond it, after the copies this spawn made for its earlier slots are released. */
-void sp_process_fd_value_check(sp_RbVal v, int *owned) {
+/* An Integer past a C int as a descriptor: CRuby's RangeError within its Fixnum range (-2**62 to 2**62 - 1) and
+   ArgumentError with the message of its position beyond it. The copies this spawn made for its earlier slots are
+   released first when owned is given. */
+void sp_process_fd_past_check(sp_RbVal v, int *owned, const char *beyond) {
   const char *d = NULL;
   if (v.tag == SP_TAG_BIGINT) d = sp_bigint_to_s((sp_Bigint *)v.v.p);
   else if (v.tag == SP_TAG_INT && (v.v.i > 0x7fffffff || v.v.i < -0x7fffffff - 1)) d = sp_sprintf("%lld", (long long)v.v.i);
@@ -3189,28 +3181,24 @@ void sp_process_fd_value_check(sp_RbVal v, int *owned) {
   int neg = d[0] == '-';
   const char *digits = d + neg;
   size_t n = strlen(digits);
-  if (n > 19 || (n == 19 && strcmp(digits, neg ? "4611686018427387904" : "4611686018427387903") > 0))
-    sp_process_spawn_fail(owned, "ArgumentError", "wrong exec redirect action");
-  sp_process_spawn_fail(owned, "RangeError", sp_sprintf("integer %s too %s to convert to 'int'", d, neg ? "small" : "big"));
+  const char *cls = "RangeError", *msg = NULL;
+  if (n > 19 || (n == 19 && strcmp(digits, neg ? "4611686018427387904" : "4611686018427387903") > 0)) { cls = "ArgumentError"; msg = beyond; }
+  else msg = sp_sprintf("integer %s too %s to convert to 'int'", d, neg ? "small" : "big");
+  if (owned) sp_process_spawn_fail(owned, cls, msg);
+  sp_raise_cls(cls, msg);
 }
+void sp_process_fd_value_check(sp_RbVal v, int *owned) { sp_process_fd_past_check(v, owned, "wrong exec redirect action"); }
 /* The descriptor of an IO given as a redirect: a closed IO releases the copies the spawn made for its earlier
    slots before the raise. */
 int sp_process_io_fileno(void *f, int *owned) {
   if (sp_File_closed_p((sp_File *)f)) sp_process_spawn_fail(owned, "IOError", "closed stream");
   return (int)sp_File_fileno((sp_File *)f);
 }
-static void sp_process_fd_range(sp_int n) {
-  if (n > 0x7fffffff)
-    sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'int'", (long long)n));
-  if (n < -0x7fffffff - 1)
-    sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'int'", (long long)n));
-}
 /* The descriptor a key of the options names, when it is past the standard
    streams: an Integer, or an IO by its fileno; else -1. */
 static int sp_process_past_std_fd(sp_RbVal key) {
-  sp_process_fd_range_box(key);
+  sp_process_fd_past_check(key, NULL, "wrong exec option");
   if (key.tag == SP_TAG_INT) {
-    sp_process_fd_range(key.v.i);
     if (key.v.i < 0) sp_raise_cls("ArgumentError", "negative file descriptor");
     /* (no descriptor is that high, and the child counts one past the highest) */
     if (key.v.i == 0x7fffffff) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
@@ -3355,14 +3343,12 @@ sp_RbVal sp_process_redirect_past_std(sp_RbVal opts) {
       if (dst < 0) continue;
       if (!a) a = sp_PolyArray_new();
       /* (asked for each member, a later one of a group too, which takes no value of its own) */
-      sp_process_fd_range_box(value);
-      if (value.tag == SP_TAG_INT) sp_process_fd_range(value.v.i);
+      sp_process_fd_past_check(value, NULL, "wrong exec redirect action");
       /* (each member of a group that is closed is closed: there is no file to share) */
       int closes = value.tag == SP_TAG_SYM && value.v.i == sp_sym_intern("close");
       if (first >= 0 && !closes) { sp_process_past_std_push(a, dst, 2, first, sp_box_nil(), 0, 0); continue; }
       first = dst;
       if (value.tag == SP_TAG_INT) {
-        sp_process_fd_range(value.v.i);
         sp_process_past_std_push(a, dst, 0, value.v.i, sp_box_nil(), 0, 0);
       }
       else if (value.tag == SP_TAG_OBJ && value.cls_id == SP_BUILTIN_IO && value.v.p)
@@ -3375,7 +3361,7 @@ sp_RbVal sp_process_redirect_past_std(sp_RbVal opts) {
         sp_RbVal v0 = vn > 0 ? sp_poly_arr_get(value, 0) : sp_box_nil();
         sp_RbVal v1 = vn > 1 ? sp_poly_arr_get(value, 1) : sp_box_nil();
         if (vn == 2 && v0.tag == SP_TAG_SYM && v0.v.i == sp_sym_intern("child")) {
-          sp_process_fd_range_box(v1);
+          sp_process_fd_past_check(v1, NULL, "wrong exec redirect");
           int c = sp_process_redirect_slot(v1);
           if (c < 0) c = sp_process_past_std_fd(v1);
           if (c < 0) sp_raise_cls("ArgumentError", "wrong exec redirect action");
