@@ -596,13 +596,14 @@ static int refl_md_literal_call(const NodeTable *nt, int recv, int arg) {
 }
 
 
-/* An alias a `module Enumerable` body makes of a builtin method (enum_alias_bare_vis) is a method of the builtin class
-   cn with Enumerable behind it. The visibility bits (1 public, 2 protected, 4 private) it has there: the module's
+/* An alias a `module Enumerable` body makes of a builtin method (enum_alias_bare_vis), or a method it defines, is a
+   method of the builtin class cn with Enumerable behind it. The visibility bits (1 public, 2 protected, 4 private) it has there: the module's
    own, and 0 where the class has no such method */
 static int md_enum_alias_vis(Compiler *c, const char *cn, const char *qm) {
   TyKind rt = !cn ? TY_UNKNOWN : sp_streq(cn, "Array") ? TY_INT_ARRAY : sp_streq(cn, "Hash") ? TY_STR_POLY_HASH :
               sp_streq(cn, "Range") ? TY_RANGE : sp_streq(cn, "Enumerator") || sp_streq(cn, "Struct") ? TY_ENUMERATOR : TY_UNKNOWN;
   int v = rt == TY_UNKNOWN ? -1 : enum_alias_bare_vis(c, qm, rt);
+  if (v < 0 && rt != TY_UNKNOWN) v = enum_prog_method_vis(c, qm, rt);
   return v < 0 ? 0 : core_bit_of_vis(v);
 }
 
