@@ -1,0 +1,13 @@
+"a-b c"
+"a-b  cc"
+String
+"a+b  cc"
+"ba"
+"ab  cc"
+"a--b  cc"
+"--  cc"
+["X", "Y", "Z"]
+["x", "y"]
+"a+-b  cc"
+"a--bbb  cc"
+"a--b  2"
