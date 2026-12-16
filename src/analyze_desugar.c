@@ -7968,11 +7968,34 @@ int desugar_enumerable_chain(Compiler *c) {
       if (rt == TY_UNKNOWN && an_user_defines_or_reads(c, "chain")) continue;
       if (rt != TY_POLY && !chain_operand_ok(c, id, recv)) continue;
     }
-    int ok = 1;
+    int ok = 1, has_splat = 0;
     int recv_boxed = is_chain && infer_type(c, recv) == TY_POLY;
-    for (int k = 0; k < argc && ok; k++)
+    for (int k = 0; k < argc && ok; k++) {
+      if (is_chain && nt_kind(nt, argv[k]) == NK_SplatNode) { has_splat = 1; continue; }
       if (!chain_operand_ok(c, id, argv[k]) && !(recv_boxed && infer_type(c, argv[k]) == TY_POLY)) ok = 0;
+    }
     if (!ok) continue;
+    /* a splat among the operands: the sources are known at run time, so the chain is Enumerator::Chain.new's
+       (`__enum_chain_of([recv, *ops])`), which spreads a splat's elements as sources */
+    if (has_splat) {
+      int *els = sp_xmalloc(sizeof(int) * (size_t)(argc + 1));
+      els[0] = recv;
+      for (int k = 0; k < argc; k++) els[k + 1] = argv[k];
+      int srcs = nt_new_node(nt, "ArrayNode");
+      int nargs = srcs >= 0 ? nt_new_node(nt, "ArgumentsNode") : -1;
+      if (nargs < 0) { free(els); continue; }
+      nt_node_set_arr(nt, srcs, "elements", els, argc + 1);
+      nt_node_set_arr(nt, nargs, "arguments", &srcs, 1);
+      free(els);
+      comp_grow_node_arrays(c);
+      c->nscope[srcs] = c->nscope[id];
+      c->nscope[nargs] = c->nscope[id];
+      nt_node_set_ref(nt, id, "receiver", -1);
+      nt_node_set_str(nt, id, "name", "__enum_chain_of");
+      nt_node_set_ref(nt, id, "arguments", nargs);
+      changed = 1;
+      continue;
+    }
 
     int saved[32];
     for (int k = 0; k < argc; k++) saved[k] = argv[k];  /* copy before realloc */
