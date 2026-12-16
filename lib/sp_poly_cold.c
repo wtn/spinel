@@ -3188,6 +3188,31 @@ void sp_process_fd_past_check(sp_RbVal v, int *owned, const char *beyond) {
   sp_raise_cls(cls, msg);
 }
 void sp_process_fd_value_check(sp_RbVal v, int *owned) { sp_process_fd_past_check(v, owned, "wrong exec redirect action"); }
+static int sp_process_past_std_fd(sp_RbVal key);
+/* [:child, n] as the value of standard slot `slot` names a descriptor the options redirect, as CRuby checks before it
+   starts a child: ArgumentError "child fd n is not redirected" when no key redirects n (or the key's value is :close),
+   and "cyclic child fd redirection from n" when the slot names itself. */
+void sp_process_child_fd_check(sp_RbVal opts, int n, int slot, int *owned) {
+  SP_GC_ROOT_RBVAL(opts);
+  if (n == slot) {
+    sp_process_spawn_fail(owned, "ArgumentError", sp_sprintf("cyclic child fd redirection from %d", n));
+  }
+  int made = 0;
+  sp_RbVal close_sym = sp_box_sym(sp_sym_intern("close"));
+  for (sp_int j = 0, len = sp_poly_length(opts); j < len && !made; j++) {
+    sp_RbVal key, value;
+    sp_poly_hash_pair(opts, j, &key, &value);
+    if (value.tag == close_sym.tag && value.v.i == close_sym.v.i) continue;
+    if (sp_rbval_is_array(key)) {
+      for (sp_int m = 0, mn = sp_poly_length(key); m < mn && !made; m++) {
+        sp_RbVal mk = sp_poly_arr_get(key, m);
+        made = n <= 2 ? sp_process_redirect_slot(mk) == n : sp_process_past_std_fd(mk) == n;
+      }
+    }
+    else made = n <= 2 ? sp_process_redirect_slot(key) == n : sp_process_past_std_fd(key) == n;
+  }
+  if (!made) sp_process_spawn_fail(owned, "ArgumentError", sp_sprintf("child fd %d is not redirected", n));
+}
 /* The descriptor of an IO given as a redirect: a closed IO releases the copies the spawn made for its earlier
    slots before the raise. */
 int sp_process_io_fileno(void *f, int *owned) {
