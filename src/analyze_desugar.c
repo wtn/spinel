@@ -37813,10 +37813,13 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
   }
   /* (a builtin method of a fixed count, `alias_method :include?, :key?`:
      the forwarder takes that count, as a splat of a rest into the builtin
-     passed the rest Array as its one argument) */
+     passed the rest Array as its one argument; one of a variable count,
+     `alias_method :zf, :fetch`, splats its rest into `self.fetch`, the
+     builtin's own call, which takes each count where the hidden alias's
+     call checked for the fewest) */
   { const char *root = alias_builtin_root(nt, cls, od, n0);
-    int ar = -1;
-    if (root && builtin_method_arity(root, od, &ar) && ar >= 0 && ar <= 8) {
+    int ar = 0;
+    if (root && builtin_method_arity(root, od, &ar) && ar <= 8) {
       char odb[256]; snprintf(odb, sizeof odb, "%s", od);
       *repl = alias_builtin_forwarder(nt, s, nw, odb, ar, n0);
       nt_node_set_str(nt, *repl, "alias_of_builtin", odb);

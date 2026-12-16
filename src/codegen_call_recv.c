@@ -2823,6 +2823,29 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
     else emit_expr(c, argv[1], b);
     buf_puts(b, "; })");
   }
+  else if (blk >= 0 && boxed && nt_kind(c->nt, blk) == NK_BlockArgumentNode) {
+    /* a proc handed in (a proc form's `&b`): called with the index at run
+       time, and with none an index outside the Array raises, as the
+       literal block's path above writes nothing to call */
+    Buf pp; memset(&pp, 0, sizeof pp);
+    int pb = resolve_forwarded_block(c, blk);
+    const char *fwd = forwarded_real_proc(blk, pb);
+    if (pb < 0 || !emit_forwarded_proc_arg(c, pb, &pp)) {
+      free(pp.p); memset(&pp, 0, sizeof pp);
+      if (!emit_forwarded_proc_arg(c, blk, &pp)) buf_puts(&pp, fwd ? fwd : "NULL");
+    }
+    int tp = ++g_tmp;
+    buf_printf(b, " ({ sp_Proc *_t%d = %s; _t%d ? ({ _sp_proc_poly_args[0] = sp_box_int(_t%d);"
+                  " sp_int _sl[1] = { sp_poly_slot_i(_sp_proc_poly_args[0]) };"
+                  " sp_RbVal _bv = sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); ",
+               tp, pp.p ? pp.p : "NULL", tp, ti, tp);
+    free(pp.p);
+    buf_puts(b, "_bv; })");
+    buf_printf(b, " : (sp_raise_cls(\"IndexError\","
+                  " sp_sprintf(\"index %%lld outside of array bounds: -%%lld...%%lld\","
+                  " (long long)_t%d, (long long)_t%d, (long long)_t%d)), sp_box_nil()); }); })",
+               ti, tn, tn);
+  }
   else if (blk >= 0) {
     /* fetch(i) { |i| default }: an out-of-bounds index yields the
        (original) index to the block; its value is the result */
