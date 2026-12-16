@@ -596,12 +596,14 @@ static int refl_md_literal_call(const NodeTable *nt, int recv, int arg) {
 }
 
 
-/* An alias a `module Enumerable` body makes of a builtin method (enum_alias_bare_responds, which holds the visibility
-   guard) is a public method of the builtin class cn with Enumerable behind it */
-static int md_enum_alias_public(Compiler *c, const char *cn, const char *qm) {
+/* An alias a `module Enumerable` body makes of a builtin method (enum_alias_bare_vis) is a method of the builtin class
+   cn with Enumerable behind it. The visibility bits (1 public, 2 protected, 4 private) it has there: the module's
+   own, and 0 where the class has no such method */
+static int md_enum_alias_vis(Compiler *c, const char *cn, const char *qm) {
   TyKind rt = !cn ? TY_UNKNOWN : sp_streq(cn, "Array") ? TY_INT_ARRAY : sp_streq(cn, "Hash") ? TY_STR_POLY_HASH :
               sp_streq(cn, "Range") ? TY_RANGE : sp_streq(cn, "Enumerator") || sp_streq(cn, "Struct") ? TY_ENUMERATOR : TY_UNKNOWN;
-  return rt != TY_UNKNOWN && enum_alias_bare_responds(c, qm, rt);
+  int v = rt == TY_UNKNOWN ? -1 : enum_alias_bare_vis(c, qm, rt);
+  return v < 0 ? 0 : core_bit_of_vis(v);
 }
 
 /* `private :m` and its kin on class k: the visibility bit it gives m, or 0 */
@@ -1703,7 +1705,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     }
     /* a builtin class the program does not open: CRuby's own table */
     int bv = qm && ci < 0 ? cplan_builtin_method_vis(c, id, -1, nt_str(nt, recv, "name"), qm, inherit, 1) : -1;
-    if (qm && ci < 0 && inherit && bv <= 0 && md_enum_alias_public(c, nt_str(nt, recv, "name"), qm)) bv = 1;
+    if (qm && ci < 0 && inherit && bv <= 0) { int ev = md_enum_alias_vis(c, nt_str(nt, recv, "name"), qm); if (ev) bv = ev; }
     if (bv >= 0) {
       buf_printf(b, "%d", ((bv & 1) && md_pub) || ((bv & 2) && md_prot) || ((bv & 4) && md_priv));
       return 1;
@@ -1784,7 +1786,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          refused below */
       /* (where the record proves no def of the name live at the call, CRuby's rows alone answer) */
       bv = found ? 0 : cplan_builtin_method_vis(c, id, ci, NULL, qm, inherit, !(pk == PR_ABSENT && pr.table));
-      if (!found && inherit && bv <= 0 && c->classes[ci].is_builtin_const && md_enum_alias_public(c, c->classes[ci].name, qm)) bv = 1;
+      if (!found && inherit && bv <= 0 && c->classes[ci].is_builtin_const) { int ev = md_enum_alias_vis(c, c->classes[ci].name, qm); if (ev) bv = ev; }
       if (bv >= 0) {
         int yes = ((bv & 1) && md_pub) || ((bv & 2) && md_prot) || ((bv & 4) && md_priv);
         if (found) {

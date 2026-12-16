@@ -1,0 +1,57 @@
+module Enumerable
+  alias hid select
+  private :hid
+  alias shown map
+end
+
+p Array.private_method_defined?(:hid)
+p Array.method_defined?(:hid)
+p Array.public_method_defined?(:hid)
+p Array.protected_method_defined?(:hid)
+p Array.private_method_defined?(:hid, false)
+p Array.method_defined?(:shown)
+p Array.private_method_defined?(:shown)
+p Hash.private_method_defined?(:hid)
+p Hash.method_defined?(:hid)
+p Hash.public_method_defined?(:hid)
+p Hash.protected_method_defined?(:hid)
+p Hash.private_method_defined?(:hid, false)
+p Hash.method_defined?(:shown)
+p Hash.private_method_defined?(:shown)
+p Range.private_method_defined?(:hid)
+p Range.method_defined?(:hid)
+p Range.public_method_defined?(:hid)
+p Range.protected_method_defined?(:hid)
+p Range.private_method_defined?(:hid, false)
+p Range.method_defined?(:shown)
+p Range.private_method_defined?(:shown)
+p Enumerator.private_method_defined?(:hid)
+p Enumerator.method_defined?(:hid)
+p Enumerator.public_method_defined?(:hid)
+p Enumerator.protected_method_defined?(:hid)
+p Enumerator.private_method_defined?(:hid, false)
+p Enumerator.method_defined?(:shown)
+p Enumerator.private_method_defined?(:shown)
+p Struct.private_method_defined?(:hid)
+p Struct.method_defined?(:hid)
+p Struct.public_method_defined?(:hid)
+p Struct.protected_method_defined?(:hid)
+p Struct.private_method_defined?(:hid, false)
+p Struct.method_defined?(:shown)
+p Struct.private_method_defined?(:shown)
+p Set.private_method_defined?(:hid)
+p Set.method_defined?(:hid)
+p Set.public_method_defined?(:hid)
+p Set.protected_method_defined?(:hid)
+p Set.private_method_defined?(:hid, false)
+p Set.method_defined?(:shown)
+p Set.private_method_defined?(:shown)
+p Enumerable.private_method_defined?(:hid)
+p Enumerable.method_defined?(:hid)
+class Walker
+  include Enumerable
+  def each; yield 1; end
+end
+p Walker.private_method_defined?(:hid)
+p Walker.method_defined?(:hid)
+p Walker.method_defined?(:shown)
