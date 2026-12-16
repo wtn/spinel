@@ -20819,6 +20819,31 @@ int desugar_value_callable_forwards(Compiler *c) {
     int ex = nt_ref(nt, blk, "expression");
     if (fwd_step_own_block(c, id, blk, ex)) { changed = 1; continue; }
     if (fwd_order_ignored_block_arg(c, id, blk, ex)) { changed = 1; continue; }
+    /* `tap` given a nil block-pass has no block: it raises LocalJumpError, where the receiver is a literal or a
+       variable (it reads nothing the raise would skip) */
+    if (ex >= 0 && (nt_kind(nt, ex) == NK_LocalVariableReadNode || nt_kind(nt, ex) == NK_NilNode) &&
+        infer_type(c, ex) == TY_NIL && nt_ref(nt, id, "receiver") >= 0 && nt_ref(nt, id, "arguments") < 0 &&
+        nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "tap") && !nt_safe_nav(nt, id) &&
+        !an_user_defines_or_reads(c, "tap") && !cplan_object_method_named(c, "tap")) {
+      int brecv = nt_ref(nt, id, "receiver");
+      NodeKind rk = nt_kind(nt, brecv);
+      if (rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_StringNode || rk == NK_SymbolNode ||
+          rk == NK_NilNode || rk == NK_TrueNode || rk == NK_FalseNode || rk == NK_LocalVariableReadNode) {
+        int ecn = ast_const_read(nt, "LocalJumpError");
+        int emn = ast_str(nt, "no block given (yield)");
+        int ea[2] = { ecn, emn };
+        int eargs = ast_args(nt, ea, 2);
+        nt_node_set_str(nt, id, "name", "raise");
+        nt_node_set_ref(nt, id, "receiver", -1);
+        nt_node_set_ref(nt, id, "arguments", eargs);
+        nt_node_set_ref(nt, id, "block", -1);
+        nt_node_set_int(nt, id, "lje_noreason", 1);
+        comp_grow_node_arrays(c);
+        c->nscope[ecn] = c->nscope[emn] = c->nscope[eargs] = c->nscope[id];
+        changed = 1;
+        continue;
+      }
+    }
     /* a callable that is nil (`&pr` where every value pr takes is nil): the call without a block, which on
        a boxed receiver answers the Enumerator where the forward answered an Array of nils */
     if (ex >= 0 && (nt_kind(nt, ex) == NK_LocalVariableReadNode ||
