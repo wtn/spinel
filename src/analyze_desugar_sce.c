@@ -797,6 +797,100 @@ static int sce_const_array(const NodeTable *nt, SceConsts *x, int body, int befo
   int v = lsp_write_value(nt, w, NULL);
   return v >= 0 && nt_kind(nt, v) == NK_ArrayNode ? v : -1;
 }
+/* Does the program change instance method `name` where a String's or a Symbol's respond_to? may see it: a def, an
+   alias to it, an undef, a remove, a define_method or a visibility change of it in a body of String, Symbol,
+   Comparable, Object, Kernel or BasicObject, at the top level, inside a block (a class_eval's), or on an explicit
+   receiver? Read whole, without an order: one such change anywhere keeps the guard undecided. A public def of
+   Spinel's own builtins or packages in the body of cls (packages/unicode_normalize's String#unicode_normalize), of a
+   method CRuby's table lists public on cls, is the builtin itself, and changes no answer. */
+static int sce_name_is(const char *a, const char *b) { return a && sp_streq(a, b); }
+static int sce_guard_own_builtin_def(const NodeTable *nt, int def, int cbody, const char *cn, const char *cls) {
+  int tier = nt_file_tier(nt, (int)nt_int(nt, def, "node_file", -1));
+  if ((tier != SP_LIB_PACKAGE && tier != SP_LIB_BUILTIN) || !cls || !sce_name_is(cn, cls) ||
+      core_method_vis(cls, nt_str(nt, def, "name"), 1, NULL) != 1)
+    return 0;
+  int b = nt_ref(nt, cbody, "body"), bn = 0;
+  const int *bv = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+  for (int i = 0; i < bn && bv[i] != def; i++) if (sce_bare_visibility(nt, bv[i])) return 0;
+  return 1;
+}
+static int sce_guard_name_touched(Compiler *c, const NodeTable *nt, const char *name, const char *cls) {
+  static const char *const owners[] = { "String", "Symbol", "Comparable", "Object", "Kernel", "BasicObject", NULL };
+  static const char *const calls[] = { "alias_method", "undef_method", "remove_method", "define_method", "private",
+                                       "public", "protected", "module_function", "private_class_method",
+                                       "public_class_method", NULL };
+  const int *pm = comp_parent_map(c);
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int hit = 0, recv = -1;
+    if (k == NK_DefNode) { hit = sce_name_is(nt_str(nt, id, "name"), name); recv = nt_ref(nt, id, "receiver"); }
+    else if (k == NK_AliasMethodNode) hit = sce_name_is(nt_str(nt, nt_ref(nt, id, "new_name"), "value"), name);
+    else if (k == NK_UndefNode) {
+      int un = 0; const int *uv = nt_arr(nt, id, "names", &un);
+      for (int j = 0; j < un && !hit; j++) hit = sce_name_is(nt_str(nt, uv[j], "value"), name);
+    }
+    else if (k == NK_CallNode && str_in(nt_str(nt, id, "name") ? nt_str(nt, id, "name") : "", calls)) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      int last = sp_streq(nt_str(nt, id, "name"), "alias_method") || sp_streq(nt_str(nt, id, "name"), "define_method") ? 1 : an;
+      for (int j = 0; j < an && j < last && !hit; j++) {
+        NodeKind ak = nt_kind(nt, av[j]);
+        hit = (ak == NK_SymbolNode && sce_name_is(nt_str(nt, av[j], "value"), name)) ||
+              (ak == NK_StringNode && sce_name_is(nt_str(nt, av[j], "content"), name));
+      }
+      recv = nt_ref(nt, id, "receiver");
+    }
+    if (!hit) continue;
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 1;
+    int p = pm ? pm[id] : -1, d = 0;
+    for (; p >= 0 && d < 4096; p = pm[p], d++) {
+      NodeKind pk = nt_kind(nt, p);
+      if (pk == NK_BlockNode || pk == NK_LambdaNode) return 1;
+      if (pk == NK_SingletonClassNode) break;
+      if (pk == NK_ClassNode || pk == NK_ModuleNode) {
+        const char *cn = class_def_name(nt, p);
+        if (k == NK_DefNode && recv < 0 && pm[id] >= 0 && pm[pm[id]] == p && sce_guard_own_builtin_def(nt, id, p, cn, cls)) break;
+        if (!cn || str_in(cn, owners)) return 1;
+        break;
+      }
+    }
+    if (p < 0 || d >= 4096) return 1;
+  }
+  return 0;
+}
+/* Guard `pred` of an unrolled class_eval, for the element at index e of Array literal arr bound to block variable
+   var: 1 it holds, 0 it does not, -1 not known here (the class_eval stays). `true`, `false`, `nil`, and
+   `var.respond_to?(var)` or `var.respond_to?(:lit)`, answered from CRuby's core table for the element's class (String
+   or Symbol) where the program changes neither the name nor respond_to? there (sce_guard_name_touched) */
+static int sce_guard_holds(Compiler *c, const NodeTable *nt, int pred, const char *var, int arr, int e) {
+  NodeKind pk = nt_kind(nt, pred);
+  if (pk == NK_TrueNode) return 1;
+  if (pk == NK_FalseNode || pk == NK_NilNode) return 0;
+  if (pk == NK_ParenthesesNode) {
+    int b = nt_ref(nt, pred, "body"), bn = 0;
+    const int *bv = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+    return bn == 1 ? sce_guard_holds(c, nt, bv[0], var, arr, e) : -1;
+  }
+  if (pk != NK_CallNode || !sce_name_is(nt_str(nt, pred, "name"), "respond_to?") || nt_call_block_arg(nt, pred) >= 0 ||
+      nt_ref(nt, pred, "block") >= 0 || nt_safe_nav(nt, pred))
+    return -1;
+  int r = nt_ref(nt, pred, "receiver"), an = 0;
+  const int *av = nt_call_args(nt, pred, &an);
+  if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !sce_name_is(nt_str(nt, r, "name"), var) || an != 1) return -1;
+  int en = 0; const int *els = nt_arr(nt, arr, "elements", &en);
+  if (e >= en) return -1;
+  NodeKind ek = nt_kind(nt, els[e]);
+  const char *cls = ek == NK_StringNode ? "String" : ek == NK_SymbolNode ? "Symbol" : NULL;
+  const char *elem = ek == NK_StringNode ? nt_str(nt, els[e], "content") : nt_str(nt, els[e], "value");
+  NodeKind ak = nt_kind(nt, av[0]);
+  const char *m = ak == NK_LocalVariableReadNode && sce_name_is(nt_str(nt, av[0], "name"), var) ? elem
+                : ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  if (!cls || !m || !elem) return -1;
+  if (sce_guard_name_touched(c, nt, "respond_to?", NULL) || sce_guard_name_touched(c, nt, "respond_to_missing?", NULL) ||
+      sce_guard_name_touched(c, nt, m, cls))
+    return -1;
+  int v = core_method_vis(cls, m, 1, NULL);
+  return v < 0 ? -1 : v == 1;
+}
 /* `v.tr(from, to)` over literal from and to of plain characters (no range,
    no negation): the text of `s` with each character of from replaced by the
    character at its index in to, or to's last; 0 for a from the loop does
@@ -2942,10 +3036,28 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
       const char *var = rn == 1 && reqs ? nt_str(nt, reqs[0], "name") : NULL;
       int sn = 0; const int *ss = bbody >= 0 && nt_kind(nt, bbody) == NK_StatementsNode ? nt_arr(nt, bbody, "body", &sn) : NULL;
       int estr = sn == 1 ? sce_eval_string(nt, ss[0]) : -1;
+      /* (`if <guard>; class_eval "..."; end`, the guard decided per element: sce_guard_holds) */
+      int guard = -1;
+      if (sn == 1 && estr < 0 && nt_kind(nt, ss[0]) == NK_IfNode && nt_ref(nt, ss[0], "subsequent") < 0) {
+        int gs = nt_ref(nt, ss[0], "statements"), gn = 0;
+        const int *gv = gs >= 0 ? nt_arr(nt, gs, "body", &gn) : NULL;
+        if (gn == 1 && (estr = sce_eval_string(nt, gv[0])) >= 0) { guard = nt_ref(nt, ss[0], "predicate"); ss = gv; }
+      }
+      int garr = guard < 0 ? -1 : cname ? sce_const_array(nt, &f->consts, body, i, cname) : recv;
       /* CONST.each, or the same over a literal list (`%w(a b).each`) */
       const char **elems = NULL;
       int ne = cname ? sce_const_elems(nt, &f->consts, body, i, cname, 0, &elems)
              : recv >= 0 ? sce_array_elems(nt, recv, &elems) : -1;
+      /* (each element's guard decided, or the loop stays) */
+      char *gok = NULL;
+      if (guard >= 0 && ne >= 0) {
+        gok = sp_xmalloc((size_t)(ne > 0 ? ne : 1));
+        for (int e = 0; e < ne && estr >= 0; e++) {
+          int h = garr >= 0 ? sce_guard_holds(c, nt, guard, var ? var : "", garr, e) : -1;
+          if (h < 0) estr = -1;
+          else gok[e] = (char)h;
+        }
+      }
       if (var && estr >= 0 && ne >= 0) {
         /* the block's locals, which the graft outside it leaves */
         SceScope bs[2] = { scope, { 0 } };
@@ -2953,6 +3065,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
         SceFrame bfr = { bs, known ? 2 : 0 };
         ok = 1;
         for (int e = 0; e < ne && (ok || sce_where == SCE_STEP); e++) {
+          if (gok && !gok[e]) continue;
           char *text = sce_text(nt, estr, var, elems[e]);
           /* the first step grafts nothing (-2), and reads each text of the
              loop for its names: a text it cannot make or parse leaves the
@@ -2966,6 +3079,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
         }
         sce_scope_free(&bs[1]);
       }
+      free(gok);
       free(elems);
     }
     if (ok) { for (int j = 0; j < nins; j++) xc_push(&nb, &nbn, ins[j]); any = 1; }
