@@ -7403,7 +7403,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
 
   /* poly_val.each { |v| ... }: runtime-dispatch over a boxed array or hash */
   if (row && (row->flags & ITF_POLY_EACH_WALK) &&
-      rt == TY_POLY && block >= 0) {
+      rt == TY_POLY && block >= 0 && !each_family_reopened(c, id, name)) {
     /* each/each_pair walk the elements (sp_poly_each_elem renders a hash
        entry as a boxed [k, v] pair); each_value/each_key bind one half of
        that pair (the receiver is a hash when these names dispatch);
