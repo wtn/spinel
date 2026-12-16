@@ -2648,6 +2648,9 @@ static int block_tail_raises_untyped(Compiler *c, int tail, TyKind want_ty) {
   if (ty_is_nil_void_or_unknown(want_ty)) return 0;
   if (const_read_raises(c, tail)) return 1;
   if (nt_kind(c->nt, tail) != NK_CallNode || repr_as_ty(c, tail) != TY_UNKNOWN) return 0;
+  /* an untyped `Hash.new` or `Array.new` is no raise: a boxed slot takes the
+     container emit_boxed builds for it */
+  if (want_ty == TY_POLY && repr_of(c, tail).untyped && (node_is_empty_container(c, tail) || untyped_hash_new_call(c, tail))) return 0;
   /* a boxed slot takes the gate's raise as it is, but not a call that
      answers no value (a `super` with no method above, `(const char *)0`
      after it), one that never returns, or one no class answers (`nil.at(0)`,

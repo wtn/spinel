@@ -2803,6 +2803,20 @@ int box_lift_marked(Compiler *c, int node, TyKind t) {
   node = nt_paren_single(c->nt, node);
   return array_lift_fn(t) && c->box_lift_arr && node >= 0 && node < c->node_cap && c->box_lift_arr[node];
 }
+/* `Hash.new` or `Hash.new(default)`, no block, on the builtin class */
+int untyped_hash_new_call(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, node, "name");
+  int r = nt_ref(nt, node, "receiver");
+  if (!nm || !sp_streq(nm, "new") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
+  const char *rn = key_name(c, r);
+  if (!rn || !sp_streq(rn, "Hash")) return 0;
+  int ca = nt_ref(nt, node, "arguments"), argc = 0;
+  if (ca >= 0) nt_arr(nt, ca, "arguments", &argc);
+  return argc <= 1 && cplan_const_user(c, node, r, 1).mi < 0;
+}
+
 static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
   /* Parentheses are transparent: box the inner expression directly so a
      wrapped yield (`out << (yield x)`) reaches the per-call-site yield boxing
@@ -2937,7 +2951,10 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
        including a nullable result or an early next. */
     /* (and so can an Integer tail that may be nil, where the yield's own
        slot, another site's, holds no nil: `{ |x| n += x if x > 5 }`) */
-    if (ty_is_string(bt) || (oint_kind(bt) && ttail >= 0 && repr_opt_producer(c, ttail) && !repr_opt_producer(c, node))) {
+    /* (and an untyped `Hash.new` or `Array.new` tail, which the splice boxes as
+       the empty container it stands for) */
+    if (ty_is_string(bt) || (oint_kind(bt) && ttail >= 0 && repr_opt_producer(c, ttail) && !repr_opt_producer(c, node)) ||
+        (ttail >= 0 && repr_of(c, ttail).untyped && (node_is_empty_container(c, ttail) || untyped_hash_new_call(c, ttail)))) {
       emit_block_invoke(c, node, b, 0, 1, TY_POLY);
       RC(RF_YIELD, RW_YIELD);
       return;
