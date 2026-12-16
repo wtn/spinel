@@ -1,0 +1,7 @@
+["ba", "dc"]
+["ba", "dc"]
+["AB"]
+["1", "2"]
+["AB"]
+ArgumentError
+ArgumentError
