@@ -43077,6 +43077,41 @@ static int psb_ivar_untraced(Compiler *c, const char *vn, int cls) {
   return 0;
 }
 
+/* What an instance variable of class cls holds: the writes the class's methods make, and a Symbol made where
+   psb_ivar_untraced looks. */
+static void psb_ivar_values(Compiler *c, const char *vn, int cls, int elems, PsbSyms *s, int depth) {
+  const NodeTable *nt = c->nt;
+  if (!s->spec && psb_ivar_untraced(c, vn, cls)) s->dyn = 1;
+  psb_mutations(c, NK_InstanceVariableReadNode, vn, cls, 1, s, depth);
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    int ws = c->nscope[w];
+    if (wn && sp_streq(wn, vn) && ws >= 0 && ws < c->nscopes && c->scopes[ws].class_id == cls)
+      psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
+  }
+}
+
+/* A call of an attr_reader or attr_accessor's name holds what the ivar it reads holds, in each class with that ivar. */
+static void psb_attr_reader_values(Compiler *c, const char *nm, int elems, PsbSyms *s, int depth) {
+  const NodeTable *nt = c->nt;
+  char iv[130];
+  snprintf(iv, sizeof iv, "@%s", nm);
+  int declared = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    const char *an = nt_str(nt, call, "name");
+    if (!an || !is_attr_reader_family(an) || nt_ref(nt, call, "receiver") >= 0) continue;
+    int ac = 0; const int *av = call_args(nt, call, &ac);
+    for (int k = 0; k < ac && !declared; k++) {
+      int kk = (int)nt_kind(nt, av[k]);
+      const char *sn = kk == NK_SymbolNode || kk == NK_StringNode ? nt_str(nt, av[k], "value") : NULL;
+      declared = sn && sp_streq(sn, nm);
+    }
+  }
+  if (!declared) return;
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_attr_ivar_index(&c->classes[k], nm) >= 0) psb_ivar_values(c, iv, k, elems, s, depth + 1);
+}
+
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0 || depth > 8) return;
@@ -43126,6 +43161,8 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       for (int l = 0; l < nl; l++) psb_collect(c, lv[l], elems, s, depth + 1);
     }
     s->spec -= on_guess;
+    /* an attr_reader's call: the ivar it reads */
+    if (nm && !elems && nt_ref(nt, node, "arguments") < 0 && nt_ref(nt, node, "block") < 0) psb_attr_reader_values(c, nm, elems, s, depth);
     return;
   }
   case NK_LocalVariableReadNode: {
@@ -43152,14 +43189,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     const char *vn = nt_str(nt, node, "name");
     int si = c->nscope[node], cls = si >= 0 && si < c->nscopes ? c->scopes[si].class_id : -1;
     if (!vn || cls < 0) return;
-    if (!s->spec && psb_ivar_untraced(c, vn, cls)) s->dyn = 1;
-    psb_mutations(c, NK_InstanceVariableReadNode, vn, cls, 1, s, depth);
-    NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
-      const char *wn = nt_str(nt, w, "name");
-      int ws = c->nscope[w];
-      if (wn && sp_streq(wn, vn) && ws >= 0 && ws < c->nscopes && c->scopes[ws].class_id == cls)
-        psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
-    }
+    psb_ivar_values(c, vn, cls, elems, s, depth);
     return;
   }
   case NK_ConstantReadNode: {
