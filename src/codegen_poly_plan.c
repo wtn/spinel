@@ -2096,6 +2096,12 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
       buf_puts(b, "if (");
       emit_penum_kind_test(b, tv);
       emit_arysub_own_name_exclusions(c, id, name, b, tv);
+      /* a builtin the program reopens, or prepends a module to, with a def of the name keeps its own arm */
+      int own_each = sp_streq(name, "each") || sp_streq(name, "each_with_index") || sp_streq(name, "reverse_each");
+      if (own_each && reopened_owns(c, id, "Array", name)) buf_printf(b, " && !sp_poly_is_array_kind(_t%d.cls_id)", tv);
+      if (own_each && reopened_owns(c, id, "Hash", name)) buf_printf(b, " && !sp_poly_is_hash_kind(_t%d.cls_id)", tv);
+      if (own_each && reopened_owns(c, id, "Range", name))
+        buf_printf(b, " && _t%d.cls_id != SP_BUILTIN_RANGE && _t%d.cls_id != SP_BUILTIN_STR_RANGE && _t%d.cls_id != SP_BUILTIN_FLOAT_RANGE", tv, tv, tv);
       buf_printf(b, ") { _t%d = ", tr);
       plan_put_result(c, id, ret, pcall, b);
       buf_puts(b, "; }\nelse ");
