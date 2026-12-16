@@ -1,0 +1,12 @@
+"wrong number of arguments (given 1, expected 0)"
+:m_ewi
+"wrong number of arguments (given 1, expected 0)"
+:m_ewi
+:m_ewi
+[1]
+"wrong number of arguments (given 1, expected 0)"
+ArgumentError
+ArgumentError
+[1]
+ArgumentError
+[1]
