@@ -3098,7 +3098,8 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
       }
   }
   else if (as_expr && !nx_own && want_poly && bn3 > 0 &&
-           (ty_is_object(repr_as_ty(c, bd3[bn3 - 1])) ||
+           ((repr_of(c, bd3[bn3 - 1]).untyped && node_is_empty_container(c, bd3[bn3 - 1])) ||
+            ty_is_object(repr_as_ty(c, bd3[bn3 - 1])) ||
             /* A CALL whose value the statement form does not carry: `p x`
                emits as fputs + putchar, so the statement expression's value is
                putchar's int rather than the call's own. Emitting the tail as an
@@ -3117,7 +3118,7 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
             /* an Array or a Hash tail likewise (`{ |x| [x, nil] }` beside a
                site whose block answers an Integer) */
             ty_is_array(repr_as_ty(c, bd3[bn3 - 1])) || ty_is_hash(repr_as_ty(c, bd3[bn3 - 1]))) &&
-           nt_type(nt, bd3[bn3 - 1]) &&
+           (nt_type(nt, bd3[bn3 - 1]) || node_is_empty_container(c, bd3[bn3 - 1])) &&
            nt_kind(nt, bd3[bn3 - 1]) != NK_ReturnNode) {
     /* concrete-typed bare tail into a poly slot: box it (#3278) */
     if (block_of_body(c, bbody) >= 0) emit_block_locals_reset(c, block_of_body(c, bbody), b, 0);
