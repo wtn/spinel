@@ -2144,7 +2144,7 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
         if (first > sp) sp = first;
       }
       for (int k = 0; k < (open ? n - 1 : nc); k++) {
-        int f = open ? k + 1 : prog_load_cand(nt, id, k), l = f > 0 && f < n && (open ? live[f] : 1) ? prog_load_by(c, f) : -1;
+        int f = open ? k + 1 : prog_load_cand(nt, id, k), l = f > 0 && f < n && (open ? live[f] && prog_pkg_entry(c, f) < 0 : 1) ? prog_load_by(c, f) : -1;
         if (l >= 0 && (sp < 0 || pos[l] > sp)) { nt_node_set_int(nt, nt_root(nt, f), "load_by", -1); again = 1; }
       }
     }
@@ -2196,6 +2196,7 @@ typedef struct { int file, top_stmt; } ProgOpenLoad;
 static int prog_open_may_run_first(const Compiler *c, const ProgOpenLoad *opens, int nopens, const int *pos,
                                    int f, int S) {
   const NodeTable *nt = c->nt;
+  if (prog_pkg_entry(c, f) >= 0) return 0;   /* (an open require of a package's own file stops at run time) */
   for (int i = 0; i < nopens; i++) {
     int g = opens[i].file;
     if (g == f) continue;
@@ -2216,10 +2217,79 @@ static int prog_open_may_run_first(const Compiler *c, const ProgOpenLoad *opens,
   return 0;
 }
 
+/* The `packages/<name>/` part of path (*len its length), or NULL: a path
+   may be absolute or relative to the current directory */
+static const char *prog_pkg_dir(const char *path, size_t *len) {
+  const char *pk = !path ? NULL : strncmp(path, "packages/", 9) == 0 ? path : strstr(path, "/packages/");
+  if (pk && *pk == '/') pk++;
+  const char *sl = pk ? strchr(pk + 9, '/') : NULL;
+  *len = sl ? (size_t)(sl + 1 - pk) : 0;
+  return sl ? pk : NULL;
+}
+/* A package's own file: one each require of which is a top-level
+   require_relative statement of a file of the same package, run by one
+   entry (the file a require from outside the package loads) through such
+   requires. Its root's `pkg_entry` is that entry's index. An open require
+   is kept off it (prog_open_may_run_first, prog_unplace_candidates), and
+   stops at run time when the file has not run (sp_require_search). */
+int prog_pkg_entry(const Compiler *c, int f) {
+  const NodeTable *nt = c->nt;
+  int r = f > 0 && f < nt->nfile_roots ? nt_root(nt, f) : -1;
+  return r >= 0 ? (int)nt_int(nt, r, "pkg_entry", -1) : -1;
+}
+static void prog_mark_pkg_files(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = nt_nroots(nt);
+  int *ent = sp_xmalloc(sizeof(int) * (size_t)n);
+  unsigned char *bad = sp_xcalloc((size_t)n, 1);
+  for (int f = 0; f < n; f++) ent[f] = -1;
+  const int *parent = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {   /* (a file a set of computed paths lists by name) */
+    int nc = prog_load_ncand(nt, ld);
+    for (int k = 0; k < nc; k++) { int f = prog_load_cand(nt, ld, k); if (f > 0 && f < n) bad[f] = 1; }
+  }
+  for (int changed = 1; changed; ) {
+    changed = 0;
+    for (int f = 1; f < n; f++) {
+      if (ent[f] >= 0 || bad[f] || nt_root(nt, f) < 0) continue;
+      size_t pl = 0, gl = 0;
+      const char *fd = prog_pkg_dir(nt_file_path(nt, f), &pl);
+      if (!fd) { bad[f] = 1; continue; }
+      int e = -1, any = 0, ok = 1;
+      NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+        if ((int)nt_int(nt, ld, "target_file", -1) != f || nt_int(nt, ld, "autoload", 0)) continue;
+        int g = prog_file_of(nt, ld);
+        const char *gd = g > 0 ? prog_pkg_dir(nt_file_path(nt, g), &gl) : NULL;
+        if (g <= 0 || !sp_streq(nt_str(nt, ld, "how"), "file") || !is_require_relative_name(nt_str(nt, ld, "method")) ||
+            parent[ld] < 0 || !prog_is_root_stmts(c, parent[ld]) || !gd || gl != pl || strncmp(gd, fd, pl)) {
+          ok = 0; break;
+        }
+        int ge = ent[g] >= 0 ? ent[g] : g;
+        if (ge == f || (e >= 0 && ge != e)) { ok = 0; break; }
+        e = ge; any = 1;
+      }
+      if (!ok || !any) { bad[f] = 1; continue; }
+      /* (a requirer of the package that is no entry yet may become one's file in a later round) */
+      int pending = 0;
+      NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+        if ((int)nt_int(nt, ld, "target_file", -1) != f) continue;
+        int g = prog_file_of(nt, ld);
+        const char *gd = prog_pkg_dir(nt_file_path(nt, g), &gl);
+        if (ent[g] < 0 && !bad[g] && gd && gl == pl && !strncmp(gd, fd, pl) && g != e) pending = 1;
+      }
+      if (pending) continue;
+      ent[f] = e; changed = 1;
+    }
+  }
+  for (int f = 1; f < n; f++) if (ent[f] >= 0) nt_node_set_int(nt, nt_root(nt, f), "pkg_entry", ent[f]);
+  free(ent); free(bad);
+}
+
 void prog_settle_files(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = nt_nroots(nt);
   prog_note_rescues(c);
+  prog_mark_pkg_files(c);
   unsigned char *seen = sp_xcalloc((size_t)nt->count + 1, 1), *live = sp_xcalloc((size_t)n, 1), *ok = sp_xcalloc((size_t)n, 1);
   int *nsite = sp_xcalloc((size_t)n, sizeof(int)), *site = sp_xcalloc((size_t)n, sizeof(int)), *at = sp_xcalloc((size_t)n, sizeof(int));
   prog_reach(c, seen, live);

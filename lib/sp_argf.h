@@ -71,7 +71,8 @@ sp_StrArray *sp_get_loaded_features(void);
      - a feature loaded already (neither): its feature; false.
    Any other path raises CRuby's LoadError. Answers whether this call ran
    the file. */
-typedef struct { const char *path; const char *bare; int *loaded; void (*top)(void); } sp_LoadCand;
+/* own: a package's own file, which runs only where the package's requires run it (prog_pkg_entry) */
+typedef struct { const char *path; const char *bare; int *loaded; void (*top)(void); int own; } sp_LoadCand;
 int sp_require_search(const char *path, const sp_LoadCand *cands, int n, const char *dir, int rel,
                       int (*require)(const char *, int *, void (*)(void)));
 /* What $LOAD_PATH holds as the program starts, under the graph model, as

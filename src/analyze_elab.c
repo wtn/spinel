@@ -435,7 +435,7 @@ static LoadRecord *lr_get(Compiler *c) {
 
 /* reg: the scope walk registers each statement as the record reaches it
    (elab_program); otherwise the record alone is rebuilt (elab_fresh) */
-typedef struct ElabWalk { Compiler *c; LoadRecord *r; unsigned char *entered; int region, rank, reg, share, cut; } ElabWalk;   /* cut: the file being walked may end at a raise a rescue around a require takes (1), and may have by here (2): elab_file */
+typedef struct ElabWalk { Compiler *c; LoadRecord *r; unsigned char *entered; int region, rank, reg, share, cut, pkg; } ElabWalk;   /* cut: the file being walked may end at a raise a rescue around a require takes (1), and may have by here (2): elab_file */
 
 /* The map covers nodes [0, n): the ones made since join unplaced */
 static void lr_fit(LoadRecord *r, int n) {
@@ -1153,6 +1153,13 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
     int s = w->r->at[v];
     if (s >= 0 && w->r->st[s].top == s) w->r->st[s].rank = w->region == 0 ? (w->share ? w->rank : w->rank++) : -1;
     int t = prog_ordered_load(c, v);
+    /* (in the region of a package's entry the parse did not place, the
+       package's own files where its top-level requires run them: an open
+       require stops at run time before they run, prog_pkg_entry) */
+    if (t < 0 && w->pkg >= 0 && nt_kind(nt, v) == NK_LoadNode) {
+      int tf = (int)nt_int(nt, v, "target_file", -1);
+      if (tf > 0 && prog_pkg_entry(c, tf) == w->pkg) t = tf;
+    }
     if (t >= 0 && !w->entered[t]) {
       if (t < w->r->nsite_load) {
         if (site) w->r->site_load[t] = v;   /* (a file entered at a require: its loads are entered the same way) */
@@ -1180,7 +1187,7 @@ static void elab_points_walk(Compiler *c, int reg) {
   LoadRecord *r = lr_get(c);
   const NodeTable *nt = c->nt;
   int nroots = nt_nroots(nt);
-  ElabWalk w = { c, r, sp_xcalloc((size_t)nroots, 1), 0, 0, reg, 0 };
+  ElabWalk w = { c, r, sp_xcalloc((size_t)nroots, 1), 0, 0, reg, 0, 0, -1 };
   if (!w.entered) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   r->n = 0; r->nst = 0; r->nregion = 1;
   for (int i = 0; i < r->nlastin; i++) r->lastin[i] = -1;
@@ -1194,7 +1201,11 @@ static void elab_points_walk(Compiler *c, int reg) {
   for (int f = 0; f < r->nsite_load; f++) r->site_load[f] = -1, r->site_cut[f] = 0;
   if (reg) r->walk = &w;
   elab_file(&w, 0, NULL);
-  for (int f = 1; f < nroots; f++)   /* the files no load places, a region each */
+  /* the files no load places, a region each, a package's own files in its entry's */
+  for (int f = 1; f < nroots; f++)
+    if (!w.entered[f] && nt_root(nt, f) >= 0 && prog_pkg_entry(c, f) < 0) { w.region = r->nregion++; w.pkg = f; elab_file(&w, f, NULL); }
+  w.pkg = -1;
+  for (int f = 1; f < nroots; f++)
     if (!w.entered[f] && nt_root(nt, f) >= 0) { w.region = r->nregion++; elab_file(&w, f, NULL); }
   r->walk = NULL;
   if (reg) t0 = sp_timing_now();   /* the walk is the registration's; the map's own cost from here */
@@ -11449,6 +11460,7 @@ int elab_version_held_row(const LrDef *v, const char *name, int cside) {
 }
 static int lr_body_word_of(const LrHist *h);
 static int lr_version_extent(Compiler *c, const LrHist *h, const LrDef *v);
+static int lr_region_file(const LoadRecord *r, int k);
 static void lr_open_make(Compiler *c);
 /* Is h a history of defs alone (one or more: a class's def and its
    reopenings') on a chain that holds another history of the name the load
@@ -15387,7 +15399,7 @@ static int lr_version_extent(Compiler *c, const LrHist *h, const LrDef *v) {
   if (q.region <= 0 || q.seq < 0) return 0;
   for (int a = h ? h->a : LR_MAIN, k = 0; r->rmade && a >= 0 && a < c->nclasses && k < c->nclasses; a = c->classes[a].enclosing_class, k++)
     if (r->rmade[a + 1] == q.region) return 0;
-  int f = r->st[q.seq].file, root = f > 0 && f < nt_nroots(c->nt) ? nt_root(c->nt, f) : -1;
+  int f = lr_region_file(r, q.region), root = f > 0 && f < nt_nroots(c->nt) ? nt_root(c->nt, f) : -1;
   return root > 0 && root < r->cextix && r->extix[root] ? root : 0;
 }
 /* See analyze.h. */
@@ -16684,6 +16696,14 @@ static void lr_region_time(Compiler *c, const int *par, int n) {
   }
   free(a);
 }
+/* The file region k's walk began at (elab_points_walk): its first statement's, as a region's statements are
+   consecutive; -1 for region 0 or one with no statement. A package's own files walked in its entry's region run when
+   the entry runs, so they take its extent (lr_extents, lr_version_extent) */
+static int lr_region_file(const LoadRecord *r, int k) {
+  if (k <= 0 || k >= r->nregion || !r->rend) return -1;
+  int s = r->rend[k - 1];
+  return s >= 0 && s < r->nst && r->st[s].region == k ? r->st[s].file : -1;
+}
 /* Every body's extent, made after lr_rta, one pass over the nodes: an entry for
    each body (a def's came with lr_rta) and the file root of each region, then
    its extent. */
@@ -16701,7 +16721,8 @@ static void lr_extents(Compiler *c) {
   }
   for (int f = 1; f < nt_nroots(c->nt); f++) {
     int root = nt_root(c->nt, f);
-    if (root >= 0 && root < n && r->at[root] >= 0 && r->st[r->at[root]].region > 0 && !(root < r->cextix && r->extix[root])) lr_ext_make(c, root, LR_B_REGION);
+    if (root >= 0 && root < n && r->at[root] >= 0 && r->st[r->at[root]].region > 0 &&
+        lr_region_file(r, r->st[r->at[root]].region) == f && !(root < r->cextix && r->extix[root])) lr_ext_make(c, root, LR_B_REGION);
   }
   for (int i = 0; i < r->next; i++) lr_ext_time(c, par, n, i);
   if (r->nregion > 1) lr_region_time(c, par, n);

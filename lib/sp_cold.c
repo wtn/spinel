@@ -7780,6 +7780,16 @@ int sp_require_search(const char *path, const sp_LoadCand *cands, int n, const c
     }
   }
   if (!c) sp_raise_load_error(path);
+  /* (the program was compiled with the package's files in the order its
+     own requires run them: one of them first loaded by a computed path
+     would run out of that order) */
+  if (c->own && c->loaded && !*c->loaded) {
+    SP_GC_ROOT_STR(path);
+    const char *f = sp_sprintf("%s", path ? path : "");
+    SP_GC_ROOT_STR(f);
+    sp_exc_stage_key(sp_box_str_new(f));
+    sp_raise_cls("LoadError", sp_sprintf("cannot load such file -- %s (a file of a package, which Spinel loads only through the package's own requires)", f));
+  }
   if (c->top) return require(NULL, c->loaded, c->top);
   if (c->loaded) return *c->loaded ? 0 : (*c->loaded = 1);
   return 0;

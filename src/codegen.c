@@ -30325,7 +30325,7 @@ static void emit_required_table(Compiler *c, Buf *b, const unsigned char *has) {
     if (!has[f]) continue;
     buf_puts(&t, "{");
     emit_file_feature(nt, f, &t);
-    buf_printf(&t, ", &sp_loaded_%d, sp_file_%d_top}, ", f, f);
+    buf_printf(&t, ", &sp_loaded_%d, sp_file_%d_top%s}, ", f, f, prog_pkg_entry(c, f) >= 0 ? ", 1" : "");
     count++;
   }
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
