@@ -7693,6 +7693,19 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       return;
     }
     TyKind yt = repr_as_ty(c, id);
+    /* a yield no block gives a type (its tail breaks or returns), read by an
+       interpolation or an Array literal, which box it: the splice is the
+       boxed one, its filler a box */
+    if (ty_is_untyped(yt) && g_block_id >= 0) {
+      int bb = nt_ref(c->nt, g_block_id, "body"), bn = 0;
+      const int *bv = bb >= 0 ? nt_arr(c->nt, bb, "body", &bn) : NULL;
+      const int *par = codegen_node_parents(c, id);
+      int up = par ? par[id] : -1;
+      if (up >= 0 && nt_kind(c->nt, up) == NK_StatementsNode) up = par[up];
+      NodeKind pk = up >= 0 ? nt_kind(c->nt, up) : NK_NONE;
+      if (bv && bn > 0 && nt_is_jump(c->nt, bv[bn - 1]) &&
+          (pk == NK_EmbeddedStatementsNode || pk == NK_ArrayNode)) yt = TY_POLY;
+    }
     emit_block_invoke_h(c, id, b, 0, 1, yt, native_handle_wanted(c, id), oint_kind(yt) && repr_opt_producer(c, id));
     return;
   }

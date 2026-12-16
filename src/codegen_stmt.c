@@ -341,6 +341,11 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     buf_puts(b, "{ sp_Enumerator *_pe = ("); emit_expr(c, arg, b);
     buf_puts(b, "); sp_puts_line(sp_enum_to_s(_pe)); }\n");
   }
+  /* a yield whose blocks give it no type (each breaks or returns): the
+     boxed value, which a block that does answer is read as */
+  else if (t == TY_UNKNOWN && nt_kind(c->nt, arg) == NK_YieldNode) {
+    buf_puts(b, "sp_poly_puts("); emit_block_invoke(c, arg, b, 0, 1, TY_POLY); buf_puts(b, ");\n");
+  }
   else {
     if (!diagnose_eval_call(c, arg) && !diagnose_unsupported_call(c, arg))
       unsupported(c, arg, "puts argument");
