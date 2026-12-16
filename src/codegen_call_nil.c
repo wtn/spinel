@@ -251,8 +251,29 @@ int ivar_nil_guard_policy(Compiler *c, int id, int *recv_out) {
 void nil_recv_raise_text(Compiler *c, int id, char *out, size_t n) {
   if (nt_str(c->nt, id, "ary_conv"))
     snprintf(out, n, "sp_raise_cls(\"TypeError\", \"no implicit conversion of nil into Array\")");
-  else
+  else {
     snprintf(out, n, "sp_nil_recv_raise(\"%s\")", nt_str(c->nt, id, "name"));
+    /* plain arguments that only read are staged as the NoMethodError's args, as CRuby's carries them */
+    const NodeTable *nt = c->nt;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1 || an > 4 || !nt_call_args_plain(nt, id) || nt_ref(nt, id, "block") >= 0 || nt_str(nt, id, "written_name"))
+      return;
+    char text[160]; int len = snprintf(text, sizeof text, "({ sp_RbVal _na[] = {");
+    for (int i = 0; i < an; i++) {
+      if (!subtree_is_pure_read(c, av[i])) return;
+      Buf ob, op; memset(&ob, 0, sizeof ob); memset(&op, 0, sizeof op);
+      Buf *sv = g_pre; g_pre = &op;
+      emit_boxed(c, av[i], &ob);
+      g_pre = sv;
+      int ok = !op.p && ob.p && len + (int)strlen(ob.p) + 2 < (int)sizeof text;
+      if (ok) len += snprintf(text + len, sizeof text - len, "%s%s", i ? ", " : "", ob.p);
+      free(ob.p); free(op.p);
+      if (!ok) return;
+    }
+    char full[300];
+    if (snprintf(full, sizeof full, "%s}; sp_nil_recv_raise_args(\"%s\", %d, _na); })", text, nt_str(nt, id, "name"), an) < (int)n)
+      snprintf(out, n, "%s", full);
+  }
 }
 /* An Array call that always raises for its operand (the operand is no Array:
    emit_array_operand_type_error, emit_array_operand_misfit) still dispatches
@@ -289,7 +310,7 @@ void emit_fold_recv_test(Compiler *c, int id, int t, Buf *b) {
    which runs with g_ivar_nil_guarded_id naming it so it is not guarded twice */
 void emit_ivar_nil_guard(Compiler *c, int id, int recv, Buf *b, int indent) {
   emit_indent(b, indent);
-  char nr[160]; nil_recv_raise_text(c, id, nr, sizeof nr);
+  char nr[300]; nil_recv_raise_text(c, id, nr, sizeof nr);
   buf_puts(b, "if (("); emit_expr(c, recv, b);
   buf_printf(b, ") == NULL) %s;\n", nr);
 }
@@ -302,7 +323,7 @@ void emit_ivar_nil_guard(Compiler *c, int id, int recv, Buf *b, int indent) {
 int emit_held_nil_guard(Compiler *c, int id, int th, Buf *b) {
   int grecv = -1;
   if (id == g_ivar_nil_guarded_id || !nil_recv_guard(c, id, &grecv)) return 0;
-  char nr[160]; nil_recv_raise_text(c, id, nr, sizeof nr);
+  char nr[300]; nil_recv_raise_text(c, id, nr, sizeof nr);
   buf_printf(b, " if (SP_UNLIKELY(!_t%d)) %s;", th, nr);
   return 1;
 }
@@ -760,14 +781,16 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
   Buf rb; memset(&rb, 0, sizeof rb);
   int a = nt_ref(nt, id, "arguments"), an = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-  for (int i = 0; i < an; i++) emit_nil_target_rest(c, av[i], node, n, &rb);
+  int stage_args = an > 0 && an <= 16 && !nt_str(nt, id, "ary_conv") && !nt_str(nt, id, "written_name") &&
+                   nt_call_args_plain(nt, id) && nt_ref(nt, id, "block") < 0;
+  if (!stage_args) for (int i = 0; i < an; i++) emit_nil_target_rest(c, av[i], node, n, &rb);
   if (rb.p) buf_printf(b, "{ %s", rb.p);
   /* inside a Ruby-defined builtin (`r.count { }` is `__enum_count(r)`), the
      walk of its own receiver is reported under that method's name */
   /* the to_ary that converts an Array operator's operand raises CRuby's
      TypeError for the operand (nil_recv_raise_text) */
   if (nt_str(nt, id, "ary_conv")) {
-    char nr[160]; nil_recv_raise_text(c, id, nr, sizeof nr);
+    char nr[300]; nil_recv_raise_text(c, id, nr, sizeof nr);
     buf_printf(b, "%s;%s", nr, rb.p ? " }" : "");
   }
   /* an ivar tested in its slot raises through sp_nil_recv, which does not
@@ -775,6 +798,25 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
      (an element read's), which reads the slot again */
   /* (but a name Kernel defines private takes sp_nil_recv_raise, whose
      message is "private method 'puts' called for nil") */
+  /* a call with plain arguments stages them as the NoMethodError's args, as CRuby's carries them, after they
+     run (the staged list runs them once, in place of rb) */
+  else if (stage_args) {
+    buf_puts(b, "{ ");
+    int tmp[16];
+    for (int i = 0; i < an; i++) {
+      tmp[i] = ++g_tmp;
+      Buf ob, op; memset(&ob, 0, sizeof ob); memset(&op, 0, sizeof op);
+      Buf *sv = g_pre; g_pre = &op;
+      emit_boxed(c, av[i], &ob);
+      g_pre = sv;
+      buf_drain_to(&op, b);
+      buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tmp[i], ob.p ? ob.p : "sp_box_nil()", tmp[i]);
+      free(ob.p);
+    }
+    buf_printf(b, "sp_nil_recv_raise_args(\"%s\", %d, (sp_RbVal[]){", c_lit_text(enum_walk_name(c, id, r, cplan_call_name(nt, id))), an);
+    for (int i = 0; i < an; i++) buf_printf(b, "%s_t%d", i ? ", " : "", tmp[i]);
+    buf_puts(b, "}); }");
+  }
   else if (!rtext[0] && nt_kind(nt, r) == NK_InstanceVariableReadNode &&
            !kernel_private_method(enum_walk_name(c, id, r, cplan_call_name(nt, id))))
     buf_printf(b, "sp_nil_recv(\"%s\");%s", c_lit_text(enum_walk_name(c, id, r, cplan_call_name(nt, id))), rb.p ? " }" : "");
@@ -809,7 +851,7 @@ void emit_nil_cold_test(Compiler *c, int id, int r, Buf *b) {
   buf_puts(b, "if (SP_UNLIKELY((");
   emit_expr(c, r, b);
   if (nt_str(c->nt, id, "ary_conv")) {
-    char nr[160]; nil_recv_raise_text(c, id, nr, sizeof nr);
+    char nr[300]; nil_recv_raise_text(c, id, nr, sizeof nr);
     buf_printf(b, ") == NULL)) %s;", nr);
   }
   else
