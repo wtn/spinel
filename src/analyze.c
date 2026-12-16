@@ -48539,6 +48539,9 @@ static void an_phase_class_structure(Compiler *c) {
         for (int i = 0; i < ns; i++) {
           Scope *s = &c->scopes[i];
           if (s->yields || !has_super[i] || s->class_id < 0 || !s->name) continue;
+          /* (a method that keeps its named &blk as a value, `@blk = b; super`, is a real function that hands the
+             proc to the parent's proc form) */
+          if (s->blk_param && s->blk_param[0] && blk_param_escapes(c, s)) continue;
           /* (any method the super may run: cplan_super_runs) */
           int to[VER_MAX_ARMS], y = 0;
           for (int k = 0, n = cplan_super_runs(c, s, to); k < n; k++) y |= to[k] < ns && c->scopes[to[k]].yields;
