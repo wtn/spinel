@@ -24917,6 +24917,16 @@ static int fwd_enumerated(const NodeTable *nt, const char *nm) {
    each): JSON's generator, display, comparison, hashing, splat, a
    multiple assignment's or flatten's to_ary, `**` and Enumerable call them with what the builtin of the name takes
    (test/forward_args_builtin_uncalled*.rb) */
+/* `def squeeze(...) = to_str.squeeze(...)`: a same-name forward from
+   `to_str` into a String builtin that takes no keywords, whose
+   positionals the builtin is handed spread from a rest */
+static int fwd_string_rest(const NodeTable *nt, int call, const char *nm) {
+  int recv = nt_ref(nt, call, "receiver");
+  if (!sp_streq(nt_str(nt, call, "name"), nm) || recv < 0 || nt_kind(nt, recv) != NK_CallNode ||
+      nt_ref(nt, recv, "receiver") >= 0 || nt_ref(nt, recv, "arguments") >= 0 ||
+      !sp_streq(nt_str(nt, recv, "name"), "to_str")) return 0;
+  return builtin_method_params("String", nm, NULL) && !builtin_method_hands_keywords("String", nm);
+}
 static int fwd_uncalled_rest(const char *nm) {
   static const char *const NAMES[] = { "to_json", "to_s", "inspect", "==", "<=>", "hash", "eql?", "to_a",
     "to_ary", "to_hash", "each", NULL };
@@ -25055,8 +25065,9 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
            program's `x.to_json` beside json's `obj.to_json(state)`: the
            builtin takes each count, spread from the rest; keywords keep the
            refusal below) */
-        else if (arity == -2 || (arity == -1 && fwd_uncalled_rest(dname) && !any_call_passes_keywords(nt, dname))) {
-          if (!fwd_uncalled_rest(dname)) { ok = 0; break; }
+        else if (arity == -2 || (arity == -1 && (fwd_uncalled_rest(dname) || fwd_string_rest(nt, id, dname)) &&
+                                                  !any_call_passes_keywords(nt, dname))) {
+          if (!fwd_uncalled_rest(dname) && !fwd_string_rest(nt, id, dname)) { ok = 0; break; }
           nt_node_set_int(nt, def, "fwd_builtin", 1);
           sh = 1 | (sp_streq(dname, "each") ? 4 : 0);
         }
