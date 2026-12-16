@@ -2123,6 +2123,28 @@ static void se_seen_put(const char *p, size_t len, int has_goto) {
   se_seen_next = (se_seen_next + 1) % SE_SEEN_N;
 }
 
+/* Does a label follow in the statement expression p is in: the end of the
+   expression is the `}` at p's depth. A `goto` ahead of one can be a jump
+   to it, and the value after the label is read. */
+static int stmt_expr_has_label_after(const char *p) {
+  int d = 0;
+  for (; *p; p++) {
+    if (*p == '"' || *p == '\'') {
+      char q = *p++;
+      while (*p && *p != q) p += p[0] == '\\' && p[1] ? 2 : 1;
+      if (!*p) return 1;
+    }
+    else if (*p == '(' || *p == '{' || *p == '[') d++;
+    else if (*p == ')' || *p == '}' || *p == ']') { if (d == 0) return 0; d--; }
+    else if (*p == ':' && p[1] != ':' && p[-1] != ':' && (p[1] == ' ' || p[1] == '\n') && d == 0) {
+      const char *q = p + 1;
+      while (*q == ' ' || *q == '\n') q++;
+      if (*q == ';' || strncmp(q, "SP_UNUSED", 9) == 0) return 1;
+    }
+  }
+  return 1;
+}
+
 /* Does a statement expression or block (from p past its `{`) unconditionally
    diverge? Any top-level diverging statement diverges unless an earlier
    statement contains a `goto` (at any nesting depth) whose target label is
@@ -2143,6 +2165,9 @@ static int stmt_expr_diverges(const char *p, int keep) {
       break;
     }
     if (*p == '}' || !*p) break;
+    /* an unconditional `goto` leaves the expression, as a block's `break` to
+       the wrapper does: the value after it is a placeholder never read */
+    if (keep && strncmp(p, "goto ", 5) == 0 && !stmt_expr_has_label_after(p)) return 1;
     if (text_diverges(p) && (!has_goto || stmt_expr_gotos_local(start, p))) return 1;
     /* to the `;` that ends the statement at its own depth, the `}` that ends
        the expression, or the `}` that closes a compound statement at that
@@ -2251,7 +2276,7 @@ static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
      type-checks for every one of them, and the raise means the NULL is never
      read. Keyed on the token rather than on the placeholder, since it is the
      token that says the expression cannot return. */
-  if (strncmp(past_open_parens(txt), "sp_raise_", 9) == 0)
+  if (strncmp(past_open_parens(txt), "sp_raise_", 9) == 0 || text_diverges(txt))
     buf_printf(b, "((void)(%s), (const char *)NULL)", txt);
   else
     emit_coerce_text(c, node, store_value_kind(c, node), TY_STRING, CO_HOLD, txt, "a String operand", b);
