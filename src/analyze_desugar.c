@@ -18845,6 +18845,15 @@ int enum_pair_source_call(const NodeTable *nt, int recv) {
   int ra = nt_ref(nt, recv, "arguments");
   int rc = 0; if (ra >= 0) nt_arr(nt, ra, "arguments", &rc);
   if (!rn) return 0;
+  /* a call desugar_builtin_enum_calls moved onto its builtin's copy (`__enum_each_with_object__N(recv, memo)`)
+     answers by the name it had, its receiver the first argument */
+  char nb[64];
+  if (nt_ref(nt, recv, "receiver") < 0 && rc >= 1 && !strncmp(rn, "__enum_", 7)) {
+    const char *sep = strstr(rn + 7, "__");
+    if (!sep || (size_t)(sep - rn - 7) >= sizeof nb) return 0;
+    memcpy(nb, rn + 7, (size_t)(sep - rn - 7)); nb[sep - rn - 7] = 0;
+    rn = nb; rc--;
+  }
   return (sp_streq(rn, "each_with_index") && rc == 0) ||
          (sp_streq(rn, "with_index") && rc <= 1) ||
          ((is_with_object_alias(rn)) && rc == 1);
@@ -34908,6 +34917,24 @@ static int bs_spreads(const char *nm, int np) {
   return 1;
 }
 
+/* enum_pair_source_call, looking through the temp that desugar_block_arg_order holds the receiver of a call in
+   (`__bo_N = recv.each_with_object(m)`, then `__bo_N.to_a.map(&expr)`) */
+static int bs_pair_source(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (enum_pair_source_call(nt, recv)) return 1;
+  const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
+  int r2 = rn && sp_streq(rn, "to_a") && nt_str(nt, recv, "enum_hop") ? nt_ref(nt, recv, "receiver") : -1;
+  const char *vn = r2 >= 0 && nt_kind(nt, r2) == NK_LocalVariableReadNode ? nt_str(nt, r2, "name") : NULL;
+  if (!vn || strncmp(vn, "__bo_", 5)) return 0;
+  int found = -1;
+  for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+    if (c->nscope[w] != c->nscope[r2]) continue;
+    if (found >= 0) return 0;
+    found = w;
+  }
+  return found >= 0 && enum_pair_source_call(nt, nt_ref(nt, found, "value"));
+}
+
 /* iter_shape_count for a call on an Enumerator. with_index / with_object yield
    the element and the index or memo. Over one that yields two values, the
    methods that pass what `each` yields straight to the block yield both,
@@ -34942,7 +34969,7 @@ static int bs_enum_yield_count(Compiler *c, int recv, const char *nm, int argc, 
       return 1;
     }
   }
-  if (!enum_pair_source_call(nt, recv)) return 0;
+  if (!bs_pair_source(c, recv)) return 0;
   if (infer_type(c, recv) != TY_ENUMERATOR && !nt_str(nt, recv, "enum_hop")) return 0;
   if (enum_pair_spread_iter(nm)) return 2;
   for (int k = 0; packed[k]; k++) if (sp_streq(nm, packed[k])) { *elem = TY_POLY_ARRAY; return 1; }
