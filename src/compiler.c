@@ -4059,6 +4059,19 @@ int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *a
     name = comp_resolve_alias(c, class_id, name);
     if (name != alias) v = vis_declared_in_chain(c, class_id, name, &dc);
   }
+  /* an alias a `module Enumerable` body makes of a builtin method has no def to copy into an includer: the visibility is
+     the module's own table's */
+  if (v < 0 && enum_alias_bare_vis(c, alias, TY_ENUMERATOR) >= 0) {
+    for (int cid = class_id, g = 0; v < 0 && cid >= 0 && cid < c->nclasses && g <= c->nclasses; cid = c->classes[cid].parent, g++) {
+      ClassInfo *ci = &c->classes[cid];
+      for (int m = 0; v < 0 && m < ci->nincluded_mods; m++) {
+        int mci = ci->included_mods[m];
+        if (mci < 0 || mci >= c->nclasses || !is_enumerable_module_name(c->classes[mci].name)) continue;
+        int i = vis_ix_find(&c->classes[mci], alias);
+        if (i >= 0) { dc = mci; v = c->classes[mci].vis_kinds[i]; }
+      }
+    }
+  }
   if (v < 0) {
     int mi = comp_method_in_chain(c, class_id, name, NULL);
     /* an attribute a module declares (`attr_reader :x; private :x` in it) is
