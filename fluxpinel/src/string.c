@@ -349,6 +349,8 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if ((FX_IS("scan") || FX_IS("split")) && argc >= 1 && argc <= 2 && !fx_is_string(argv[0]) && argv[0].tag != SP_TAG_NIL &&
       !(argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_REGEX))
     sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Regexp)", sp_poly_class_name(argv[0])));
+  if ((FX_IS("index") || FX_IS("rindex") || FX_IS("byteindex") || FX_IS("byterindex")) && (argc == 0 || argc > 2))
+    fx_arity_error(argc, 1, 1, 0);
   if ((FX_IS("byteindex") || FX_IS("byterindex")) && argc >= 1 && argc <= 2 &&
       argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_REGEX) {
     *out = fx_byteindex_re(r, name, argc, argv);
