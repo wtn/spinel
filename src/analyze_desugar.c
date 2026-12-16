@@ -31294,13 +31294,22 @@ int enum_unrename(NodeTable *nt, int id) {
 static int enum_alias_bare_named(const char *nm);
 /* See analyze.h. A name a `module Enumerable` body aliases with no def to copy (g_enum_alias_bare) is a method of
    each class with Enumerable behind it, with the visibility the module gives it; a public one is answered to a probe. */
-int enum_alias_bare_vis(Compiler *c, const char *name, TyKind rt) {
-  if (!enum_alias_bare_named(name) || an_enum_prog_method(c, name)) return -1;
-  if (!(ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ||
-        rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE || rt == TY_ENUMERATOR ||
-        (ty_is_object(rt) && an_class_includes_enumerable(c, ty_object_class(rt))))) return -1;
+static int enum_recv_has_enumerable(Compiler *c, TyKind rt) {
+  return ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ||
+         rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE || rt == TY_ENUMERATOR ||
+         (ty_is_object(rt) && an_class_includes_enumerable(c, ty_object_class(rt)));
+}
+static int enum_module_vis(Compiler *c, const char *name) {
   int en = comp_core_class(c, CORE_ENUMERABLE);
   return en >= 0 ? cplan_method_vis(c, -1, en, name, 0, NULL) : SP_VIS_PUBLIC;
+}
+int enum_alias_bare_vis(Compiler *c, const char *name, TyKind rt) {
+  if (!enum_alias_bare_named(name) || an_enum_prog_method(c, name) || !enum_recv_has_enumerable(c, rt)) return -1;
+  return enum_module_vis(c, name);
+}
+int enum_prog_method_vis(Compiler *c, const char *name, TyKind rt) {
+  if (!an_enum_prog_method(c, name) || !enum_recv_has_enumerable(c, rt)) return -1;
+  return enum_module_vis(c, name);
 }
 int enum_alias_bare_responds(Compiler *c, const char *name, TyKind rt) {
   return enum_alias_bare_vis(c, name, rt) == SP_VIS_PUBLIC;
