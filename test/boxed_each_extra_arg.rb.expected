@@ -1,0 +1,7 @@
+[Array, ArgumentError, ArgumentError, ArgumentError, ArgumentError, ArgumentError, :ok]
+[Hash, ArgumentError, ArgumentError, ArgumentError, ArgumentError, ArgumentError, :ok]
+[Tool, ArgumentError, :noerr, :noerr, :noerr, ArgumentError, :ok]
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
