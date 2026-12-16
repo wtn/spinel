@@ -1062,6 +1062,7 @@ static const char *sp_poly_class_name_arm(sp_RbVal v, int *id)
         case SP_BUILTIN_DIR: return (*id = SP_BCLS_DIR, SPL("Dir"));
         case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE: return (*id = SP_BCLS_RANGE, SPL("Range"));
         case SP_BUILTIN_TMS: return (*id = SP_BCLS_PROCESS_TMS, SPL("Process::Tms"));
+        case SP_BUILTIN_BINDING: return SPL("Binding");
         case SP_BUILTIN_OPENSTRUCT: return SPL("OpenStruct");
         /* These two had no arm of their own. They went unnoticed because their
            cls_ids collided with STRBUF and OPENSTRUCT, so a boxed one answered
@@ -17806,6 +17807,13 @@ sp_RbVal sp_poly_binding_receiver(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC) return sp_proc_binding_receiver((sp_Proc *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_CURRY) sp_raise_cls("ArgumentError", "Can't create Binding from C level Proc");
   return sp_raise_nomethod(sp_nomethod_msg("binding", v));
+}
+static void sp_binding_scan(void *p) { sp_mark_rbval(((sp_Binding *)p)->self); }
+sp_RbVal sp_binding_new(sp_RbVal self) {
+  SP_GC_ROOT_RBVAL(self);
+  sp_Binding *b = (sp_Binding *)sp_gc_alloc(sizeof(sp_Binding), NULL, sp_binding_scan);
+  b->self = self;
+  return sp_box_obj(b, SP_BUILTIN_BINDING);
 }
 
 sp_PolyArray *sp_bm_parameters(sp_BoundMethod *m) {

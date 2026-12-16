@@ -1939,6 +1939,9 @@ int an_user_recv_defines_method(Compiler *c, const char *name);
    program has a `binding` of its own: the fused read answers a Proc's
    alone (proc_binding_selves) */
 int an_proc_binding_poly_user(Compiler *c);
+/* Does a bare `binding` make a Binding value (proc_binding_selves)? */
+int an_program_makes_bindings(Compiler *c);
+int an_bare_binding(const NodeTable *nt, int id);
 /* obj.methods / public_methods / singleton_methods on an instance of `cid`
    fold to a static symbol list */
 int an_object_methods_listable(Compiler *c, int id, int cid, const char *name);

@@ -11375,6 +11375,7 @@ static TyKind infer_call_prelude(Compiler *c, int id) {
   /* `<proc>.binding.receiver` (proc_binding_selves): the self the proc's
      block was made in, any object; the `binding` between stands for its
      proc, which only the chain reads */
+  if (an_bare_binding(c->nt, id)) return TY_POLY;   /* a Binding (sp_binding_new) */
   if (nt_int(c->nt, id, "proc_binding", 0) || nt_int(c->nt, id, "proc_binding_recv", 0)) {
     int b = nt_int(c->nt, id, "proc_binding", 0) ? id : nt_ref(c->nt, id, "receiver");
     int pr = b >= 0 ? nt_ref(c->nt, b, "receiver") : -1;
