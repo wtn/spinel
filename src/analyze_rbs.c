@@ -1175,10 +1175,11 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
                          const char *where, const char *head, int from_rbs, int replay) {
   if (!s) return;
   int ret_nilable = 0;
-  TyKind rt = seed_slot_type(c, parse_seed_type(c, ret_tok, &ret_nilable, NULL), s, -2, NULL);
+  TyKind rt0 = parse_seed_type(c, ret_tok, &ret_nilable, NULL);
+  TyKind rt = seed_slot_type(c, rt0, s, -2, NULL);
   if (rt != TY_UNKNOWN && seed_ret_contradicts_class_body(c, s, rt, 1)) rt = TY_UNKNOWN;
   if (rt != TY_UNKNOWN) {
-    scope_set_ret(s, rt); s->ret_rbs_seeded = 1; s->ret_rbs_type = rt;
+    scope_set_ret(s, rt); s->ret_rbs_seeded = 1; s->ret_rbs_type = rt == TY_POLY && rt0 != TY_POLY ? rt0 : rt;
     /* `String?` is as nilable as `Integer?`: a bare `const char *` slot
        carries nil as NULL, so the seed has to record it or the implicit
        nil arm returns the empty string instead (#4250). */
@@ -1216,7 +1217,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
             ivar_set_type(ci, idx, rt);
             class_pin_ivar(ci, ivn);
             if (ret_nilable) class_pin_ivar_nilable(ci, ivn);
-            class_record_rbs_ivar(ci, ivn, rt, s->is_cmethod);
+            class_record_rbs_ivar(ci, ivn, rt == TY_POLY && rt0 != TY_POLY ? rt0 : rt, s->is_cmethod);
             if (!from_rbs) {
               inline_pin_record(c, NULL, s->class_id, ivn, ret_tok, NULL, where, head);
             }
@@ -1253,7 +1254,8 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
       LocalVar *lv = scope_local(s, s->pnames[slot]);
       if (lv) {
         if (box_kind) lv->rbs_box = box_kind;
-        lv_set_type(lv, pt); lv->rbs_seeded = 1; lv->rbs_type = pt; lv->rbs_decl_type = pt;
+        lv_set_type(lv, pt); lv->rbs_seeded = 1; lv->rbs_type = pt;
+        lv->rbs_decl_type = pt == TY_POLY && pt0 != TY_POLY && !nil_param ? pt0 : pt;
         lv->rbs_nilable = (unsigned char)(param_nilable != 0);
         if (nil_param) lv->nil_only = 1;
         /* a nilable int parameter can hold nil like any other: mark it so
@@ -1439,7 +1441,8 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
   char ivq[300];
   snprintf(ivq, sizeof ivq, "%s%s", a1[0] == '@' ? "" : "@", a1);
   int t_nilable = 0;
-  TyKind t = (oac >= 0 || nreq) ? TY_UNKNOWN : seed_slot_type(c, parse_seed_type(c, a2, &t_nilable, NULL), NULL, -1, ivq);
+  TyKind t0 = (oac >= 0 || nreq) ? TY_UNKNOWN : parse_seed_type(c, a2, &t_nilable, NULL);
+  TyKind t = (oac >= 0 || nreq) ? TY_UNKNOWN : seed_slot_type(c, t0, NULL, -1, ivq);
   if (oac >= 0 || nreq) {   /* a request for narrow_object_arrays, not a pin */
     char ivn[300];
     snprintf(ivn, sizeof ivn, "%s%s", a1[0] == '@' ? "" : "@", a1);
@@ -1481,7 +1484,7 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
        parent's `@io: IO?`, an IO staying a typed slot either way) */
     if (t_nilable) class_pin_ivar_nilable(ci, ivn);
     else class_unpin_ivar_nilable(ci, ivn);
-    class_record_rbs_ivar(ci, ivn, t, 0);
+    class_record_rbs_ivar(ci, ivn, t == TY_POLY && t0 != TY_POLY ? t0 : t, 0);
     seed_ivar_literals_untyped(c, cur_ci, ivn, t);
   }
 }
@@ -2639,6 +2642,15 @@ static int strict_rbs_slot_equiv(TyKind decl, TyKind settled) {
   return 0;
 }
 
+/* A String, Array or Hash seed whose slot is boxed because a subclass value
+   can reach it (seed_slot_type) keeps its declaration for these checks: the
+   slot still holds the declared kind, in the box. `pinned` is whether the
+   seed still holds on the slot. */
+static int strict_rbs_slot_kept(TyKind decl, TyKind settled, int pinned) {
+  if (strict_rbs_slot_equiv(decl, settled)) return 1;
+  return pinned && settled == TY_POLY && (ty_is_hash(decl) || ty_is_array(decl) || ty_is_string(decl));
+}
+
 /* True when `v` is an empty container literal (`{}`, `[]`, `Hash.new`, `Array.new`)
    that codegen builds directly at `slot`'s declared container kind. */
 static int strict_rbs_is_empty_container(Compiler *c, int v, TyKind slot) {
@@ -2702,8 +2714,8 @@ static int strict_rbs_val_fits(Compiler *c, int node, TyKind slot, TyKind val,
     int cv = ty_object_class(val);
     if (cv >= 0 && cv < c->nclasses) {
       if ((ty_is_string(slot)) && comp_ary_is_str(c, cv)) return 1;
-      if (slot == TY_POLY_ARRAY && comp_ary_is_array_proper(c, cv)) return 1;
-      if (slot == TY_POLY_POLY_HASH && comp_ary_is_hash(c, cv)) return 1;
+      if (ty_is_array(slot) && comp_ary_is_array_proper(c, cv)) return 1;
+      if (ty_is_hash(slot) && comp_ary_is_hash(c, cv)) return 1;
       if (slot == TY_TIME && comp_ary_is_time(c, cv)) return 1;
     }
   }
@@ -2867,7 +2879,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
       }
       if (strict_rbs_is_empty_container(c, v, decl)) continue;
       TyKind val = infer_type(c, v);
-      int dropped = !strict_rbs_slot_equiv(decl, ci->ivar_types[iv]);
+      int dropped = !strict_rbs_slot_kept(decl, ci->ivar_types[iv], class_ivar_pinned(ci, nm));
       if (!strict_rbs_val_fits(c, v, decl, val, 0, dropped))
         strict_rbs_report_ivar_write(c, id, cid, decl_cid, nm, decl, val,
                                      &reported, &nreported, &marks, &nmarks);
@@ -2900,7 +2912,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
           if (!ty_is_untyped(decl) && !strict_rbs_is_empty_container(c, argv[0], decl)) {
             ClassInfo *ci = &c->classes[cid];
             int iv = comp_ivar_index(ci, ivn);
-            int dropped = iv >= 0 && !strict_rbs_slot_equiv(decl, ci->ivar_types[iv]);
+            int dropped = iv >= 0 && !strict_rbs_slot_kept(decl, ci->ivar_types[iv], class_ivar_pinned(ci, ivn));
             TyKind val = infer_type(c, argv[0]);
             if (!strict_rbs_val_fits(c, argv[0], decl, val, 0, dropped))
               strict_rbs_report_ivar_write(c, argv[0], cid, decl_cid, ivn, decl, val,
@@ -2922,7 +2934,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
             int vnode = kwh >= 0 ? seed_kwarg_value(nt, kwh, ivn + 1) : (a < an ? argv[a] : -1);
             if (vnode < 0 || nt_kind(nt, vnode) == NK_SplatNode ||
                 strict_rbs_is_empty_container(c, vnode, decl)) continue;
-            int dropped = !strict_rbs_slot_equiv(decl, cls->ivar_types[a]);
+            int dropped = !strict_rbs_slot_kept(decl, cls->ivar_types[a], class_ivar_pinned(cls, ivn));
             TyKind val = infer_type(c, vnode);
             if (!strict_rbs_val_fits(c, vnode, decl, val, 0, dropped))
               strict_rbs_report_ivar_write(c, vnode, rc, decl_cid, ivn, decl, val,
@@ -2943,7 +2955,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
       if (strict_ivar_marked(marks, nmarks, cid, ivn)) continue;
       int iv = comp_ivar_index(ci, ivn);
       if (iv < 0) continue;
-      if (strict_rbs_slot_equiv(decl, ci->ivar_types[iv]))
+      if (strict_rbs_slot_kept(decl, ci->ivar_types[iv], class_ivar_pinned(ci, ivn)))
         continue;
       const char *file = NULL; int ln = 0;
       seed_node_loc(nt, ci->def_node, &file, &ln);
@@ -2955,7 +2967,7 @@ static void strict_rbs_check_ivars(Compiler *c) {
         int piv = comp_ivar_index(&c->classes[p], ivn);
         if (piv >= 0 && c->classes[p].ivar_types[piv] != TY_UNKNOWN &&
             c->classes[p].ivar_types[piv] != TY_NIL &&
-            !strict_rbs_slot_equiv(decl, c->classes[p].ivar_types[piv])) {
+            !strict_rbs_slot_kept(decl, c->classes[p].ivar_types[piv], class_ivar_pinned(&c->classes[p], ivn))) {
           anc_cid = p; anc_ty = c->classes[p].ivar_types[piv]; break;
         }
       }
@@ -3012,7 +3024,7 @@ static void strict_rbs_check_returns(Compiler *c) {
       if (eff >= 0 && eff != s) continue;
     }
     TyKind decl = sc->ret_rbs_type;
-    int dropped = !strict_rbs_slot_equiv(decl, sc->ret);
+    int dropped = !strict_rbs_slot_kept(decl, sc->ret, sc->ret_rbs_seeded);
     int sites[64]; unsigned reach[64]; int nsites = 0;
     int narrow[64];
     seed_ret_branch_sites(nt, sc->body, sites, reach, &nsites, 64);
@@ -3132,7 +3144,7 @@ static void strict_rbs_check_calls(Compiler *c) {
       if (!lv || ty_is_untyped(lv->rbs_decl_type)) continue;
       TyKind decl = lv->rbs_decl_type;
       if (strict_rbs_is_empty_container(c, a, decl)) continue;
-      int dropped = !strict_rbs_slot_equiv(decl, lv->type);
+      int dropped = !strict_rbs_slot_kept(decl, lv->type, lv->rbs_seeded);
       TyKind val = infer_type(c, a);
       int via_mi = -1, via_pi = -1;
       if (val == TY_POLY && !dropped) {
@@ -3195,7 +3207,7 @@ static void strict_rbs_check_calls(Compiler *c) {
       LocalVar *lv = scope_local(m, m->pnames[i]);
       if (!lv || ty_is_untyped(lv->rbs_decl_type)) continue;
       TyKind decl = lv->rbs_decl_type;
-      int dropped = !strict_rbs_slot_equiv(decl, lv->type);
+      int dropped = !strict_rbs_slot_kept(decl, lv->type, lv->rbs_seeded);
       int dv = m->pdefault ? m->pdefault[i] : -1;
       if (dv >= 0 && !strict_rbs_is_empty_container(c, dv, decl)) {
         TyKind dval = infer_type(c, dv);
