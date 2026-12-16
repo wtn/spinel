@@ -7460,6 +7460,17 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     emit_indent(b, indent); emit_poly_iter_obj_reject_as(c, id, ta, name, wn, b);
     emit_indent(b, indent); emit_poly_iter_obj_normalize(c, id, ta, b);
     emit_walk_arity_raise(c, id, recv, name, ta, indent, b);
+    /* each, each_with_index and reverse_each take no argument on an Array, Hash or Range: the count CRuby
+       refuses is checked before the walk, as the expression form's arity guard does */
+    if (is_ewi || is_rev || op == ITER_OP_EACH) {
+      int xn = 0; nt_call_args(nt, id, &xn);
+      if (xn > 0 && nt_call_args_plain(nt, id) && !each_family_reopened(c, id, name)) {
+        emit_indent(b, indent);
+        buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(_t%d.cls_id) || sp_poly_is_hash_kind(_t%d.cls_id) || "
+                      "sp_poly_is_range_kind(_t%d.cls_id))) sp_raise_cls(\"ArgumentError\", "
+                      "\"wrong number of arguments (given %d, expected 0)\");\n", ta, ta, ta, ta, xn);
+      }
+    }
     /* a boxed Dir walks its entries under `each` (sp_poly_block_iter_check);
        only a program that names Dir can hold one, so any other keeps the
        plain check and its generated C, and so does one that defines an

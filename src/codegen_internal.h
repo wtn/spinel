@@ -4278,5 +4278,6 @@ int emit_nil_target_call(Compiler *c, int id, Buf *b);
 int later_operand_runs(Compiler *c, const int *ops, int n, int kwh, int k);
 int poly_index_key_oint(Compiler *c, int id, int node);
 void render_operand(Compiler *c, int node, int handle, int oint, Buf *out, Buf *pre);
+int each_family_reopened(Compiler *c, int id, const char *name);   /* codegen_call.c: each and its kin defined on a builtin by reopening, include or prepend */
 void emit_call_held(Compiler *c, int id, Buf *b);
 #endif

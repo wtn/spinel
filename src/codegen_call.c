@@ -19574,6 +19574,29 @@ int emit_native_count_mismatch(Compiler *c, int id, int cid, const char *name, i
    the classes that refuse the count, beside others that take it (the guard,
    which leaves those to the dispatch), where the call's type asks that
    every class refuse it. */
+/* Whether the program defines `name` on Array, Hash, Range, Struct, Set or Enumerable by reopening one, or by a module
+   it includes or prepends there: such a def may take the argument. */
+int each_family_reopened(Compiler *c, int id, const char *name) {
+  static const char *const K[] = { "Array", "Hash", "Range", "Struct", "Set", "Enumerable" };
+  for (size_t i = 0; i < sizeof K / sizeof K[0]; i++)
+    if (reopened_owns(c, id, K[i], name)) return 1;
+  return 0;
+}
+/* each, each_with_index and reverse_each, which a program class may define while an Array, Hash or Range takes none:
+   the guard's tests are by builtin class, so a program class's own arm stays the dispatch's, unless a class
+   inherits one of the three (its instances share the test, and may take the argument). */
+static int each_family_beside_program_class(Compiler *c, int id, const char *name) {
+  if (!sp_streq(name, "each") && !sp_streq(name, "each_with_index") && !sp_streq(name, "reverse_each")) return 0;
+  if (each_family_reopened(c, id, name)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    int sup = class_def_super(c->nt, c->classes[k].def_node);
+    if (sup < 0) continue;
+    const char *sn = nt_kind(c->nt, sup) == NK_ConstantReadNode ? nt_str(c->nt, sup, "name") : NULL;
+    if (sn && (sp_streq(sn, "Array") || sp_streq(sn, "Hash") || sp_streq(sn, "Range") || sp_streq(sn, "Struct") ||
+               sp_streq(sn, "Set"))) return 0;
+  }
+  return 1;
+}
 static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int partial, const char **tests,
                            char exps[][32]) {
   const NodeTable *nt = c->nt;
@@ -19585,7 +19608,8 @@ static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int p
      every class passes as one; one it counts as nothing would change the
      count the guard words) */
   if (with_block < 0 || (kwh && cplan_hash_positionals(c, id, 1) != 1)) return 0;
-  if (recv_user_defines(c, name) || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
+  if ((recv_user_defines(c, name) && !each_family_beside_program_class(c, id, name)) ||
+      call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
   /* a method_missing anywhere: the classes whose chain answers it, or every
      class while the chain memo cannot be trusted */
   int nmm = 0;
