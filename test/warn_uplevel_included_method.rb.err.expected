@@ -1,0 +1,2 @@
+test/warn_uplevel_included_method.rb:18: warning: parse_multipart is deprecated
+test/warn_uplevel_included_method.rb:14: warning: parse_multipart is deprecated

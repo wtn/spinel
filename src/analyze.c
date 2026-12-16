@@ -55538,7 +55538,9 @@ static int upl_builtin_iterator(Compiler *c, int call) {
 static int upl_frame_of(Compiler *c, const int *par, int id, int *def, int *blk, int *nblk) {
   const NodeTable *nt = c->nt;
   *def = -1; *nblk = 0;
+  int top = id;
   for (int p = par[id], ch = id; p >= 0; ch = p, p = par[p]) {
+    top = p;
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) { *def = p; return 1; }
     /* a `for` body runs as a block given to each, at the `for`'s line */
@@ -55560,6 +55562,11 @@ static int upl_frame_of(Compiler *c, const int *par, int id, int *def, int *blk,
         nt_is_module_body_kind(k)) { *def = p; return 3; }
     (void)ch;
   }
+  /* (the body of a method a mixin copied, scope_clone_method: no node
+     holds it, and its frame is the def it was copied from) */
+  for (int i = 0; i < c->nscopes; i++)
+    if (c->scopes[i].body == top && c->scopes[i].def_node >= 0 &&
+        nt_kind(nt, c->scopes[i].def_node) == NK_DefNode) { *def = c->scopes[i].def_node; return 1; }
   const char *fp = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
   return fp && nt->source_file && sp_streq(fp, nt->source_file) ? 2 : 3;
 }
