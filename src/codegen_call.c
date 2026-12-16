@@ -27667,7 +27667,7 @@ static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
     emit_expr(c, grecv, &rb);
     Buf decl; memset(&decl, 0, sizeof decl);
     emit_ctype(c, repr_as_ty(c, grecv), &decl);
-    char nr[160]; nil_recv_raise_text(c, id, nr, sizeof nr);
+    char nr[300]; nil_recv_raise_text(c, id, nr, sizeof nr);
     buf_printf(&decl, " _t%d = %s; SP_GC_ROOT(_t%d); if (_t%d == NULL) %s; ",
                tg, rb.p ? rb.p : "NULL", tg, tg, nr);
     int slot = view_bind_temp(grecv, tg);
@@ -27706,7 +27706,7 @@ static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
       buf_puts(b, cb.p ? cb.p : "");
     }
     else {
-      char nr[160]; nil_recv_raise_text(c, id, nr, sizeof nr);
+      char nr[300]; nil_recv_raise_text(c, id, nr, sizeof nr);
       buf_puts(b, "(("); emit_expr(c, grecv, b);
       buf_printf(b, ") == NULL ? %s : (void)0, ", nr);
       buf_puts(b, cb.p ? cb.p : "");

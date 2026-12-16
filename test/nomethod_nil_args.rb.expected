@@ -1,0 +1,12 @@
+arg
+[[1], "undefined method 'push' for nil"]
+[[1, 2], "undefined method 'push' for nil"]
+[[], "undefined method 'first' for nil"]
+[[1], "undefined method 'push' for nil"]
+[["a"], "private method 'format' called for nil"]
+"private method 'puts' called for nil"
+"private method 'select' called for nil"
+[[1, "a"], "undefined method 'zork' for nil"]
+[[], "undefined method 'first' for nil"]
+[[], "undefined method 'upcase' for nil"]
+nil

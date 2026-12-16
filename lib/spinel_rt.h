@@ -5527,8 +5527,10 @@ SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
                       sp_class_val_display(v))
        : sp_sprintf("an instance of %s", sp_poly_class_name(v));
 }
+SP_COLD void sp_nomethod_stage_noargs(void);   /* lib/sp_poly_cold.c: the empty args of a call that staged none */
 SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   sp_exc_stage_recv(v);
+  if (!(sp_pending_exc_flags & 2)) sp_nomethod_stage_noargs();
   const char *d = sp_nomethod_recv_desc(v);
   if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
@@ -5546,6 +5548,10 @@ SP_COLD static const char *sp_nomethod_class_msg(const char *m, sp_RbVal v) {
 SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);
 SP_NORETURN SP_COLD SP_NOINLINE static void sp_nil_recv_raise(const char *m) {
   sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), 0, NULL));
+  abort();
+}
+SP_NORETURN SP_COLD SP_NOINLINE static void sp_nil_recv_raise_args(const char *m, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), n, args));
   abort();
 }
 /* #succ / #next on a boxed receiver. Every kind that answers them has its own
