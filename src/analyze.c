@@ -39933,7 +39933,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int str_any = variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
   if (variadic != 2 && !kfn_own && !splat_recv_is_builtin_literal(nt, id) && !cplan_builtin_call(c, id) &&
       !splat_recv_is_builtin_subclass(c, id, cnm)) {
-    int plain_str = recv >= 0 && infer_type(c, recv) == TY_STRING;
+    int prv = recv >= 0 && nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv;
+    int plain_str = prv >= 0 && infer_type(c, prv) == TY_STRING;
     int core_str = comp_core_class(c, CORE_STRING);
     for (int si = 0; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];
@@ -41162,6 +41163,8 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     if (recv >= 0 && (safe || !splat_leaf_node(nt, recv) || nt_kind(nt, recv) == NK_LocalVariableReadNode ||
                       nt_kind(nt, recv) == NK_InstanceVariableReadNode)) {
       rhold = sd_hold(c, nt, NULL, id, "kwr", -1, recv, safe ? head : pre, safe ? &nhead : &npre);
+      /* (the hold reads what the receiver was: a splat dispatch on the call reads its class through it) */
+      nt_node_set_int(nt, rhold, "fact_like", (nt_int(nt, recv, "fact_like", 0) ? nt_int(nt, recv, "fact_like", 0) - 1 : recv) + 1);
       nt_node_set_ref(nt, call, "receiver", rhold);
     }
     int hargs[24];
