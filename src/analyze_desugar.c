@@ -20828,6 +20828,25 @@ int desugar_value_callable_forwards(Compiler *c) {
       changed = 1;
       continue;
     }
+    /* `loop(&pr)` with a local callable: the loop has no literal block to run, and ran an empty body. It becomes
+       `pr ? loop { pr.call } : loop`, the blockless loop being the Enumerator a nil block-pass gives */
+    if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && nt_ref(nt, id, "receiver") < 0 &&
+        nt_ref(nt, id, "arguments") < 0 && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "loop") &&
+        !nt_safe_nav(nt, id) && !an_user_defines_or_reads(c, "loop") && infer_type(c, ex) != TY_NIL) {
+      int lbase = nt->count, lencl = c->nscope[id];
+      int lcall = fwd_new_call(nt, nt_clone_subtree(nt, ex), "call", -1);
+      int lbody = lcall >= 0 ? ast_stmts(nt, &lcall, 1) : -1;
+      int lblk = lbody >= 0 ? nt_new_node(nt, "BlockNode") : -1;
+      int ltest = lblk >= 0 ? nt_clone_subtree(nt, ex) : -1;
+      if (ltest < 0) continue;
+      nt_node_set_ref(nt, lblk, "body", lbody);
+      nt_node_set_int(nt, lblk, "fwd_made", 1);
+      nt_node_set_ref(nt, id, "block", lblk);
+      comp_stamp_new_scope(c, lbase, lencl);
+      fwd_branch_on_callable(c, id, ltest);
+      changed = 1;
+      continue;
+    }
     /* An anonymous `&` (`def each(&) = @items.each(&)`) forwards the method's
        own block, which the inline path splices at every caller: the method
        is marked yielding, and the builtin loop that consumes the forward
