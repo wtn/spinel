@@ -2065,6 +2065,16 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
   return blk_tmp;
 }
 
+/* Does the program define `name` on builtin class cls by reopening it (a module's, with modules, only
+   where the class owns it too)? */
+int reopened_defs(Compiler *c, int id, const char *cls, const char *name, int with_modules) {
+  int bc = comp_builtin_class_named(c, cls);
+  MethodLookup ml = { .def_class = -1 };
+  int mi = bc >= 0 ? call_target(c, id, bc, name, 0, &ml) : -1;
+  if (mi < 0) return 0;
+  return with_modules || (c->scopes[mi].class_id == bc && c->scopes[mi].origin_module_ci == 0);
+}
+
 /* The rest of a zero-argument poly dispatch's pre-arms, after the tag
    chain (emit_poly_prearms0): the block a candidate takes, hoisted once as
    a proc (its temp is the result), a builtin container or Mutex driving
@@ -2097,10 +2107,12 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
       emit_penum_kind_test(b, tv);
       emit_arysub_own_name_exclusions(c, id, name, b, tv);
       /* a builtin the program reopens, or prepends a module to, with a def of the name keeps its own arm */
+      /* a builtin the program reopens with a def of the name keeps its own arm; a module prepended or included
+         there does so for each and its kin, whose arm a `super` from other names still needs */
       int own_each = sp_streq(name, "each") || sp_streq(name, "each_with_index") || sp_streq(name, "reverse_each");
-      if (own_each && reopened_owns(c, id, "Array", name)) buf_printf(b, " && !sp_poly_is_array_kind(_t%d.cls_id)", tv);
-      if (own_each && reopened_owns(c, id, "Hash", name)) buf_printf(b, " && !sp_poly_is_hash_kind(_t%d.cls_id)", tv);
-      if (own_each && reopened_owns(c, id, "Range", name))
+      if (reopened_defs(c, id, "Array", name, own_each)) buf_printf(b, " && !sp_poly_is_array_kind(_t%d.cls_id)", tv);
+      if (reopened_defs(c, id, "Hash", name, own_each)) buf_printf(b, " && !sp_poly_is_hash_kind(_t%d.cls_id)", tv);
+      if (reopened_defs(c, id, "Range", name, own_each))
         buf_printf(b, " && _t%d.cls_id != SP_BUILTIN_RANGE && _t%d.cls_id != SP_BUILTIN_STR_RANGE && _t%d.cls_id != SP_BUILTIN_FLOAT_RANGE", tv, tv, tv);
       buf_printf(b, ") { _t%d = ", tr);
       plan_put_result(c, id, ret, pcall, b);
