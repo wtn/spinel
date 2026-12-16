@@ -7005,6 +7005,21 @@ sp_RbVal sp_poly_pack_buffer(sp_RbVal recv, sp_RbVal format, sp_RbVal buffer) { 
 
 /* ---- Additional cold boxed-value helpers (moved from spinel_rt.h) ---- */
 
+/* a Time or Range whose reopening defines the operator, once:
+   the builtin it captured runs inside and comes back here (SP_POLY_RECUR_BHOOK) */
+sp_RbVal sp_poly_bhook_binop(const char *op, sp_RbVal recv, sp_RbVal arg, sp_bool *handled) {
+  *handled = FALSE;
+  if (recv.tag == SP_TAG_OBJ && sp_user_binop_hook &&
+      (recv.cls_id == SP_BUILTIN_TIME || recv.cls_id == SP_BUILTIN_RANGE) &&
+      !sp_poly_recur_seen(SP_POLY_RECUR_BHOOK, sp_bhook_cls_key(recv.cls_id), sp_bhook_op_key(op))) {
+    int _bm = sp_poly_recur_push(SP_POLY_RECUR_BHOOK, sp_bhook_cls_key(recv.cls_id), sp_bhook_op_key(op));
+    sp_RbVal _r = sp_user_binop_hook(op, recv, arg, handled);
+    sp_poly_recur_pop(_bm);
+    return _r;
+  }
+  return sp_box_nil();
+}
+
 sp_RbVal sp_poly_binop_bad(const char *op, sp_RbVal recv, sp_RbVal arg) { recv = sp_arr_res(recv); arg = sp_arr_res(arg);
   /* a program object, or a reopened MatchData */
   if (recv.tag == SP_TAG_OBJ && sp_user_binop_hook && (recv.cls_id >= 0 || recv.cls_id == SP_BUILTIN_MATCHDATA)) {
@@ -7012,17 +7027,7 @@ sp_RbVal sp_poly_binop_bad(const char *op, sp_RbVal recv, sp_RbVal arg) { recv =
     sp_RbVal _r = sp_user_binop_hook(op, recv, arg, &_h);
     if (_h) return _r;
   }
-  /* a Time or Range whose reopening defines the operator, once:
-     the builtin it captured runs inside and comes back here (SP_POLY_RECUR_BHOOK) */
-  if (recv.tag == SP_TAG_OBJ && sp_user_binop_hook &&
-      (recv.cls_id == SP_BUILTIN_TIME || recv.cls_id == SP_BUILTIN_RANGE) &&
-      !sp_poly_recur_seen(SP_POLY_RECUR_BHOOK, sp_bhook_cls_key(recv.cls_id), sp_bhook_op_key(op))) {
-    int _bm = sp_poly_recur_push(SP_POLY_RECUR_BHOOK, sp_bhook_cls_key(recv.cls_id), sp_bhook_op_key(op));
-    sp_bool _h = FALSE;
-    sp_RbVal _r = sp_user_binop_hook(op, recv, arg, &_h);
-    sp_poly_recur_pop(_bm);
-    if (_h) return _r;
-  }
+  { sp_bool _h = FALSE; sp_RbVal _r = sp_poly_bhook_binop(op, recv, arg, &_h); if (_h) return _r; }
   /* and only a NUMBER asks: String#+ and Array#+ raise for an operand they
      cannot convert, however willing it is to coerce. The check matters more
      now that a #coerce answering a homogeneously-typed pair gets a dispatch
