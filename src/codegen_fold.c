@@ -6329,6 +6329,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
        the block's values are boxed there. */
     int is_flat2 = (sp_streq(name, "flat_map") || sp_streq(name, "collect_concat")) && !user_defines_or_reads(c, name);
     if (!is_map2 && !is_flat2) return 0;
+    /* a map the program defines in a reopening of Array, Hash or Range is the dispatch's */
+    if (reopened_defs(c, id, "Array", name, 0) || reopened_defs(c, id, "Hash", name, 0) || reopened_defs(c, id, "Range", name, 0)) return 0;
     Repr res_r2 = repr_of(c, id);
     TyKind restype2 = res_r2.as_ty;
     int res_poly2 = (res_r2.elem == TY_POLY);

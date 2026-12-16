@@ -19585,9 +19585,11 @@ int each_family_reopened(Compiler *c, int id, const char *name) {
 /* each, each_with_index and reverse_each, which a program class may define while an Array, Hash or Range takes none:
    the guard's tests are by builtin class, so a program class's own arm stays the dispatch's, unless a class
    inherits one of the three (its instances share the test, and may take the argument). */
+static int each_family_name(const char *name) {
+  return sp_streq(name, "each") || sp_streq(name, "each_with_index") || sp_streq(name, "reverse_each");
+}
 static int each_family_beside_program_class(Compiler *c, int id, const char *name) {
   if (!sp_streq(name, "each") && !sp_streq(name, "each_with_index") && !sp_streq(name, "reverse_each")) return 0;
-  if (each_family_reopened(c, id, name)) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     int sup = class_def_super(c->nt, c->classes[k].def_node);
     if (sup < 0) continue;
@@ -19683,7 +19685,11 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
        captures. Other singleton-side calls can have class-specific
        counts and cannot use this shared tag test. */
     if (sp_streq(CLS[q], "Module") && !is_instance_method_name(name)) continue;
-    if (!is_obj && reopened_owns(c, id, CLS[q], name)) return 0;
+    if (!is_obj && reopened_owns(c, id, CLS[q], name)) {
+      /* (each and its kin: the class's own definition keeps its dispatch, the others' counts stay checked) */
+      if (each_family_name(name)) continue;
+      return 0;
+    }
     char exp[32]; exp[0] = 0;
     int row = !is_obj && builtin_arity_spec_row(CLS[q], name, 0, with_block, argc, exp, sizeof exp);
     if (!row && obj_row) {

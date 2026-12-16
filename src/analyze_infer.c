@@ -6307,6 +6307,14 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       {
         int blk = nt_ref(nt, id, "block");
         if (blk >= 0 && (ty_iter_shape(name) == TY_ITER_MAP)) {
+          /* a map a reopening of Array, Hash or Range defines answers what it answers */
+          static const char *const rk[] = { "Array", "Hash", "Range" };
+          for (int ri = 0; ri < 3; ri++) {
+            MethodLookup ml = { .def_class = -1 };
+            int bc = comp_builtin_class_named(c, rk[ri]);
+            int mi = bc >= 0 ? call_target(c, id, bc, name, 0, &ml) : -1;
+            if (mi >= 0 && c->scopes[mi].class_id == bc && c->scopes[mi].origin_module_ci == 0) { *out = TY_POLY; return 1; }
+          }
           int body = nt_ref(nt, blk, "body");
           int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
           TyKind et = bn > 0 ? infer_type(c, bb[bn - 1]) : TY_UNKNOWN;
