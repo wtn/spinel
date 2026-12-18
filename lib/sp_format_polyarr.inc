@@ -56,6 +56,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         sv = sp_poly_to_s(v);
         if (!sv) sv = "";
       }
+      if (sp_str_is_binary(sv) && !sp_str_ascii_only(sv) && !sp_str_is_binary(fmt) && !sp_str_ascii_only(fmt)) { SP_FMT_FREE(); sp_raise_cls("Encoding::CompatibilityError", "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"); }
       if (sp_str_is_binary(sv)) anybin = 1;
       size_t svl = sp_str_byte_len(sv);
       SP_FMT_ENSURE(svl);
@@ -412,6 +413,7 @@ else if (conv == 's' || conv == 'p') {
          conversion over the inspect text (C's %p is a pointer). */
       const char *sv = (conv == 's') ? (text ? text : sp_poly_to_s(v)) : sp_poly_inspect(v);
       if (!sv) sv = "";
+      if (conv == 's') { if (sp_str_is_binary(sv) && !sp_str_ascii_only(sv) && !sp_str_is_binary(fmt) && !sp_str_ascii_only(fmt)) { SP_FMT_FREE(); sp_raise_cls("Encoding::CompatibilityError", "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)"); } }
       if (conv == 's' && sp_str_is_binary(sv)) anybin = 1;
       /* The field is composed by hand: snprintf's %s counts BYTES, so a width
          or a precision fell in the middle of a multibyte character (`%.1s` of
@@ -529,7 +531,7 @@ else {
     free(wide);
   }
   buf[out] = 0;
-  char *r = sp_str_alloc(out); if (out) memcpy(r, buf, out); SP_FMT_FREE(); if (anybin) sp_str_mark_binary(r); return r;
+  char *r = sp_str_alloc(out); if (out) memcpy(r, buf, out); SP_FMT_FREE(); if (anybin || sp_str_is_binary(fmt)) sp_str_mark_binary(r); return r;
 #undef SP_FMT_ENSURE
 #undef SP_FMT_FREE
 }
