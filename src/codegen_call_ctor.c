@@ -6569,6 +6569,13 @@ int emit_class_new_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, "; sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d); switch (_t%d.cls_id) {", rm, rm, tk);
       for (int k = 0; k < c->nclasses; k++) {
         ClassInfo *kc = &c->classes[k];
+        int umi = comp_cmethod_in_chain(c, k, "members", NULL);
+        /* (a method no call reaches has no function: the class that holds the value runs a copy of this method
+           that calls it directly, which makes it reachable) */
+        if (umi >= 0) {
+          if (c->scopes[umi].reachable) buf_printf(b, " case %d: _t%d = %s(); break;", k, rm, mc_method(c, &c->scopes[umi]));
+          continue;
+        }
         if (!kc->is_struct) continue;
         buf_printf(b, " case %d: _t%d = sp_PolyArray_new();", k, rm);
         for (int i = 0; i < kc->nmembers; i++)

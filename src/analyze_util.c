@@ -6055,15 +6055,22 @@ int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc) {
   return comp_name_answered(c, name, 0) || udm_aliased_name(c, name);
 }
 /* `recv.members` where recv is written `<expr>.class` and its type is a
-   Class value: a program with a Struct or Data class and no `members` method
-   of its own (analyze_infer types it, codegen switches on the class id). */
+   Class value: a program with a Struct or Data class and no class method
+   `members` of its own (analyze_infer types it, codegen switches on the class
+   id). An instance method `members` does not answer a call on a class. */
 int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt) {
   const NodeTable *nt = c->nt;
   if (rt != TY_CLASS || !c->has_record || nt_kind(nt, recv) != NK_CallNode) return 0;
   if (!sp_streq(nt_str(nt, recv, "name"), "class") || nt_ref(nt, recv, "arguments") >= 0) return 0;
   int ncc = 0;
   comp_cmethod_candidates(c, "members", &ncc);
-  return ncc == 0 && !an_user_defines_method(c, "members");
+  /* a class method `members` of the program answers its own class's: each must take no argument and
+     return an Array, which the switch calls for that class */
+  for (int k = 0; k < c->nclasses && ncc > 0; k++) {
+    int mi = comp_cmethod_in_chain(c, k, "members", NULL);
+    if (mi >= 0 && (c->scopes[mi].nparams != 0 || (TyKind)c->scopes[mi].ret != TY_POLY_ARRAY)) return 0;
+  }
+  return 1;
 }
 
 int an_user_defines_method(Compiler *c, const char *name) {
