@@ -1,6 +1,7 @@
 # Definite-length, universal decoding. libcrypto owns parsing, encoding and
-# OID interpretation; Ruby decodes four node types. OctetString
-# and explicit context-specific ASN1Data encode but are not decoded.
+# OID interpretation; Ruby decodes six node types (Sequence, Set, Integer,
+# ObjectId, BitString, OctetString). Explicit context-specific ASN1Data
+# encodes but is not decoded.
 module OpenSSL
   module Native
     native_lib "openssl"
@@ -84,11 +85,18 @@ module OpenSSL
       tag = Native.asn1_decode_info(der, offset, limit, 0)
       first = Native.asn1_decode_info(der, offset, limit, 1)
       last = Native.asn1_decode_info(der, offset, limit, 2)
-      if tag == 16
+      if tag == 16 || tag == 17
         children = []
         while first < last
           children << decode_node(der, first, last, depth + 1)
           first = Native.asn1_decode_info(der, first, last, 2)
+        end
+        if tag == 17
+          set = Set.allocate
+          set.instance_variable_set(:@value, children)
+          set.instance_variable_set(:@tag, tag)
+          set.instance_variable_set(:@tag_class, :UNIVERSAL)
+          return set
         end
         # CRuby's decoder also bypasses Ruby-level initializers. Each node is
         # filled through a local of its own class: one local holding all four
@@ -117,6 +125,12 @@ module OpenSSL
         oid.instance_variable_set(:@tag, tag)
         oid.instance_variable_set(:@tag_class, :UNIVERSAL)
         return oid
+      elsif tag == 4
+        octets = OctetString.allocate
+        octets.instance_variable_set(:@value, der.byteslice(first, last - first))
+        octets.instance_variable_set(:@tag, tag)
+        octets.instance_variable_set(:@tag_class, :UNIVERSAL)
+        return octets
       end
       bytes = der.byteslice(offset, last - offset)
       value = Native.asn1_decode_value(bytes, tag)
@@ -183,6 +197,26 @@ module OpenSSL
           data << OpenSSL.send(:comparison_string, child)
         end
         Native.asn1_der(16, data, 0)
+      end
+    end
+
+    # A SET, encoded with its elements in the order given, as CRuby's.
+    class Set < Constructive
+      def initialize(value, *tagging)
+        raise NoMethodError, "ASN.1 tagging is unavailable" unless tagging.empty?
+        super(value, 17, :UNIVERSAL)
+      end
+      def to_der
+        raise ASN1Error, "invalid tag" if @tag.nil?
+        values = @value
+        values = values.__send__(:to_a) if !values.is_a?(Array) && values.respond_to?(:to_a, true)
+        raise TypeError, "expected Array" unless values.is_a?(Array)
+        data = "".b
+        values.each do |child|
+          child = child.to_der if child.respond_to?(:to_der)
+          data << OpenSSL.send(:comparison_string, child)
+        end
+        Native.asn1_der(17, data, 0)
       end
     end
 
@@ -259,6 +293,7 @@ module OpenSSL
     # CRuby's constructor methods, each named after its class:
     # OpenSSL::ASN1::Sequence([...]) is OpenSSL::ASN1::Sequence.new([...]).
     def self.Sequence(value, *tagging) = Sequence.new(value, *tagging)
+    def self.Set(value, *tagging) = Set.new(value, *tagging)
     def self.ObjectId(value, *tagging) = ObjectId.new(value, *tagging)
     def self.BitString(value, *tagging) = BitString.new(value, *tagging)
     def self.Integer(value, *tagging) = Integer.new(value, *tagging)

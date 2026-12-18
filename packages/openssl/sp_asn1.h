@@ -96,7 +96,7 @@ const char *sp_openssl_asn1_der(sp_int tag, const char *data, sp_int unused) {
     bits = ASN1_BIT_STRING_new();
     if (bits && sp_asn1_bits_set(bits, data, size, (int)unused))
       length = i2d_ASN1_BIT_STRING(bits, NULL);
-  } else if (tag == V_ASN1_SEQUENCE || context || tag == V_ASN1_OCTET_STRING)
+  } else if (tag == V_ASN1_SEQUENCE || tag == V_ASN1_SET || context || tag == V_ASN1_OCTET_STRING)
     length = ASN1_object_size(tag != V_ASN1_OCTET_STRING, (int)size, number);
   int ok = length > 0 && sp_x509_room(&sp_asn1_out, (size_t)length);
   if (ok) {
@@ -194,11 +194,12 @@ sp_int sp_openssl_asn1_decode_info(const char *der, sp_int offset, sp_int limit,
   if (klass != V_ASN1_UNIVERSAL)
     sp_asn1_decode_unavailable(klass == V_ASN1_CONTEXT_SPECIFIC ? "context-specific" :
                              klass == V_ASN1_APPLICATION ? "application" : "private", tag);
-  if (tag == V_ASN1_SEQUENCE && !(flags & V_ASN1_CONSTRUCTED))
+  if ((tag == V_ASN1_SEQUENCE || tag == V_ASN1_SET) && !(flags & V_ASN1_CONSTRUCTED))
     sp_asn1_decode_unavailable("primitive", tag);
-  if ((flags & V_ASN1_CONSTRUCTED) && tag != V_ASN1_SEQUENCE)
+  if ((flags & V_ASN1_CONSTRUCTED) && tag != V_ASN1_SEQUENCE && tag != V_ASN1_SET)
     sp_asn1_decode_unavailable("constructed", tag);
-  if (tag != V_ASN1_SEQUENCE && tag != V_ASN1_INTEGER && tag != V_ASN1_OBJECT && tag != V_ASN1_BIT_STRING)
+  if (tag != V_ASN1_SEQUENCE && tag != V_ASN1_SET && tag != V_ASN1_INTEGER && tag != V_ASN1_OBJECT &&
+      tag != V_ASN1_BIT_STRING && tag != V_ASN1_OCTET_STRING)
     sp_asn1_decode_unavailable("", tag);
   sp_int end = offset + (p - start) + length;
   if (part == 3 && end != limit) {

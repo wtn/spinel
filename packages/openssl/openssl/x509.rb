@@ -6,9 +6,10 @@
 # no argument, the setters (version, serial, subject, issuer, not_before,
 # not_after, public_key), then #sign with an EC or RSA key; and its fields
 # are read back with the same names, from the DER, so a certificate that was
-# loaded and one that was built answer alike. Extensions are read
-# (#extensions) and not added; the rest of X509 this package does not define
-# is CRuby's NoMethodError.
+# loaded and one that was built answer alike. Extensions are made by an
+# ExtensionFactory and added with #add_extension; a certificate request is
+# an X509::Request, with its Attributes. The rest of X509 this package does
+# not define is CRuby's NoMethodError.
 #
 # The PEM is parsed once, in C, where it crosses the boundary, and nothing on
 # the C side outlives the call: there is no X509 * to free and no handle to
@@ -33,11 +34,19 @@ module OpenSSL
 
     # An extension is its DER, as a certificate is, and its readers ask
     # libcrypto for the name and the printed value, as CRuby's do. One is read
-    # from a certificate or made from a DER; the setters and the form of new
-    # that takes a name and a value are not here.
+    # from a certificate, made by an ExtensionFactory, or made from a DER, or
+    # from an OID, the bytes of the value and whether it is critical; the
+    # setters are not here.
     class Extension
-      def initialize(der)
-        @der = String.new(OpenSSL.send(:comparison_string, der)).b
+      def initialize(oid, value = nil, critical = false)
+        if value.nil?
+          @der = String.new(OpenSSL.send(:comparison_string, oid)).b
+        else
+          data = ASN1::ObjectId.new(oid).to_der
+          data << "\x01\x01\xff".b if critical
+          data << ASN1::OctetString.new(value).to_der
+          @der = Native.asn1_der(16, data, 0)
+        end
         read("c")
       end
 
@@ -67,6 +76,56 @@ module OpenSSL
         out = Native.x509_ext_field(@der, code.ord)
         raise ExtensionError, Native.last_error if out.empty?
         out.byteslice(1, out.bytesize - 1)
+      end
+    end
+
+    class AttributeError < OpenSSLError
+    end
+
+    class RequestError < OpenSSLError
+    end
+
+    # Not CRuby's: a list of DERs as the C takes and answers one, each a
+    # 4-byte big-endian length and the DER.
+    def self.pack_list(ders)
+      out = "".b
+      ders.each { |der| out << [der.bytesize].pack("N") << der.b }
+      out
+    end
+
+    def self.unpack_list(blob)
+      out = []
+      at = 0
+      while at < blob.bytesize
+        len = blob.byteslice(at, 4).unpack1("N")
+        out << blob.byteslice(at + 4, len)
+        at += 4 + len
+      end
+      out
+    end
+
+    # Not CRuby's: a key as the C takes it, for Certificate and Request. The
+    # SubjectPublicKeyInfo DER of an EC or RSA key's public half.
+    def self.key_spki(key)
+      if key.is_a?(PKey::EC)
+        key.public_to_der
+      elsif key.is_a?(PKey::RSA)
+        key.public_key.to_der
+      else
+        raise TypeError, "wrong argument type #{key.class} (expected OpenSSL/PKey)"
+      end
+    end
+
+    # A private key as the C takes it, as SSLContext hands one over: an EC
+    # key as its curve and scalar, an RSA key as no curve and its PKCS#1
+    # DER.
+    def self.key_material(key)
+      if key.is_a?(PKey::EC)
+        [key.curve, key.private_key_bytes]
+      elsif key.is_a?(PKey::RSA)
+        ["", key.to_der]
+      else
+        raise TypeError, "wrong argument type #{key.class} (expected OpenSSL/PKey)"
       end
     end
 
@@ -268,24 +327,13 @@ module OpenSSL
       end
 
       def public_key=(key)
-        change("k", spki(key))
+        change("k", X509.key_spki(key))
         key
       end
 
-      # The certificate's extensions, in its order, each a new Extension. A
-      # certificate that has not been signed has none.
+      # The certificate's extensions, in its order, each a new Extension.
       def extensions
-        return [] unless @der
-        blob = Native.x509_extensions(@der)
-        raise CertificateError, Native.last_error if blob.empty?
-        exts = []
-        at = 4
-        while at < blob.bytesize
-          len = blob.byteslice(at, 4).unpack1("N")
-          exts << Extension.new(blob.byteslice(at + 4, len))
-          at += 4 + len
-        end
-        exts
+        X509.unpack_list(extension_list).map { |der| Extension.new(der) }
       end
 
       # The certificate's signature algorithm as OpenSSL names it
@@ -301,7 +349,7 @@ module OpenSSL
       # Signs the certificate with the key's private half over the digest,
       # given by its name or as an OpenSSL::Digest, and answers self.
       def sign(key, digest)
-        curve, bytes = key_material(key)
+        curve, bytes = X509.key_material(key)
         raise ArgumentError, "private key is needed" unless key.private?
         md = digest.is_a?(OpenSSL::Digest) ? digest.name : OpenSSL.send(:comparison_string, digest)
         der = Native.x509_build(@der || "", @der ? "" : field_records, curve, bytes, md)
@@ -313,10 +361,30 @@ module OpenSSL
 
       # Whether the key's public half verifies the certificate's signature.
       def verify(key)
-        rc = Native.x509_verify(to_der, spki(key))
+        rc = Native.x509_verify(to_der, X509.key_spki(key))
         raise CertificateError, Native.last_error if rc < 0
         rc == 1
       end
+
+      def extensions=(exts)
+        ders = []
+        exts.each do |ext|
+          raise TypeError, "wrong argument type #{ext.class} (expected OpenSSL/X509/EXTENSION)" unless ext.is_a?(Extension)
+          ders << ext.to_der
+        end
+        change("e", X509.pack_list(ders))
+        exts
+      end
+
+      def add_extension(ext)
+        raise TypeError, "wrong argument type #{ext.class} (expected OpenSSL/X509/EXTENSION)" unless ext.is_a?(Extension)
+        change("e", extension_list.b + X509.pack_list([ext.to_der]))
+        ext
+      end
+
+      # Not CRuby's: the certificate as ExtensionFactory hands one to the C, its
+      # DER, or the fields of one that has none yet.
+      def native_parts = [@der || "", @der ? "" : field_records]
 
       private
 
@@ -330,6 +398,15 @@ module OpenSSL
         else
           @fields[code] = bytes
         end
+      end
+
+      # The extensions, each a 4-byte length and its DER, empty for none: of
+      # the DER, or the ones added to a certificate that has none yet.
+      def extension_list
+        return @fields["e"] || "" unless @der
+        blob = Native.x509_extensions(@der)
+        raise CertificateError, Native.last_error if blob.empty?
+        blob.byteslice(4, blob.bytesize - 4)
       end
 
       def record(code, bytes) = "#{code}#{[bytes.bytesize].pack("N")}".b + bytes.b
@@ -365,29 +442,262 @@ module OpenSSL
       def seconds(time)
         time.is_a?(Integer) ? time : time.to_i
       end
+    end
 
-      # The SubjectPublicKeyInfo DER of an EC or RSA key's public half.
-      def spki(key)
-        if key.is_a?(PKey::EC)
-          key.public_to_der
-        elsif key.is_a?(PKey::RSA)
-          key.public_key.to_der
+    # CRuby's: makes an Extension from OpenSSL's configuration syntax, with
+    # the issuer and the subject certificate for the values that read them
+    # (subjectKeyIdentifier = hash, authorityKeyIdentifier = keyid). The
+    # subject request, the CRL and the config are kept and not read.
+    class ExtensionFactory
+      attr_reader :issuer_certificate, :subject_certificate, :subject_request, :crl
+      attr_accessor :config
+
+      def initialize(issuer_cert = nil, subject_cert = nil, subject_req = nil, crl = nil)
+        @issuer_certificate = nil
+        @subject_certificate = nil
+        @subject_request = nil
+        @crl = nil
+        @config = nil
+        self.issuer_certificate = issuer_cert unless issuer_cert.nil?
+        self.subject_certificate = subject_cert unless subject_cert.nil?
+        self.subject_request = subject_req unless subject_req.nil?
+        self.crl = crl unless crl.nil?
+      end
+
+      def issuer_certificate=(cert)
+        raise TypeError, "wrong argument type #{cert.class} (expected OpenSSL/X509)" unless cert.is_a?(Certificate)
+        @issuer_certificate = cert
+      end
+
+      def subject_certificate=(cert)
+        raise TypeError, "wrong argument type #{cert.class} (expected OpenSSL/X509)" unless cert.is_a?(Certificate)
+        @subject_certificate = cert
+      end
+
+      def subject_request=(req)
+        raise TypeError, "wrong argument type #{req.class} (expected OpenSSL/X509/REQ)" unless req.is_a?(Request)
+        @subject_request = req
+      end
+
+      def crl=(crl)
+        @crl = crl
+      end
+
+      # (oid, value) or (oid, value, critical), or one Array, Hash or
+      # "oid = value" String holding them, as CRuby takes.
+      def create_extension(spec, value = nil, critical = false)
+        return create_ext(spec, value, critical) unless value.nil?
+        if spec.is_a?(Array)
+          raise ExtensionError, "unexpected array form" if spec.size > 3
+          create_ext(spec[0], spec[1], spec[2])
+        elsif spec.is_a?(Hash)
+          create_ext(spec["oid"], spec["value"], spec["critical"])
         else
-          raise TypeError, "wrong argument type #{key.class} (expected OpenSSL/PKey)"
+          parts = OpenSSL.send(:comparison_string, spec).split("=", 2)
+          raise NoMethodError, "undefined method 'strip!' for nil" if parts.size < 2
+          create_ext(parts[0].strip, parts[1].strip)
         end
       end
 
-      # A private key as the C takes it, as SSLContext hands one over: an EC
-      # key as its curve and scalar, an RSA key as no curve and its PKCS#1
-      # DER.
-      def key_material(key)
-        if key.is_a?(PKey::EC)
-          [key.curve, key.private_key_bytes]
-        elsif key.is_a?(PKey::RSA)
-          ["", key.to_der]
+      def create_ext(oid, value, critical = false)
+        oid = OpenSSL.send(:comparison_string, oid)
+        value = OpenSSL.send(:comparison_string, value)
+        issuer = @issuer_certificate ? @issuer_certificate.native_parts : ["", ""]
+        subject = @subject_certificate ? @subject_certificate.native_parts : ["", ""]
+        have = (@issuer_certificate ? 1 : 0) | (@subject_certificate ? 2 : 0)
+        der = Native.x509_ext_create(oid, value, critical ? 1 : 0, issuer[0], issuer[1], subject[0], subject[1], have)
+        raise ExtensionError, Native.last_error if der.empty?
+        Extension.new(der)
+      end
+    end
+
+    # An attribute of a request: an OID and a SET of values, kept as the DER
+    # of each. new takes the attribute's DER, or the OID and an ASN1::Set.
+    class Attribute
+      def initialize(oid, value = nil)
+        if value.nil?
+          der = String.new(OpenSSL.send(:comparison_string, oid))
+          first = Native.asn1_decode_info(der, 0, der.bytesize, 1)
+          last = Native.asn1_decode_info(der, 0, der.bytesize, 2)
+          split = Native.asn1_decode_info(der, first, last, 2)
+          raise AttributeError, "d2i_X509_ATTRIBUTE" if Native.asn1_decode_info(der, first, last, 0) != 6
+          @oid_der = der.byteslice(first, split - first)
+          @value_der = der.byteslice(split, last - split)
         else
-          raise TypeError, "wrong argument type #{key.class} (expected OpenSSL/PKey)"
+          self.oid = oid
+          self.value = value
         end
+      end
+
+      # The short name, or the dotted OID where OpenSSL has no name for it.
+      def oid
+        name = Native.asn1_decode_value(@oid_der, 6)
+        name.byteslice(1, name.bytesize - 1)
+      end
+
+      def oid=(oid)
+        begin
+          @oid_der = ASN1::ObjectId.new(OpenSSL.send(:comparison_string, oid)).to_der
+        rescue ASN1::ASN1Error
+          raise AttributeError, "unknown object name"
+        end
+        oid
+      end
+
+      # The values, decoded again each call, as CRuby answers them.
+      def value = ASN1.decode(@value_der)
+
+      def value=(value)
+        unless value.is_a?(ASN1::ASN1Data)
+          raise TypeError, "wrong argument (#{value.class})! (Expected kind of OpenSSL::ASN1::ASN1Data)"
+        end
+        raise AttributeError, "attribute value must be ASN1::Set" unless value.is_a?(ASN1::Set)
+        @value_der = value.to_der
+        value
+      end
+
+      def to_der = Native.asn1_der(16, @oid_der + @value_der, 0)
+
+      def ==(other)
+        return false unless other.is_a?(Attribute)
+        to_der == other.to_der
+      end
+    end
+
+    # A certificate request (PKCS#10), built and read as a Certificate is:
+    # Request.new with no argument, the setters (version, subject,
+    # public_key, attributes), then #sign with an EC or RSA key; or
+    # Request.new with a request's PEM or DER. A request that has not been
+    # signed has no DER, and to_der raises as CRuby's does.
+    class Request
+      def initialize(data = nil)
+        @fields = {}
+        if data.nil?
+          @der = nil
+        else
+          @der = Native.x509_req_der(OpenSSL.send(:comparison_string, data))
+          raise RequestError, Native.last_error if @der.empty?
+        end
+      end
+
+      def to_der
+        return @der.dup if @der
+        der = Native.x509_req_build("", field_records, "", "", "")
+        raise RequestError, Native.last_error if der.empty?
+        der
+      end
+
+      def to_pem
+        Native.x509_req_pem(to_der)
+      end
+
+      def to_s = to_pem
+
+      def version = (@der ? field("v") : (@fields["v"] || "0")).to_i
+
+      def version=(version)
+        n = version.to_int
+        raise RequestError, "version must be >= 0!" if n < 0
+        change("v", n.to_s)
+        version
+      end
+
+      def subject
+        der = @der ? field("S") : @fields["S"]
+        der.nil? ? Name.new : Name.new(der)
+      end
+
+      def subject=(name)
+        raise TypeError, "wrong argument type #{name.class} (expected OpenSSL/X509/NAME)" unless name.is_a?(Name)
+        change("S", name.to_der)
+        name
+      end
+
+      # The key the request carries, public only, as CRuby answers it.
+      def public_key
+        spki = @der ? Native.x509_req_field(@der, "k".ord) : (@fields["k"] || "")
+        raise RequestError, "X509_REQ_get_pubkey" if spki.empty?
+        PKey.read(spki)
+      end
+
+      def public_key=(key)
+        change("k", X509.key_spki(key))
+        key
+      end
+
+      def attributes
+        blob = @der ? Native.x509_req_field(@der, "A".ord) : (@fields["A"] || "")
+        X509.unpack_list(blob).map { |der| Attribute.new(der) }
+      end
+
+      def attributes=(attrs)
+        ders = []
+        attrs.each do |attr|
+          raise TypeError, "wrong argument type #{attr.class} (expected OpenSSL/X509/ATTRIBUTE)" unless attr.is_a?(Attribute)
+          ders << attr.to_der
+        end
+        change("A", X509.pack_list(ders))
+        attrs
+      end
+
+      def add_attribute(attr)
+        raise TypeError, "wrong argument type #{attr.class} (expected OpenSSL/X509/ATTRIBUTE)" unless attr.is_a?(Attribute)
+        blob = @der ? Native.x509_req_field(@der, "A".ord) : (@fields["A"] || "")
+        change("A", blob.b + X509.pack_list([attr.to_der]))
+        attr
+      end
+
+      def signature_algorithm
+        raise OpenSSLError, "OBJ_obj2txt" unless @der
+        out = Native.x509_req_field(@der, "g".ord)
+        raise OpenSSLError, Native.last_error if out.empty?
+        out
+      end
+
+      # Signs the request with the key's private half over the digest, given
+      # by its name or as an OpenSSL::Digest, and answers self.
+      def sign(key, digest)
+        curve, bytes = X509.key_material(key)
+        raise ArgumentError, "private key is needed" unless key.private?
+        md = digest.is_a?(OpenSSL::Digest) ? digest.name : OpenSSL.send(:comparison_string, digest)
+        der = Native.x509_req_build(@der || "", @der ? "" : field_records, curve, bytes, md)
+        raise RequestError, Native.last_error if der.empty?
+        @der = der
+        @fields = {}
+        self
+      end
+
+      # Whether the key's public half verifies the request's signature.
+      def verify(key)
+        rc = Native.x509_req_verify(to_der, X509.key_spki(key))
+        raise RequestError, Native.last_error if rc < 0
+        rc == 1
+      end
+
+      private
+
+      def change(code, bytes)
+        if @der
+          der = Native.x509_req_build(@der, record(code, bytes), "", "", "")
+          raise RequestError, Native.last_error if der.empty?
+          @der = der
+        else
+          @fields[code] = bytes
+        end
+      end
+
+      def record(code, bytes) = "#{code}#{[bytes.bytesize].pack("N")}".b + bytes.b
+
+      def field_records
+        out = "".b
+        @fields.each { |code, bytes| out << record(code, bytes) }
+        out
+      end
+
+      def field(code)
+        out = Native.x509_req_field(@der, code.ord)
+        raise RequestError, Native.last_error if out.empty?
+        out
       end
     end
   end

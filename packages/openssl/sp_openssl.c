@@ -3284,8 +3284,44 @@ static int sp_x509_apply(X509 *x, char code, const unsigned char *v, size_t n) {
     EVP_PKEY_free(k);
     return ok;
   }
+  case 'e': {
+    /* the whole list, each extension as a 4-byte length and its DER */
+    size_t at = 0;
+    while (X509_get_ext_count(x) > 0) X509_EXTENSION_free(X509_delete_ext(x, 0));
+    while (at < n) {
+      size_t len;
+      X509_EXTENSION *ext;
+      if (n - at < 4) return 0;
+      len = ((size_t)v[at] << 24) | ((size_t)v[at + 1] << 16) | ((size_t)v[at + 2] << 8) | v[at + 3];
+      at += 4;
+      if (len > n - at || len > (size_t)INT_MAX) return 0;
+      p = v + at;
+      ext = d2i_X509_EXTENSION(NULL, &p, (long)len);
+      ok = ext && X509_add_ext(x, ext, -1);
+      X509_EXTENSION_free(ext);
+      if (!ok) return 0;
+      at += len;
+    }
+    return 1;
+  }
   }
   return 0;
+}
+
+/* Each record of `fields` set on x: 1, 0 when OpenSSL refuses one, -1 when
+   the records are malformed. */
+static int sp_x509_apply_all(X509 *x, const char *fields) {
+  const unsigned char *f = (const unsigned char *)fields;
+  size_t flen = sp_str_byte_len(fields), at = 0;
+  while (at < flen) {
+    size_t n;
+    if (flen - at < 5) return -1;
+    n = ((size_t)f[at + 1] << 24) | ((size_t)f[at + 2] << 16) | ((size_t)f[at + 3] << 8) | f[at + 4];
+    if (n > flen - at - 5) return -1;
+    if (!sp_x509_apply(x, (char)f[at], f + at + 5, n)) return 0;
+    at += 5 + n;
+  }
+  return 1;
 }
 
 /* The certificate in `base` (a new one when it is empty) with the fields in
@@ -3296,9 +3332,8 @@ static int sp_x509_apply(X509 *x, char code, const unsigned char *v, size_t n) {
    encoded, and answers DER's own reason for that, as CRuby's to_der does. */
 const char *sp_x509_build(const char *base, const char *fields, const char *curve,
                           const char *key, const char *md_name) {
-  const unsigned char *f = (const unsigned char *)fields;
-  size_t flen = sp_str_byte_len(fields), at = 0;
-  int signing = sp_str_byte_len(key) > 0;
+  size_t flen = sp_str_byte_len(fields);
+  int signing = sp_str_byte_len(key) > 0, applied;
   const EVP_MD *md = NULL;
   int md_owned = 0;
   X509 *x;
@@ -3311,22 +3346,14 @@ const char *sp_x509_build(const char *base, const char *fields, const char *curv
   if (sp_str_byte_len(base) == 0) x = X509_new();
   else if (!(x = sp_x509_from_der(base))) { if (md_owned) SP_MD_FREE(md); return sp_x509_fail("d2i_X509"); }
   if (!x) { if (md_owned) SP_MD_FREE(md); return sp_x509_fail("X509_new"); }
-  while (at < flen) {
-    size_t n;
-    char code;
-    if (flen - at < 5) { X509_free(x); if (md_owned) SP_MD_FREE(md); return sp_x509_fail("malformed certificate fields"); }
-    code = (char)f[at];
-    n = ((size_t)f[at + 1] << 24) | ((size_t)f[at + 2] << 16) | ((size_t)f[at + 3] << 8) | f[at + 4];
-    at += 5;
-    if (n > flen - at) { X509_free(x); if (md_owned) SP_MD_FREE(md); return sp_x509_fail("malformed certificate fields"); }
-    if (!sp_x509_apply(x, code, f + at, n)) {
-      X509_free(x);
-      if (md_owned) SP_MD_FREE(md);
-      sp_x509_reason(NULL);
-      sp_ffi_bin_len = 0;
-      return "";
-    }
-    at += n;
+  applied = sp_x509_apply_all(x, fields);
+  if (applied < 0) { X509_free(x); if (md_owned) SP_MD_FREE(md); return sp_x509_fail("malformed certificate fields"); }
+  if (!applied) {
+    X509_free(x);
+    if (md_owned) SP_MD_FREE(md);
+    sp_x509_reason(NULL);
+    sp_ffi_bin_len = 0;
+    return "";
   }
   if (signing) {
     EVP_PKEY *k = curve[0] ? sp_ec_evp_private(curve, key) : sp_rsa_evp_private(key);
@@ -3587,6 +3614,324 @@ sp_int sp_x509_verify(const char *der, const char *spki) {
   if (r < 0) { sp_x509_reason(NULL); return -1; }
   ERR_clear_error();
   return r > 0 ? 1 : 0;
+}
+
+/* ---- X509 extensions, attributes and certificate requests ---- */
+
+static SP_TLS sp_x509_out sp_x509_req_out;
+
+/* An X509 for ExtensionFactory's issuer or subject certificate: the DER of a
+   signed one, or a new one with the fields of one that has no DER yet. */
+static X509 *sp_x509_from_parts(const char *base, const char *fields) {
+  X509 *x = sp_str_byte_len(base) ? sp_x509_from_der(base) : X509_new();
+  if (x && sp_x509_apply_all(x, fields) != 1) { X509_free(x); x = NULL; }
+  return x;
+}
+
+/* ExtensionFactory#create_extension: the extension OpenSSL's configuration
+   syntax makes from `oid` and `value` ("critical," before the value when
+   `critical` is set, as CRuby writes it), with the issuer and the subject
+   certificate for the values that read them (subjectKeyIdentifier = hash,
+   authorityKeyIdentifier = keyid). `have` bit 0 is an issuer certificate,
+   bit 1 a subject certificate. Answers the extension's DER, or "" with
+   CRuby's message, "oid = value" and OpenSSL's reason. */
+const char *sp_x509_ext_create(const char *oid, const char *value, sp_int critical,
+                               const char *ibase, const char *ifields,
+                               const char *sbase, const char *sfields, sp_int have) {
+  X509 *issuer = NULL, *subject = NULL;
+  X509_EXTENSION *ext = NULL;
+  X509V3_CTX ctx;
+  CONF *conf = NULL;
+  char *val = NULL, what[512];
+  size_t vlen = sp_str_byte_len(value);
+  int n = -1;
+  unsigned char *p;
+
+  sp_ssl_errbuf[0] = 0;
+  ERR_clear_error();
+  if (vlen > (size_t)INT_MAX / 2 || !(val = OPENSSL_malloc(vlen + 10))) return sp_x509_fail("out of memory");
+  snprintf(val, vlen + 10, "%s%s", critical ? "critical," : "", value);
+  snprintf(what, sizeof what, "%s = %s", oid, val);
+  if (((have & 1) && !(issuer = sp_x509_from_parts(ibase, ifields))) ||
+      ((have & 2) && !(subject = sp_x509_from_parts(sbase, sfields))) ||
+      !(conf = NCONF_new(NULL))) {
+    X509_free(issuer);
+    X509_free(subject);
+    OPENSSL_free(val);
+    sp_x509_reason(what);
+    sp_ffi_bin_len = 0;
+    return "";
+  }
+  X509V3_set_ctx(&ctx, issuer, subject, NULL, NULL, 0);
+  X509V3_set_nconf(&ctx, conf);
+  ext = X509V3_EXT_nconf(conf, &ctx, (char *)oid, val);
+  if (ext) n = i2d_X509_EXTENSION(ext, NULL);
+  if (n > 0 && sp_x509_room(&sp_x509_ext_out, (size_t)n)) {
+    p = (unsigned char *)sp_x509_ext_out.p;
+    i2d_X509_EXTENSION(ext, &p);
+  }
+  else n = -1;
+  X509_EXTENSION_free(ext);
+  NCONF_free(conf);
+  X509_free(issuer);
+  X509_free(subject);
+  OPENSSL_free(val);
+  if (n <= 0) { sp_x509_reason(what); sp_ffi_bin_len = 0; return ""; }
+  ERR_clear_error();
+  sp_ffi_bin_len = n;
+  return sp_x509_ext_out.p;
+}
+
+static X509_REQ *sp_x509_req_from_der(const char *data) {
+  const unsigned char *p = (const unsigned char *)data;
+  X509_REQ *r = d2i_X509_REQ(NULL, &p, (long)sp_str_byte_len(data));
+  if (!r) ERR_clear_error();
+  return r;
+}
+
+static const char *sp_x509_req_answer(X509_REQ *r, const char *what) {
+  int n = i2d_X509_REQ(r, NULL);
+  unsigned char *p;
+  if (n <= 0 || !sp_x509_room(&sp_x509_req_out, (size_t)n)) {
+    X509_REQ_free(r);
+    sp_x509_reason(what);
+    sp_ffi_bin_len = 0;
+    return "";
+  }
+  p = (unsigned char *)sp_x509_req_out.p;
+  i2d_X509_REQ(r, &p);
+  X509_REQ_free(r);
+  ERR_clear_error();
+  sp_ffi_bin_len = n;
+  return sp_x509_req_out.p;
+}
+
+/* Request.new: one request, DER or PEM, answered as its DER. */
+const char *sp_x509_req_der(const char *data) {
+  X509_REQ *r;
+  BIO *bio;
+
+  sp_ssl_errbuf[0] = 0;
+  ERR_clear_error();
+  if (sp_x509_too_big(data)) return sp_x509_fail("request data too large");
+  if (!(r = sp_x509_req_from_der(data))) {
+    if (!(bio = BIO_new_mem_buf(data, (int)sp_str_byte_len(data))))
+      return sp_x509_fail("BIO_new_mem_buf");
+    r = PEM_read_bio_X509_REQ(bio, NULL, NULL, NULL);
+    BIO_free(bio);
+    if (!r) { sp_x509_reason("PEM_read_bio_X509_REQ"); sp_ffi_bin_len = 0; return ""; }
+  }
+  return sp_x509_req_answer(r, "i2d_X509_REQ");
+}
+
+/* Request#to_pem. */
+const char *sp_x509_req_pem(const char *der) {
+  X509_REQ *r = sp_x509_req_from_der(der);
+  BIO *bio = NULL;
+  char *mem = NULL;
+  long n = 0;
+
+  sp_ssl_errbuf[0] = 0;
+  if (!r) return sp_x509_fail("d2i_X509_REQ");
+  if ((bio = BIO_new(BIO_s_mem())) && PEM_write_bio_X509_REQ(bio, r))
+    n = BIO_get_mem_data(bio, &mem);
+  X509_REQ_free(r);
+  if (n <= 0 || !sp_x509_room(&sp_x509_req_out, (size_t)n)) {
+    BIO_free(bio);
+    return sp_x509_fail("PEM_write_bio_X509_REQ");
+  }
+  memcpy(sp_x509_req_out.p, mem, (size_t)n);
+  BIO_free(bio);
+  sp_ffi_bin_len = (int)n;
+  return sp_x509_req_out.p;
+}
+
+static int sp_x509_req_apply(X509_REQ *r, char code, const unsigned char *v, size_t n) {
+  const unsigned char *p = v;
+  char num[64];
+  int ok = 0;
+
+  switch (code) {
+  case 'v':
+    if (n >= sizeof num) return 0;
+    memcpy(num, v, n);
+    num[n] = 0;
+    return X509_REQ_set_version(r, strtol(num, NULL, 10)) > 0;
+  case 'S': {
+    X509_NAME *name = n <= (size_t)INT_MAX ? d2i_X509_NAME(NULL, &p, (long)n) : NULL;
+    ok = name && X509_REQ_set_subject_name(r, name);
+    X509_NAME_free(name);
+    return ok;
+  }
+  case 'k': {
+    EVP_PKEY *k = n <= (size_t)INT_MAX ? d2i_PUBKEY(NULL, &p, (long)n) : NULL;
+    ok = k && X509_REQ_set_pubkey(r, k);
+    EVP_PKEY_free(k);
+    return ok;
+  }
+  case 'A': {
+    /* the whole list, each attribute as a 4-byte length and its DER */
+    size_t at = 0;
+    while (X509_REQ_get_attr_count(r) > 0) X509_ATTRIBUTE_free(X509_REQ_delete_attr(r, 0));
+    while (at < n) {
+      size_t len;
+      X509_ATTRIBUTE *attr;
+      if (n - at < 4) return 0;
+      len = ((size_t)v[at] << 24) | ((size_t)v[at + 1] << 16) | ((size_t)v[at + 2] << 8) | v[at + 3];
+      at += 4;
+      if (len > n - at || len > (size_t)INT_MAX) return 0;
+      p = v + at;
+      attr = d2i_X509_ATTRIBUTE(NULL, &p, (long)len);
+      ok = attr && X509_REQ_add1_attr(r, attr);
+      X509_ATTRIBUTE_free(attr);
+      if (!ok) return 0;
+      at += len;
+    }
+    return 1;
+  }
+  }
+  return 0;
+}
+
+/* The request in `base` (a new one when it is empty) with the fields in
+   `fields` set on it, signed with the key when one is given, as
+   sp_x509_build signs a certificate. Answers the DER, or "" with the reason:
+   a new request that is not signed cannot be encoded, as in CRuby. */
+const char *sp_x509_req_build(const char *base, const char *fields, const char *curve,
+                              const char *key, const char *md_name) {
+  const unsigned char *f = (const unsigned char *)fields;
+  size_t flen = sp_str_byte_len(fields), at = 0;
+  int signing = sp_str_byte_len(key) > 0;
+  const EVP_MD *md = NULL;
+  int md_owned = 0;
+  X509_REQ *r;
+
+  sp_ssl_errbuf[0] = 0;
+  ERR_clear_error();
+  if (signing) md = sp_openssl_md_get(md_name, &md_owned);
+  r = sp_str_byte_len(base) == 0 ? X509_REQ_new() : sp_x509_req_from_der(base);
+  if (!r) { if (md_owned) SP_MD_FREE(md); return sp_x509_fail("d2i_X509_REQ"); }
+  while (at < flen) {
+    size_t n = 0;
+    int ok = flen - at >= 5;
+    if (ok) {
+      n = ((size_t)f[at + 1] << 24) | ((size_t)f[at + 2] << 16) | ((size_t)f[at + 3] << 8) | f[at + 4];
+      ok = n <= flen - at - 5;
+    }
+    if (!ok) { X509_REQ_free(r); if (md_owned) SP_MD_FREE(md); return sp_x509_fail("malformed request fields"); }
+    if (!sp_x509_req_apply(r, (char)f[at], f + at + 5, n)) {
+      const char *what = f[at] == 'v' ? "X509_REQ_set_version" : NULL;
+      X509_REQ_free(r);
+      if (md_owned) SP_MD_FREE(md);
+      sp_x509_reason(what);
+      sp_ffi_bin_len = 0;
+      return "";
+    }
+    at += 5 + n;
+  }
+  if (signing) {
+    EVP_PKEY *k = curve[0] ? sp_ec_evp_private(curve, key) : sp_rsa_evp_private(key);
+    int ok = k && X509_REQ_sign(r, k, md) > 0;
+    if (md_owned) SP_MD_FREE(md);
+    EVP_PKEY_free(k);
+    if (!ok) { X509_REQ_free(r); sp_x509_reason("X509_REQ_sign"); sp_ffi_bin_len = 0; return ""; }
+  }
+  else if (flen > 0 && sp_str_byte_len(base) > 0 && i2d_re_X509_REQ_tbs(r, NULL) <= 0) {
+    X509_REQ_free(r);
+    sp_x509_reason("i2d_re_X509_REQ_tbs");
+    sp_ffi_bin_len = 0;
+    return "";
+  }
+  return sp_x509_req_answer(r, NULL);
+}
+
+/* One field of the request in `der`, for the readers: 'v' the version as
+   decimal digits, 'S' the subject's DER, 'k' the public key's
+   SubjectPublicKeyInfo DER, 'A' the attributes, each as a 4-byte length and
+   its DER (empty for none), and 'g' the signature algorithm as OpenSSL names
+   it. "" with the reason when a part does not parse. */
+const char *sp_x509_req_field(const char *der, sp_int code) {
+  X509_REQ *r = sp_x509_req_from_der(der);
+  char num[256];
+  size_t at = 0;
+  int n = -1;
+  unsigned char *p;
+
+  sp_ssl_errbuf[0] = 0;
+  ERR_clear_error();
+  if (!r) return sp_x509_fail("d2i_X509_REQ");
+  switch ((char)code) {
+  case 'v':
+    n = snprintf(num, sizeof num, "%ld", X509_REQ_get_version(r));
+    if (sp_x509_room(&sp_x509_req_out, (size_t)n + 1)) memcpy(sp_x509_req_out.p, num, (size_t)n);
+    else n = -1;
+    break;
+  case 'S': {
+    X509_NAME *name = X509_REQ_get_subject_name(r);
+    n = i2d_X509_NAME(name, NULL);
+    if (n > 0 && sp_x509_room(&sp_x509_req_out, (size_t)n)) { p = (unsigned char *)sp_x509_req_out.p; i2d_X509_NAME(name, &p); }
+    else n = -1;
+    break;
+  }
+  case 'k': {
+    EVP_PKEY *k = X509_REQ_get0_pubkey(r);
+    n = k ? i2d_PUBKEY(k, NULL) : -1;
+    if (n > 0 && sp_x509_room(&sp_x509_req_out, (size_t)n)) { p = (unsigned char *)sp_x509_req_out.p; i2d_PUBKEY(k, &p); }
+    else n = -1;
+    break;
+  }
+  case 'A': {
+    int count = X509_REQ_get_attr_count(r), ok = 1;
+    for (int i = 0; ok && i < count; i++) {
+      X509_ATTRIBUTE *attr = X509_REQ_get_attr(r, i);
+      unsigned char *buf = NULL;
+      int len = i2d_X509_ATTRIBUTE(attr, &buf);
+      ok = len > 0 && sp_x509_put(&sp_x509_req_out, &at, buf, (size_t)len);
+      OPENSSL_free(buf);
+    }
+    n = ok && sp_x509_room(&sp_x509_req_out, at + 1) ? (int)at : -1;
+    break;
+  }
+  case 'g': {
+    const X509_ALGOR *alg = NULL;
+    const ASN1_OBJECT *obj = NULL;
+    X509_REQ_get0_signature(r, NULL, &alg);
+    if (alg) X509_ALGOR_get0(&obj, NULL, NULL, alg);
+    n = obj ? OBJ_obj2txt(num, sizeof num, obj, 0) : -1;
+    if (n > 0 && n < (int)sizeof num && sp_x509_room(&sp_x509_req_out, (size_t)n + 1)) memcpy(sp_x509_req_out.p, num, (size_t)n);
+    else n = -1;
+    break;
+  }
+  }
+  X509_REQ_free(r);
+  if (n < 0) { sp_x509_reason(NULL); sp_ffi_bin_len = 0; return ""; }
+  ERR_clear_error();
+  sp_ffi_bin_len = n;
+  return sp_x509_req_out.p;
+}
+
+/* Request#verify: 1 when the key verifies the signature, 0 when it does not,
+   -1 with the reason when OpenSSL cannot check it. */
+sp_int sp_x509_req_verify(const char *der, const char *spki) {
+  X509_REQ *r = sp_x509_req_from_der(der);
+  const unsigned char *p = (const unsigned char *)spki;
+  EVP_PKEY *k = NULL;
+  int rc;
+
+  sp_ssl_errbuf[0] = 0;
+  if (!r) { sp_x509_reason("d2i_X509_REQ"); return -1; }
+  if (sp_str_byte_len(spki) > (size_t)INT_MAX ||
+      !(k = d2i_PUBKEY(NULL, &p, (long)sp_str_byte_len(spki)))) {
+    X509_REQ_free(r);
+    sp_x509_reason("d2i_PUBKEY");
+    return -1;
+  }
+  rc = X509_REQ_verify(r, k);
+  EVP_PKEY_free(k);
+  X509_REQ_free(r);
+  if (rc < 0) { sp_x509_reason(NULL); return -1; }
+  ERR_clear_error();
+  return rc > 0 ? 1 : 0;
 }
 
 /* A context's own certificates and key, a server's or a client's: the

@@ -176,6 +176,16 @@ module OpenSSL
     # and its DER; and one reading of an extension's DER behind a 0x01 byte.
     native_func :x509_extensions, [:string], :cbinstr, "sp_x509_extensions"
     native_func :x509_ext_field,  [:string, :int], :cbinstr, "sp_x509_ext_field"
+    # ExtensionFactory#create_extension takes the issuer and the subject
+    # certificate as x509_build takes one, a DER or field records. A
+    # certificate request is its DER too; x509_req_field answers one part,
+    # named by a letter.
+    native_func :x509_ext_create, [:string, :string, :int, :string, :string, :string, :string, :int], :cbinstr, "sp_x509_ext_create"
+    native_func :x509_req_der,    [:string], :cbinstr, "sp_x509_req_der"
+    native_func :x509_req_pem,    [:string], :cbinstr, "sp_x509_req_pem"
+    native_func :x509_req_build,  [:string, :string, :string, :string, :string], :cbinstr, "sp_x509_req_build"
+    native_func :x509_req_field,  [:string, :int], :cbinstr, "sp_x509_req_field"
+    native_func :x509_req_verify, [:string, :string], :int, "sp_x509_req_verify"
     # X509::Name, which is its DER.
     native_func :x509_name_der,     [:string], :cbinstr, "sp_x509_name_der"
     native_func :x509_name_add,     [:string, :string, :string, :int], :cbinstr, "sp_x509_name_add"

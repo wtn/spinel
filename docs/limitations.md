@@ -225,7 +225,21 @@ for every certificate in a chain file) and writes it back (`to_der`,
 `subject=`, `issuer=`, `not_before=`, `not_after=` and `public_key=` (an EC
 or RSA key), then `sign` with an EC or RSA key and `verify`. The same names
 read those fields back, from a certificate loaded or built. Extensions are
-not added or read. `X509::Name` is built from an Array of entries, `parse` /
+added with `add_extension` and `extensions=` and read with `extensions`; an
+`X509::Extension` is made by `X509::ExtensionFactory#create_extension` from
+OpenSSL's configuration syntax (`subjectAltName`, `basicConstraints`,
+`keyUsage`, and `subjectKeyIdentifier` and `authorityKeyIdentifier` with the
+factory's subject and issuer certificates), or from its DER, and answers
+`oid`, `value`, `critical?`, `to_der`, `to_a`, `to_h` and `to_s`. The
+factory's `subject_request`, `crl` and `config` are kept and not read.
+`X509::Request` builds a certificate request (`version=`, `subject=`,
+`public_key=`, `add_attribute`, `attributes=`, then `sign` with an EC or RSA
+key), reads one from PEM or DER, and answers `to_der`, `to_pem`, `verify`,
+`signature_algorithm` and the same field names; an `X509::Attribute` is an
+OID and an `ASN1::Set`, or its DER. `ASN1.decode` reads Sequence, Set,
+Integer, ObjectId, BitString and OctetString nodes, so an attribute `value`
+that holds another kind (the BOOLEAN of a critical extension) raises
+NotImplementedError. `X509::Name` is built from an Array of entries, `parse` /
 `parse_openssl` of `"/CN=x/O=y"` or `"CN=x, O=y"`, its DER or `add_entry`,
 and answers `to_s` (with no format argument), `to_a`, `to_der`, `cmp`, `<=>`
 and `==`. Beyond that and `X509::Store` (`new`,

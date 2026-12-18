@@ -1,0 +1,18 @@
+3106020105020102
+[17, :UNIVERSAL]
+[OpenSSL::ASN1::Integer, OpenSSL::ASN1::Integer]
+3100
+OpenSSL::ASN1::Set
+true
+17
+OpenSSL::ASN1::Set
+[17, :UNIVERSAL]
+[5, 2]
+3106020105020102
+[]
+OpenSSL::ASN1::OctetString
+"ab"
+[4, :UNIVERSAL]
+[OpenSSL::ASN1::ObjectId, OpenSSL::ASN1::Set]
+[0, 1]
+true

@@ -1,0 +1,45 @@
+OpenSSL::X509::Request
+c7b6c7701f0d0f3c7584e314a8550055ede1a6baa7695981ec02180fab555d84
+-----BEGIN CERTIFICATE REQUEST-----
+-----END CERTIFICATE REQUEST-----
+true
+0
+/CN=example.com
+sha256WithRSAEncryption
+OpenSSL::PKey::RSA
+true
+true
+1
+OpenSSL::X509::Attribute
+extReq
+303806092a864886f70d01090e312b302930270603551d110420301e820b6578616d706c652e636f6d820f7777772e6578616d706c652e636f6d
+true
+true
+0
+/CN=example.com
+["extReq"]
+true
+true
+ecdsa-with-SHA256
+OpenSSL::PKey::EC
+/CN=ec.example
+true
+false
+true
+true
+ecdsa-with-SHA384
+/CN=other.example
+true
+[]
+unsigned to_der: OpenSSL::X509::RequestError
+unsigned signature_algorithm: OpenSSL::OpenSSLError
+unsigned public_key: OpenSSL::X509::RequestError
+true
+["challengePassword"]
+[]
+junk data: OpenSSL::X509::RequestError
+public key to sign: ArgumentError
+subject= String: TypeError
+version= -1: OpenSSL::X509::RequestError
+add_attribute String: TypeError
+verify String: TypeError

@@ -7,15 +7,11 @@ ASN.1 constructed Integer (tag 2) is unavailable
 NotImplementedError
 ASN.1 primitive Sequence (tag 16) is unavailable
 NotImplementedError
-ASN.1 OctetString (tag 4) is unavailable
-NotImplementedError
 ASN.1 Null (tag 5) is unavailable
 NotImplementedError
 ASN.1 context-specific tag (tag 0) is unavailable
 NotImplementedError
 ASN.1 high-tag-number tag (tag 31) is unavailable
-NotImplementedError
-ASN.1 constructed Set (tag 17) is unavailable
 NotImplementedError
 ASN.1 Boolean (tag 1) is unavailable
 NotImplementedError

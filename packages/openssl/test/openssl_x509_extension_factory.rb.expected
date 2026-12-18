@@ -1,0 +1,56 @@
+[nil, nil, nil, nil]
+OpenSSL::X509::Extension
+subjectAltName | DNS:example.com, DNS:www.example.com | false | 30270603551d110420301e820b6578616d706c652e636f6d820f7777772e6578616d706c652e636f6d
+["subjectAltName", "DNS:example.com, DNS:www.example.com", false]
+subjectAltName = DNS:example.com, DNS:www.example.com
+{"oid" => "subjectAltName", "value" => "DNS:example.com, DNS:www.example.com", "critical" => false}
+subjectAltName | DNS:a.example, DNS:b.example | false | 301f0603551d11041830168209612e6578616d706c658209622e6578616d706c65
+subjectAltName | DNS:a.example | true | 30170603551d110101ff040d300b8209612e6578616d706c65
+basicConstraints | CA:TRUE, pathlen:0 | true | 30120603551d130101ff040830060101ff020100
+basicConstraints | CA:FALSE | true | 300c0603551d130101ff04023000
+keyUsage | Digital Signature, Key Encipherment | true | 300e0603551d0f0101ff0404030205a0
+keyUsage | Certificate Sign | true | 300e0603551d0f0101ff040403020204
+keyUsage | CRL Sign | true | 300e0603551d0f0101ff040403020102
+basicConstraints | CA:TRUE | true | 300f0603551d130101ff040530030101ff
+extendedKeyUsage | TLS Web Server Authentication, TLS Web Client Authentication | false | 301d0603551d250416301406082b0601050507030106082b06010505070302
+unknown name: OpenSSL::X509::ExtensionError
+value it cannot read: OpenSSL::X509::ExtensionError
+subjectKeyIdentifier, no certificate: OpenSSL::X509::ExtensionError
+authorityKeyIdentifier, no certificate: OpenSSL::X509::ExtensionError
+true
+true
+true
+subjectAltName | DNS:example.com, DNS:www.example.com | true | 302a0603551d110101ff0420301e820b6578616d706c652e636f6d820f7777772e6578616d706c652e636f6d
+Extension.new junk: OpenSSL::X509::ExtensionError
+302930270603551d110420301e820b6578616d706c652e636f6d820f7777772e6578616d706c652e636f6d
+extReq
+303806092a864886f70d01090e312b302930270603551d110420301e820b6578616d706c652e636f6d820f7777772e6578616d706c652e636f6d
+OpenSSL::ASN1::Set
+[OpenSSL::ASN1::Sequence]
+312b302930270603551d110420301e820b6578616d706c652e636f6d820f7777772e6578616d706c652e636f6d
+extReq
+true
+1.2.3.4
+Attribute, a Sequence: OpenSSL::X509::AttributeError
+Attribute, a String: TypeError
+Attribute, unknown name: OpenSSL::X509::AttributeError
+[]
+true
+true
+true
+619bfaa660347369aaeda09427ab7edfc3af4475b410fdd7273dc2bae0d247da
+true
+subjectAltName | DNS:a.example, DNS:b.example | false | 301f0603551d11041830168209612e6578616d706c658209622e6578616d706c65
+authorityKeyIdentifier before subjectKeyIdentifier: OpenSSL::X509::ExtensionError
+FD:10:FD:E4:F5:7A:81:68:36:2A:0C:F4:3D:B5:DC:2E:B3:08:29:BB
+true
+[false, false]
+75aac14619a6d33a9deb202d4250eeddbd1049be90f78f00478e49a34fe64f04
+["subjectKeyIdentifier", "authorityKeyIdentifier", "basicConstraints", "keyUsage"]
+[false, false, true, true]
+true
+5
+false
+["keyUsage"]
+add_extension String: TypeError
+issuer_certificate= String: TypeError
