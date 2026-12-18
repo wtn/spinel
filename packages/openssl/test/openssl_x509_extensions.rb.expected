@@ -1,0 +1,57 @@
+5
+[OpenSSL::X509::Extension]
+["keyUsage", "Digital Signature", true, 16]
+true
+true
+true
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+["extendedKeyUsage", "TLS Web Server Authentication", false, 21]
+true
+true
+true
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+["basicConstraints", "CA:FALSE", true, 14]
+true
+true
+true
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+["authorityKeyIdentifier", "F6:07:30:0A:98:99:94:71:23:4F:D8:D8:FE:91:25:E7:B3:50:C4:EA", false, 33]
+true
+true
+true
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+["subjectAltName", "DNS:ari-test.example.com", true, 36]
+true
+true
+true
+[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+["keyUsage", "Digital Signature", true]
+{"oid" => "keyUsage", "value" => "Digital Signature", "critical" => true}
+"keyUsage = critical, Digital Signature"
+"extendedKeyUsage = TLS Web Server Authentication"
+"0\x16\x80\x14\xF6\a0\n\x98\x99\x94q#O\xD8\xD8\xFE\x91%\xE7\xB3P\xC4\xEA"
+"301f0603551d23041830168014f607300a98999471234fd8d8fe9125e7b350c4ea"
+true
+false
+false
+false
+true
+false
+[]
+OpenSSL::X509::ExtensionError
+9gcwCpiZlHEjT9jY_pEl57NQxOo.Ka_WIASdB6Q
+"basicConstraints"
+"CA:FALSE"
+"basicConstraints = critical, CA:FALSE"
+["basicConstraints", "CA:FALSE", true]
+{"oid" => "basicConstraints", "value" => "CA:FALSE", "critical" => true}
+"authorityInfoAccess"
+"CA Issuers - URI:http://ca.example/issuer.crt\nOCSP - URI:http://ocsp.example/"
+"authorityInfoAccess = CA Issuers - URI:http://ca.example/issuer.crt, OCSP - URI:http://ocsp.example/"
+["authorityInfoAccess", "CA Issuers - URI:http://ca.example/issuer.crt\nOCSP - URI:http://ocsp.example/", false]
+{"oid" => "authorityInfoAccess", "value" => "CA Issuers - URI:http://ca.example/issuer.crt\nOCSP - URI:http://ocsp.example/", "critical" => false}
+"crlDistributionPoints"
+"Full Name:\n  URI:http://crl.example/a.crl\n\nFull Name:\n  URI:http://crl.example/b.crl\n"
+"crlDistributionPoints = Full Name:,   URI:http://crl.example/a.crl, , Full Name:,   URI:http://crl.example/b.crl, "
+["crlDistributionPoints", "Full Name:\n  URI:http://crl.example/a.crl\n\nFull Name:\n  URI:http://crl.example/b.crl\n", false]
+{"oid" => "crlDistributionPoints", "value" => "Full Name:\n  URI:http://crl.example/a.crl\n\nFull Name:\n  URI:http://crl.example/b.crl\n", "critical" => false}
