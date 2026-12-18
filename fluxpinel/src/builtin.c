@@ -1314,6 +1314,26 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     *out = obj;
     return 1;
   }
+  /* Comparable#between? and #clamp of an instance of a class under Array,
+     Hash or String that includes Comparable, from the <=> of the class */
+  int cl2 = argc == 2 && (!strcmp(name, "between?") || !strcmp(name, "clamp"));
+  int cl1 = argc == 1 && !strcmp(name, "clamp") && fx_is_a(argv[0], fx_builtin("Range"));
+  if (!blk && (cl2 || cl1) && fx_bsub_tail(recv) && fx_is_a(recv, fx_builtin("Comparable")) &&
+      fx_find_method(fx_lookup_class(recv), sp_sym_intern("<=>"))) {
+    SP_GC_ROOT_RBVAL(recv);
+    sp_RbVal lo = cl2 ? argv[0] : fx_send(argv[0], "begin", 0, NULL);
+    SP_GC_ROOT_RBVAL(lo);
+    sp_RbVal hi = cl2 ? argv[1] : fx_send(argv[0], "end", 0, NULL);
+    SP_GC_ROOT_RBVAL(hi);
+    /* Comparable reads <=> itself, whatever < Hash has */
+    sp_RbVal cl = lo.tag == SP_TAG_NIL ? sp_box_int(0) : fx_send(recv, "<=>", 1, &lo);
+    sp_RbVal ch = hi.tag == SP_TAG_NIL ? sp_box_int(0) : fx_send(recv, "<=>", 1, &hi);
+    if (cl.tag != SP_TAG_INT || ch.tag != SP_TAG_INT) fx_cmp_failed(recv, cl.tag != SP_TAG_INT ? lo : hi);
+    int below = cl.v.i < 0, above = ch.v.i > 0;
+    if (name[0] == 'b') *out = sp_box_bool(!below && !above);
+    else *out = below ? lo : above ? hi : recv;
+    return 1;
+  }
   if (!blk && argc == 0 && fx_bsub_tail(recv)) {
     if (!strcmp(name, "dup") || !strcmp(name, "clone")) { *out = fx_bsub_copy(recv, name[0] == 'c'); return 1; }
     if (!strcmp(name, "to_h") && fx_hashsub_of(recv)) {
