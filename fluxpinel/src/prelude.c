@@ -81,7 +81,20 @@ static const FxMethod *fx_prelude_find(sp_RbVal r, const char *name) {
     }
     return NULL;
   }
-  const char *cls = sp_poly_class_name(r);
+  /* an instance of a subclass of Array, Hash or String takes the methods of the builtin class, unless the class
+     gives it a method that the prelude reads the receiver through (each, size, [] ...): CRuby's native methods
+     do not read those, so the call stays a gap */
+  int own = 0;
+  if (fx_arysub_of(r) || fx_hashsub_of(r)) {
+    static const char *const through[] = { "each", "each_pair", "size", "length", "[]", "[]=", "at", "first", "last",
+                                           "to_a", "to_ary", "to_h", "dup", "push", "<<", "pop", "shift", "unshift",
+                                           "insert", "delete_at", "slice", "replace", "clear", "concat", "keys",
+                                           "values", "map", "select", "reject", "each_with_index", "empty?", NULL };
+    const FxClass *k = fx_lookup_class(r);
+    for (int i = 0; through[i] && !own; i++) own = fx_find_method(k, sp_sym_intern(through[i])) != NULL;
+  }
+  const char *cls = own ? sp_poly_class_name(r)
+                  : fx_arysub_of(r) ? "Array" : fx_hashsub_of(r) ? "Hash" : fx_strsub_of(r) ? "String" : sp_poly_class_name(r);
   int num = fx_is_integer(r) || r.tag == SP_TAG_FLT;
   int io = r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_IO && r.v.p;
   for (int i = 0; i < fx_prelude.n; i++) {
