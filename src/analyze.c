@@ -48044,6 +48044,25 @@ int refuse_superclass_exprs_at(Compiler *c, LowerCtx *lc, int id) {
                   "write the superclass as a constant\n", file, ln, what);
   exit(1);
 }
+/* `K.new(..)` where K < Struct makes a Struct class below K. Only a
+   constant's value and a superclass are written as that class (above); the
+   call anywhere else (a local's value, a method's answer) was constructed as
+   an instance of K, which raised ArgumentError where CRuby answers the new
+   class: refuse it. */
+int refuse_struct_subclass_new_at(Compiler *c, LowerCtx *lc, int id) {
+  const NodeTable *ntc = c->nt;
+  if (!nt_name_is(ntc, id, SYM_NEW)) return 0;
+  int rv = nt_ref(ntc, id, "receiver");
+  if (rv < 0 || !nt_is_const_ref_kind(nt_kind(ntc, rv))) return 0;
+  if (!struct_subclass_maker(ntc, nt_str(ntc, rv, "name"), 0)) return 0;
+  int ln = (int)nt_int(ntc, id, "node_line", 0);
+  const char *file = nt_file_path(ntc, (int)nt_int(ntc, id, "node_file", 0));
+  if (!file || !*file) file = ntc->source_file;
+  if (!file || !*file) file = "source.rb";
+  fprintf(stderr, "spinel: %s:%d: %s.new of a `class %s < Struct` other than a constant's value or a superclass "
+                  "is not supported: assign it to a constant\n", file, ln, nt_str(ntc, rv, "name"), nt_str(ntc, rv, "name"));
+  exit(1);
+}
 /* A block written with its own rescue clause (`do ... rescue ... end`) has a
    BeginNode where every other block has a StatementsNode, so the body read as
    empty and the block's value was nil. Wrap it once here (#3710). */
@@ -48144,6 +48163,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_SELF_SUPERCLASS);
   lower_run(c, &lc, LW_STRUCT_SUBCLASS_NEW_WRITE);
   lower_run(c, &lc, LW_REFUSE_SUPERCLASS_EXPRS);
+  lower_run(c, &lc, LW_REFUSE_STRUCT_SUBCLASS_NEW);
   lower_run(c, &lc, LW_RESCUE_BLOCK_BODIES);
   /* the same for a Struct.new / Data.define member -> + `__bind x` = @x, once a
      record block's body is a StatementsNode and `Struct.send(:new, ..)` is

@@ -3498,6 +3498,14 @@ spinel: test/reject/stringio_subclass_initialize_no_super.rb:7: NoSuper#initiali
 == test/reject/struct_aset_reader_method_and_attr.rb [promote] rc=0
 == test/reject/struct_aset_sg_reader_unbounded.rb [default] rc=0
 == test/reject/struct_aset_sg_reader_unbounded.rb [promote] rc=0
+== test/reject/struct_base_new_local.rb [default] rc=1
+spinel: test/reject/struct_base_new_local.rb:3: Opts.new of a `class Opts < Struct` other than a constant's value or a superclass is not supported: assign it to a constant
+== test/reject/struct_base_new_local.rb [promote] rc=1
+spinel: test/reject/struct_base_new_local.rb:3: Opts.new of a `class Opts < Struct` other than a constant's value or a superclass is not supported: assign it to a constant
+== test/reject/struct_base_new_method_result.rb [default] rc=1
+spinel: test/reject/struct_base_new_method_result.rb:3: Opts.new of a `class Opts < Struct` other than a constant's value or a superclass is not supported: assign it to a constant
+== test/reject/struct_base_new_method_result.rb [promote] rc=1
+spinel: test/reject/struct_base_new_method_result.rb:3: Opts.new of a `class Opts < Struct` other than a constant's value or a superclass is not supported: assign it to a constant
 == test/reject/struct_new_hash_const_alias_after_read.rb [default] rc=1
 spinel: test/reject/struct_new_hash_const_alias_after_read.rb:5: Data.define with member names known only at run time (a splat of a list the compiler cannot read): write the names, or a constant of literal symbols
 == test/reject/struct_new_hash_const_alias_after_read.rb [promote] rc=1

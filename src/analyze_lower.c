@@ -149,6 +149,8 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_struct_subclass_new_write_at, desugar_struct_subclass_new_write_left, "`X = K.new(..)` where K < Struct" },
   [LW_REFUSE_SUPERCLASS_EXPRS] = { "refuse_superclass_exprs", 0, { NK_ClassNode },
     refuse_superclass_exprs_at, NULL, "a superclass that is not a constant" },
+  [LW_REFUSE_STRUCT_SUBCLASS_NEW] = { "refuse_struct_subclass_new", 0, { NK_CallNode },
+    refuse_struct_subclass_new_at, NULL, "`K.new(..)` where K < Struct, other than a constant's value or a superclass" },
   [LW_RESCUE_BLOCK_BODIES] = { "desugar_rescue_block_bodies", 0, { NK_BlockNode },
     desugar_rescue_block_bodies_at, desugar_rescue_block_bodies_left, "a block whose body is not a StatementsNode" },
   [LW_BIND_MEMBER_HELPERS] = { "desugar_bind_member_helpers", 0, { NK_ConstantWriteNode, NK_LocalVariableWriteNode, NK_ConstantPathWriteNode, NK_ClassNode },
