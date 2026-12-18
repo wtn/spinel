@@ -1,0 +1,56 @@
+prime256v1 infinity?: [true, false, true, true]
+prime256v1 add: [true, true, OpenSSL::PKey::EC::Point]
+prime256v1 add infinity: [true, true, true]
+prime256v1 add negation: true
+prime256v1 ==: [true, false, true, false, true, true]
+prime256v1 add octets: true
+prime256v1 mul two: [true, true, true]
+prime256v1 mul negative: [true, true]
+prime256v1 mul bn: true
+prime256v1 mul big: true
+prime256v1 mul infinity: true
+secp384r1 infinity?: [true, false, true, true]
+secp384r1 add: [true, true, OpenSSL::PKey::EC::Point]
+secp384r1 add infinity: [true, true, true]
+secp384r1 add negation: true
+secp384r1 ==: [true, false, true, false, true, true]
+secp384r1 add octets: true
+secp384r1 mul two: [true, true, true]
+secp384r1 mul negative: [true, true]
+secp384r1 mul bn: true
+secp384r1 mul big: true
+secp384r1 mul infinity: true
+secp256k1 infinity?: [true, false, true, true]
+secp256k1 add: [true, true, OpenSSL::PKey::EC::Point]
+secp256k1 add infinity: [true, true, true]
+secp256k1 add negation: true
+secp256k1 ==: [true, false, true, false, true, true]
+secp256k1 add octets: true
+secp256k1 mul two: [true, true, true]
+secp256k1 mul negative: [true, true]
+secp256k1 mul bn: true
+secp256k1 mul big: true
+secp256k1 mul infinity: true
+add other curve: OpenSSL::PKey::EC::Point::Error: EC_POINT_add: incompatible objects
+== other curve: false
+add nil: TypeError: wrong argument type nil (expected OpenSSL/EC_POINT)
+add integer: TypeError: wrong argument type Integer (expected OpenSSL/EC_POINT)
+add two: ArgumentError: wrong number of arguments (given 2, expected 1)
+== integer: TypeError: wrong argument type nil (expected OpenSSL/ec_group)
+== nil: TypeError: wrong argument type nil (expected OpenSSL/ec_group)
+infinity? argument: ArgumentError: wrong number of arguments (given 1, expected 0)
+mul none: ArgumentError: wrong number of arguments (given 0, expected 1..3)
+mul array: NotImplementedError: OpenSSL::PKey::EC::Point#mul with arrays is no longer supported
+mul three: NotImplementedError: OpenSSL::PKey::EC::Point#mul with arrays is no longer supported
+mul string: TypeError: Cannot convert into OpenSSL::BN
+mul float: TypeError: Cannot convert into OpenSSL::BN
+mul nil second: true
+[true, true, #<Encoding:BINARY (ASCII-8BIT)>, true]
+[false, 91]
+[false, true, true]
+true
+[true, true, #<Encoding:BINARY (ASCII-8BIT)>, true]
+[false, 120]
+[false, true, true]
+true
+to_der argument: ArgumentError: wrong number of arguments (given 1, expected 0)

@@ -125,16 +125,43 @@ module OpenSSL
           self
         end
 
-        # The single-scalar form. Like #to_octet_string this keeps the
+        # CRuby's mul(bn1[, bn2]): bn1 times this point, plus bn2 times the
+        # generator when bn2 is given. An Array, or a third argument, raises
+        # CRuby's NotImplementedError. Like #to_octet_string this keeps the
         # point at infinity as its one-byte X9.62 encoding.
-        def mul(scalar)
+        def mul(*scalars)
+          raise ArgumentError, "wrong number of arguments (given 0, expected 1..3)" if scalars.empty?
+          if scalars.length > 2 || scalars[0].is_a?(::Array)
+            raise NotImplementedError, "OpenSSL::PKey::EC::Point#mul with arrays is no longer supported"
+          end
           raise Error, "EC point is not initialized" if @curve_name.nil? || @bytes.nil?
-          number = scalar.is_a?(BN) ? scalar.to_i : scalar
-          raise TypeError, "Cannot convert into OpenSSL::BN" unless number.is_a?(::Integer)
-          bytes = Native.ec_point_mul(@curve_name, @bytes, Native.bn_string(number, 10))
+          product = times(scalars[0])
+          return product if scalars[1].nil?
+          product.add(Group.new(@curve_name).generator.send(:times, scalars[1]))
+        end
+
+        def add(other)
+          raise Error, "EC point is not initialized" if @curve_name.nil? || @bytes.nil?
+          raise TypeError, "wrong argument type #{other.nil? ? "nil" : other.class} (expected OpenSSL/EC_POINT)" unless other.is_a?(Point)
+          bytes = Native.ec_point_add(@curve_name, @bytes, other.instance_variable_get(:@bytes))
+          raise Error, "EC_POINT_add: incompatible objects" unless @curve_name == other.instance_variable_get(:@curve_name)
           raise Error, Native.last_error if bytes.empty?
           Point.new(Group.new(@curve_name), bytes)
         end
+
+        def infinity?
+          raise Error, "EC point is not initialized" if @curve_name.nil? || @bytes.nil?
+          @bytes == "\0".b
+        end
+
+        # CRuby raises TypeError for an argument that is not a point, and
+        # answers false for a point of another curve.
+        def ==(other)
+          raise TypeError, "wrong argument type nil (expected OpenSSL/ec_group)" unless other.is_a?(Point)
+          @curve_name == other.instance_variable_get(:@curve_name) && @bytes == other.instance_variable_get(:@bytes)
+        end
+
+        def eql?(other) = self == other
 
         def to_octet_string(form)
           raise Error, "EC point is not initialized" if @curve_name.nil? || @bytes.nil?
@@ -153,6 +180,16 @@ module OpenSSL
 
         def to_bn(form = :uncompressed)
           BN.new(to_octet_string(form), 2)
+        end
+
+        private
+
+        def times(scalar)
+          number = scalar.is_a?(BN) ? scalar.to_i : scalar
+          raise TypeError, "Cannot convert into OpenSSL::BN" unless number.is_a?(::Integer)
+          bytes = Native.ec_point_mul(@curve_name, @bytes, Native.bn_string(number, 10))
+          raise Error, Native.last_error if bytes.empty?
+          Point.new(Group.new(@curve_name), bytes)
         end
       end
 
@@ -286,6 +323,7 @@ module OpenSSL
 
       def group = Group.new(Native.ec_curve_name(@curve, 1))
       def public_key = Point.new(group, @public_key_bytes)
+      def to_der = public_only? ? export_key(0) : export_key(3)
       def public_to_der = export_key(0)
       def private_to_der = export_key(1)
       def private_to_pem = export_key(2)

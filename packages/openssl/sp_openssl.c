@@ -1791,6 +1791,29 @@ const char *sp_ec_point_mul(const char *curve, const char *bytes, const char *de
   return sp_ec_octets_out.p;
 }
 
+/* The sum of two points of one curve, each as X9.62 bytes (the point at
+   infinity is the single byte 0). */
+const char *sp_ec_point_add(const char *curve, const char *a, const char *b) {
+  EC_GROUP *group = curve ? EC_GROUP_new_by_curve_name(OBJ_txt2nid(curve)) : NULL;
+  EC_POINT *p = group ? EC_POINT_new(group) : NULL;
+  EC_POINT *q = group ? EC_POINT_new(group) : NULL;
+  size_t length = 0;
+  sp_ssl_errbuf[0] = 0;
+  if (p && q && a && b &&
+      EC_POINT_oct2point(group, p, (const unsigned char *)a, sp_str_byte_len(a), NULL) &&
+      EC_POINT_is_on_curve(group, p, NULL) == 1 &&
+      EC_POINT_oct2point(group, q, (const unsigned char *)b, sp_str_byte_len(b), NULL) &&
+      EC_POINT_is_on_curve(group, q, NULL) == 1 &&
+      EC_POINT_add(group, p, p, q, NULL))
+    length = sp_ec_write_point(group, p, POINT_CONVERSION_UNCOMPRESSED);
+  EC_POINT_free(q);
+  EC_POINT_free(p);
+  EC_GROUP_free(group);
+  if (!length) return sp_ec_fail("EC_POINT_add");
+  sp_ffi_bin_len = (int)length;
+  return sp_ec_octets_out.p;
+}
+
 const char *sp_ec_point_octets(const char *curve, const char *bytes, sp_int form) {
   EC_GROUP *group = curve ? EC_GROUP_new_by_curve_name(OBJ_txt2nid(curve)) : NULL;
   EC_POINT *point = group ? EC_POINT_new(group) : NULL;
@@ -1810,7 +1833,8 @@ const char *sp_ec_point_octets(const char *curve, const char *bytes, sp_int form
 
 static SP_TLS sp_x509_out sp_ec_export_out;
 
-/* SPKI public DER, PKCS#8 private DER or PEM. EC_KEY is confined to the
+/* SPKI public DER, PKCS#8 private DER or PEM, or (format 3) the SEC1
+   ECPrivateKey DER. EC_KEY is confined to the
    same compatibility boundary as ECDSA below (OpenSSL 1.1.0 through 3.x). */
 #if defined(__GNUC__) || defined(__clang__)
 # pragma GCC diagnostic push
@@ -1828,7 +1852,7 @@ const char *sp_ec_export(const char *curve, const char *priv, const char *pub,
   char *data = NULL;
   long length = 0;
   sp_ssl_errbuf[0] = 0;
-  if (format >= 0 && format <= 2 && ec && key && bio && group && point &&
+  if (format >= 0 && format <= 3 && ec && key && bio && group && point &&
       (!format || scalar) && EC_KEY_set_group(ec, group) && EC_KEY_set_public_key(ec, point) &&
       (!format || EC_KEY_set_private_key(ec, scalar)) && EC_KEY_check_key(ec)) {
     EC_KEY_set_asn1_flag(ec, OPENSSL_EC_NAMED_CURVE);
@@ -1837,6 +1861,7 @@ const char *sp_ec_export(const char *curve, const char *priv, const char *pub,
     if (!EVP_PKEY_set1_EC_KEY(key, ec)) goto done;
     if (format == 0) ok = i2d_PUBKEY_bio(bio, key);
     else if (format == 1) ok = i2d_PKCS8PrivateKey_bio(bio, key, NULL, NULL, 0, NULL, NULL);
+    else if (format == 3) ok = i2d_PrivateKey_bio(bio, key);
     else ok = PEM_write_bio_PKCS8PrivateKey(bio, key, NULL, NULL, 0, NULL, NULL);
     length = BIO_get_mem_data(bio, &data);
     ok = ok && length > 0 && length <= INT_MAX && sp_x509_room(&sp_ec_export_out, (size_t)length);
