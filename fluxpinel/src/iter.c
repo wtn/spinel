@@ -198,8 +198,8 @@ static sp_int fx_cmp_result(sp_RbVal c, sp_RbVal a, sp_RbVal b) {
   return fx_cmp(c, sp_box_int(0));
 }
 
-/* A stable merge sort of the indexes idx[0..n) of vals. With blk, the
-   block compares two values; else keys (or vals) compare with <=>. */
+/* A sort of the indexes idx[0..n) of vals. With blk, the block compares two
+   values; else keys (or vals) compare with <=>. */
 typedef struct {
   sp_PolyArray *vals, *keys;
   const FxBlock *blk;
@@ -217,6 +217,103 @@ static sp_int fx_sort_cmp(const FxSortCtx *c, sp_int i, sp_int j) {
   return fx_cmp(a, b);
 }
 
+/* The quicksort of the C library of macOS and BSD, which CRuby's sort calls
+   there, over the indexes: the block sees the same pairs in the same order,
+   and equal elements end in the same places. Insertion for fewer than 7,
+   else the median of the first, middle and last (of nine from 41 up) as the
+   pivot, a three-way split, and insertion when the split swapped nothing. */
+static sp_int *fx_qs_med3(const FxSortCtx *c, sp_int *a, sp_int *b, sp_int *d) {
+  if (fx_sort_cmp(c, *a, *b) < 0)
+    return fx_sort_cmp(c, *b, *d) < 0 ? b : fx_sort_cmp(c, *a, *d) < 0 ? d : a;
+  return fx_sort_cmp(c, *b, *d) > 0 ? b : fx_sort_cmp(c, *a, *d) < 0 ? a : d;
+}
+
+static void fx_qs_swap(sp_int *x, sp_int *y) {
+  sp_int t = *x;
+  *x = *y;
+  *y = t;
+}
+
+static void fx_qs_vecswap(sp_int *x, sp_int *y, sp_int n) {
+  for (sp_int i = 0; i < n; i++) fx_qs_swap(x + i, y + i);
+}
+
+static void fx_qs_insertion(const FxSortCtx *c, sp_int *a, sp_int n) {
+  for (sp_int *pm = a + 1; pm < a + n; pm++)
+    for (sp_int *pl = pm; pl > a && fx_sort_cmp(c, pl[-1], *pl) > 0; pl--) fx_qs_swap(pl, pl - 1);
+}
+
+static void fx_qsort(const FxSortCtx *c, sp_int *a, sp_int n) {
+  for (;;) {
+    if (L.ctl != FX_CTL_NONE) return;
+    if (n <= 7) {
+      fx_qs_insertion(c, a, n);
+      return;
+    }
+    sp_int *pm = a + n / 2;
+    if (n > 7) {
+      sp_int *pl = a, *pn = a + n - 1;
+      if (n > 40) {
+        sp_int d = n / 8;
+        pl = fx_qs_med3(c, pl, pl + d, pl + 2 * d);
+        pm = fx_qs_med3(c, pm - d, pm, pm + d);
+        pn = fx_qs_med3(c, pn - 2 * d, pn - d, pn);
+      }
+      pm = fx_qs_med3(c, pl, pm, pn);
+    }
+    fx_qs_swap(a, pm);
+    sp_int *pa = a + 1, *pb = a + 1, *pc = a + n - 1, *pd = a + n - 1;
+    int swapped = 0;
+    for (;;) {
+      sp_int r;
+      while (pb <= pc && (r = fx_sort_cmp(c, *pb, *a)) <= 0) {
+        if (r == 0) {
+          swapped = 1;
+          fx_qs_swap(pa, pb);
+          pa++;
+        }
+        pb++;
+      }
+      while (pb <= pc && (r = fx_sort_cmp(c, *pc, *a)) >= 0) {
+        if (r == 0) {
+          swapped = 1;
+          fx_qs_swap(pc, pd);
+          pd--;
+        }
+        pc--;
+      }
+      if (pb > pc) break;
+      fx_qs_swap(pb, pc);
+      swapped = 1;
+      pb++;
+      pc--;
+    }
+    if (!swapped) {
+      fx_qs_insertion(c, a, n);
+      return;
+    }
+    sp_int *pn = a + n;
+    sp_int r = pa - a < pb - pa ? pa - a : pb - pa;
+    fx_qs_vecswap(a, pb - r, r);
+    r = pd - pc < pn - pd - 1 ? pd - pc : pn - pd - 1;
+    fx_qs_vecswap(pb, pn - r, r);
+    sp_int left = pb - pa, right = pd - pc;
+    if (left <= right) {
+      if (left > 1) fx_qsort(c, a, left);
+      if (right <= 1) return;
+      a = pn - right;
+      n = right;
+    } else {
+      if (right > 1) fx_qsort(c, pn - right, right);
+      if (left <= 1) return;
+      n = left;
+    }
+  }
+}
+
+/* A stable merge sort of the indexes, for the keys of sort_by that are all
+   Integers or all Floats: CRuby sorts those apart from the quicksort, and its
+   result keeps equal keys in order for the arrays seen. */
 static void fx_merge_sort(const FxSortCtx *c, sp_int *idx, sp_int *tmp, sp_int n) {
   if (n < 2) return;
   sp_int h = n / 2;
@@ -229,6 +326,14 @@ static void fx_merge_sort(const FxSortCtx *c, sp_int *idx, sp_int *tmp, sp_int n
   memcpy(idx, tmp, sizeof *idx * (size_t)n);
 }
 
+static int fx_uniform_keys(const sp_PolyArray *keys) {
+  if (!keys || !keys->len) return 0;
+  for (sp_int i = 0; i < keys->len; i++)
+    if (keys->data[i].tag != keys->data[0].tag || (keys->data[0].tag != SP_TAG_INT && keys->data[0].tag != SP_TAG_FLT))
+      return 0;
+  return 1;
+}
+
 static sp_RbVal fx_sorted(sp_PolyArray *vals, sp_PolyArray *keys, const FxBlock *blk) {
   SP_GC_ROOT(vals);
   SP_GC_ROOT(keys);
@@ -236,7 +341,8 @@ static sp_RbVal fx_sorted(sp_PolyArray *vals, sp_PolyArray *keys, const FxBlock 
   sp_int *idx = malloc(sizeof *idx * (size_t)(n ? n : 1)), *tmp = malloc(sizeof *tmp * (size_t)(n ? n : 1));
   for (sp_int i = 0; i < n; i++) idx[i] = i;
   FxSortCtx c = { vals, keys, blk };
-  fx_merge_sort(&c, idx, tmp, n);
+  if (fx_uniform_keys(keys)) fx_merge_sort(&c, idx, tmp, n);
+  else fx_qsort(&c, idx, n);
   sp_PolyArray *out = sp_PolyArray_new();
   SP_GC_ROOT(out);
   for (sp_int i = 0; i < n; i++) sp_PolyArray_push(out, vals->data[idx[i]]);
@@ -664,15 +770,38 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     sp_RbVal lo = sp_box_nil(), hi = sp_box_nil();
     SP_GC_ROOT_RBVAL(lo);
     SP_GC_ROOT_RBVAL(hi);
-    int have = 0;
+    /* CRuby's Enumerable#minmax: the elements in pairs, the pair ordered by
+       one comparison, its smaller and larger against the minimum and the
+       maximum, and the last element of an odd count against both */
+    int have = 0, held = 0;
+    sp_RbVal first = sp_box_nil(), a, b;
+    SP_GC_ROOT_RBVAL(first);
     while (fx_seq_next(&s, &v)) {
-      if (!have) { lo = hi = v; have = 1; continue; }
-      y = fx_y2(blk, v, lo);
+      if (!held) { first = v; held = 1; continue; }
+      held = 0;
+      y = fx_y2(blk, first, v);
       FX_STOP();
-      if (fx_cmp_result(y, v, lo) < 0) lo = v;
-      y = fx_y2(blk, v, hi);
+      sp_int n = fx_cmp_result(y, first, v);
+      a = n > 0 ? v : first;
+      b = n == 0 ? first : n > 0 ? first : v;
+      if (!have) { lo = a; hi = b; have = 1; continue; }
+      y = fx_y2(blk, a, lo);
       FX_STOP();
-      if (fx_cmp_result(y, v, hi) > 0) hi = v;
+      if (fx_cmp_result(y, a, lo) < 0) lo = a;
+      y = fx_y2(blk, b, hi);
+      FX_STOP();
+      if (fx_cmp_result(y, b, hi) > 0) hi = b;
+    }
+    if (held) {
+      if (!have) { lo = hi = first; }
+      else {
+        y = fx_y2(blk, first, lo);
+        FX_STOP();
+        if (fx_cmp_result(y, first, lo) < 0) lo = first;
+        y = fx_y2(blk, first, hi);
+        FX_STOP();
+        if (fx_cmp_result(y, first, hi) > 0) hi = first;
+      }
     }
     *out = fx_pair(lo, hi);
     return 1;
