@@ -88,6 +88,34 @@ ArmBinding boxed_merge_binding(Compiler *c, int block) {
   return uniform_binding(c, block, 3, TY_POLY);
 }
 
+ArmBinding hash_block_binding(Compiler *c, int block, TyKind hash_ty, int solo_mode) {
+  TyKind kt = ty_hash_key(hash_ty), vt = ty_hash_val(hash_ty);
+  const char *p0 = block_param_name(c, block, 0);
+  const char *p1 = block_param_name(c, block, 1);
+  TyKind p0_ty = p1 ? kt : solo_mode == 2 ? TY_POLY : solo_mode ? vt : kt;
+  Scope *sc = comp_scope_of(c, block);
+  ArmBinding b = {0};
+  if (p0 && p0_ty != TY_UNKNOWN) arm_slot(&b, sc, 0, p0, p0_ty);
+  if (p1 && vt != TY_UNKNOWN) arm_slot(&b, sc, 1, p1, vt);
+  /* (a boxed value parameter the body writes, `|k, v| v = 1 if c`, stays
+     boxed: the write lands in its slot, which takes the value boxed) */
+  if (p1 && b.slot[1] && b.saved[1] == TY_POLY && vt != TY_POLY &&
+      subtree_writes_var(c, block, p1, VW_LOCAL))
+    b.type[1] = TY_POLY;
+  return b;
+}
+
+ArmBinding int_elem_binding(Compiler *c, int block, int count) {
+  ArmBinding b = uniform_binding(c, block, count, TY_INT);
+  b.changed = 0;
+  for (int i = 0; i < count && i < 3; i++) {
+    if (!b.slot[i]) continue;
+    if (b.saved[i] == TY_POLY) b.type[i] = TY_POLY;
+    else if (b.saved[i] != TY_INT) b.changed = 1;
+  }
+  return b;
+}
+
 ArmBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed) {
   Scope *sc = comp_scope_of(c, block);
   ArmBinding b = {0};
@@ -135,14 +163,6 @@ TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail) {
   return acc;
 }
 
-/* A block's value that cannot go back into a numeric seed's slot (#3220,
-   #3308): a boxed value, a Rational, a Complex or an object. The fold accumulates boxed.
-   (A Bignum is numeric: the slot widens to it, ty_promote_numeric.) Asked by
-   the Array inject and the each.with_index one. */
-static int inject_value_leaves_seed_slot(TyKind acc_ty, Repr br) {
-  return ty_is_numeric(acc_ty) && (br.kind == RK_BOXED || br.as_ty == TY_RATIONAL || br.as_ty == TY_COMPLEX || ty_is_object(br.as_ty));
-}
-
 /* The seed, result and parameter cell constrain the loop's accumulator.
    Both the arm pass and a call under a view ask the same question. */
 FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et, int indexed) {
@@ -150,9 +170,7 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
   if (indexed) {
     TyKind acc = init >= 0 ? repr_as_ty(c, init) : TY_UNKNOWN;
     if (acc == TY_UNKNOWN) acc = et;
-    Repr br = repr_of(c, tail);
-    if (acc != br.as_ty && inject_value_leaves_seed_slot(acc, br)) acc = TY_POLY;
-    else if (ty_is_numeric(br.as_ty)) acc = ty_promote_numeric(acc, br.as_ty);
+    acc = fold_accumulator_type(acc, repr_as_ty(c, tail));
     return (FoldSeed){ .acc = acc };
   }
   const char *p0_orig = block_param_name(c, block, 0);
@@ -186,11 +204,8 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
        (an ivar nothing sets, a method answering nil) too */
     if (nt_kind(nt, init) == NK_NilNode || repr_as_ty(c, init) == TY_NIL) acc_ty = TY_POLY;
   }
-  /* An int seed folded over floats accumulates float (matches the reduce
-     return-type promotion in infer_type); keep the C accumulator type in step.
-     Only a numeric body promotes -- a poly body keeps the seed type until the bound body is known, and an
-     array accumulator never numeric-promotes (the pre-shadow body may have
-     typed `a << x` as an int shift). */
+  /* The slot holds successive Ruby values. An array builder is
+     separate: before binding, its append may look like an int shift. */
   if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
     Repr br = repr_of(c, tail);
     TyKind bt = br.as_ty;
@@ -203,22 +218,11 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
     else if (init < 0 && acc_ty != TY_POLY && bt != TY_UNKNOWN && bt != TY_NIL && !ty_is_numeric(bt) &&
              bt != acc_ty)
       acc_ty = TY_POLY;
-    else if (ty_is_numeric(bt)) acc_ty = ty_promote_numeric(acc_ty, bt);
-    /* Folding a POLY element array: the block's value is boxed, and the
-       seed's slot cannot take it back -- a numeric seed would truncate
-       (#2982), an object or value-type seed cannot hold an sp_RbVal at all
-       (#2886, served by sp_user_binop_hook). Keep the accumulator boxed. */
-    else if (acc_ty != TY_POLY && init >= 0 && et == TY_POLY &&
-             (br.kind == RK_BOXED || ty_is_object(bt) || bt == TY_RATIONAL ||
-              bt == TY_COMPLEX || bt == TY_BIGINT))
-      acc_ty = TY_POLY;
-    /* Even over a concretely-typed (int/float) element array, a block whose
-       value is boxed (a Rational/Complex, or poly because a fold OPERAND is
-       poly -- a parameter called with Integer and Rational call sites), or
-       an object, cannot fold back into a scalar numeric accumulator slot --
-       keep the accumulator boxed (#3220, #3308). */
-    else if (acc_ty != TY_POLY && init >= 0 && inject_value_leaves_seed_slot(acc_ty, br))
-      acc_ty = TY_POLY;
+    else if (ty_is_numeric(bt)) acc_ty = fold_accumulator_type(acc_ty, bt);
+    /* The binding, result and slot see the same successive values.
+       A boxed tail cannot be assigned to a concrete object pointer. */
+    else if (init >= 0 && (ty_is_numeric(acc_ty) || ty_is_object(acc_ty) || et == TY_POLY))
+      acc_ty = fold_accumulator_type(acc_ty, br.kind == RK_BOXED ? TY_POLY : bt);
     /* With no seed the accumulator starts at the first element and kept that
        type however the block answered. A body that is an UNRESOLVED call --
        `inject(:nope)`, whose value is the NoMethodError raise -- answers the
@@ -297,7 +301,7 @@ static void arm_collect(const NodeTable *nt, int n, int **out, int *len, int *ca
    pinning anything. A second inference with the pins removed cannot
    reconstruct the types of an enclosing view. */
 typedef struct {
-  int node;
+  int node, origin;
   TyKind type;
   UCallInf user;
   const struct BuiltinOp *row;
@@ -317,6 +321,7 @@ static ArmSnapshot *arm_snapshot_nodes(Compiler *c, const int *nodes, int n) {
     ArmSavedNode *v = &saved->state[saved->n++];
     v->node = id;
     v->type = comp_ntype_settled(c, id);
+    v->origin = c->norigin[id];
     if (c->ucall_inf) v->user = c->ucall_inf[id];
     v->row = c->bop_inf[id];
   }
@@ -335,6 +340,7 @@ static void arm_restore(Compiler *c, ArmSnapshot *saved) {
   for (int i = 0; i < saved->n; i++) {
     const ArmSavedNode *v = &saved->state[i];
     comp_set_ntype(c, v->node, v->type);
+    c->norigin[v->node] = v->origin;
     if (c->ucall_inf) c->ucall_inf[v->node] = v->user;
     c->bop_inf[v->node] = v->row;
   }
@@ -382,16 +388,13 @@ static const ArmFact *arm_binding_fact(Compiler *c, int block, const ArmBinding 
   return NULL;
 }
 
-/* Bound parameters require a children-first refresh so a call can
-   read its argument types. Single-parameter dispatch arms type the
-   statements in order, then the optional symbol-proc pair. */
+/* Children-first refresh so compound expressions and rescue operands
+   (`infer_type` does not descend into NK_RescueNode's exceptions) see the
+   arm's bound parameter types. */
 static void measure_arm(Compiler *c, ArmFact *f, const ArmBinding *binding,
                         const int *body, int n, int extra) {
-  for (int j = 0; j < n; j++) {
-    if (binding) infer_subtree(c, body[j]);
-    else infer_type(c, body[j]);
-  }
-  if (extra >= 0) infer_type(c, extra);
+  for (int j = 0; j < n; j++) infer_subtree(c, body[j]);
+  if (extra >= 0) infer_subtree(c, extra);
   for (int i = 0; i < f->n; i++) f->types[i] = comp_ntype_settled(c, f->nodes[i]);
   if (binding) f->accumulator = n ? fold_accumulator_after_body(c, f->kind, body[n - 1]) : f->kind;
 }
@@ -634,6 +637,53 @@ static int record_iteration(Compiler *c, int id, int block) {
       }
     }
   }
+  {
+    TyKind rt = repr_as_ty(c, r), base;
+    if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &base)) rt = base;
+    if (ty_hash_cname(rt)) {
+      TyIterShape shp = ty_iter_shape(nm);
+      if (shp == TY_ITER_SELECT || shp == TY_ITER_REJECT)
+        return record_binding(c, block, hash_block_binding(c, block, rt, 0));
+      int argc = 0;
+      nt_call_args(nt, id, &argc);
+      int is_sum = sp_streq(nm, "sum");
+      int is_scalar = is_sum || is_quantifier_or_count(nm);
+      if (shp == TY_ITER_MAP || sp_streq(nm, "sort_by") ||
+          ((is_find_alias(nm) || sp_streq(nm, "min_by") || sp_streq(nm, "max_by")) && argc == 0) ||
+          (is_scalar && (is_sum ? argc <= 1 : argc == 0) && an_reopen_owner(c, id, CORE_HASH) < 0))
+        return record_binding(c, block, hash_block_binding(c, block, rt, 2));
+    }
+    else if (rt == TY_POLY && ty_poly_hash_face_name(nm)) {
+      /* A boxed receiver reaching the Hash poly face re-enters the Hash
+         block emitter with TY_POLY_POLY_HASH; return 0 so another poly
+         path still visits nested iterations under the settled slots. */
+      TyIterShape shp = ty_iter_shape(nm);
+      if (shp == TY_ITER_SELECT || shp == TY_ITER_REJECT) {
+        record_binding(c, block, hash_block_binding(c, block, TY_POLY_POLY_HASH, 0));
+        return 0;
+      }
+      int argc = 0;
+      nt_call_args(nt, id, &argc);
+      if ((sp_streq(nm, "none?") || sp_streq(nm, "one?")) && argc == 0 &&
+          an_reopen_owner(c, id, CORE_HASH) < 0) {
+        record_binding(c, block, hash_block_binding(c, block, TY_POLY_POLY_HASH, 2));
+        return 0;
+      }
+    }
+  }
+  if (sp_streq(nm, "slice_when") && repr_of(c, r).elem == TY_INT && !an_adjacent_predicate_mode(c, id)) {
+    /* `.inspect` opens this binding; `.to_a` / Enumerator runs under the
+       settled slots (emit_chunk_family_runs), so return 0 to visit nested
+       iterations under both. */
+    record_binding(c, block, int_elem_binding(c, block, 2));
+    return 0;
+  }
+  if (sp_streq(nm, "chunk") && repr_of(c, r).elem == TY_INT && !an_adjacent_predicate_mode(c, id)) {
+    /* `.inspect` / first-class chunk opens this binding; `.to_a` via
+       emit_chunk_family_runs uses the settled slots, so return 0. */
+    record_binding(c, block, int_elem_binding(c, block, 1));
+    return 0;
+  }
   /* Indexed terminals above bind the source element and its index.
      Ordinary projections and uniqueness keys see one element. */
   if (ty_iter_shape(nm) != TY_ITER_NONE || is_uniq_family(nm)) {
@@ -641,7 +691,7 @@ static int record_iteration(Compiler *c, int id, int block) {
     /* A window Enumerator over a box can be materialized as an Array
        of boxed slices. The ordinary Enumerator has no element kind. */
     if (b.type[0] == TY_UNKNOWN && nt_kind(nt, r) == NK_CallNode &&
-        is_each_window(nt_str(nt, r, "name")) && nt_ref(nt, r, "block") < 0)
+        nt_name_is2(nt, r, SYM_EACH_CONS, SYM_EACH_SLICE) && nt_ref(nt, r, "block") < 0)
       b = iteration_binding(c, block, TY_POLY);
     return b.type[0] != TY_UNKNOWN && record_binding(c, block, b);
   }

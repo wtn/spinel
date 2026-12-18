@@ -112,6 +112,11 @@ from the same `spin.toml`. The result is a binary of spinel alone.
   `xpin build` prints the count of such methods, and `xpin check` lists
   them. There is one limit. Such a method cannot write an instance
   variable.
+- **A method of the top level is one of the interpreter too.** spinel
+  does not export such a method, so the interpreter runs its own copy
+  from the source. It has no copy of a method that names a global
+  variable or an instance variable of the top level, and `xpin check`
+  lists such a method.
 - **`xpin check` shows the next step.** It prints the step of the project,
   the files of the native part, each line that spinel cannot compile, and
   the count of the parameters and returns that have no type.
@@ -202,7 +207,8 @@ The version has four commands. They are one binary:
 `xpin compile` gives the file to spinel first. A program that spinel
 compiles is a binary of spinel, with no interpreter. When spinel refuses a
 place of the program, the binary is the interpreter with the files of the
-program inside:
+program inside. The command finds the gems of RubyGems that the program
+requires, and the binary has their files:
 
 ```console
 $ xpin compile bin/calc.rb -o calc
@@ -228,10 +234,20 @@ xpin: lib/deep.rb:4: the interpreter runs the load
 xpin: built plug with the interpreter for those 2 places in 29.3 s
 ```
 
-- The option has a rule for one kind of place: a `load` of a path that
-  the program makes when it runs.
+- The option has a rule for two kinds of place:
+  - a `load` of a path that the program makes when it runs
+  - a `define_method` that spinel refuses, such as one with a name that
+    the program makes when it runs
+- The interpreter alone has a method that such a `define_method`
+  defines. Code that the interpreter runs calls the method. The compiled
+  part does not see it, and the command tells that limit on the line of
+  the place.
 - For a program with any other refused place, the command tells the
   reason. The binary is then the one of a compile with no `--select`.
+- A file that the interpreter runs reads the constants of the program
+  and calls the methods of its top level. For the constants, the
+  command adds a call of `Fluxpinel.constant` after each assignment of a
+  constant.
 - The native part of the binary has the Integer of the interpreter
   (`--int-overflow promote` of spinel). When spinel compiles all of the
   program with that option, the binary is one of spinel, with no
@@ -406,9 +422,11 @@ Fluxpinel cannot yet:
 
 - see the locals of a compiled method (`eval` with a binding)
 - take a call that the compiled code cannot resolve (dynamic dispatch)
-- see a global variable that compiled code assigns, or a constant of
-  compiled code that is not a class or a module (a special global of
+- see a global variable that compiled code assigns (a special global of
   the runtime, such as `$LOAD_PATH`, is the same on the two sides)
+- see a constant of compiled code that is not a class or a module,
+  unless the compiled code gives it with `Fluxpinel.constant`
+  (`xpin compile --select` adds that call)
 - replace a method that compiled code calls directly
 - run as fast as CRuby: the interpreter is for the flexible parts of a
   program, and the native part is for its hot paths
@@ -482,12 +500,20 @@ spinel and the version of Ruby that spinel gives.
 (`-I`, then `RUBYLIB`, then the libraries of the build, or a change of
 the program), then in the packages of spinel.
 
+A name that none of them has is the file of a gem of RubyGems.
+`GEM_HOME` and `GEM_PATH` name the directories of the gems. With
+neither, the `ruby` of `PATH` tells its directories. Fluxpinel takes the
+newest version that has the file, and adds its lib directory to
+`$LOAD_PATH`. It does not read the versions of a Gemfile, and it does not
+load a gem with a C extension. `--disable=gems` turns the gems off.
+
 The libraries `irb`, `reline`, `prism`, `rdoc` and `did_you_mean` are
 pure Ruby, and Fluxpinel runs them. The file `IRB_LIBS` names the version
 of each. The build has a copy of each at that version, and every program
 has their lib directories at the end of `$LOAD_PATH`. `require "reline"`
-works with no `RUBYLIB`, as under CRuby. Fluxpinel reads no file of a
-CRuby. Name other copies with `-I` or `RUBYLIB`, which come first.
+works with no `RUBYLIB`, as under CRuby. For these libraries Fluxpinel
+reads no file of a CRuby. Name other copies with `-I` or `RUBYLIB`, which
+come first.
 
 `--irb` runs the IRB of these libraries. An error of a session has its
 `Did you mean?` line. A host program with `KERNEL_MAIN` opens IRB with

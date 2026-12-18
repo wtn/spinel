@@ -120,11 +120,20 @@ typedef struct {
 
 int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int socktype,
                            sp_net_addr_row *rows, int cap);
+/* getaddrinfo(3) with family, socket type, protocol and AI_ flags */
+int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
+                             int flags, sp_net_addr_row *rows, int cap);
+/* the port a service name or a String of digits stands for, or -1 */
+int sp_net_service_port(const char *service, int socktype);
 
 /* ---- socket options ----
  * The integer-valued options, which is what Ruby programs reach for
  * (SO_REUSEADDR, SO_KEEPALIVE, TCP_NODELAY, SO_RCVBUF, ...). */
 int sp_net_setsockopt_int(int fd, int level, int optname, int value);
+int sp_net_ip_address_list(char *rows, int width, int cap);
+int sp_net_nameinfo(const void *sa, int salen, char *host, int hcap, char *serv, int scap, int flags);
+int sp_net_first_sockaddr(const char *host, const char *serv, int family, int socktype,
+                          void *out, int cap, int *gai);
 int sp_net_getsockopt_int(int fd, int level, int optname);
 int sp_net_shutdown(int fd, int how);
 int sp_net_close(int fd);

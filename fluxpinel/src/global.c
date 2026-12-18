@@ -363,8 +363,9 @@ static void fx_builtin_consts(void) {
     { "FNM_DOTMATCH", SP_FNM_DOTMATCH }, { "FNM_CASEFOLD", SP_FNM_CASEFOLD },
     { "FNM_EXTGLOB", SP_FNM_EXTGLOB }, { "FNM_SYSCASE", 0 }, { "FNM_SHORTNAME", 0 },
   };
+  FxClass *fconst = fx_builtin("File::Constants");
   for (size_t i = 0; i < sizeof file_ints / sizeof file_ints[0]; i++)
-    fx_const_set(file, sp_sym_intern(file_ints[i].name), sp_box_int(file_ints[i].v));
+    fx_const_set(fconst, sp_sym_intern(file_ints[i].name), sp_box_int(file_ints[i].v));
 
   /* the encoding bits that Regexp#options reports; re.c sets the others */
   FxClass *re = fx_builtin("Regexp");
@@ -596,7 +597,7 @@ static sp_RbVal fx_popen_close(sp_RbVal io) {
   SP_GC_ROOT_RBVAL(io);
   sp_RbVal pid = fx_popen_pid(io);
   sp_File *f = (sp_File *)io.v.p;
-  if (!sp_File_closed_p(f)) sp_File_close(f);
+  if (!sp_File_closed_p(f)) FX_UNLOCKED(sp_File_close(f));
   if (pid.tag == SP_TAG_INT) {
     sp_PolyPolyHash_delete((sp_PolyPolyHash *)L.popens.v.p, io);
     FX_UNLOCKED(sp_process_waitpid(pid.v.i));
@@ -689,6 +690,9 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
         sp_RbVal v;
         FX_UNLOCKED(v = sp_File_flock(io, op | LOCK_NB));
         if (sp_poly_truthy(v)) { *out = v; return 1; }
+        /* a signal that came between two sleeps: its trap runs, or the
+           default SIGINT raises, while the call waits */
+        fx_poll();
         FX_UNLOCKED(sp_sleep(0.001));
       }
     }
@@ -1020,7 +1024,7 @@ static int fx_argf_ensure(void) {
 /* The current file is done: closed unless it is $stdin, and ARGF moves on. */
 static void fx_argf_next(void) {
   sp_File *f = (sp_File *)fx_argf.file.v.p;
-  if (fx_argf.file.v.p != fx_gvar_get("$stdin").v.p && !sp_File_closed_p(f)) sp_File_close(f);
+  if (fx_argf.file.v.p != fx_gvar_get("$stdin").v.p && !sp_File_closed_p(f)) FX_UNLOCKED(sp_File_close(f));
   fx_argf.file = sp_box_nil();
 }
 

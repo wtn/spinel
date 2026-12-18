@@ -74,6 +74,7 @@ module OpenSSL
     native_func :verify_digest, [:string], :int, "sp_openssl_verify_digest"
     native_func :verify_digest_free, [:int], :void, "sp_openssl_verify_digest_free"
     native_func :hmac_bytes, [:string, :string, :string], :cbinstr, "sp_openssl_hmac"
+    native_func :pbkdf2, [:string, :string, :int, :int, :string], :string, "sp_openssl_pbkdf2"
     native_func :fixed_length_secure_compare, [:string, :string], :int, "sp_openssl_fixed_length_secure_compare"
     native_func :pending,      [:int],                :int,    "sp_ssl_pending"
     native_func :close,        [:int],                :int,    "sp_ssl_close"
@@ -138,6 +139,7 @@ module OpenSSL
     native_func :bn_integer, [:string, :int], :any, "sp_openssl_bn_integer"
     native_func :bn_string, [:any, :int], :cbinstr, "sp_openssl_bn_string"
     native_func :bn_compare, [:any, :any], :int, "sp_openssl_bn_compare"
+    native_func :ec_point_mul,    [:string, :string, :string], :cbinstr, "sp_ec_point_mul"
     native_func :ec_point_octets, [:string, :string, :int], :cbinstr, "sp_ec_point_octets"
     native_func :ec_export, [:string, :string, :string, :int, :int, :int], :cbinstr, "sp_ec_export"
     native_func :ed25519_sign, [:string, :string], :cbinstr, "sp_ed25519_sign"
@@ -245,8 +247,8 @@ module OpenSSL
     # (#9341): there is no setup step, and nothing to free. A client sends
     # them to a server that asks for a certificate.
     #
-    # verify_mode reads VERIFY_PEER until it is set, where CRuby's reads nil,
-    # and a server asks for a client certificate only once the program has
+    # verify_mode reads VERIFY_PEER until it is set, where CRuby's reads
+    # VERIFY_NONE, and a server asks for a client certificate only once the program has
     # set it (4a in #9341): a default context here would otherwise ask every
     # client for one, which CRuby's does not.
     class SSLContext
@@ -289,18 +291,24 @@ module OpenSSL
       # gives for those two, set through the writer as CRuby's set_params
       # sets them: Net::SMTP's tls_verify: false passes VERIFY_NONE here, and
       # a server context asks for a client certificate unless params says
-      # VERIFY_NONE. min_version and max_version go to their writers too, in
-      # the order params gives them, as CRuby sends each key to its writer:
-      # an unknown version raises here, and a bound set before it stays. The
-      # other keys CRuby's takes name members this context does not have,
-      # and are not read. CRuby answers the merged params; this answers the
-      # context.
+      # VERIFY_NONE. min_version, max_version, cert_store, cert, key,
+      # extra_chain_cert and alpn_protocols go to their writers too, in the
+      # order params gives them, as CRuby sends each key to its writer: an
+      # unknown version raises here, and a bound set before it stays (so
+      # Net::SMTP's ssl_context_params: { cert_store: store } trusts that
+      # store). The other keys CRuby's takes name members this context does
+      # not have, and are not read. The answer is CRuby's: the defaults merged with
+      # params, without :options.
       def set_params(params = nil)
         mode = VERIFY_PEER
         hostname = true
+        merged = {}
+        merged[:verify_mode] = VERIFY_PEER
+        merged[:verify_hostname] = true
         unless params.nil?
           mode = params[:verify_mode].to_i if params.key?(:verify_mode)
           hostname = params[:verify_hostname] ? true : false if params.key?(:verify_hostname)
+          params.each { |name, value| merged[name] = value unless name == :options }
         end
         self.verify_mode = mode
         @verify_hostname = hostname
@@ -310,10 +318,20 @@ module OpenSSL
               self.min_version = params[:min_version]
             elsif name == :max_version
               self.max_version = params[:max_version]
+            elsif name == :cert_store
+              self.cert_store = params[:cert_store]
+            elsif name == :cert
+              self.cert = params[:cert]
+            elsif name == :key
+              self.key = params[:key]
+            elsif name == :extra_chain_cert
+              self.extra_chain_cert = params[:extra_chain_cert]
+            elsif name == :alpn_protocols
+              self.alpn_protocols = params[:alpn_protocols]
             end
           end
         end
-        self
+        merged
       end
 
       # CRuby's: the oldest and newest protocol version a connection made
@@ -547,6 +565,12 @@ module OpenSSL
         @io
       end
 
+      # CRuby's SocketForwarder#closed?: the underlying socket's. Net::SMTP
+      # (Net::InternetMessageIO#closed?) asks it before sending QUIT.
+      def closed?
+        @io.closed?
+      end
+
       # CRuby forwards the socket options to the underlying socket
       # (OpenSSL::SSL::SocketForwarder)
       def setsockopt(level, optname, optval)
@@ -649,7 +673,19 @@ module OpenSSL
           return :wait_writable unless exception
           raise SSLErrorWaitWritable, "write would block"
         else
-          raise SSLError, "SSL_connect returned an error: #{Native.last_error}"
+          # the handle goes as accept_nonblock's does: a shutdown of the
+          # unfinished connection at sysclose left its error in the thread's
+          # queue, which the next read of another socket took for its own
+          reason = Native.last_error
+          err = @alpn_error
+          @alpn_error = nil
+          clear_alpn_token
+          if @handle >= 0
+            Native.discard(@handle)
+            @handle = -1
+          end
+          raise err, cause: err.cause if err
+          raise SSLError, "SSL_connect returned an error: #{reason}"
         end
       end
 

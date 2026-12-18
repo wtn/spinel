@@ -300,6 +300,18 @@ _Static_assert(SP_ARRAY_INIT_CAP >= 1, "SP_ARRAY_INIT_CAP: at least 1");
    NULL test. compact!, delete(nil), clear and replace drop it. It follows
    `frozen`, which the push / [] / []= paths read, in the same word the
    may_nil flag used, so the IntArray block stays in its slab class. */
+/* A typed array that became a general one. A store of another kind that
+   reaches a typed array through a box makes a general Array of its
+   elements (an sp_PolyArray), stores there and records it as what the
+   typed array forwards to: every boxed reader follows that (sp_arr_res,
+   sp_alloc.h), so each holder of the box sees the one Array CRuby has. The
+   typed payload stays as it was at that moment, which is what a holder of
+   the typed pointer goes on reading.
+   The header has no word for it (an Integer and a Float array's block keeps
+   its slab class, below): the general Array is in a table beside
+   (sp_typed_fwd_get, lib/sp_array.c), and the mark of an array that
+   forwards is its GC scanner, sp_typed_fwd_scan, which no other object
+   has. */
 /* frozen is a flag (32 bits); nil_lo shares its word: the lowest physical
    slot that can hold a nil while nilbits is set (SP_NILBITS_NEW_A, sp_array.h) */
 typedef struct{sp_int*data;sp_int start;sp_int len;sp_int cap;int32_t frozen;uint32_t nil_lo;uint64_t*nilbits;}sp_IntArray;
@@ -358,6 +370,7 @@ struct sp_String_s {
   unsigned binary;
   unsigned temporarily_locked : 1;
   unsigned copy_on_intern : 1; /* the frozen Symbol conversion keeps its own identity */
+  unsigned ascii_name : 1; /* US-ASCII name in the frozen String table */
 };
 /* A frozen literal is one static String object: a GC header and the handle,
    beside its static bytes ([sp_str_hdr][0xf1][bytes][NUL]), whose header
@@ -381,7 +394,7 @@ typedef struct sp_StringLiteral { sp_gc_hdr g; struct sp_String_s s; } sp_String
 /* The constant initializer of literal object `o` over its bytes `d`, `len`
    bytes long: a static's initializer cannot be a function's answer. */
 #define SP_STRING_LITERAL_INIT(o, d, len) \
-  { { .next = &(o).g, .frozen = 1, .pinned = 1, .old = 1 }, { (char *)(d), (len), (len) + 1, 0, 0, 0 } }
+  { { .next = &(o).g, .frozen = 1, .pinned = 1, .old = 1 }, { (char *)(d), (len), (len) + 1, 0, 0, 0, 0 } }
 typedef struct sp_String_s *sp_strelem;
 /* head: the slots a shift stepped past (SP_ARR_BUF, above) */
 typedef struct{sp_strelem*data;sp_int len;sp_int cap;int32_t frozen;int32_t head;sp_strelem inline_data[SP_STRARR_INLINE];}sp_StrArray;
@@ -436,5 +449,18 @@ void sp_sig_blocking_raise(void);
 #define SP_SIG_BLOCKING(expr) \
   __extension__ ({ sp_sig_async_ok++; if (sp_sig_default_pending[0] | sp_sig_default_pending[1]) sp_sig_blocking_raise(); \
                    __typeof__(expr) _sp_sb_r = (expr); sp_sig_async_ok--; _sp_sb_r; })
+/* SP_SIG_BLOCKING for a bare system call that SA_RESTART resumes and that
+   moves no bytes (open(2) of a FIFO, flock(2)), at a site whose collectable
+   values are all rooted: in a program with no trap thread a trap proc runs
+   from the handler while the call waits, as CRuby's runs on the EINTR its
+   handler gives the call, and the call goes on after it. A delivery
+   recorded before the call runs as it begins. Not for a C library call
+   that may allocate or hold a lock around the wait (fopen, stdio reads,
+   getaddrinfo): the proc would run inside it. (lib/sp_cold.c) */
+extern volatile int sp_sig_trap_inline;
+void sp_sig_trap_inline_begin(void);
+#define SP_SIG_TRAPWAIT(expr) \
+  __extension__ ({ sp_sig_trap_inline_begin(); \
+                   __typeof__(expr) _sp_tw_r = SP_SIG_BLOCKING(expr); sp_sig_trap_inline--; _sp_tw_r; })
 
 #endif

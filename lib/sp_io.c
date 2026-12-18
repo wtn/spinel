@@ -9,6 +9,11 @@
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE   /* pipe2 */
 #endif
+/* CRuby's ext/socket requests the RFC 3542 IPv6 options before the
+   first Darwin socket header. The legacy RFC 2292 API is incompatible. */
+#if defined(__APPLE__) && !defined(__APPLE_USE_RFC_2292) && !defined(__APPLE_USE_RFC_3542)
+#define __APPLE_USE_RFC_3542
+#endif
 #include "sp_io.h"
 #include "sp_net.h"
 #include "sp_gc.h"   /* sp_mark_string */
@@ -25,7 +30,16 @@
 #endif
 #include <sys/socket.h> /* the Socket:: constants */
 #include <netinet/in.h>
+#include <arpa/inet.h>   /* inet_pton: Addrinfo.tcp of a numeric address */
 #include <netinet/tcp.h>
+/* (not every libc has these: Windows, WASI and a bare newlib have neither,
+   and their constants are left out of the table where so) */
+#if !defined(_WIN32) && !defined(__wasi__) && (!defined(__has_include) || __has_include(<netinet/udp.h>))
+#include <netinet/udp.h>   /* UDP_CORK */
+#endif
+#if !defined(_WIN32) && !defined(__wasi__) && (!defined(__has_include) || __has_include(<net/if.h>))
+#include <net/if.h>   /* the IFF_ flags and IFNAMSIZ of Socket's constants */
+#endif
 #ifdef __APPLE__
 /* TCPS_CLOSED / TCPS_LISTEN for the socket read probe. macOS's SDK has
    netinet/tcp_fsm.h and iOS's does not; the two states are XNU's on both. */
@@ -2223,7 +2237,44 @@ static int sp_io_close_handle(sp_File *f) {
   SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELAXED);
   sp_sched_ev_forget(fileno(SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED)));
   /* a thread still inside a read or write releases the FILE when it leaves */
-  return sp_io_unuse(f);
+  int r = sp_io_unuse(f);
+  /* the child of an IO.popen with no block is reaped by the close that
+     owns it, which sets $? as CRuby's IO#close does */
+  if (f->popen_pid > 0) {
+    extern int sp_sched_wait_child_flags(int pid, int *status, int flags);
+    extern void sp_sig_after_wait(void);
+    extern int sp_last_status, sp_last_pid;
+    int pid = f->popen_pid, st = 0;
+    f->popen_pid = 0;
+    if (sp_sched_wait_child_flags(pid, &st, 0) == pid) { sp_last_status = st; sp_last_pid = pid; }
+    sp_sig_after_wait();
+  }
+  return r;
+}
+
+sp_File *sp_io_popen_attach(sp_File *f, sp_int pid) {
+  if (f) f->popen_pid = (int)pid;
+  return f;
+}
+/* IO#pid: the popen child's, nil for any other handle (and once closed) */
+sp_RbVal sp_io_popen_pid(sp_File *f) {
+  if (f && SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "closed stream");
+  return f && f->popen_pid > 0 ? sp_box_int(f->popen_pid) : sp_box_nil();
+}
+/* A mode that both reads and writes ("r+") has one handle for the child's
+   stdin and stdout: a connected stream pair, whose #close_write shuts the
+   writing side down so the child sees EOF, as CRuby's second pipe's close
+   does. The program's end presents as an IO. */
+void sp_io_popen_duplex_pair(int fds[2]) {
+  sp_sock_socketpair(AF_UNIX, SOCK_STREAM, 0, fds);
+}
+sp_File *sp_io_popen_duplex_end(int fds[2], int i) {
+  sp_File *f = sp_io_fdopen_sock_try(fds[i], SPL("popen"), 1);
+  if (!f) {
+    if (i == 0) close(fds[1]);
+    sp_raise_cls("IOError", "fdopen failed");
+  }
+  return f;
 }
 
 sp_int sp_File_close(sp_File *f) {
@@ -2332,31 +2383,43 @@ sp_bool sp_io_is_a(sp_File *f, const char *cls) {SP_GC_ROOT(f);
   if (strcmp(cls, "Kernel") == 0) return 1;   /* Object includes Kernel */
   /* IO includes Enumerable (File and the sockets through it); a NULL
      handle is nil, and a stat answer a File::Stat, neither of them one */
-  if (strcmp(cls, "Enumerable") == 0)
-    return f && !(f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0));
+  int stat = f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0);
+  if (strcmp(cls, "Enumerable") == 0 || strcmp(cls, "File::Constants") == 0) return f && !stat;   /* (and File::Constants, as Enumerable) */
+  /* a stat's handle is a File::Stat, which is a Comparable and no IO */
+  if (stat)
+    return strcmp(cls, "File::Stat") == 0 || strcmp(cls, "Comparable") == 0 ||
+           strcmp(cls, "Object") == 0 || strcmp(cls, "BasicObject") == 0;
   for (const char *k = sp_io_kind_name(f); k; k = sp_io_super_of(k))
     if (strcmp(k, cls) == 0) return 1;
   return 0;
 }
 int sp_io_pick_class(sp_File *f, const char *const *names, const int *idx) {SP_GC_ROOT(f);
-  if (!f) return 0x7fffffff;
-  if (f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0)) return 0x7fffffff;
+  if (!f) return SP_IO_PICK_MISS;
+  if (f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0)) return SP_IO_PICK_MISS;
+  /* Removing a builtin reveals any ancestor but cannot fall back
+     to the very builtin that was removed. */
+  int fallback = SP_IO_PICK_MISS;
   for (const char *k = sp_io_kind_name(f); k; k = sp_io_super_of(k))
-    for (int i = 0; names[i]; i++)
-      if (strcmp(k, names[i]) == 0) return idx[i];
-  return 0x7fffffff;
+    for (int i = 0; names[i]; i++) {
+      if (strcmp(k, names[i]) != 0) continue;
+      if (idx[i] == SP_IO_PICK_REMOVED) fallback = SP_IO_PICK_UNDEF;
+      else if (idx[i] != SP_IO_PICK_INHERIT) return idx[i];
+    }
+  return fallback;
 }
 sp_bool sp_io_instance_of(sp_File *f, const char *cls) {SP_GC_ROOT(f);
+  if (cls && f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0))
+    return strcmp(cls, "File::Stat") == 0;
   return cls && strcmp(sp_io_kind_name(f), cls) == 0;
 }
 
 /* Socket:: numeric constants. Their values differ between Linux and the BSDs
    (SO_REUSEADDR is 2 on Linux, 0x0004 on macOS), so they are resolved here --
    where the system headers are in scope -- rather than baked into the emitted
-   C as literals. Unknown names answer -1; the caller raises NameError. */
-sp_int sp_sock_const(const char *n) {
-  if (!n) return -1;
-  struct { const char *n; sp_int v; } T[] = {
+   C as literals. Some systems define EAI_BADFLAGS as -1, so a numeric
+   result alone cannot tell a Ruby constant from a missing name. */
+typedef struct { const char *name; sp_int value; } SpSockConst;
+static const SpSockConst sp_sock_constants[] = {
     { "SOL_SOCKET", SOL_SOCKET }, { "IPPROTO_TCP", IPPROTO_TCP },
     { "IPPROTO_IP", IPPROTO_IP }, { "IPPROTO_UDP", IPPROTO_UDP },
     { "SO_REUSEADDR", SO_REUSEADDR }, { "SO_KEEPALIVE", SO_KEEPALIVE },
@@ -2372,8 +2435,6 @@ sp_int sp_sock_const(const char *n) {
        differ across platforms (macOS spells the idle timer TCP_KEEPALIVE). */
 #ifdef TCP_KEEPIDLE
     { "TCP_KEEPIDLE", TCP_KEEPIDLE },
-#elif defined(TCP_KEEPALIVE)
-    { "TCP_KEEPIDLE", TCP_KEEPALIVE },
 #endif
 #ifdef TCP_KEEPALIVE
     { "TCP_KEEPALIVE", TCP_KEEPALIVE },
@@ -2386,6 +2447,39 @@ sp_int sp_sock_const(const char *n) {
 #endif
 #ifdef TCP_MAXSEG
     { "TCP_MAXSEG", TCP_MAXSEG },
+#endif
+#ifdef TCP_CONNECTION_INFO
+    { "TCP_CONNECTION_INFO", TCP_CONNECTION_INFO },
+#endif
+#ifdef TCP_CONGESTION
+    { "TCP_CONGESTION", TCP_CONGESTION },
+#endif
+#ifdef TCP_COOKIE_TRANSACTIONS
+    { "TCP_COOKIE_TRANSACTIONS", TCP_COOKIE_TRANSACTIONS },
+#endif
+#ifdef TCP_QUEUE_SEQ
+    { "TCP_QUEUE_SEQ", TCP_QUEUE_SEQ },
+#endif
+#ifdef TCP_REPAIR
+    { "TCP_REPAIR", TCP_REPAIR },
+#endif
+#ifdef TCP_REPAIR_OPTIONS
+    { "TCP_REPAIR_OPTIONS", TCP_REPAIR_OPTIONS },
+#endif
+#ifdef TCP_REPAIR_QUEUE
+    { "TCP_REPAIR_QUEUE", TCP_REPAIR_QUEUE },
+#endif
+#ifdef TCP_THIN_DUPACK
+    { "TCP_THIN_DUPACK", TCP_THIN_DUPACK },
+#endif
+#ifdef TCP_THIN_LINEAR_TIMEOUTS
+    { "TCP_THIN_LINEAR_TIMEOUTS", TCP_THIN_LINEAR_TIMEOUTS },
+#endif
+#ifdef TCP_TIMESTAMP
+    { "TCP_TIMESTAMP", TCP_TIMESTAMP },
+#endif
+#ifdef TCP_USER_TIMEOUT
+    { "TCP_USER_TIMEOUT", TCP_USER_TIMEOUT },
 #endif
 #ifdef SO_RCVTIMEO
     { "SO_RCVTIMEO", SO_RCVTIMEO },
@@ -2408,11 +2502,92 @@ sp_int sp_sock_const(const char *n) {
 #ifdef SO_ACCEPTCONN
     { "SO_ACCEPTCONN", SO_ACCEPTCONN },
 #endif
+#ifdef SO_SNDBUFFORCE
+    { "SO_SNDBUFFORCE", SO_SNDBUFFORCE },
+#endif
+#ifdef SO_RCVBUFFORCE
+    { "SO_RCVBUFFORCE", SO_RCVBUFFORCE },
+#endif
+#ifdef SO_SECURITY_AUTHENTICATION
+    { "SO_SECURITY_AUTHENTICATION", SO_SECURITY_AUTHENTICATION },
+#endif
+#ifdef SO_SECURITY_ENCRYPTION_TRANSPORT
+    { "SO_SECURITY_ENCRYPTION_TRANSPORT", SO_SECURITY_ENCRYPTION_TRANSPORT },
+#endif
+#ifdef SO_SECURITY_ENCRYPTION_NETWORK
+    { "SO_SECURITY_ENCRYPTION_NETWORK", SO_SECURITY_ENCRYPTION_NETWORK },
+#endif
+#ifdef SO_GET_FILTER
+    { "SO_GET_FILTER", SO_GET_FILTER },
+#endif
+#ifdef SO_PEERSEC
+    { "SO_PEERSEC", SO_PEERSEC },
+#endif
+#ifdef SO_PASSSEC
+    { "SO_PASSSEC", SO_PASSSEC },
+#endif
+#ifdef SO_MARK
+    { "SO_MARK", SO_MARK },
+#endif
+#ifdef SO_TIMESTAMPING
+    { "SO_TIMESTAMPING", SO_TIMESTAMPING },
+#endif
+#ifdef SO_PROTOCOL
+    { "SO_PROTOCOL", SO_PROTOCOL },
+#endif
+#ifdef SO_DOMAIN
+    { "SO_DOMAIN", SO_DOMAIN },
+#endif
+#ifdef SO_RXQ_OVFL
+    { "SO_RXQ_OVFL", SO_RXQ_OVFL },
+#endif
+#ifdef SO_WIFI_STATUS
+    { "SO_WIFI_STATUS", SO_WIFI_STATUS },
+#endif
+#ifdef SO_PEEK_OFF
+    { "SO_PEEK_OFF", SO_PEEK_OFF },
+#endif
+#ifdef SO_NOFCS
+    { "SO_NOFCS", SO_NOFCS },
+#endif
+#ifdef SO_LOCK_FILTER
+    { "SO_LOCK_FILTER", SO_LOCK_FILTER },
+#endif
+#ifdef SO_SELECT_ERR_QUEUE
+    { "SO_SELECT_ERR_QUEUE", SO_SELECT_ERR_QUEUE },
+#endif
+#ifdef SO_BUSY_POLL
+    { "SO_BUSY_POLL", SO_BUSY_POLL },
+#endif
+#ifdef SO_MAX_PACING_RATE
+    { "SO_MAX_PACING_RATE", SO_MAX_PACING_RATE },
+#endif
+#ifdef SO_BPF_EXTENSIONS
+    { "SO_BPF_EXTENSIONS", SO_BPF_EXTENSIONS },
+#endif
+#ifdef SO_SETFIB
+    { "SO_SETFIB", SO_SETFIB },
+#endif
+#ifdef SO_RTABLE
+    { "SO_RTABLE", SO_RTABLE },
+#endif
+#ifdef SO_INCOMING_CPU
+    { "SO_INCOMING_CPU", SO_INCOMING_CPU },
+#endif
+#ifdef SO_INCOMING_NAPI_ID
+    { "SO_INCOMING_NAPI_ID", SO_INCOMING_NAPI_ID },
+#endif
+#ifdef SO_CONNECT_TIME
+    { "SO_CONNECT_TIME", SO_CONNECT_TIME },
+#endif
 #ifdef IPPROTO_IPV6
     { "IPPROTO_IPV6", IPPROTO_IPV6 },
 #endif
 #ifdef IPV6_V6ONLY
     { "IPV6_V6ONLY", IPV6_V6ONLY },
+#endif
+#ifdef IPV6_MTU_DISCOVER
+    { "IPV6_MTU_DISCOVER", IPV6_MTU_DISCOVER },
 #endif
 #ifdef IP_TTL
     { "IP_TTL", IP_TTL },
@@ -2422,6 +2597,12 @@ sp_int sp_sock_const(const char *n) {
 #endif
 #ifdef IP_HDRINCL
     { "IP_HDRINCL", IP_HDRINCL },
+#endif
+#ifdef IP_XFRM_POLICY
+    { "IP_XFRM_POLICY", IP_XFRM_POLICY },
+#endif
+#ifdef IP_TRANSPARENT
+    { "IP_TRANSPARENT", IP_TRANSPARENT },
 #endif
 #ifdef IP_MULTICAST_IF
     { "IP_MULTICAST_IF", IP_MULTICAST_IF },
@@ -2473,18 +2654,28 @@ sp_int sp_sock_const(const char *n) {
 #endif
 #ifdef IPPROTO_ICMP
     { "IPPROTO_ICMP", IPPROTO_ICMP },
+#else
+    { "IPPROTO_ICMP", 1 },
 #endif
 #ifdef IPPROTO_ICMPV6
     { "IPPROTO_ICMPV6", IPPROTO_ICMPV6 },
 #endif
 #ifdef IPPROTO_RAW
     { "IPPROTO_RAW", IPPROTO_RAW },
+#else
+    { "IPPROTO_RAW", 255 },
+#endif
+#ifdef IPPROTO_BIP
+    { "IPPROTO_BIP", IPPROTO_BIP },
 #endif
 #ifdef SOCK_RAW
     { "SOCK_RAW", SOCK_RAW },
 #endif
 #ifdef SOCK_SEQPACKET
     { "SOCK_SEQPACKET", SOCK_SEQPACKET },
+#endif
+#ifdef SOCK_RDM
+    { "SOCK_RDM", SOCK_RDM },
 #endif
 #ifdef AF_UNSPEC
     { "AF_UNSPEC", AF_UNSPEC }, { "PF_UNSPEC", PF_UNSPEC },
@@ -2494,6 +2685,8 @@ sp_int sp_sock_const(const char *n) {
 #endif
 #ifdef SOMAXCONN
     { "SOMAXCONN", SOMAXCONN },
+#else
+    { "SOMAXCONN", 5 },
 #endif
 #ifdef MSG_WAITALL
     { "MSG_WAITALL", MSG_WAITALL },
@@ -2504,14 +2697,1146 @@ sp_int sp_sock_const(const char *n) {
 #ifdef MSG_OOB
     { "MSG_OOB", MSG_OOB },
 #endif
+#ifdef MSG_FIN
+    { "MSG_FIN", MSG_FIN },
+#endif
+#ifdef MSG_SYN
+    { "MSG_SYN", MSG_SYN },
+#endif
+#ifdef MSG_RST
+    { "MSG_RST", MSG_RST },
+#endif
+#ifdef MSG_FASTOPEN
+    { "MSG_FASTOPEN", MSG_FASTOPEN },
+#endif
     { "AF_INET", AF_INET }, { "AF_INET6", AF_INET6 }, { "AF_UNIX", AF_UNIX },
     { "PF_INET", PF_INET }, { "PF_INET6", PF_INET6 }, { "PF_UNIX", PF_UNIX },
     { "SOCK_STREAM", SOCK_STREAM }, { "SOCK_DGRAM", SOCK_DGRAM },
     { "SHUT_RD", SHUT_RD }, { "SHUT_WR", SHUT_WR }, { "SHUT_RDWR", SHUT_RDWR },
-    { NULL, 0 }
-  };
-  for (int i = 0; T[i].n; i++) if (strcmp(T[i].n, n) == 0) return T[i].v;
-  return -1;
+#ifdef SOCK_PACKET
+    { "SOCK_PACKET", SOCK_PACKET },
+#endif
+#ifdef SOCK_NONBLOCK
+    { "SOCK_NONBLOCK", SOCK_NONBLOCK },
+#endif
+#ifdef SOCK_CLOEXEC
+    { "SOCK_CLOEXEC", SOCK_CLOEXEC },
+#endif
+#ifdef AF_AX25
+    { "AF_AX25", AF_AX25 },
+#endif
+#ifdef PF_AX25
+    { "PF_AX25", PF_AX25 },
+#endif
+#ifdef AF_IPX
+    { "AF_IPX", AF_IPX },
+#endif
+#ifdef PF_IPX
+    { "PF_IPX", PF_IPX },
+#endif
+#ifdef AF_APPLETALK
+    { "AF_APPLETALK", AF_APPLETALK },
+#endif
+#ifdef PF_APPLETALK
+    { "PF_APPLETALK", PF_APPLETALK },
+#endif
+#ifdef AF_LOCAL
+    { "AF_LOCAL", AF_LOCAL },
+#endif
+#ifdef PF_LOCAL
+    { "PF_LOCAL", PF_LOCAL },
+#endif
+#ifdef AF_IMPLINK
+    { "AF_IMPLINK", AF_IMPLINK },
+#endif
+#ifdef PF_IMPLINK
+    { "PF_IMPLINK", PF_IMPLINK },
+#endif
+#ifdef AF_PUP
+    { "AF_PUP", AF_PUP },
+#endif
+#ifdef PF_PUP
+    { "PF_PUP", PF_PUP },
+#endif
+#ifdef AF_CHAOS
+    { "AF_CHAOS", AF_CHAOS },
+#endif
+#ifdef PF_CHAOS
+    { "PF_CHAOS", PF_CHAOS },
+#endif
+#ifdef AF_NS
+    { "AF_NS", AF_NS },
+#endif
+#ifdef PF_NS
+    { "PF_NS", PF_NS },
+#endif
+#ifdef AF_ISO
+    { "AF_ISO", AF_ISO },
+#endif
+#ifdef PF_ISO
+    { "PF_ISO", PF_ISO },
+#endif
+#ifdef AF_OSI
+    { "AF_OSI", AF_OSI },
+#endif
+#ifdef PF_OSI
+    { "PF_OSI", PF_OSI },
+#endif
+#ifdef AF_ECMA
+    { "AF_ECMA", AF_ECMA },
+#endif
+#ifdef PF_ECMA
+    { "PF_ECMA", PF_ECMA },
+#endif
+#ifdef AF_DATAKIT
+    { "AF_DATAKIT", AF_DATAKIT },
+#endif
+#ifdef PF_DATAKIT
+    { "PF_DATAKIT", PF_DATAKIT },
+#endif
+#ifdef AF_CCITT
+    { "AF_CCITT", AF_CCITT },
+#endif
+#ifdef PF_CCITT
+    { "PF_CCITT", PF_CCITT },
+#endif
+#ifdef AF_SNA
+    { "AF_SNA", AF_SNA },
+#endif
+#ifdef PF_SNA
+    { "PF_SNA", PF_SNA },
+#endif
+#ifdef AF_DEC
+    { "AF_DEC", AF_DEC },
+#endif
+#ifdef PF_DEC
+    { "PF_DEC", PF_DEC },
+#endif
+#ifdef AF_DECnet
+    { "AF_DECnet", AF_DECnet },
+#endif
+#ifdef PF_DECnet
+    { "PF_DECnet", PF_DECnet },
+#endif
+#ifdef AF_DLI
+    { "AF_DLI", AF_DLI },
+#endif
+#ifdef PF_DLI
+    { "PF_DLI", PF_DLI },
+#endif
+#ifdef AF_LAT
+    { "AF_LAT", AF_LAT },
+#endif
+#ifdef PF_LAT
+    { "PF_LAT", PF_LAT },
+#endif
+#ifdef AF_HYLINK
+    { "AF_HYLINK", AF_HYLINK },
+#endif
+#ifdef PF_HYLINK
+    { "PF_HYLINK", PF_HYLINK },
+#endif
+#ifdef AF_ROUTE
+    { "AF_ROUTE", AF_ROUTE },
+#endif
+#ifdef PF_ROUTE
+    { "PF_ROUTE", PF_ROUTE },
+#endif
+#ifdef AF_LINK
+    { "AF_LINK", AF_LINK },
+#endif
+#ifdef PF_LINK
+    { "PF_LINK", PF_LINK },
+#endif
+#ifdef AF_COIP
+    { "AF_COIP", AF_COIP },
+#endif
+#ifdef PF_COIP
+    { "PF_COIP", PF_COIP },
+#endif
+#ifdef AF_CNT
+    { "AF_CNT", AF_CNT },
+#endif
+#ifdef PF_CNT
+    { "PF_CNT", PF_CNT },
+#endif
+#ifdef AF_SIP
+    { "AF_SIP", AF_SIP },
+#endif
+#ifdef PF_SIP
+    { "PF_SIP", PF_SIP },
+#endif
+#ifdef AF_NDRV
+    { "AF_NDRV", AF_NDRV },
+#endif
+#ifdef PF_NDRV
+    { "PF_NDRV", PF_NDRV },
+#endif
+#ifdef AF_ISDN
+    { "AF_ISDN", AF_ISDN },
+#endif
+#ifdef PF_ISDN
+    { "PF_ISDN", PF_ISDN },
+#endif
+#ifdef AF_NATM
+    { "AF_NATM", AF_NATM },
+#endif
+#ifdef PF_NATM
+    { "PF_NATM", PF_NATM },
+#endif
+#ifdef AF_SYSTEM
+    { "AF_SYSTEM", AF_SYSTEM },
+#endif
+#ifdef PF_SYSTEM
+    { "PF_SYSTEM", PF_SYSTEM },
+#endif
+#ifdef AF_NETBIOS
+    { "AF_NETBIOS", AF_NETBIOS },
+#endif
+#ifdef PF_NETBIOS
+    { "PF_NETBIOS", PF_NETBIOS },
+#endif
+#ifdef AF_PPP
+    { "AF_PPP", AF_PPP },
+#endif
+#ifdef PF_PPP
+    { "PF_PPP", PF_PPP },
+#endif
+#ifdef AF_ATM
+    { "AF_ATM", AF_ATM },
+#endif
+#ifdef PF_ATM
+    { "PF_ATM", PF_ATM },
+#endif
+#ifdef AF_NETGRAPH
+    { "AF_NETGRAPH", AF_NETGRAPH },
+#endif
+#ifdef PF_NETGRAPH
+    { "PF_NETGRAPH", PF_NETGRAPH },
+#endif
+#ifdef AF_MAX
+    { "AF_MAX", AF_MAX },
+#endif
+#ifdef PF_MAX
+    { "PF_MAX", PF_MAX },
+#endif
+#ifdef AF_PACKET
+    { "AF_PACKET", AF_PACKET },
+#endif
+#ifdef PF_PACKET
+    { "PF_PACKET", PF_PACKET },
+#endif
+#ifdef AF_E164
+    { "AF_E164", AF_E164 },
+#endif
+#ifdef PF_XTP
+    { "PF_XTP", PF_XTP },
+#endif
+#ifdef PF_RTIP
+    { "PF_RTIP", PF_RTIP },
+#endif
+#ifdef PF_PIP
+    { "PF_PIP", PF_PIP },
+#endif
+#ifdef AF_KEY
+    { "AF_KEY", AF_KEY },
+#endif
+#ifdef PF_KEY
+    { "PF_KEY", PF_KEY },
+#endif
+#ifdef AF_NETLINK
+    { "AF_NETLINK", AF_NETLINK },
+#endif
+#ifdef PF_NETLINK
+    { "PF_NETLINK", PF_NETLINK },
+#endif
+#ifdef AF_RDS
+    { "AF_RDS", AF_RDS },
+#endif
+#ifdef PF_RDS
+    { "PF_RDS", PF_RDS },
+#endif
+#ifdef AF_PPPOX
+    { "AF_PPPOX", AF_PPPOX },
+#endif
+#ifdef PF_PPPOX
+    { "PF_PPPOX", PF_PPPOX },
+#endif
+#ifdef AF_LLC
+    { "AF_LLC", AF_LLC },
+#endif
+#ifdef PF_LLC
+    { "PF_LLC", PF_LLC },
+#endif
+#ifdef AF_IB
+    { "AF_IB", AF_IB },
+#endif
+#ifdef PF_IB
+    { "PF_IB", PF_IB },
+#endif
+#ifdef AF_MPLS
+    { "AF_MPLS", AF_MPLS },
+#endif
+#ifdef PF_MPLS
+    { "PF_MPLS", PF_MPLS },
+#endif
+#ifdef AF_CAN
+    { "AF_CAN", AF_CAN },
+#endif
+#ifdef PF_CAN
+    { "PF_CAN", PF_CAN },
+#endif
+#ifdef AF_TIPC
+    { "AF_TIPC", AF_TIPC },
+#endif
+#ifdef PF_TIPC
+    { "PF_TIPC", PF_TIPC },
+#endif
+#ifdef AF_BLUETOOTH
+    { "AF_BLUETOOTH", AF_BLUETOOTH },
+#endif
+#ifdef PF_BLUETOOTH
+    { "PF_BLUETOOTH", PF_BLUETOOTH },
+#endif
+#ifdef AF_ALG
+    { "AF_ALG", AF_ALG },
+#endif
+#ifdef PF_ALG
+    { "PF_ALG", PF_ALG },
+#endif
+#ifdef AF_VSOCK
+    { "AF_VSOCK", AF_VSOCK },
+#endif
+#ifdef PF_VSOCK
+    { "PF_VSOCK", PF_VSOCK },
+#endif
+#ifdef AF_KCM
+    { "AF_KCM", AF_KCM },
+#endif
+#ifdef PF_KCM
+    { "PF_KCM", PF_KCM },
+#endif
+#ifdef AF_XDP
+    { "AF_XDP", AF_XDP },
+#endif
+#ifdef PF_XDP
+    { "PF_XDP", PF_XDP },
+#endif
+#ifdef MSG_EOR
+    { "MSG_EOR", MSG_EOR },
+#endif
+#ifdef MSG_TRUNC
+    { "MSG_TRUNC", MSG_TRUNC },
+#endif
+#ifdef MSG_CTRUNC
+    { "MSG_CTRUNC", MSG_CTRUNC },
+#endif
+#ifdef MSG_DONTWAIT
+    { "MSG_DONTWAIT", MSG_DONTWAIT },
+#endif
+#ifdef MSG_EOF
+    { "MSG_EOF", MSG_EOF },
+#endif
+#ifdef MSG_FLUSH
+    { "MSG_FLUSH", MSG_FLUSH },
+#endif
+#ifdef MSG_HOLD
+    { "MSG_HOLD", MSG_HOLD },
+#endif
+#ifdef MSG_SEND
+    { "MSG_SEND", MSG_SEND },
+#endif
+#ifdef MSG_HAVEMORE
+    { "MSG_HAVEMORE", MSG_HAVEMORE },
+#endif
+#ifdef MSG_RCVMORE
+    { "MSG_RCVMORE", MSG_RCVMORE },
+#endif
+#ifdef MSG_COMPAT
+    { "MSG_COMPAT", MSG_COMPAT },
+#endif
+#ifdef MSG_PROXY
+    { "MSG_PROXY", MSG_PROXY },
+#endif
+#ifdef MSG_CONFIRM
+    { "MSG_CONFIRM", MSG_CONFIRM },
+#endif
+#ifdef MSG_ERRQUEUE
+    { "MSG_ERRQUEUE", MSG_ERRQUEUE },
+#endif
+#ifdef MSG_NOSIGNAL
+    { "MSG_NOSIGNAL", MSG_NOSIGNAL },
+#endif
+#ifdef MSG_MORE
+    { "MSG_MORE", MSG_MORE },
+#endif
+#ifdef SOL_IP
+    { "SOL_IP", SOL_IP },
+#endif
+#ifdef SOL_IPX
+    { "SOL_IPX", SOL_IPX },
+#endif
+#ifdef SOL_AX25
+    { "SOL_AX25", SOL_AX25 },
+#endif
+#ifdef SOL_ATALK
+    { "SOL_ATALK", SOL_ATALK },
+#endif
+#ifdef SOL_TCP
+    { "SOL_TCP", SOL_TCP },
+#endif
+#ifdef SOL_UDP
+    { "SOL_UDP", SOL_UDP },
+#endif
+#ifdef IPPROTO_IGMP
+    { "IPPROTO_IGMP", IPPROTO_IGMP },
+#endif
+#ifdef IPPROTO_GGP
+    { "IPPROTO_GGP", IPPROTO_GGP },
+#endif
+#ifdef IPPROTO_EGP
+    { "IPPROTO_EGP", IPPROTO_EGP },
+#endif
+#ifdef IPPROTO_PUP
+    { "IPPROTO_PUP", IPPROTO_PUP },
+#endif
+#ifdef IPPROTO_IDP
+    { "IPPROTO_IDP", IPPROTO_IDP },
+#endif
+#ifdef IPPROTO_HELLO
+    { "IPPROTO_HELLO", IPPROTO_HELLO },
+#endif
+#ifdef IPPROTO_ND
+    { "IPPROTO_ND", IPPROTO_ND },
+#endif
+#ifdef IPPROTO_TP
+    { "IPPROTO_TP", IPPROTO_TP },
+#endif
+#ifdef IPPROTO_XTP
+    { "IPPROTO_XTP", IPPROTO_XTP },
+#endif
+#ifdef IPPROTO_EON
+    { "IPPROTO_EON", IPPROTO_EON },
+#endif
+#ifdef IPPROTO_AH
+    { "IPPROTO_AH", IPPROTO_AH },
+#endif
+#ifdef IPPROTO_DSTOPTS
+    { "IPPROTO_DSTOPTS", IPPROTO_DSTOPTS },
+#endif
+#ifdef IPPROTO_ESP
+    { "IPPROTO_ESP", IPPROTO_ESP },
+#endif
+#ifdef IPPROTO_FRAGMENT
+    { "IPPROTO_FRAGMENT", IPPROTO_FRAGMENT },
+#endif
+#ifdef IPPROTO_HOPOPTS
+    { "IPPROTO_HOPOPTS", IPPROTO_HOPOPTS },
+#endif
+#ifdef IPPROTO_NONE
+    { "IPPROTO_NONE", IPPROTO_NONE },
+#endif
+#ifdef IPPROTO_ROUTING
+    { "IPPROTO_ROUTING", IPPROTO_ROUTING },
+#endif
+#ifdef IPPROTO_MAX
+    { "IPPROTO_MAX", IPPROTO_MAX },
+#endif
+#ifdef IPPORT_RESERVED
+    { "IPPORT_RESERVED", IPPORT_RESERVED },
+#else
+    { "IPPORT_RESERVED", 1024 },
+#endif
+#ifdef IPPORT_USERRESERVED
+    { "IPPORT_USERRESERVED", IPPORT_USERRESERVED },
+#else
+    { "IPPORT_USERRESERVED", 5000 },
+#endif
+#ifdef IPX_TYPE
+    { "IPX_TYPE", IPX_TYPE },
+#endif
+#ifdef INADDR_ANY
+    { "INADDR_ANY", INADDR_ANY },
+#else
+    { "INADDR_ANY", 0x00000000 },
+#endif
+#ifdef INADDR_BROADCAST
+    { "INADDR_BROADCAST", INADDR_BROADCAST },
+#else
+    { "INADDR_BROADCAST", 0xffffffff },
+#endif
+#ifdef INADDR_LOOPBACK
+    { "INADDR_LOOPBACK", INADDR_LOOPBACK },
+#else
+    { "INADDR_LOOPBACK", 0x7F000001 },
+#endif
+#ifdef INADDR_UNSPEC_GROUP
+    { "INADDR_UNSPEC_GROUP", INADDR_UNSPEC_GROUP },
+#else
+    { "INADDR_UNSPEC_GROUP", 0xe0000000 },
+#endif
+#ifdef INADDR_ALLHOSTS_GROUP
+    { "INADDR_ALLHOSTS_GROUP", INADDR_ALLHOSTS_GROUP },
+#else
+    { "INADDR_ALLHOSTS_GROUP", 0xe0000001 },
+#endif
+#ifdef INADDR_MAX_LOCAL_GROUP
+    { "INADDR_MAX_LOCAL_GROUP", INADDR_MAX_LOCAL_GROUP },
+#else
+    { "INADDR_MAX_LOCAL_GROUP", 0xe00000ff },
+#endif
+#ifdef INADDR_NONE
+    { "INADDR_NONE", INADDR_NONE },
+#else
+    { "INADDR_NONE", 0xffffffff },
+#endif
+#ifdef IP_OPTIONS
+    { "IP_OPTIONS", IP_OPTIONS },
+#endif
+#ifdef IP_RECVOPTS
+    { "IP_RECVOPTS", IP_RECVOPTS },
+#endif
+#ifdef IP_RECVRETOPTS
+    { "IP_RECVRETOPTS", IP_RECVRETOPTS },
+#endif
+#ifdef IP_RECVDSTADDR
+    { "IP_RECVDSTADDR", IP_RECVDSTADDR },
+#endif
+#ifdef IP_RETOPTS
+    { "IP_RETOPTS", IP_RETOPTS },
+#endif
+#ifdef IP_MINTTL
+    { "IP_MINTTL", IP_MINTTL },
+#endif
+#ifdef IP_DONTFRAG
+    { "IP_DONTFRAG", IP_DONTFRAG },
+#endif
+#ifdef IP_SENDSRCADDR
+    { "IP_SENDSRCADDR", IP_SENDSRCADDR },
+#endif
+#ifdef IP_ONESBCAST
+    { "IP_ONESBCAST", IP_ONESBCAST },
+#endif
+#ifdef IP_RECVTTL
+    { "IP_RECVTTL", IP_RECVTTL },
+#endif
+#ifdef IP_RECVIF
+    { "IP_RECVIF", IP_RECVIF },
+#endif
+#ifdef IP_RECVSLLA
+    { "IP_RECVSLLA", IP_RECVSLLA },
+#endif
+#ifdef IP_PORTRANGE
+    { "IP_PORTRANGE", IP_PORTRANGE },
+#endif
+#ifdef IP_DEFAULT_MULTICAST_TTL
+    { "IP_DEFAULT_MULTICAST_TTL", IP_DEFAULT_MULTICAST_TTL },
+#endif
+#ifdef IP_DEFAULT_MULTICAST_LOOP
+    { "IP_DEFAULT_MULTICAST_LOOP", IP_DEFAULT_MULTICAST_LOOP },
+#endif
+#ifdef IP_MAX_MEMBERSHIPS
+    { "IP_MAX_MEMBERSHIPS", IP_MAX_MEMBERSHIPS },
+#endif
+#ifdef IP_ROUTER_ALERT
+    { "IP_ROUTER_ALERT", IP_ROUTER_ALERT },
+#endif
+#ifdef IP_PKTINFO
+    { "IP_PKTINFO", IP_PKTINFO },
+#endif
+#ifdef IP_PKTOPTIONS
+    { "IP_PKTOPTIONS", IP_PKTOPTIONS },
+#endif
+#ifdef IP_MTU_DISCOVER
+    { "IP_MTU_DISCOVER", IP_MTU_DISCOVER },
+#endif
+#ifdef IP_RECVERR
+    { "IP_RECVERR", IP_RECVERR },
+#endif
+#ifdef IP_RECVTOS
+    { "IP_RECVTOS", IP_RECVTOS },
+#endif
+#ifdef IP_MTU
+    { "IP_MTU", IP_MTU },
+#endif
+#ifdef IP_FREEBIND
+    { "IP_FREEBIND", IP_FREEBIND },
+#endif
+#ifdef IP_IPSEC_POLICY
+    { "IP_IPSEC_POLICY", IP_IPSEC_POLICY },
+#endif
+#ifdef IP_PASSSEC
+    { "IP_PASSSEC", IP_PASSSEC },
+#endif
+#ifdef IP_PMTUDISC_DONT
+    { "IP_PMTUDISC_DONT", IP_PMTUDISC_DONT },
+#endif
+#ifdef IP_PMTUDISC_WANT
+    { "IP_PMTUDISC_WANT", IP_PMTUDISC_WANT },
+#endif
+#ifdef IP_PMTUDISC_DO
+    { "IP_PMTUDISC_DO", IP_PMTUDISC_DO },
+#endif
+#ifdef IP_UNBLOCK_SOURCE
+    { "IP_UNBLOCK_SOURCE", IP_UNBLOCK_SOURCE },
+#endif
+#ifdef IP_BLOCK_SOURCE
+    { "IP_BLOCK_SOURCE", IP_BLOCK_SOURCE },
+#endif
+#ifdef IP_ADD_SOURCE_MEMBERSHIP
+    { "IP_ADD_SOURCE_MEMBERSHIP", IP_ADD_SOURCE_MEMBERSHIP },
+#endif
+#ifdef IP_DROP_SOURCE_MEMBERSHIP
+    { "IP_DROP_SOURCE_MEMBERSHIP", IP_DROP_SOURCE_MEMBERSHIP },
+#endif
+#ifdef IP_MSFILTER
+    { "IP_MSFILTER", IP_MSFILTER },
+#endif
+#ifdef MCAST_JOIN_GROUP
+    { "MCAST_JOIN_GROUP", MCAST_JOIN_GROUP },
+#endif
+#ifdef MCAST_BLOCK_SOURCE
+    { "MCAST_BLOCK_SOURCE", MCAST_BLOCK_SOURCE },
+#endif
+#ifdef MCAST_UNBLOCK_SOURCE
+    { "MCAST_UNBLOCK_SOURCE", MCAST_UNBLOCK_SOURCE },
+#endif
+#ifdef MCAST_LEAVE_GROUP
+    { "MCAST_LEAVE_GROUP", MCAST_LEAVE_GROUP },
+#endif
+#ifdef MCAST_JOIN_SOURCE_GROUP
+    { "MCAST_JOIN_SOURCE_GROUP", MCAST_JOIN_SOURCE_GROUP },
+#endif
+#ifdef MCAST_LEAVE_SOURCE_GROUP
+    { "MCAST_LEAVE_SOURCE_GROUP", MCAST_LEAVE_SOURCE_GROUP },
+#endif
+#ifdef MCAST_MSFILTER
+    { "MCAST_MSFILTER", MCAST_MSFILTER },
+#endif
+#ifdef MCAST_EXCLUDE
+    { "MCAST_EXCLUDE", MCAST_EXCLUDE },
+#endif
+#ifdef MCAST_INCLUDE
+    { "MCAST_INCLUDE", MCAST_INCLUDE },
+#endif
+#ifdef SO_DEBUG
+    { "SO_DEBUG", SO_DEBUG },
+#endif
+#ifdef SO_NO_CHECK
+    { "SO_NO_CHECK", SO_NO_CHECK },
+#endif
+#ifdef SO_PRIORITY
+    { "SO_PRIORITY", SO_PRIORITY },
+#endif
+#ifdef SO_PASSCRED
+    { "SO_PASSCRED", SO_PASSCRED },
+#endif
+#ifdef SO_PEERCRED
+    { "SO_PEERCRED", SO_PEERCRED },
+#endif
+#ifdef SO_USELOOPBACK
+    { "SO_USELOOPBACK", SO_USELOOPBACK },
+#endif
+#ifdef SO_ACCEPTFILTER
+    { "SO_ACCEPTFILTER", SO_ACCEPTFILTER },
+#endif
+#ifdef SO_USER_COOKIE
+    { "SO_USER_COOKIE", SO_USER_COOKIE },
+#endif
+#ifdef SO_DONTTRUNC
+    { "SO_DONTTRUNC", SO_DONTTRUNC },
+#endif
+#ifdef SO_WANTMORE
+    { "SO_WANTMORE", SO_WANTMORE },
+#endif
+#ifdef SO_WANTOOBFLAG
+    { "SO_WANTOOBFLAG", SO_WANTOOBFLAG },
+#endif
+#ifdef SO_NREAD
+    { "SO_NREAD", SO_NREAD },
+#endif
+#ifdef SO_NKE
+    { "SO_NKE", SO_NKE },
+#endif
+#ifdef SO_BINDTODEVICE
+    { "SO_BINDTODEVICE", SO_BINDTODEVICE },
+#endif
+#ifdef SO_ATTACH_FILTER
+    { "SO_ATTACH_FILTER", SO_ATTACH_FILTER },
+#endif
+#ifdef SO_DETACH_FILTER
+    { "SO_DETACH_FILTER", SO_DETACH_FILTER },
+#endif
+#ifdef SO_PEERNAME
+    { "SO_PEERNAME", SO_PEERNAME },
+#endif
+#ifdef SO_TIMESTAMPNS
+    { "SO_TIMESTAMPNS", SO_TIMESTAMPNS },
+#endif
+#ifdef SO_BINTIME
+    { "SO_BINTIME", SO_BINTIME },
+#endif
+#ifdef SO_RECVUCRED
+    { "SO_RECVUCRED", SO_RECVUCRED },
+#endif
+#ifdef SO_MAC_EXEMPT
+    { "SO_MAC_EXEMPT", SO_MAC_EXEMPT },
+#endif
+#ifdef SO_ALLZONES
+    { "SO_ALLZONES", SO_ALLZONES },
+#endif
+#ifdef SOPRI_INTERACTIVE
+    { "SOPRI_INTERACTIVE", SOPRI_INTERACTIVE },
+#endif
+#ifdef SOPRI_NORMAL
+    { "SOPRI_NORMAL", SOPRI_NORMAL },
+#endif
+#ifdef SOPRI_BACKGROUND
+    { "SOPRI_BACKGROUND", SOPRI_BACKGROUND },
+#endif
+#ifdef TCP_DEFER_ACCEPT
+    { "TCP_DEFER_ACCEPT", TCP_DEFER_ACCEPT },
+#endif
+#ifdef TCP_INFO
+    { "TCP_INFO", TCP_INFO },
+#endif
+#ifdef TCP_LINGER2
+    { "TCP_LINGER2", TCP_LINGER2 },
+#endif
+#ifdef TCP_MD5SIG
+    { "TCP_MD5SIG", TCP_MD5SIG },
+#endif
+#ifdef TCP_NOOPT
+    { "TCP_NOOPT", TCP_NOOPT },
+#endif
+#ifdef TCP_QUICKACK
+    { "TCP_QUICKACK", TCP_QUICKACK },
+#endif
+#ifdef TCP_SYNCNT
+    { "TCP_SYNCNT", TCP_SYNCNT },
+#endif
+#ifdef TCP_WINDOW_CLAMP
+    { "TCP_WINDOW_CLAMP", TCP_WINDOW_CLAMP },
+#endif
+#ifdef UDP_CORK
+    { "UDP_CORK", UDP_CORK },
+#endif
+#ifdef AI_PASSIVE
+    { "AI_PASSIVE", AI_PASSIVE },
+#endif
+#ifdef AI_CANONNAME
+    { "AI_CANONNAME", AI_CANONNAME },
+#endif
+#ifdef AI_NUMERICHOST
+    { "AI_NUMERICHOST", AI_NUMERICHOST },
+#endif
+#ifdef AI_NUMERICSERV
+    { "AI_NUMERICSERV", AI_NUMERICSERV },
+#endif
+#ifdef AI_MASK
+    { "AI_MASK", AI_MASK },
+#endif
+#ifdef AI_ALL
+    { "AI_ALL", AI_ALL },
+#endif
+#ifdef AI_V4MAPPED_CFG
+    { "AI_V4MAPPED_CFG", AI_V4MAPPED_CFG },
+#endif
+#ifdef AI_ADDRCONFIG
+    { "AI_ADDRCONFIG", AI_ADDRCONFIG },
+#endif
+#ifdef AI_V4MAPPED
+    { "AI_V4MAPPED", AI_V4MAPPED },
+#endif
+#ifdef AI_DEFAULT
+    { "AI_DEFAULT", AI_DEFAULT },
+#endif
+#ifdef NI_MAXHOST
+    { "NI_MAXHOST", NI_MAXHOST },
+#endif
+#ifdef NI_MAXSERV
+    { "NI_MAXSERV", NI_MAXSERV },
+#endif
+#ifdef NI_NOFQDN
+    { "NI_NOFQDN", NI_NOFQDN },
+#endif
+#ifdef NI_NUMERICHOST
+    { "NI_NUMERICHOST", NI_NUMERICHOST },
+#endif
+#ifdef NI_NAMEREQD
+    { "NI_NAMEREQD", NI_NAMEREQD },
+#endif
+#ifdef NI_NUMERICSERV
+    { "NI_NUMERICSERV", NI_NUMERICSERV },
+#endif
+#ifdef NI_DGRAM
+    { "NI_DGRAM", NI_DGRAM },
+#endif
+#ifdef IPV6_CHECKSUM
+    { "IPV6_CHECKSUM", IPV6_CHECKSUM },
+#endif
+#ifdef IPV6_DONTFRAG
+    { "IPV6_DONTFRAG", IPV6_DONTFRAG },
+#endif
+#ifdef IPV6_DSTOPTS
+    { "IPV6_DSTOPTS", IPV6_DSTOPTS },
+#endif
+#ifdef IPV6_HOPLIMIT
+    { "IPV6_HOPLIMIT", IPV6_HOPLIMIT },
+#endif
+#ifdef IPV6_HOPOPTS
+    { "IPV6_HOPOPTS", IPV6_HOPOPTS },
+#endif
+#ifdef IPV6_NEXTHOP
+    { "IPV6_NEXTHOP", IPV6_NEXTHOP },
+#endif
+#ifdef IPV6_PATHMTU
+    { "IPV6_PATHMTU", IPV6_PATHMTU },
+#endif
+#ifdef IPV6_PKTINFO
+    { "IPV6_PKTINFO", IPV6_PKTINFO },
+#endif
+#ifdef IPV6_RECVDSTOPTS
+    { "IPV6_RECVDSTOPTS", IPV6_RECVDSTOPTS },
+#endif
+#ifdef IPV6_RECVERR
+    { "IPV6_RECVERR", IPV6_RECVERR },
+#endif
+#ifdef IPV6_RECVHOPLIMIT
+    { "IPV6_RECVHOPLIMIT", IPV6_RECVHOPLIMIT },
+#endif
+#ifdef IPV6_RECVHOPOPTS
+    { "IPV6_RECVHOPOPTS", IPV6_RECVHOPOPTS },
+#endif
+#ifdef IPV6_RECVPKTINFO
+    { "IPV6_RECVPKTINFO", IPV6_RECVPKTINFO },
+#endif
+#ifdef IPV6_RECVRTHDR
+    { "IPV6_RECVRTHDR", IPV6_RECVRTHDR },
+#endif
+#ifdef IPV6_RECVTCLASS
+    { "IPV6_RECVTCLASS", IPV6_RECVTCLASS },
+#endif
+#ifdef IPV6_RTHDR
+    { "IPV6_RTHDR", IPV6_RTHDR },
+#endif
+#ifdef IPV6_RTHDRDSTOPTS
+    { "IPV6_RTHDRDSTOPTS", IPV6_RTHDRDSTOPTS },
+#endif
+#ifdef IPV6_RTHDR_TYPE_0
+    { "IPV6_RTHDR_TYPE_0", IPV6_RTHDR_TYPE_0 },
+#endif
+#ifdef IPV6_RECVPATHMTU
+    { "IPV6_RECVPATHMTU", IPV6_RECVPATHMTU },
+#endif
+#ifdef IPV6_TCLASS
+    { "IPV6_TCLASS", IPV6_TCLASS },
+#endif
+#ifdef IPV6_USE_MIN_MTU
+    { "IPV6_USE_MIN_MTU", IPV6_USE_MIN_MTU },
+#endif
+#ifdef INET_ADDRSTRLEN
+    { "INET_ADDRSTRLEN", INET_ADDRSTRLEN },
+#else
+    { "INET_ADDRSTRLEN", 16 },
+#endif
+#ifdef INET6_ADDRSTRLEN
+    { "INET6_ADDRSTRLEN", INET6_ADDRSTRLEN },
+#else
+    { "INET6_ADDRSTRLEN", 46 },
+#endif
+#ifdef IFNAMSIZ
+    { "IFNAMSIZ", IFNAMSIZ },
+#endif
+#ifdef IFF_802_1Q_VLAN
+    { "IFF_802_1Q_VLAN", IFF_802_1Q_VLAN },
+#endif
+#ifdef IFF_ALLMULTI
+    { "IFF_ALLMULTI", IFF_ALLMULTI },
+#endif
+#ifdef IFF_ALTPHYS
+    { "IFF_ALTPHYS", IFF_ALTPHYS },
+#endif
+#ifdef IFF_AUTOMEDIA
+    { "IFF_AUTOMEDIA", IFF_AUTOMEDIA },
+#endif
+#ifdef IFF_BONDING
+    { "IFF_BONDING", IFF_BONDING },
+#endif
+#ifdef IFF_BRIDGE_PORT
+    { "IFF_BRIDGE_PORT", IFF_BRIDGE_PORT },
+#endif
+#ifdef IFF_BROADCAST
+    { "IFF_BROADCAST", IFF_BROADCAST },
+#endif
+#ifdef IFF_CANTCONFIG
+    { "IFF_CANTCONFIG", IFF_CANTCONFIG },
+#endif
+#ifdef IFF_DEBUG
+    { "IFF_DEBUG", IFF_DEBUG },
+#endif
+#ifdef IFF_DISABLE_NETPOLL
+    { "IFF_DISABLE_NETPOLL", IFF_DISABLE_NETPOLL },
+#endif
+#ifdef IFF_DONT_BRIDGE
+    { "IFF_DONT_BRIDGE", IFF_DONT_BRIDGE },
+#endif
+#ifdef IFF_DORMANT
+    { "IFF_DORMANT", IFF_DORMANT },
+#endif
+#ifdef IFF_DRV_OACTIVE
+    { "IFF_DRV_OACTIVE", IFF_DRV_OACTIVE },
+#endif
+#ifdef IFF_DRV_RUNNING
+    { "IFF_DRV_RUNNING", IFF_DRV_RUNNING },
+#endif
+#ifdef IFF_DYING
+    { "IFF_DYING", IFF_DYING },
+#endif
+#ifdef IFF_DYNAMIC
+    { "IFF_DYNAMIC", IFF_DYNAMIC },
+#endif
+#ifdef IFF_EBRIDGE
+    { "IFF_EBRIDGE", IFF_EBRIDGE },
+#endif
+#ifdef IFF_ECHO
+    { "IFF_ECHO", IFF_ECHO },
+#endif
+#ifdef IFF_ISATAP
+    { "IFF_ISATAP", IFF_ISATAP },
+#endif
+#ifdef IFF_LINK0
+    { "IFF_LINK0", IFF_LINK0 },
+#endif
+#ifdef IFF_LINK1
+    { "IFF_LINK1", IFF_LINK1 },
+#endif
+#ifdef IFF_LINK2
+    { "IFF_LINK2", IFF_LINK2 },
+#endif
+#ifdef IFF_LIVE_ADDR_CHANGE
+    { "IFF_LIVE_ADDR_CHANGE", IFF_LIVE_ADDR_CHANGE },
+#endif
+#ifdef IFF_LOOPBACK
+    { "IFF_LOOPBACK", IFF_LOOPBACK },
+#endif
+#ifdef IFF_LOWER_UP
+    { "IFF_LOWER_UP", IFF_LOWER_UP },
+#endif
+#ifdef IFF_MACVLAN_PORT
+    { "IFF_MACVLAN_PORT", IFF_MACVLAN_PORT },
+#endif
+#ifdef IFF_MASTER
+    { "IFF_MASTER", IFF_MASTER },
+#endif
+#ifdef IFF_MASTER_8023AD
+    { "IFF_MASTER_8023AD", IFF_MASTER_8023AD },
+#endif
+#ifdef IFF_MASTER_ALB
+    { "IFF_MASTER_ALB", IFF_MASTER_ALB },
+#endif
+#ifdef IFF_MASTER_ARPMON
+    { "IFF_MASTER_ARPMON", IFF_MASTER_ARPMON },
+#endif
+#ifdef IFF_MONITOR
+    { "IFF_MONITOR", IFF_MONITOR },
+#endif
+#ifdef IFF_MULTICAST
+    { "IFF_MULTICAST", IFF_MULTICAST },
+#endif
+#ifdef IFF_NOARP
+    { "IFF_NOARP", IFF_NOARP },
+#endif
+#ifdef IFF_NOTRAILERS
+    { "IFF_NOTRAILERS", IFF_NOTRAILERS },
+#endif
+#ifdef IFF_OACTIVE
+    { "IFF_OACTIVE", IFF_OACTIVE },
+#endif
+#ifdef IFF_OVS_DATAPATH
+    { "IFF_OVS_DATAPATH", IFF_OVS_DATAPATH },
+#endif
+#ifdef IFF_POINTOPOINT
+    { "IFF_POINTOPOINT", IFF_POINTOPOINT },
+#endif
+#ifdef IFF_PORTSEL
+    { "IFF_PORTSEL", IFF_PORTSEL },
+#endif
+#ifdef IFF_PPROMISC
+    { "IFF_PPROMISC", IFF_PPROMISC },
+#endif
+#ifdef IFF_PROMISC
+    { "IFF_PROMISC", IFF_PROMISC },
+#endif
+#ifdef IFF_RENAMING
+    { "IFF_RENAMING", IFF_RENAMING },
+#endif
+#ifdef IFF_ROUTE
+    { "IFF_ROUTE", IFF_ROUTE },
+#endif
+#ifdef IFF_RUNNING
+    { "IFF_RUNNING", IFF_RUNNING },
+#endif
+#ifdef IFF_SIMPLEX
+    { "IFF_SIMPLEX", IFF_SIMPLEX },
+#endif
+#ifdef IFF_SLAVE
+    { "IFF_SLAVE", IFF_SLAVE },
+#endif
+#ifdef IFF_SLAVE_INACTIVE
+    { "IFF_SLAVE_INACTIVE", IFF_SLAVE_INACTIVE },
+#endif
+#ifdef IFF_SLAVE_NEEDARP
+    { "IFF_SLAVE_NEEDARP", IFF_SLAVE_NEEDARP },
+#endif
+#ifdef IFF_SMART
+    { "IFF_SMART", IFF_SMART },
+#endif
+#ifdef IFF_STATICARP
+    { "IFF_STATICARP", IFF_STATICARP },
+#endif
+#ifdef IFF_SUPP_NOFCS
+    { "IFF_SUPP_NOFCS", IFF_SUPP_NOFCS },
+#endif
+#ifdef IFF_TEAM_PORT
+    { "IFF_TEAM_PORT", IFF_TEAM_PORT },
+#endif
+#ifdef IFF_TX_SKB_SHARING
+    { "IFF_TX_SKB_SHARING", IFF_TX_SKB_SHARING },
+#endif
+#ifdef IFF_UNICAST_FLT
+    { "IFF_UNICAST_FLT", IFF_UNICAST_FLT },
+#endif
+#ifdef IFF_UP
+    { "IFF_UP", IFF_UP },
+#endif
+#ifdef IFF_WAN_HDLC
+    { "IFF_WAN_HDLC", IFF_WAN_HDLC },
+#endif
+#ifdef IFF_XMIT_DST_RELEASE
+    { "IFF_XMIT_DST_RELEASE", IFF_XMIT_DST_RELEASE },
+#endif
+#ifdef IFF_VOLATILE
+    { "IFF_VOLATILE", IFF_VOLATILE },
+#endif
+#ifdef IFF_CANTCHANGE
+    { "IFF_CANTCHANGE", IFF_CANTCHANGE },
+#endif
+#ifdef IF_NAMESIZE
+    { "IF_NAMESIZE", IF_NAMESIZE },
+#endif
+#ifdef SCM_RIGHTS
+    { "SCM_RIGHTS", SCM_RIGHTS },
+#endif
+#ifdef SCM_TIMESTAMPING
+    { "SCM_TIMESTAMPING", SCM_TIMESTAMPING },
+#endif
+#ifdef SCM_WIFI_STATUS
+    { "SCM_WIFI_STATUS", SCM_WIFI_STATUS },
+#endif
+#ifdef SCM_TIMESTAMP
+    { "SCM_TIMESTAMP", SCM_TIMESTAMP },
+#endif
+#ifdef SCM_TIMESTAMPNS
+    { "SCM_TIMESTAMPNS", SCM_TIMESTAMPNS },
+#endif
+#ifdef SCM_BINTIME
+    { "SCM_BINTIME", SCM_BINTIME },
+#endif
+#ifdef SCM_CREDENTIALS
+    { "SCM_CREDENTIALS", SCM_CREDENTIALS },
+#endif
+#ifdef SCM_CREDS
+    { "SCM_CREDS", SCM_CREDS },
+#endif
+#ifdef SCM_UCRED
+    { "SCM_UCRED", SCM_UCRED },
+#endif
+#ifdef LOCAL_PEERCRED
+    { "LOCAL_PEERCRED", LOCAL_PEERCRED },
+#endif
+#ifdef LOCAL_CREDS
+    { "LOCAL_CREDS", LOCAL_CREDS },
+#endif
+#ifdef LOCAL_CONNWAIT
+    { "LOCAL_CONNWAIT", LOCAL_CONNWAIT },
+#endif
+#ifdef EAI_ADDRFAMILY
+    { "EAI_ADDRFAMILY", EAI_ADDRFAMILY },
+#endif
+#ifdef EAI_AGAIN
+    { "EAI_AGAIN", EAI_AGAIN },
+#endif
+#ifdef EAI_BADFLAGS
+    { "EAI_BADFLAGS", EAI_BADFLAGS },
+#endif
+#ifdef EAI_BADHINTS
+    { "EAI_BADHINTS", EAI_BADHINTS },
+#endif
+#ifdef EAI_FAIL
+    { "EAI_FAIL", EAI_FAIL },
+#endif
+#ifdef EAI_FAMILY
+    { "EAI_FAMILY", EAI_FAMILY },
+#endif
+#ifdef EAI_MEMORY
+    { "EAI_MEMORY", EAI_MEMORY },
+#endif
+#ifdef EAI_NODATA
+    { "EAI_NODATA", EAI_NODATA },
+#endif
+#ifdef EAI_NONAME
+    { "EAI_NONAME", EAI_NONAME },
+#endif
+#ifdef EAI_OVERFLOW
+    { "EAI_OVERFLOW", EAI_OVERFLOW },
+#endif
+#ifdef EAI_PROTOCOL
+    { "EAI_PROTOCOL", EAI_PROTOCOL },
+#endif
+#ifdef EAI_SERVICE
+    { "EAI_SERVICE", EAI_SERVICE },
+#endif
+#ifdef EAI_SOCKTYPE
+    { "EAI_SOCKTYPE", EAI_SOCKTYPE },
+#endif
+#ifdef EAI_SYSTEM
+    { "EAI_SYSTEM", EAI_SYSTEM },
+#endif
+#ifdef EAI_MAX
+    { "EAI_MAX", EAI_MAX },
+#endif
+};
+
+static const SpSockConst *sp_sock_const_find(const char *name) {
+  if (!name) return NULL;
+  for (size_t i = 0; i < sizeof sp_sock_constants / sizeof sp_sock_constants[0]; i++) {
+    const SpSockConst *entry = &sp_sock_constants[i];
+    if (entry->name[0] == name[0] && strcmp(entry->name, name) == 0) return entry;
+  }
+  return NULL;
+}
+
+/* Family, type and option callers use -1 for an unknown name. */
+sp_int sp_sock_const(const char *name) {
+  const SpSockConst *entry = sp_sock_const_find(name);
+  return entry ? entry->value : -1;
+}
+
+sp_int sp_sock_const_get(const char *name) {
+  const SpSockConst *entry = sp_sock_const_find(name);
+  if (!entry) sp_raise_cls("NameError", sp_sprintf("uninitialized constant Socket::%s", name));
+  return entry->value;
+}
+/* The name after PREFIX of the first constant with that prefix and value V
+   ("KEEPALIVE" for "SO_", SO_KEEPALIVE), as CRuby's inspect names an option
+   or level; NULL when no constant has them. */
+static const char *sp_sock_const_name(const char *prefix, sp_int v) {
+  size_t n = strlen(prefix);
+  for (size_t i = 0; i < sizeof sp_sock_constants / sizeof sp_sock_constants[0]; i++)
+    if (sp_sock_constants[i].value == v && strncmp(sp_sock_constants[i].name, prefix, n) == 0)
+      return sp_sock_constants[i].name + n;
+  return NULL;
 }
 
 /* Socket.const_defined?(name) for a name known at run time. CRuby walks a
@@ -2535,7 +3860,20 @@ sp_bool sp_sock_const_defined(const char *n) {
   size_t len = sep ? (size_t)(sep - seg) : strlen(seg);
   if (len == 0 || (sep && sep[2] == '\0')) sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", s));
   if (sp_sock_bad_segment(seg, len)) sp_raise_cls("NameError", sp_sprintf("wrong constant name %.*s", (int)len, seg));
-  return sp_sock_const(s) >= 0;
+  /* a path through Socket itself ("Socket::AF_INET", "::Socket::AF_INET")
+     names the table's constant, as CRuby resolves the path */
+  if (len == 6 && strncmp(seg, "Socket", 6) == 0 && sep && sep[2]) return sp_sock_const_defined(sep + 2);
+  return sp_sock_const_find(s) != NULL;
+}
+
+/* Socket.const_defined?(name, inherit) of a run-time name: a String or a
+   Symbol, else TypeError as CRuby raises */
+sp_bool sp_sock_const_defined_val(sp_RbVal name) {
+  if (sp_rbval_is_string(name)) return sp_sock_const_defined(sp_rbval_string_bytes(name));
+  if (name.tag == SP_TAG_SYM && sp_sym_name_fn) return sp_sock_const_defined(sp_sym_name_fn((sp_sym)name.v.i));
+  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
+                                       name.tag == SP_TAG_NIL ? "nil" : "that value"));
+  return 0;
 }
 
 /* UDPSocket.new / UNIXSocket.new / UNIXServer.new -- each wraps its fd in the
@@ -2605,10 +3943,13 @@ SP_NORETURN static void sp_sock_raise_errno_path(const char *syscall, const char
   if (!path) sp_sock_raise_errno(syscall);
   sp_sock_raise_errno_for(syscall, path);
 }
-/* A path longer than a sockaddr_un takes, as CRuby's UNIXSocket refuses it */
+/* A path with a NUL byte in it, which the C path would end at (bound to
+   or connected to the part before it), or longer than a sockaddr_un takes,
+   as CRuby's UNIXSocket refuses them, the NUL first */
 static void sp_sock_unix_path_check(const char *path) {
   extern int sp_net_unix_path_max(void);
   size_t n = path ? strlen(path) : 0;
+  if (path && n < sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "path name contains null byte");
   int max = sp_net_unix_path_max();
   if (n > (size_t)max)
     sp_raise_cls("ArgumentError", sp_sprintf("too long unix socket path (%zubytes given but %dbytes max)", n, max));
@@ -2844,6 +4185,315 @@ sp_int sp_sock_addrinfo_hint(sp_RbVal v, sp_int is_family) {
   return sp_sock_named_const(name, is_family);
 }
 
+/* Addrinfo.tcp / .udp / .ip (stype 0) of host: a host name is resolved,
+   as CRuby's Addrinfo.getaddrinfo does, to its first address, and the name
+   is kept for #inspect; a numeric address is taken as it is. One that does
+   not resolve raises Socket::ResolutionError. */
+sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype) {SP_GC_ROOT_STR(host);
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  unsigned char abuf[sizeof(struct in6_addr)];
+  /* the protocol getaddrinfo(3) answers for the type: Addrinfo.tcp's is
+     IPPROTO_TCP and .udp's IPPROTO_UDP, as CRuby's; .ip's 0 */
+  sp_int proto = stype == SOCK_STREAM ? IPPROTO_TCP : stype == SOCK_DGRAM ? IPPROTO_UDP : 0;
+  sp_sock_int_arg(port);   /* (a port past an int is CRuby's RangeError) */
+  if (!host || !*host || inet_pton(AF_INET, host, abuf) == 1 || inet_pton(AF_INET6, host, abuf) == 1) {
+    sp_Addrinfo *a = sp_addrinfo_new(host, port, stype, 0);
+    a->protocol = proto;
+    return a;
+  }
+  sp_net_addr_row row;
+  int n = sp_net_getaddrinfo_all(host, (int)port, 0, (int)stype, &row, 1);
+  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo(3)");
+  if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo(3): no address for %s", host));
+  const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
+  SP_GC_ROOT_STR(ip);
+  sp_Addrinfo *a = sp_addrinfo_new(ip, port, stype, 0);
+  a->protocol = proto;
+  SP_GC_ROOT(a);
+  const char *cn = sp_sprintf("%s", host);
+  sp_gc_wb((void *)a); a->canon = sp_str_retained(cn);
+  return a;
+}
+
+static sp_int sp_addrinfo_arg_int(sp_RbVal v, sp_int dflt);
+
+/* Addrinfo#ipv4_loopback?, #ipv6_v4mapped? and the rest: the class of the
+   address, false for an address of the other family (or none), as CRuby's
+   ext/socket answers them with the IN6_IS_ADDR_ macros, tested here on the
+   bytes (the Windows and wasm32-wasi headers have no such macros) */
+sp_bool sp_addrinfo_is(sp_Addrinfo *a, int which) {
+  if (!a || !a->ip) return 0;
+  unsigned char b[16];
+  int v4 = a->afamily == AF_INET && inet_pton(AF_INET, a->ip, b) == 1;
+  int v6 = a->afamily == AF_INET6 && inet_pton(AF_INET6, a->ip, b) == 1;
+  /* the leading zero bytes of an IPv6 address, for the forms that embed
+     an IPv4 one or are all zero */
+  int z = 0;
+  if (v6) while (z < 16 && b[z] == 0) z++;
+  int mc = v6 && b[0] == 0xff, scope = b[1] & 0x0f;
+  switch (which) {
+  case 0: return v4 && b[0] == 127;
+  case 1: return v4 && b[0] >= 224 && b[0] <= 239;
+  case 2: return v4 && (b[0] == 10 || (b[0] == 172 && (b[1] & 0xf0) == 16) || (b[0] == 192 && b[1] == 168));
+  case 3: return v6 && z == 15 && b[15] == 1;
+  case 4: return mc;
+  case 5: return v6 && b[0] == 0xfe && (b[1] & 0xc0) == 0x80;
+  case 6: return v6 && b[0] == 0xfe && (b[1] & 0xc0) == 0xc0;
+  case 7: return v6 && (b[0] & 0xfe) == 0xfc;
+  case 8: return v6 && z == 16;
+  /* ::a.b.c.d, but not :: or ::1 */
+  case 9: return v6 && z >= 12 && !(z == 16 || (z == 15 && b[15] == 1));
+  case 10: return v6 && z >= 10 && b[10] == 0xff && b[11] == 0xff;
+  case 11: return mc && scope == 0x1;
+  case 12: return mc && scope == 0x2;
+  case 13: return mc && scope == 0x5;
+  case 14: return mc && scope == 0x8;
+  case 15: return mc && scope == 0xe;
+  default: return 0;
+  }
+}
+
+/* A port argument: an Integer, a String of digits, or a service name the
+   system knows ("http", "smtp"), as CRuby's getaddrinfo takes one; a name
+   it does not know raises Socket::ResolutionError. _st looks the name up
+   for a socket type, so a service the type has no port for raises too. */
+sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype) {
+  SP_GC_ROOT_RBVAL(v);   /* the String's bytes are read through the lookup and its message */
+  if (v.tag == SP_TAG_INT) return v.v.i;
+  if (v.tag == SP_TAG_NIL) return 0;
+  if (!sp_rbval_is_string(v)) sp_raise_cls("TypeError", "no implicit conversion into Integer");
+  const char *s = sp_rbval_string_bytes(v);
+  int port = sp_net_service_port(s, (int)socktype);
+  if (port < 0) {
+    sp_sock_raise_if_unresolved("getaddrinfo");
+    sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: unknown service %s", s));
+  }
+  return port;
+}
+sp_int sp_sock_port_arg(sp_RbVal v) { return sp_sock_port_arg_st(v, 0); }
+
+/* An AF_UNIX Addrinfo of the path's bytes, NULs and all (an abstract name
+   is "\0name"), longer than sun_path refused as CRuby refuses it */
+static sp_Addrinfo *sp_addrinfo_unix_bytes(const char *p, size_t n, sp_int stype) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  size_t max = sizeof(((struct sockaddr_un *)0)->sun_path);
+  if (n > max)
+    sp_raise_cls("ArgumentError", sp_sprintf("too long unix socket path (%zu bytes given but %zu bytes max)", n, max));
+  char *path = (char *)sp_str_from_bytes(p, n);
+  sp_str_mark_binary(path);   /* BINARY, as CRuby's unix_path is */
+  SP_GC_ROOT_STR(path);
+  sp_Addrinfo *a = sp_addrinfo_new(path, 0, stype, 1);
+  /* (sp_addrinfo_new copies its argument as a C string: the bytes after a
+     NUL go in through this one) */
+  sp_gc_wb((void *)a); a->ip = sp_str_retained(path);
+  return a;
+}
+
+/* Addrinfo#family_addrinfo: an Addrinfo of the receiver's family, socket
+   type and protocol, from a host and a port (an IP one) or a path (a UNIX
+   one); one given an Addrinfo answers it, when its family and type are the
+   receiver's. Any other count of arguments raises ArgumentError. */
+/* Addrinfo.unix(path[, socktype]): the path's bytes, a NUL and what
+   follows it included (an abstract name) */
+sp_Addrinfo *sp_addrinfo_unix(const char *path, sp_int stype) {SP_GC_ROOT_STR(path);
+  return sp_addrinfo_unix_bytes(path ? path : "", path ? (size_t)sp_str_byte_len(path) : 0, stype);
+}
+sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(x); SP_GC_ROOT_RBVAL(y);
+  if (argc == 0) sp_raise_cls("ArgumentError", "no address specified");
+  if (x.tag == SP_TAG_OBJ && x.cls_id == SP_BUILTIN_ADDRINFO) {
+    if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+    sp_Addrinfo *o = (sp_Addrinfo *)x.v.p;
+    if (o->pfamily != a->pfamily) sp_raise_cls("ArgumentError", "Addrinfo type mismatch");
+    if (o->socktype != a->socktype) sp_raise_cls("ArgumentError", "Addrinfo type mismatch");
+    return o;
+  }
+  if (a->afamily == AF_UNIX) {
+    if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+    if (!sp_rbval_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion into String");
+    const struct sp_String_s *ps = x.v.p;
+    sp_Addrinfo *r = sp_addrinfo_unix_bytes(ps->data, (size_t)ps->len, a->socktype);
+    r->pfamily = a->pfamily;
+    r->protocol = a->protocol;
+    return r;
+  }
+  if (argc != 2) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 2)", argc));
+  if (!sp_rbval_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion into String");
+  const char *host = sp_rbval_string_bytes(x);
+  /* the service for the receiver's socket type, the address for its
+     protocol family (PF_UNSPEC, a packed receiver's, takes either) */
+  sp_int port = sp_sock_port_arg_st(y, a->socktype);
+  sp_net_addr_row row;
+  int n = sp_net_getaddrinfo_hints(host, sp_sock_int_arg(port), (int)a->pfamily, (int)a->socktype, (int)a->protocol, 0, &row, 1);
+  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
+  if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host));
+  const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
+  SP_GC_ROOT_STR(ip);
+  sp_Addrinfo *r = sp_addrinfo_new(ip, port, a->socktype, 0);
+  r->pfamily = a->pfamily;
+  r->protocol = a->protocol;
+  return r;
+}
+
+/* Addrinfo.getaddrinfo(host, port, family, socktype, protocol, flags): an
+   Addrinfo for each address getaddrinfo(3) answers, with each hint passed
+   to it as CRuby passes them; nil leaves each open. */
+sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal family, sp_RbVal stype, sp_RbVal proto,
+                                      sp_RbVal flags) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  SP_GC_ROOT_STR(host);
+  sp_int fam = family.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(family, 1);
+  sp_int st = stype.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(stype, 0);
+  sp_int pr = proto.tag == SP_TAG_NIL ? 0 : sp_addrinfo_arg_int(proto, 0);
+  sp_int fl = flags.tag == SP_TAG_NIL ? 0 : sp_addrinfo_arg_int(flags, 0);
+  sp_net_addr_row rows[64];
+  int n = sp_net_getaddrinfo_hints(host, sp_sock_int_arg(port), (int)fam, (int)st, (int)pr, (int)fl, rows, 64);
+  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
+  if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host ? host : ""));
+  sp_PolyArray *out = sp_PolyArray_new();
+  SP_GC_ROOT(out);
+  for (int i = 0; i < n; i++) {
+    const char *ip = sp_str_from_bytes(rows[i].ip, strlen(rows[i].ip));
+    SP_GC_ROOT_STR(ip);
+    sp_Addrinfo *a = sp_addrinfo_new(ip, (sp_int)rows[i].port, (sp_int)rows[i].socktype, 0);
+    a->pfamily = rows[i].family;
+    a->protocol = rows[i].protocol;
+    sp_PolyArray_push(out, sp_box_addrinfo(a));
+  }
+  return out;
+}
+
+/* Socket.getservbyname(service, protocol = "tcp"): the port the service
+   has for the protocol (tcp or udp; any other is refused); SocketError for
+   one the system does not know */
+sp_int sp_sock_getservbyname(const char *service, const char *proto) {
+  SP_GC_ROOT_STR(service); SP_GC_ROOT_STR(proto);
+  const char *pn = proto ? proto : "tcp";
+  int st = strcmp(pn, "tcp") == 0 ? SOCK_STREAM : strcmp(pn, "udp") == 0 ? SOCK_DGRAM : -1;
+  int port = st < 0 ? -1 : sp_net_service_port(service, st);
+  if (port < 0) sp_raise_cls("SocketError", sp_sprintf("no such service %s/%s", service, pn));
+  return port;
+}
+
+/* Socket.gethostbyname(host), obsolete in CRuby but there: [name, aliases,
+   family, packed address...], the addresses of the first family the name
+   resolves to, each 4 or 16 bytes. "<broadcast>" and "<any>" stand for
+   255.255.255.255 and 0.0.0.0, as CRuby reads them. */
+sp_PolyArray *sp_sock_gethostbyname(const char *host) {SP_GC_ROOT_STR(host);
+  const char *h = host ? host : "";
+  if (strcmp(h, "<broadcast>") == 0) h = "255.255.255.255";
+  else if (strcmp(h, "<any>") == 0) h = "0.0.0.0";
+  sp_net_addr_row rows[16];
+  int n = sp_net_getaddrinfo_all(h, 0, 0, SOCK_STREAM, rows, 16);
+  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
+  if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", h));
+  sp_PolyArray *out = sp_PolyArray_new();
+  SP_GC_ROOT(out);
+  sp_PolyArray_push(out, sp_box_str_new(sp_str_from_bytes(h, strlen(h))));
+  sp_PolyArray_push(out, sp_box_poly_array(sp_PolyArray_new()));
+  int fam = rows[0].family;
+  sp_PolyArray_push(out, sp_box_int((sp_int)fam));
+  for (int i = 0; i < n; i++) {
+    if (rows[i].family != fam) continue;
+    unsigned char b[16];
+    if (inet_pton(fam, rows[i].ip, b) != 1) continue;
+    int len = fam == AF_INET6 ? 16 : 4;
+    int dup = 0;
+    for (int j = 0; j < i; j++) if (rows[j].family == fam && strcmp(rows[j].ip, rows[i].ip) == 0) dup = 1;
+    if (dup) continue;
+    char *s = (char *)sp_str_from_bytes((const char *)b, (size_t)len);
+    sp_str_mark_binary(s);
+    sp_PolyArray_push(out, sp_box_str_new(s));
+  }
+  return out;
+}
+
+/* Addrinfo.new(sockaddr, family = nil, socktype = nil, protocol = nil), as
+   CRuby's addrinfo_initialize: `sockaddr` is a packed sockaddr (what
+   Socket.sockaddr_in / sockaddr_un and #to_sockaddr give) or the array
+   IPSocket#addr gives, ["AF_INET", port, host, address] or ["AF_UNIX",
+   path]. A packed one keeps PF_UNSPEC for no family; an array names its
+   own. The array's address goes through getaddrinfo(3), numeric, with the
+   family and socket type, as CRuby's does: an address of another family or
+   a socket type the system has no use for raises SocketError. */
+static sp_int sp_addrinfo_arg_int(sp_RbVal v, sp_int dflt) {
+  if (v.tag == SP_TAG_NIL) return dflt;
+  if (v.tag == SP_TAG_INT) return v.v.i;
+  sp_raise_cls("TypeError", "no implicit conversion into Integer");
+  return 0;
+}
+sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_int sp_poly_length_m(sp_RbVal v);
+  extern int sp_net_unpack_sockaddr_un(const void *sa, int salen, char *pathbuf, int cap);
+  SP_GC_ROOT_RBVAL(sa);
+  sp_int pf = family.tag == SP_TAG_NIL ? -1 : sp_sock_addrinfo_hint(family, 1);
+  sp_int st = stype.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(stype, 0);
+  sp_int pr = sp_addrinfo_arg_int(proto, 0);
+  sp_Addrinfo *a = NULL;
+  if (sp_rbval_is_string(sa)) {
+    const struct sp_String_s *str = sa.v.p;
+    char buf[INET6_ADDRSTRLEN + 512];
+    int port = sp_net_unpack_sockaddr_in(str->data, (int)str->len, buf, (int)sizeof buf);
+    if (port >= 0) {
+      const char *ip = sp_str_from_bytes(buf, strlen(buf));
+      SP_GC_ROOT_STR(ip);
+      a = sp_addrinfo_new(ip, port, st, 0);
+    } else {
+      int n = sp_net_unpack_sockaddr_un(str->data, (int)str->len, buf, (int)sizeof buf);
+      if (n == -2) sp_raise_cls("ArgumentError", "too long AF_UNIX path");
+      if (n < 0) sp_raise_cls("ArgumentError", "unknown address family in sockaddr");
+      a = sp_addrinfo_unix_bytes(buf, (size_t)n, st);
+    }
+    a->pfamily = pf < 0 ? AF_UNSPEC : pf;
+  } else {
+    sp_int len = sp_poly_length_m(sa);
+    sp_RbVal af = len > 0 ? sp_poly_index_poly(sa, sp_box_int(0)) : sp_box_nil();
+    if (!sp_rbval_is_string(af) && af.tag != SP_TAG_SYM && af.tag != SP_TAG_INT)
+      sp_raise_cls("TypeError", "expected array of a sockaddr");
+    sp_int afam = sp_sock_addrinfo_hint(af, 1);
+    if (afam == AF_UNIX) {
+      sp_RbVal p = len > 1 ? sp_poly_index_poly(sa, sp_box_int(1)) : sp_box_nil();
+      if (!sp_rbval_is_string(p)) sp_raise_cls("TypeError", "no implicit conversion into String");
+      const struct sp_String_s *ps = p.v.p;
+      /* an array names a stream socket unless told otherwise, as CRuby's */
+      a = sp_addrinfo_unix_bytes(ps->data, (size_t)ps->len, stype.tag == SP_TAG_NIL ? SOCK_STREAM : st);
+    } else {
+      if (len != 4) sp_raise_cls("ArgumentError", sp_sprintf("invalid address representation: %lld elements", (long long)len));
+      sp_RbVal pv = sp_poly_index_poly(sa, sp_box_int(1));
+      sp_RbVal hv = sp_poly_index_poly(sa, sp_box_int(2));
+      sp_RbVal iv = sp_poly_index_poly(sa, sp_box_int(3));
+      if (!sp_rbval_is_string(iv)) sp_raise_cls("TypeError", "no implicit conversion into String");
+      sp_int port = sp_addrinfo_arg_int(pv, 0);
+      const char *ipraw = sp_rbval_string_bytes(iv);
+      /* a numeric address (AI_NUMERICHOST: never looked up, a scope such as
+         "fe80::1%1" kept), of the protocol family given, else the one the
+         array names, with the socket type and protocol, as CRuby resolves it */
+      sp_int rf = pf > 0 ? pf : afam;
+      sp_net_addr_row row;
+      int n = sp_net_getaddrinfo_hints(ipraw, sp_sock_int_arg(port), (int)rf, (int)st, (int)pr, AI_NUMERICHOST, &row, 1);
+      if (n <= 0) {
+        sp_sock_raise_if_unresolved("getaddrinfo");
+        sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", ipraw));
+      }
+      const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
+      SP_GC_ROOT_STR(ip);
+      a = sp_addrinfo_new(ip, port, st, 0);
+      SP_GC_ROOT(a);
+      /* the host name beside the address shows in #inspect, as CRuby's */
+      if (sp_rbval_is_string(hv) && strcmp(sp_rbval_string_bytes(hv), ipraw) != 0) {
+        const char *h = sp_sprintf("%s", sp_rbval_string_bytes(hv));
+        sp_gc_wb((void *)a); a->canon = sp_str_retained(h);
+      }
+    }
+    /* PF_UNSPEC, given or not, is the array's own family */
+    a->pfamily = pf > 0 ? pf : afam;
+  }
+  a->protocol = pr;
+  return a;
+}
 /* Socket.getaddrinfo(host, port [, family [, socktype]]): a family or socktype
    of 0 (nil) leaves it unrestricted, as in CRuby. */
 sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype) {SP_GC_ROOT_STR(host);
@@ -2982,6 +4632,9 @@ const char *sp_sock_unix_path_of(sp_File *f) {SP_GC_ROOT(f);
 }
 
 /* #local_address / #remote_address -> Addrinfo for this end / the peer. */
+/* `peer` 0 is #local_address, 1 #remote_address, 2 #connect_address: the
+   local one with a wildcard address made the loopback of its family, as a
+   peer would connect to it, and SocketError for an unbound socket. */
 sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer) {SP_GC_ROOT(f);
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   extern int sp_net_sock_ip(int fd, int peer, char *ipbuf, int cap);
@@ -2989,24 +4642,42 @@ sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer) {SP_GC_ROOT(f);
   if (!f || !f->is_sock)
     sp_raise_cls("NoMethodError",
                  sp_sprintf("undefined method '%s' for an instance of %s",
-                            peer ? "remote_address" : "local_address", sp_io_kind_name(f)));
+                            peer == 2 ? "connect_address" : peer ? "remote_address" : "local_address",
+                            sp_io_kind_name(f)));
+  extern int sp_net_sock_name(int fd, int peer, void *out, int cap);
+  extern int sp_net_getsockopt_int(int fd, int level, int optname);
   const char *k = sp_io_kind_name(f);
-  int is_unix = (strcmp(k, "UNIXSocket") == 0 || strcmp(k, "UNIXServer") == 0);
+  int conn = peer == 2;
+  if (conn) peer = 0;
   /* The address goes to sp_addrinfo_new as a String: it roots its argument
      across its allocation, and a root on this stack buffer had the
      collector read the byte before the array for a tag. */
   char buf[256];
   buf[0] = '\0';
   int fd = sp_io_fd_use(f);
+  /* the family and the type are the socket's own, which a Socket.new
+     handle's class does not say: a bound Socket.new(:UNIX, ...) is a UNIX
+     endpoint, a Socket.new(:INET, :DGRAM) a datagram one */
+  struct sockaddr_storage own;
+  memset(&own, 0, sizeof own);
+  int fam = sp_net_sock_name(fd, 0, &own, (int)sizeof own) > 0 ? ((struct sockaddr *)&own)->sa_family : AF_UNSPEC;
+  int is_unix = fam == AF_UNSPEC ? (strcmp(k, "UNIXSocket") == 0 || strcmp(k, "UNIXServer") == 0) : fam == AF_UNIX;
+  int so_type = sp_net_getsockopt_int(fd, SOL_SOCKET, SO_TYPE);
   if (is_unix) {
     sp_net_unix_path(fd, (int)peer, buf, (int)sizeof buf);
     sp_io_fd_unuse(f);
-    return sp_addrinfo_new(sp_str_dup_external(buf), 0, SOCK_STREAM, 1);
+    if (conn && !buf[0]) sp_raise_cls("SocketError", "unbound Unix socket");
+    return sp_addrinfo_new(sp_str_dup_external(buf), 0, so_type > 0 ? so_type : SOCK_STREAM, 1);
   }
   int port = sp_net_sock_ip(fd, (int)peer, buf, (int)sizeof buf);
   sp_io_fd_unuse(f);
   if (port < 0) { buf[0] = '\0'; port = 0; }
-  int stype = (strcmp(k, "UDPSocket") == 0) ? SOCK_DGRAM : SOCK_STREAM;
+  if (conn) {
+    if (port == 0) sp_raise_cls("SocketError", fam == AF_INET6 ? "unbound IPv6 socket" : "unbound IPv4 socket");
+    if (strcmp(buf, "0.0.0.0") == 0) strcpy(buf, "127.0.0.1");
+    else if (strcmp(buf, "::") == 0) strcpy(buf, "::1");
+  }
+  int stype = so_type > 0 ? so_type : (strcmp(k, "UDPSocket") == 0) ? SOCK_DGRAM : SOCK_STREAM;
   return sp_addrinfo_new(sp_str_dup_external(buf), (sp_int)port, stype, 0);
 }
 
@@ -3473,8 +5144,11 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
 }
 sp_int sp_sock_shutdown(sp_File *f, sp_int how) {SP_GC_ROOT(f);
   extern int sp_net_shutdown(int fd, int how);
+  int direction = sp_sock_int_arg(how);
+  if (direction != SHUT_RD && direction != SHUT_WR && direction != SHUT_RDWR)
+    sp_raise_cls("ArgumentError", "`how' should be either :SHUT_RD, :SHUT_WR, :SHUT_RDWR");
   sp_sock_require(f, "shutdown");
-  int rc = sp_net_shutdown(sp_io_fd_use(f), (int)how);
+  int rc = sp_net_shutdown(sp_io_fd_use(f), direction);
   sp_io_fd_unuse(f);
   if (rc != 0) sp_sock_raise_errno("shutdown(2)");
   return 0;
@@ -3503,6 +5177,8 @@ sp_int sp_sock_optval(sp_RbVal v) {
 static const char *sp_sock_opt_name(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   if (v.tag == SP_TAG_SYM) return sp_sym_to_s_frozen((sp_sym)v.v.i);
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_str_fn)
+    return sp_String_cstr_nil(sp_obj_to_str_handle(v.cls_id, v.v.p));
   return NULL;
 }
 /* a name with a NUL in it names nothing */
@@ -3510,18 +5186,23 @@ static int sp_sock_opt_name_nul(const char *name) {
   return sp_str_byte_len(name) != strlen(name);
 }
 static sp_int sp_sock_opt_int(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) {
+    extern sp_int sp_poly_arg_int_obj(sp_RbVal v);
+    return sp_poly_arg_int_obj(v);
+  }
   if (v.tag == SP_TAG_FLT) return (sp_int)v.v.f;
   if (v.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
   extern const char *sp_poly_class_name(sp_RbVal v);
   const char *what = v.tag == SP_TAG_SYM ? "Symbol"
                    : v.tag == SP_TAG_BOOL ? (v.v.i ? "true" : "false")
-                   : v.tag == SP_TAG_OBJ ? sp_poly_class_name(v) : "Object";
+                   : sp_poly_class_name(v);
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", what));
   return 0;
 }
 sp_int sp_sock_level_arg(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_INT) return v.v.i;
   const char *name = sp_sock_opt_name(v);
+  SP_GC_ROOT_STR(name);
   if (!name) return sp_sock_opt_int(v);
   if (!sp_sock_opt_name_nul(name) && (strcmp(name, "SOCKET") == 0 || strcmp(name, "SOL_SOCKET") == 0)) return SOL_SOCKET;
   const char *full = strncmp(name, "IPPROTO_", 8) == 0 ? name : sp_sprintf("IPPROTO_%s", name);
@@ -3531,7 +5212,6 @@ sp_int sp_sock_level_arg(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
 }
 sp_int sp_sock_optname_arg(sp_int level, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_INT) return v.v.i;
-  const char *name = sp_sock_opt_name(v);
   const char *prefix = NULL, *what = NULL;
   if (level == SOL_SOCKET) { prefix = "SO_"; what = "socket"; }
   else if (level == IPPROTO_IP) { prefix = "IP_"; what = "IP"; }
@@ -3540,7 +5220,10 @@ sp_int sp_sock_optname_arg(sp_int level, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
 #ifdef IPPROTO_IPV6
   else if (level == IPPROTO_IPV6) { prefix = "IPV6_"; what = "IPv6"; }
 #endif
-  if (!name || !prefix) return sp_sock_opt_int(v);
+  if (!prefix) return sp_sock_opt_int(v);
+  const char *name = sp_sock_opt_name(v);
+  SP_GC_ROOT_STR(name);
+  if (!name) return sp_sock_opt_int(v);
   size_t n = strlen(prefix);
   const char *full = strncmp(name, prefix, n) == 0 ? name : sp_sprintf("%s%s", prefix, name);
   sp_int opt = sp_sock_opt_name_nul(name) ? -1 : sp_sock_const(full);
@@ -3554,6 +5237,7 @@ sp_int sp_sock_shutdown_arg(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_INT) return v.v.i;
   if (v.tag == SP_TAG_NIL) return SHUT_RDWR;
   const char *name = sp_sock_opt_name(v);
+  SP_GC_ROOT_STR(name);
   if (!name) return sp_sock_opt_int(v);
   const char *full = strncmp(name, "SHUT_", 5) == 0 ? name : sp_sprintf("SHUT_%s", name);
   sp_int how = sp_sock_opt_name_nul(name) ? -1 : sp_sock_const(full);
@@ -3569,19 +5253,276 @@ sp_int sp_sock_setsockopt(sp_File *f, sp_int level, sp_int opt, sp_int value) {S
   if (rc != 0) sp_sock_raise_errno("setsockopt(2)");
   return 0;
 }
+extern sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data);
 sp_SockOpt *sp_sock_getsockopt(sp_File *f, sp_int level, sp_int opt) {SP_GC_ROOT(f);
-  extern int sp_net_getsockopt_int(int fd, int level, int optname);
-  extern sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
   extern int sp_net_fd_family(int fd);
   sp_sock_require(f, "getsockopt");
   int fd = sp_io_fd_use(f);
-  errno = 0;
-  int v = sp_net_getsockopt_int(fd, (int)level, (int)opt);
+  char buf[256];
+  socklen_t len = sizeof buf;
+  int rc = getsockopt(fd, (int)level, (int)opt, buf, &len);
+  int err = errno;
   int family = sp_net_fd_family(fd);
   sp_io_fd_unuse(f);
-  /* (an option can hold -1; a failure sets errno) */
-  if (v == -1 && errno != 0) sp_sock_raise_errno("getsockopt(2)");
-  return sp_sockopt_new((sp_int)family, level, opt, (sp_int)v);
+  if (rc != 0) { errno = err; sp_sock_raise_errno("getsockopt(2)"); }
+  char *d = (char *)sp_str_from_bytes(buf, (size_t)len);
+  SP_GC_ROOT_STR(d);
+  return sp_sockopt_new((sp_int)family, level, opt, d);
+}
+/* Socket::Option: a family, a level, an option name and the option's bytes,
+   as CRuby's option.c keeps them. The constructors read their names as
+   setsockopt does (sp_sock_level_arg, sp_sock_optname_arg). */
+static sp_int sp_sockopt_family(sp_RbVal v) {
+  if (v.tag == SP_TAG_INT) return v.v.i;
+  if (sp_rbval_is_string(v)) return sp_sock_named_const(sp_rbval_string_bytes(v), 1);
+  if (v.tag == SP_TAG_SYM) return sp_sock_named_const(sp_sym_to_s_frozen((sp_sym)v.v.i), 1);
+  return sp_sock_opt_int(v);
+}
+static sp_int sp_sockopt_intarg(sp_RbVal v) { return v.tag == SP_TAG_INT ? v.v.i : sp_sock_opt_int(v); }
+static int sp_sockopt_truthy(sp_RbVal v) { return !(v.tag == SP_TAG_NIL || (v.tag == SP_TAG_BOOL && !v.v.i)); }
+static const char *sp_sockopt_pack_int(int v) {
+  char *d = (char *)sp_str_from_bytes((const char *)&v, sizeof v);
+  sp_str_mark_binary(d);
+  return d;
+}
+sp_SockOpt *sp_sockopt_make(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal data) {
+  SP_GC_ROOT_RBVAL(fam); SP_GC_ROOT_RBVAL(lev); SP_GC_ROOT_RBVAL(opt); SP_GC_ROOT_RBVAL(data);
+  sp_int f = sp_sockopt_family(fam);
+  sp_int l = sp_sock_level_arg(lev);
+  sp_int o = sp_sock_optname_arg(l, opt);
+  if (!sp_rbval_is_string(data)) {
+    extern const char *sp_poly_class_name(sp_RbVal v);
+    const char *what = data.tag == SP_TAG_NIL ? "nil" : data.tag == SP_TAG_BOOL ? (data.v.i ? "true" : "false")
+                     : data.tag == SP_TAG_INT ? "Integer" : sp_poly_class_name(data);
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", what));
+  }
+  return sp_sockopt_new(f, l, o, sp_rbval_string_bytes(data));
+}
+sp_SockOpt *sp_sockopt_int_new(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(fam); SP_GC_ROOT_RBVAL(lev); SP_GC_ROOT_RBVAL(opt); SP_GC_ROOT_RBVAL(v);
+  sp_int f = sp_sockopt_family(fam);
+  sp_int l = sp_sock_level_arg(lev);
+  sp_int o = sp_sock_optname_arg(l, opt);
+  int n = sp_sock_int_arg(sp_sockopt_intarg(v));
+  const char *d = sp_sockopt_pack_int(n);
+  SP_GC_ROOT_STR(d);
+  return sp_sockopt_new(f, l, o, d);
+}
+sp_SockOpt *sp_sockopt_bool_new(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(fam); SP_GC_ROOT_RBVAL(lev); SP_GC_ROOT_RBVAL(opt);
+  sp_int f = sp_sockopt_family(fam);
+  sp_int l = sp_sock_level_arg(lev);
+  sp_int o = sp_sock_optname_arg(l, opt);
+  const char *d = sp_sockopt_pack_int(sp_sockopt_truthy(v) ? 1 : 0);
+  SP_GC_ROOT_STR(d);
+  return sp_sockopt_new(f, l, o, d);
+}
+/* Socket::Option.linger(onoff, secs): onoff true or false, or an Integer
+   as given */
+sp_SockOpt *sp_sockopt_linger_new(sp_RbVal onoff, sp_RbVal secs) {
+  SP_GC_ROOT_RBVAL(onoff); SP_GC_ROOT_RBVAL(secs);
+  struct linger lg;
+  memset(&lg, 0, sizeof lg);
+  lg.l_onoff = onoff.tag == SP_TAG_INT ? sp_sock_int_arg(onoff.v.i) : sp_sockopt_truthy(onoff) ? 1 : 0;
+  lg.l_linger = sp_sock_int_arg(sp_sockopt_intarg(secs));
+  char *d = (char *)sp_str_from_bytes((const char *)&lg, sizeof lg);
+  sp_str_mark_binary(d);
+  SP_GC_ROOT_STR(d);
+  return sp_sockopt_new(AF_UNSPEC, SOL_SOCKET, SO_LINGER, d);
+}
+static size_t sp_sockopt_len(sp_SockOpt *o) { return o && o->data ? (size_t)sp_str_byte_len(o->data) : 0; }
+sp_int sp_sockopt_int(sp_SockOpt *o) {
+  size_t n = sp_sockopt_len(o);
+  int v = 0;
+  if (n != sizeof v)
+    sp_raise_cls("TypeError", sp_sprintf("size differ.  expected as sizeof(int)=%zu but %zu", sizeof v, n));
+  memcpy(&v, o->data, sizeof v);
+  return v;
+}
+/* #bool reads an int or a single byte, as CRuby's sockopt_bool */
+sp_bool sp_sockopt_bool(sp_SockOpt *o) {
+  size_t n = sp_sockopt_len(o);
+  if (n == 1) return o->data[0] != 0;
+  int v = 0;
+  if (n != sizeof v)
+    sp_raise_cls("TypeError", sp_sprintf("size differ.  expected as sizeof(int)=%zu but %zu", sizeof v, n));
+  memcpy(&v, o->data, sizeof v);
+  return v != 0;
+}
+static int sp_sockopt_is_linger(sp_SockOpt *o) {
+  return o && o->level == SOL_SOCKET && o->optname == SO_LINGER;
+}
+/* #linger: [onoff, secs], onoff true or false where it is 1 or 0 */
+sp_PolyArray *sp_sockopt_linger(sp_SockOpt *o) {SP_GC_ROOT(o);
+  if (!sp_sockopt_is_linger(o)) sp_raise_cls("TypeError", "linger socket option expected");
+  struct linger lg;
+  size_t n = sp_sockopt_len(o);
+  if (n != sizeof lg)
+    sp_raise_cls("TypeError", sp_sprintf("size differ.  expected as sizeof(struct linger)=%zu but %zu", sizeof lg, n));
+  memcpy(&lg, o->data, sizeof lg);
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray_push(a, lg.l_onoff == 0 || lg.l_onoff == 1 ? sp_box_bool(lg.l_onoff) : sp_box_int(lg.l_onoff));
+  sp_PolyArray_push(a, sp_box_int(lg.l_linger));
+  return a;
+}
+/* The options CRuby's inspect shows as an int, by level */
+static int sp_sockopt_int_kind(sp_int level, sp_int opt) {
+  static const char *const so[] = { "SO_ACCEPTCONN", "SO_BROADCAST", "SO_DEBUG", "SO_DONTROUTE", "SO_KEEPALIVE",
+    "SO_OOBINLINE", "SO_RCVBUF", "SO_RCVLOWAT", "SO_REUSEADDR", "SO_SNDBUF", "SO_SNDLOWAT", NULL };
+  static const char *const ip[] = { "IP_MULTICAST_LOOP", "IP_MULTICAST_TTL", NULL };
+  static const char *const ip6[] = { "IPV6_MULTICAST_HOPS", "IPV6_MULTICAST_IF", "IPV6_MULTICAST_LOOP",
+    "IPV6_UNICAST_HOPS", "IPV6_V6ONLY", NULL };
+  static const char *const tcp[] = { "TCP_NODELAY", NULL };
+  const char *const *t = level == SOL_SOCKET ? so : level == IPPROTO_IP ? ip : level == IPPROTO_TCP ? tcp : NULL;
+#ifdef IPPROTO_IPV6
+  if (level == IPPROTO_IPV6) t = ip6;
+#endif
+  for (int i = 0; t && t[i]; i++) if (sp_sock_const(t[i]) == opt) return 1;
+  return 0;
+}
+const char *sp_sockopt_inspect(sp_SockOpt *o) {SP_GC_ROOT(o);
+  if (!o) return sp_sprintf("nil");
+  const char *fam = sp_sock_const_name("AF_", o->family);
+  int ipfam = o->family == AF_INET;
+#ifdef AF_INET6
+  ipfam = ipfam || o->family == AF_INET6;
+#endif
+  const char *lev = NULL, *pre = NULL;
+  if (o->level == SOL_SOCKET) { lev = "SOCKET"; pre = "SO_"; }
+  else if (ipfam) {
+    lev = sp_sock_const_name("IPPROTO_", o->level);
+    pre = o->level == IPPROTO_IP ? "IP_" : o->level == IPPROTO_TCP ? "TCP_" : o->level == IPPROTO_UDP ? "UDP_" : NULL;
+#ifdef IPPROTO_IPV6
+    if (o->level == IPPROTO_IPV6) pre = "IPV6_";
+#endif
+  }
+  const char *opt = pre ? sp_sock_const_name(pre, o->optname) : NULL;
+  char head[160];
+  int k = fam ? snprintf(head, sizeof head, "#<Socket::Option: %s", fam)
+              : snprintf(head, sizeof head, "#<Socket::Option: family:%lld", (long long)o->family);
+  k += lev ? snprintf(head + k, sizeof head - k, " %s", lev)
+           : snprintf(head + k, sizeof head - k, " level:%lld", (long long)o->level);
+  if (opt) snprintf(head + k, sizeof head - k, " %s", opt);
+  else snprintf(head + k, sizeof head - k, " optname:%lld", (long long)o->optname);
+  size_t n = sp_sockopt_len(o);
+  int v = 0;
+  if (n == sizeof v) memcpy(&v, o->data, sizeof v);
+  if (sp_sockopt_is_linger(o) && n == sizeof(struct linger)) {
+    struct linger lg;
+    memcpy(&lg, o->data, sizeof lg);
+    const char *on = lg.l_onoff == 0 ? "off" : lg.l_onoff == 1 ? "on" : sp_sprintf("%d", lg.l_onoff);
+    return sp_sprintf("%s %s %dsec>", head, on, lg.l_linger);
+  }
+  if (n == sizeof v && o->level == SOL_SOCKET && o->optname == SO_TYPE) {
+    const char *t = sp_sock_const_name("SOCK_", v);
+    return t ? sp_sprintf("%s SOCK_%s>", head, t) : sp_sprintf("%s %d>", head, v);
+  }
+  if (n == sizeof v && o->level == SOL_SOCKET && o->optname == SO_ERROR)
+    return sp_sprintf("%s %s (%d)>", head, strerror(v), v);
+  if (n == sizeof v && (ipfam || o->level == SOL_SOCKET) && sp_sockopt_int_kind(o->level, o->optname))
+    return sp_sprintf("%s %d>", head, v);
+  extern const char *sp_str_inspect(const char *s);
+  return sp_sprintf("%s %s>", head, sp_str_inspect(o->data));
+}
+/* Socket.getnameinfo(sockaddr, flags = 0): [host, service] of a packed
+   sockaddr, an Addrinfo, or an array [family, port, host] / [family, port,
+   name, address] (the last element is looked up), as CRuby's
+   sock_s_getnameinfo reads them */
+sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags) {
+  extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
+  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_int sp_poly_length_m(sp_RbVal v);
+  extern const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a);
+  SP_GC_ROOT_RBVAL(sa);
+  int fl = flags.tag == SP_TAG_NIL ? 0 : flags.tag == SP_TAG_INT ? (int)flags.v.i : (int)sp_sock_opt_int(flags);
+  struct sockaddr_storage ss;
+  socklen_t sslen = 0;
+  memset(&ss, 0, sizeof ss);
+  const char *bytes = NULL;
+  size_t blen = 0;
+  if (sp_rbval_is_string(sa)) {
+    bytes = sp_rbval_string_bytes(sa);
+    blen = (size_t)sp_str_byte_len(bytes);
+  } else if (sa.tag == SP_TAG_OBJ && sa.cls_id == SP_BUILTIN_ADDRINFO && sa.v.p) {
+    bytes = sp_addrinfo_to_sockaddr((sp_Addrinfo *)sa.v.p);
+    blen = (size_t)sp_str_byte_len(bytes);
+  }
+  if (bytes) {
+    if (blen > sizeof ss) sp_raise_cls("ArgumentError", "too long sockaddr");
+    memcpy(&ss, bytes, blen);
+    sslen = (socklen_t)blen;
+  } else {
+    sp_int len = sp_poly_length_m(sa);
+    if (len != 3 && len != 4)
+      sp_raise_cls("ArgumentError", sp_sprintf("array size should be 3 or 4, %lld given", (long long)len));
+    sp_RbVal af = sp_poly_index_poly(sa, sp_box_int(0));
+    SP_GC_ROOT_RBVAL(af);
+    sp_RbVal pv = sp_poly_index_poly(sa, sp_box_int(1));
+    SP_GC_ROOT_RBVAL(pv);
+    sp_RbVal hv = sp_poly_index_poly(sa, sp_box_int(len - 1));
+    SP_GC_ROOT_RBVAL(hv);
+    sp_int fam = af.tag == SP_TAG_INT ? af.v.i
+               : sp_rbval_is_string(af) ? sp_sock_named_const(sp_rbval_string_bytes(af), 1)
+               : af.tag == SP_TAG_SYM ? sp_sock_named_const(sp_sym_to_s_frozen((sp_sym)af.v.i), 1)
+               : sp_sock_opt_int(af);
+    /* the service and the host are copied here: the lookup runs off the
+       world, where a collection may move or free a String */
+    char port[64], hostbuf[1025];
+    const char *serv = NULL;
+    if (pv.tag == SP_TAG_INT) { snprintf(port, sizeof port, "%lld", (long long)pv.v.i); serv = port; }
+    else if (sp_rbval_is_string(pv)) {
+      const char *ps = sp_rbval_string_bytes(pv);
+      if (strlen(ps) >= sizeof port) sp_raise_resolution_error(EAI_SERVICE, sp_sprintf("getaddrinfo: %s", gai_strerror(EAI_SERVICE)));
+      snprintf(port, sizeof port, "%s", ps); serv = port;
+    }
+    else if (pv.tag != SP_TAG_NIL) { snprintf(port, sizeof port, "%lld", (long long)sp_sock_opt_int(pv)); serv = port; }
+    if (!sp_rbval_is_string(hv) && hv.tag != SP_TAG_NIL)
+      sp_raise_cls("TypeError", "no implicit conversion into String");
+    const char *host = NULL;
+    if (hv.tag != SP_TAG_NIL) {
+      const char *hs = sp_rbval_string_bytes(hv);
+      if (strlen(hs) >= sizeof hostbuf) sp_raise_resolution_error(EAI_NONAME, sp_sprintf("getaddrinfo: %s", gai_strerror(EAI_NONAME)));
+      snprintf(hostbuf, sizeof hostbuf, "%s", hs); host = hostbuf;
+    }
+#ifdef NI_DGRAM
+    int stype = (fl & NI_DGRAM) ? SOCK_DGRAM : 0;
+#else
+    int stype = 0;
+#endif
+    int gai = 0;
+    int n = sp_net_first_sockaddr(host, serv, (int)fam, stype, &ss, (int)sizeof ss, &gai);
+    if (n < 0 && gai != 0) sp_raise_resolution_error(gai, sp_sprintf("getaddrinfo: %s", gai_strerror(gai)));
+    if (n < 0) sp_raise_cls("SocketError", "getaddrinfo: no address fits a sockaddr");
+    sslen = (socklen_t)n;
+  }
+  char hbuf[1025], sbuf[64];
+  int rc = sp_net_nameinfo(&ss, (int)sslen, hbuf, (int)sizeof hbuf, sbuf, (int)sizeof sbuf, fl);
+  if (rc != 0) sp_raise_resolution_error(rc, sp_sprintf("getnameinfo: %s", gai_strerror(rc)));
+  sp_PolyArray *r = sp_PolyArray_new();
+  SP_GC_ROOT(r);
+  sp_PolyArray_push(r, sp_box_str_new(sp_str_dup_external(hbuf)));
+  sp_PolyArray_push(r, sp_box_str_new(sp_str_dup_external(sbuf)));
+  return r;
+}
+/* Socket.ip_address_list: an Addrinfo of no socket type for each address
+   of the host's interfaces */
+sp_PolyArray *sp_sock_ip_address_list(void) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  enum { W = 80, CAP = 256 };
+  char *rows = (char *)malloc((size_t)W * CAP);
+  if (!rows) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  int n = sp_net_ip_address_list(rows, W, CAP);
+  if (n < 0) { free(rows); sp_sock_raise_errno("getifaddrs"); }
+  sp_PolyArray *r = sp_PolyArray_new();
+  SP_GC_ROOT(r);
+  for (int i = 0; i < n; i++) {
+    const char *ip = sp_str_dup_external(rows + (size_t)i * W);
+    SP_GC_ROOT_STR(ip);
+    sp_PolyArray_push(r, sp_box_addrinfo(sp_addrinfo_new(ip, 0, 0, 0)));
+  }
+  free(rows);
+  return r;
 }
 sp_int sp_sock_listen(sp_File *f, sp_int backlog) {SP_GC_ROOT(f);
   sp_sock_require(f, "listen");
@@ -4955,7 +6896,7 @@ void sp_File_close_half(sp_File *f, sp_bool reading) {SP_GC_ROOT(f);
      #close_write do, ahead of the duplex check; a closed socket raises, as
      BasicSocket's do */
   if (f && f->closed) {
-    if (f->is_sock) sp_io_raise_closed();
+    if (f->is_sock && !(f->mode && strcmp(f->mode, "popen") == 0)) sp_io_raise_closed();
     return;
   }
   /* A socket shuts that direction down and keeps the other; once both are

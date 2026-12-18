@@ -31,6 +31,17 @@
 #include <arpa/inet.h>
 #include <signal.h>
 #include <sys/un.h>   /* UNIXSocket / UNIXServer */
+/* (Windows, WASI and a bare newlib have no interface headers: an IPv6
+   scope is then written as its index, and ip_address_list raises ENOSYS) */
+#if !defined(_WIN32) && !defined(__wasi__) && (!defined(__has_include) || __has_include(<net/if.h>))
+#include <net/if.h>   /* if_indextoname: an IPv6 address's scope by name */
+#define SP_NET_HAVE_IF_NAMES 1
+#endif
+#if !defined(_WIN32) && !defined(__wasi__) && (!defined(__ANDROID__) || __ANDROID_API__ >= 24) && \
+    (!defined(__has_include) || __has_include(<ifaddrs.h>))
+#include <ifaddrs.h>  /* getifaddrs: Socket.ip_address_list */
+#define SP_NET_HAVE_IFADDRS 1
+#endif
 #include <stddef.h>   /* offsetof (sockaddr_un packed length) */
 #include <stdint.h>   /* SIZE_MAX */
 #include <limits.h>   /* INT_MAX */
@@ -379,10 +390,47 @@ static int sp_net_sa_ip(const struct sockaddr *sa, char *ipbuf, int cap, int *po
     if (sa->sa_family == AF_INET6) {
         const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)sa;
         if (!inet_ntop(AF_INET6, &a->sin6_addr, ipbuf, (socklen_t)cap)) { ipbuf[0] = '\0'; return -1; }
+        /* a scoped address (link-local) keeps its scope, "fe80::1%lo", as
+           getnameinfo(3) writes it for CRuby: the interface's name where
+           the system has one for the index, else the index */
+        if (a->sin6_scope_id) {
+            size_t n = strlen(ipbuf);
+#ifdef SP_NET_HAVE_IF_NAMES
+            char ifn[IF_NAMESIZE];
+            if (if_indextoname((unsigned)a->sin6_scope_id, ifn))
+                snprintf(ipbuf + n, (size_t)cap - n, "%%%s", ifn);
+            else
+#endif
+                snprintf(ipbuf + n, (size_t)cap - n, "%%%u", (unsigned)a->sin6_scope_id);
+        }
         if (port_out) *port_out = (int)ntohs(a->sin6_port);
         return AF_INET6;
     }
     return -1;
+}
+
+/* The IP addresses of the host's interfaces, as Socket.ip_address_list
+   lists them: each IPv4 and IPv6 address getifaddrs(3) reports, in its
+   order, written into rows of `width` bytes. Answers the count, or -1
+   (errno set) where the system has no getifaddrs. */
+int sp_net_ip_address_list(char *rows, int width, int cap) {
+#ifdef SP_NET_HAVE_IFADDRS
+    struct ifaddrs *all = NULL;
+    if (getifaddrs(&all) != 0) return -1;
+    int n = 0;
+    for (struct ifaddrs *p = all; p && n < cap; p = p->ifa_next) {
+        if (!p->ifa_addr) continue;
+        if (p->ifa_addr->sa_family != AF_INET && p->ifa_addr->sa_family != AF_INET6) continue;
+        if (sp_net_sa_ip(p->ifa_addr, rows + (size_t)n * (size_t)width, width, NULL) < 0) continue;
+        n++;
+    }
+    freeifaddrs(all);
+    return n;
+#else
+    (void)rows; (void)width; (void)cap;
+    errno = ENOSYS;
+    return -1;
+#endif
 }
 
 /* The local/peer IP of a socket fd as text into ipbuf; returns the port, or
@@ -439,6 +487,51 @@ static void sp_net_rname_run(void *p) {
     j->rc = getnameinfo(j->sa, j->len, j->host, j->cap, NULL, 0, NI_NAMEREQD);
 }
 #endif
+/* getnameinfo(3) of a sockaddr, host and service into their buffers, for
+   Socket.getnameinfo: the gai code. A reverse lookup may take seconds, so
+   it runs off the world, as sp_net_sock_host's does. */
+struct sp_net_nameinfo_job {
+    const struct sockaddr *sa;
+    socklen_t len;
+    char *host, *serv;
+    socklen_t hcap, scap;
+    int flags, rc;
+};
+static void sp_net_nameinfo_run(void *p) {
+    struct sp_net_nameinfo_job *j = p;
+    j->rc = getnameinfo(j->sa, j->len, j->host, j->hcap, j->serv, j->scap, j->flags);
+}
+int sp_net_nameinfo(const void *sa, int salen, char *host, int hcap, char *serv, int scap, int flags) {
+    struct sp_net_nameinfo_job j = { (const struct sockaddr *)sa, (socklen_t)salen, host, serv,
+                                     (socklen_t)hcap, (socklen_t)scap, flags, 0 };
+#if defined(SP_THREADS) && !defined(_WIN32)
+    sp_offload_call(sp_net_nameinfo_run, &j);
+#else
+    sp_native_enter();
+    sp_net_nameinfo_run(&j);
+    sp_native_leave();
+#endif
+    return j.rc;
+}
+/* The first sockaddr getaddrinfo(3) answers for host and service with the
+   family and socket type given, through sp_net_resolve (off the world),
+   into out: its length, or -1 with *gai set to the gai code (or 0 where it
+   answered nothing that fits). */
+int sp_net_first_sockaddr(const char *host, const char *serv, int family, int socktype,
+                          void *out, int cap, int *gai) {
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = family;
+    hints.ai_socktype = socktype;
+    int rc = sp_net_resolve(host, serv, &hints, &res);
+    *gai = rc;
+    if (rc != 0) return -1;
+    if (!res || (int)res->ai_addrlen > cap) { if (res) freeaddrinfo(res); return -1; }
+    int n = (int)res->ai_addrlen;
+    memcpy(out, res->ai_addr, (size_t)n);
+    freeaddrinfo(res);
+    return n;
+}
 int sp_net_sock_host(int fd, int peer, char *hostbuf, int cap) {
     struct sockaddr_storage ss;
     socklen_t len = sizeof(ss);
@@ -799,6 +892,69 @@ int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int sock
     return n;
 }
 
+/* getaddrinfo(3) with every hint CRuby passes: family, socket type,
+   protocol and the AI_ flags (AI_PASSIVE for a wildcard, AI_NUMERICHOST
+   for an address that must not be looked up). The rows as
+   sp_net_getaddrinfo_all's; -1 with the error kept when it fails. */
+int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
+                             int flags, sp_net_addr_row *rows, int cap) {
+    if (!rows || cap <= 0) { sp_net_gai_error = 0; return -1; }
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family   = family > 0 ? family : AF_UNSPEC;
+    hints.ai_socktype = socktype > 0 ? socktype : 0;
+    hints.ai_protocol = protocol > 0 ? protocol : 0;
+    hints.ai_flags    = flags;
+    char portbuf[16];
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    const char *h = (host && *host) ? host : NULL;
+    /* a socket type with no ports (a protocol such as ICMP, which answers
+       SOCK_RAW) refuses any service: looked up without one, the port is
+       the one given, as CRuby answers it */
+    int noserv = 0;
+    if (sp_net_resolve(h, portbuf, &hints, &res) != 0) {
+        if (sp_net_gai_error != EAI_SERVICE || sp_net_resolve(h, NULL, &hints, &res) != 0) return -1;
+        noserv = 1;
+    }
+    int n = 0;
+    for (struct addrinfo *ai = res; ai && n < cap; ai = ai->ai_next) {
+        rows[n].family   = ai->ai_family;
+        rows[n].socktype = ai->ai_socktype;
+        rows[n].protocol = ai->ai_protocol;
+        rows[n].port     = 0;
+        rows[n].ip[0]    = '\0';
+        if (sp_net_sa_ip(ai->ai_addr, rows[n].ip, (int)sizeof rows[n].ip, &rows[n].port) < 0)
+            rows[n].port = 0;
+        if (noserv) rows[n].port = port;
+        n++;
+    }
+    freeaddrinfo(res);
+    return n;
+}
+
+/* The port a service name ("http", "smtp") or a String of digits stands
+   for, as getaddrinfo(3) reads a service for the socket type (0 for any):
+   the port, or -1 with the error kept for sp_net_take_resolution_error.
+   The name is copied first: the lookup may run on another thread while
+   the caller waits, and the caller's String must not be read then. */
+int sp_net_service_port(const char *service, int socktype) {
+    char svc[256];
+    if (!service || strlen(service) >= sizeof svc) { sp_net_gai_error = EAI_SERVICE; return -1; }
+    strcpy(svc, service);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = socktype > 0 ? socktype : 0;
+    hints.ai_flags = AI_PASSIVE;
+    if (sp_net_resolve(NULL, svc, &hints, &res) != 0) return -1;
+    int port = -1;
+    char ip[INET6_ADDRSTRLEN + 64];
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next)
+        if (sp_net_sa_ip(ai->ai_addr, ip, (int)sizeof ip, &port) >= 0) break;
+    freeaddrinfo(res);
+    return port;
+}
+
 /* ---- socket options ---- */
 /* getsockopt/setsockopt over the integer-valued options, which is every option
    Ruby programs reach for in practice (SO_REUSEADDR, SO_KEEPALIVE,
@@ -834,7 +990,9 @@ static int sp_net_connect_wait(int fd, const struct sockaddr *sa, socklen_t len)
     if (!sp_sched_wait_io(fd, POLLOUT)) return -1;
 #else
     struct pollfd pf = { fd, POLLOUT, 0 };
-    while (SP_SIG_BLOCKING(poll(&pf, 1, -1)) < 0) if (errno != EINTR) return -1;
+    /* (a trap proc runs on the EINTR, and the wait goes on) */
+    { extern void sp_sig_after_wait(void);   /* lib/sp_cold.c */
+    while (SP_SIG_BLOCKING(poll(&pf, 1, -1)) < 0) { if (errno != EINTR) return -1; sp_sig_after_wait(); } }
 #endif
     int err = 0;
     socklen_t elen = sizeof err;

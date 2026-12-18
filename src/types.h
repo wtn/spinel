@@ -78,6 +78,7 @@ enum {
   PF_TRANGE = 1 << 10, /* TY_TIME_RANGE: a Range of Times (step with a block) */
   PF_ORANGE = 1 << 11, /* TY_OBJ_RANGE: a Range of the program's objects (step with a block) */
   PF_OWNERS = 0xfff,
+  PF_ARRAY_LIVE = 1 << 23, /* read a boxed Array across yields without copying its elements */
   PF_MUT      = 1 << 12,  /* mutates the receiver: the result is written back through the box */
   PF_STR_BANG = 1 << 13, /* String value-form bang: re-enter the plain name, nil when unchanged */
   PF_STR_SELF = 1 << 14, /* ... but a bang that answers self (succ!/next!): never nil */
@@ -218,7 +219,10 @@ const char *ty_name(TyKind t);         /* legacy string tag, for diagnostics */
 int ty_builtin_ivar_less(TyKind t);    /* a builtin value that lays out no ivars */
 int ty_bivar_keyed(TyKind t);          /* ...whose ivars the runtime's map can hold */
 int ty_is_numeric(TyKind t);           /* INT, BIGINT, or FLOAT */
-int ty_is_string(TyKind t);            /* a String of either face: STRING or STRBUF */
+int ty_is_string(TyKind t);            /* TY_STRING. Repr distinguishes handles from byte views. */
+static inline int ty_is_range(TyKind t) {
+  return t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE;
+}
 static inline int ty_is_int_or_float(TyKind t)       { return t == TY_INT || t == TY_FLOAT; }
 static inline int ty_is_untyped(TyKind t)            { return t == TY_POLY || t == TY_UNKNOWN; }
 static inline int ty_is_nil_or_void(TyKind t)        { return t == TY_NIL || t == TY_VOID; }
@@ -234,7 +238,7 @@ int ty_never_compares_int(TyKind t);   /* kind never compares with an Integer */
    inference, which keeps such a slot typed where a boxed value is
    destructured into it. */
 const char *ty_slot_check_fn(TyKind t);
-TyKind ty_promote_numeric(TyKind a, TyKind b); /* fold-accumulator numeric promotion */
+TyKind ty_promote_numeric(TyKind a, TyKind b); /* arithmetic promotion */
 /* Can a seeded fold (sum(seed), inject(seed, :op)) keep the element's C type?
    Ruby's accumulator is the SEED's object and every step is the seed's own
    operator, so only a seed of the element's own class stays in that slot --
@@ -243,6 +247,8 @@ TyKind ty_promote_numeric(TyKind a, TyKind b); /* fold-accumulator numeric promo
    emitters, so the two can never disagree about which fold is emitted. */
 int fold_seed_typed(TyKind seed, TyKind elem);
 TyKind fold_sum_type(TyKind seed, TyKind elem, int promote);
+/* Shared type for a block fold's accumulator binding and result slot. */
+TyKind fold_accumulator_type(TyKind seed, TyKind value);
 /* The seed kind a fold decides by, from the kind already resolved for the node
    and the node's own type name. An empty `[]` or `{}` literal resolves to
    TY_UNKNOWN so that a later push can narrow it, and TY_UNKNOWN is the one
@@ -330,6 +336,7 @@ TyIterShape ty_iter_shape(const char *name);
    (numeric int+float stays POLY for now -- mixed-numeric vars are rare
    and handled when they appear). */
 TyKind ty_unify(TyKind a, TyKind b);
+extern int (*g_ty_obj_lca)(int a, int b);
 
 /* User-defined object types are encoded above the built-in range so the
    flat TyKind node-type array still works: a class with index i has type
@@ -369,12 +376,16 @@ static inline TyKind ty_poly_handle_face(const char *nm) {
     static const char *const ADDRINFO[] = {
       "ip_address", "unix_path", "afamily", "pfamily", "afamily_name",
       "ip_port", "socktype", "protocol", "ipv4?", "ipv6?", "unix?", "ip?",
-      "to_sockaddr", 0 };
+      "to_sockaddr", "inspect_sockaddr",
+      "ipv4_loopback?", "ipv4_multicast?", "ipv4_private?", "ipv6_loopback?",
+      "ipv6_multicast?", "ipv6_linklocal?", "ipv6_sitelocal?", "ipv6_unique_local?",
+      "ipv6_unspecified?", "ipv6_v4compat?", "ipv6_v4mapped?", "ipv6_mc_nodelocal?",
+      "ipv6_mc_linklocal?", "ipv6_mc_sitelocal?", "ipv6_mc_orglocal?", "ipv6_mc_global?", 0 };
     for (int i = 0; ADDRINFO[i]; i++) if (sp_streq(nm, ADDRINFO[i])) return TY_ADDRINFO;
   }
   {
     static const char *const SOCKOPT[] = {
-      "int", "bool", "level", "optname", "family", 0 };
+      "int", "bool", "level", "optname", "family", "linger", 0 };
     for (int i = 0; SOCKOPT[i]; i++) if (sp_streq(nm, SOCKOPT[i])) return TY_SOCKOPT;
   }
   {
@@ -405,6 +416,8 @@ static inline TyKind ty_poly_handle_face_args(const char *nm, int argc) {
     { "bytebegin", TY_MATCHDATA, 1, 1 }, { "byteend", TY_MATCHDATA, 1, 1 },
     { "offset", TY_MATCHDATA, 1, 1 }, { "byteoffset", TY_MATCHDATA, 1, 1 },
     { "match_length", TY_MATCHDATA, 1, 1 },
+    /* named_captures(symbolize_names: true): Regexp#named_captures takes none */
+    { "named_captures", TY_MATCHDATA, 1, 1 },
     { "with_index", TY_ENUMERATOR, 1, 1 },
     { "feed", TY_ENUMERATOR, 1, 1 },
     { 0, TY_UNKNOWN, 0, 0 } };

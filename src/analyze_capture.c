@@ -74,8 +74,7 @@ void a_collect_used(Compiler *c, int id, ANameSet *out) {
   /* Yield and block_given? read the forwarded block without a local read,
      so a lifted body needs an explicit capture of that parameter. */
   if (ty_k == NK_YieldNode ||
-      (nt_kind(c->nt, id) == NK_CallNode && nt_str(c->nt, id, "name") &&
-       sp_streq(nt_str(c->nt, id, "name"), "block_given?") &&
+      (nt_kind(c->nt, id) == NK_CallNode && nt_name_is(c->nt, id, SYM_BLOCK_GIVEN_P) &&
        (nt_ref(c->nt, id, "receiver") < 0 || nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode))) {
     Scope *ys = comp_scope_of(c, id);
     if (ys && (ys->is_lowered_yield || ys->is_proc_form) && ys->blk_param && ys->blk_param[0])
@@ -87,27 +86,26 @@ void a_collect_used(Compiler *c, int id, ANameSet *out) {
   if (fs && fs->blk_param && fs->blk_param[0]) aname_add(out, fs->blk_param);
   { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) a_collect_used(c, _ch, out); }
 }
-/* The names parameter list `pn` binds as slots of its own: its requireds,
-   and with `all` its optionals, rest, posts, keywords and keyword rest too
-   (not those of a parameter taken apart), at most `max` of them into `out`. */
-static int a_param_slot_names(const NodeTable *nt, int pn, int all, const char **out, int max) {
-  int n = 0;
-  if (pn < 0) return 0;
-  const char *lists[4] = { "requireds", "optionals", "posts", "keywords" };
+/* Index exactly the slots the frame can share with a nested closure.
+   Each binding goes straight into the index, including those past the
+   64th parameter. Only first-class Procs bind the call's &block here. */
+static void a_index_frame_params(MpIx *ix, const NodeTable *nt, int q, int pn, int all, int proc) {
+  if (pn < 0) return;
+  const char *lists[] = { "requireds", "optionals", "posts", "keywords" };
   for (int l = 0; l < (all ? 4 : 1); l++) {
-    int ln = 0; const int *ids = nt_arr(nt, pn, lists[l], &ln);
-    for (int k = 0; k < ln && n < max; k++) {
-      const char *nm = nt_str(nt, ids[k], "name");
-      if (nm) out[n++] = nm;
+    int n = 0;
+    const int *ids = nt_arr(nt, pn, lists[l], &n);
+    for (int k = 0; k < n; k++) {
+      const char *name = nt_str(nt, ids[k], "name");
+      if (name) mp_add(ix, name, -1, q);
     }
   }
-  const char *refs[2] = { "rest", "keyword_rest" };
-  for (int r = 0; all && r < 2 && n < max; r++) {
+  const char *refs[] = { "rest", "keyword_rest", "block" };
+  for (int r = 0; all && r < (proc ? 3 : 2); r++) {
     int id = nt_ref(nt, pn, refs[r]);
-    const char *nm = id >= 0 ? nt_str(nt, id, "name") : NULL;
-    if (nm) out[n++] = nm;
+    const char *name = id >= 0 ? nt_str(nt, id, "name") : NULL;
+    if (name) mp_add(ix, name, -1, q);
   }
-  return n;
 }
 
 /* The names a closure's body reads through a lazy chain held in a local it
@@ -142,17 +140,16 @@ void a_collect_alias_used(Compiler *c, int id, ANameSet *out, int depth) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) a_collect_alias_used(c, _ch, out, depth); }
 }
 int a_proc_params_node(Compiler *c, int create) {
-  NodeKind k = nt_kind(c->nt, create);
-  if (k == NK_LambdaNode) return nt_ref(c->nt, create, "parameters");
-  int block = nt_ref(c->nt, create, "block");
-  if (block < 0) return -1;
-  int bp = nt_ref(c->nt, block, "parameters");
-  return bp < 0 ? -1 : nt_ref(c->nt, bp, "parameters");
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, create);
+  if (k == NK_LambdaNode) return nt_ref(nt, create, "parameters");
+  int block = k == NK_BlockNode ? create : nt_ref(nt, create, "block");
+  int bp = block >= 0 ? nt_ref(nt, block, "parameters") : -1;
+  return bp < 0 ? -1 : nt_ref(nt, bp, "parameters");
 }
 int a_proc_body(Compiler *c, int create) {
   NodeKind k = nt_kind(c->nt, create);
-  if (k == NK_LambdaNode) return nt_ref(c->nt, create, "body");
-  int block = nt_ref(c->nt, create, "block");
+  int block = k == NK_LambdaNode || k == NK_BlockNode ? create : nt_ref(c->nt, create, "block");
   return block >= 0 ? nt_ref(c->nt, block, "body") : -1;
 }
 static int a_call_forwards_blk_param(const NodeTable *nt, int nid, const Scope *m) {
@@ -198,6 +195,8 @@ static int a_scope_forwards_block_to_poly(Compiler *c, int mi) {
     /* (a class value, `klass.new(&blk)`: its class is the run time's, and the
        initialize it runs may keep the block) */
     if (rt == TY_POLY || (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 1;
+    /* (a Proc's `call(&blk)`: the proc's body takes the block as a proc) */
+    if (rt == TY_PROC) return 1;
   }
   return 0;
 }
@@ -239,61 +238,54 @@ static int ctor_init_forwards_to_cycle(Compiler *c, int init) {
    it cannot splice either. The forwarder is still marked `yields` (forwarding
    is what earns that mark), which is exactly what made a_block_is_lifted call
    the literal block unlifted and leave its captures without cells (#4145). */
-static int a_scope_forwards_block_to_lowered_1(Compiler *c, int mi) {
-  const NodeTable *nt = c->nt;
-  Scope *m = &c->scopes[mi];
-  if (!m->blk_param) return 0;
-  for (int nid = 0; nid < nt->count; nid++) {
-    if (c->nscope[nid] != mi) continue;
-    NodeKind k = nt_kind(nt, nid);
-    if (k != NK_CallNode) continue;
-    if (!nt_call_has_block_arg(nt, nid)) continue;
-    const char *tn = nt_str(nt, nid, "name");
-    if (!tn || nt_ref(nt, nid, "receiver") >= 0) continue;
-    int tmi = comp_self_call_mi(c, nid, tn);
-    if (tmi >= 0 && tmi != mi && c->scopes[tmi].is_lowered_yield) return 1;
-  }
-  return 0;
-}
-
 static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
-  Scope *m = &c->scopes[mi];
-  if (!m->blk_param) return 0;
-  for (int nid = comp_scall_first(c, mi); nid >= 0; nid = comp_scall_next(c, nid)) {
-    if (c->nscope[nid] != mi) continue;
-    NodeKind ty_k = nt_kind(nt, nid);
-    if (ty_k != NK_CallNode) continue;
-    if (!a_call_forwards_blk_param(nt, nid, m)) continue;
-    const char *tn = nt_str(nt, nid, "name");
-    if (!tn) continue;
-    if (ctor_new_forwards_to_cycle(c, nid, tn)) return 1;
-    int recv = nt_ref(nt, nid, "receiver");
-    int tmi = -1;
-    /* a `new` of a class whose initialize forwards the block on into a
-       cycle of constructors, one link as below */
-    if (is_new_name(tn) && an_const_new_init(c, nid, recv, &tmi)) {
-      if (tmi >= 0 && tmi != mi && ctor_init_forwards_to_cycle(c, tmi)) return 1;
-      continue;
+  if (!c->scopes[mi].blk_param) return 0;
+  /* Visit each forwarding scope once, even in a cycle. Keep short
+     chains local and use the per-scope call index throughout. */
+  int local[8] = {mi}, *work = local, n = 1, lifted = 0;
+  for (int q = 0; q < n && !lifted; q++) {
+    mi = work[q];
+    Scope *m = &c->scopes[mi];
+    for (int nid = comp_scall_first(c, mi); nid >= 0; nid = comp_scall_next(c, nid)) {
+      if (c->nscope[nid] != mi) continue;
+      if (nt_kind(nt, nid) != NK_CallNode) continue;
+      if (!a_call_forwards_blk_param(nt, nid, m)) continue;
+      const char *tn = nt_str(nt, nid, "name");
+      if (!tn) continue;
+      if (ctor_new_forwards_to_cycle(c, nid, tn)) { lifted = 1; break; }
+      int recv = nt_ref(nt, nid, "receiver");
+      int tmi = -1;
+      /* The initializer may pass the block on to a constructor cycle. */
+      if (is_new_name(tn) && an_const_new_init(c, nid, recv, &tmi)) {
+        if (tmi >= 0 && tmi != mi && ctor_init_forwards_to_cycle(c, tmi)) { lifted = 1; break; }
+        continue;
+      }
+      if (recv < 0) tmi = comp_self_call_mi(c, nid, tn);
+      else {
+        TyKind rt = infer_type(c, recv);
+        if (ty_is_object(rt)) tmi = call_target(c, nid, ty_object_class(rt), tn, 0, NULL);
+        /* a boxed receiver is dispatched on its class at run time, and the
+           dispatch hands the block on as a proc (`k.walk(&blk)` over a mixed
+           Array): it is a block that does not stop here whichever class owns
+           the method */
+        else if (rt == TY_POLY && an_user_defines_method(c, tn)) { lifted = 1; break; }
+      }
+      if (tmi < 0 || tmi == mi) continue;
+      if (c->scopes[tmi].is_lowered_yield) { lifted = 1; break; }
+      if (!c->scopes[tmi].blk_param) continue;
+      int seen = 0;
+      for (int i = 0; i < n && !seen; i++) seen = work[i] == tmi;
+      if (seen) continue;
+      if (work == local && n == (int)(sizeof local / sizeof *local)) {
+        work = sp_xmalloc((size_t)c->nscopes * sizeof *work);
+        memcpy(work, local, sizeof local);
+      }
+      work[n++] = tmi;
     }
-    if (recv < 0) tmi = comp_self_call_mi(c, nid, tn);
-    else {
-      TyKind rt = infer_type(c, recv);
-      if (ty_is_object(rt)) tmi = call_target(c, nid, ty_object_class(rt), tn, 0, NULL);
-      /* a boxed receiver is dispatched on its class at run time, and the
-         dispatch hands the block on as a proc (`k.walk(&blk)` over a mixed
-         Array): it is a block that does not stop here whichever class owns
-         the method */
-      else if (rt == TY_POLY && an_user_defines_method(c, tn)) return 1;
-    }
-    if (tmi < 0 || tmi == mi) continue;
-    if (c->scopes[tmi].is_lowered_yield) return 1;
-    /* the target is itself a forwarder: follow one link, which is as deep as
-       the shape goes in practice and keeps this terminating */
-    if (c->scopes[tmi].blk_param && c->scopes[tmi].blk_param[0] &&
-        a_scope_forwards_block_to_lowered_1(c, tmi)) return 1;
   }
-  return 0;
+  if (work != local) free(work);
+  return lifted;
 }
 
 /* Is a block handed to a builtin receiver's reopened yielding method run as
@@ -309,6 +301,10 @@ static int a_scope_takes_block(const Scope *m) {
   return m->yields || (m->blk_param && m->blk_param[0]);
 }
 static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const char *name) {
+  if (rt == TY_IO) {
+    CplanIOBlock io = cplan_io_block(c, id, name);
+    if (io.present) return io.takes;
+  }
   int own = core_of_type(rt), oci = own >= 0 ? comp_core_class(c, own) : -1;
   int omi = oci >= 0 ? call_target(c, id, oci, name, 0, NULL) : -1;
   if (omi >= 0 && core_reopen_calls_proc_form(own)) return a_scope_takes_block(&c->scopes[omi]);
@@ -316,9 +312,9 @@ static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const ch
   int tmi, fmi;
   if (rt == TY_BOOL && cplan_bool_sides(c, id, &tmi, &fmi))
     return (tmi >= 0 && a_scope_takes_block(&c->scopes[tmi])) || (fmi >= 0 && a_scope_takes_block(&c->scopes[fmi]));
-  /* (an Enumerator's, IO's or Class's own reopening is called, or spliced,
+  /* (an Enumerator's or Class's own reopening is called, or spliced,
      without one) */
-  if (omi >= 0 && (rt == TY_ENUMERATOR || rt == TY_IO || rt == TY_CLASS))
+  if (omi >= 0 && (rt == TY_ENUMERATOR || rt == TY_CLASS))
     return 0;
   int cores[2], n = 0;
   if (ty_is_hash(rt)) cores[n++] = CORE_HASH;
@@ -423,16 +419,18 @@ static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *cl
 }
 
 
-/* The Array block that becomes part of a first-class adjacent-run Enumerator. */
+/* The Array block that becomes part of a first-class run Enumerator
+   (chunk_while, slice_when, chunk, and slice_before and slice_after with a
+   block and no pattern). */
 int an_adjacent_predicate_mode(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  int mode = adjacent_run_mode(nt_str(nt, id, "name"));
-  if (!mode || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
+  if (!is_run_grouping(nt_str(nt, id, "name")) || nt_ref(nt, id, "arguments") >= 0 ||
+      nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || an_chunk_family_to_a(c, id) || an_reopen_owner(c, id, CORE_ARRAY) >= 0) return 0;
   switch (infer_type(c, recv)) {
-    case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return mode;
-    case TY_RANGE: return range_enum_redispatch(c, id) ? mode : 0;
+    case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return 1;
+    case TY_RANGE: return range_enum_redispatch(c, id);
     default: return 0;
   }
 }
@@ -515,7 +513,7 @@ int a_call_lifts_block(Compiler *c, int id) {
   }
   /* so is Fiber.blocking { }'s, which sp_Fiber_blocking_proc calls */
   if (sp_streq(name, "blocking") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Fiber")) return 1;
+      nt_name_is(nt, recv, SYM_FIBER)) return 1;
   /* ...and Thread.handle_interrupt(mask) { }'s, which
      sp_Thread_handle_interrupt_proc calls */
   if (sp_streq(name, "handle_interrupt") && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
@@ -576,6 +574,17 @@ int a_call_lifts_block(Compiler *c, int id) {
          the block as a real proc the same way */
       if (rt == TY_CLASS && class_recv_is_dynamic(c, recv)) {
         if (a_any_cmethod_takes_block(c, id, name)) return 1;
+      }
+      /* A reopened exception method takes a real proc. Its nearest
+         definer is picked at runtime, so check every planned arm for
+         captures and non-local returns. */
+      else if (rt == TY_EXCEPTION || (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt)))) {
+        int n, takes = 0;
+        CplanExcArm *arms = cplan_exc_arms(c, id, name, EXC_CALL, -1, &n);
+        for (int i = 0; i < n && !takes; i++)
+          takes = a_scope_takes_block(&c->scopes[arms[i].mi]);
+        free(arms);
+        if (takes) return 1;
       }
       /* a String reopening's yielding method runs its
          block through the method's proc-form clone (emit_reopen_block_call,
@@ -854,7 +863,7 @@ int an_program_makes_collector_enum(Compiler *c) {
   static const char *const names[] = { "map", "collect", "select", "filter", "find_all", "reject",
                                        "sort_by", "index", "find_index", "rindex", "find", "detect",
                                        "min_by", "max_by", "minmax_by", "flat_map", "collect_concat",
-                                       "filter_map", "group_by", "partition", NULL };
+                                       "filter_map", "group_by", "partition", "bsearch_index", "chunk", NULL };
   const NodeTable *nt = c->nt;
   if (memo_nt == nt && memo_n == nt->count) return memo;
   memo = 0;
@@ -910,7 +919,7 @@ static int an_program_reads_yielder_yield(Compiler *c) {
   const int *par = NULL;
   for (int id = 0; id < nt->count && !memo; id++) {
     int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-    if (r < 0 || !sp_streq(nt_str(nt, id, "name"), "yield")) continue;
+    if (r < 0 || !nt_name_is(nt, id, SYM_YIELD)) continue;
     /* (a Yielder is a value: `Fiber.yield v` names a class, and its value
        is what the fiber's next resume hands in, no Enumerator's block) */
     if (nt_is_const_ref_kind(nt_kind(nt, r))) continue;
@@ -968,20 +977,46 @@ int an_blockless_chunk_raises(Compiler *c, int id) {
   if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_ENUMERATOR) return 1;
   return rt == TY_POLY && !an_user_recv_defines_method(c, nm);
 }
-/* Is call id an `each { }` that, on a boxed receiver, takes the arm for a
-   collector's Enumerator? An Enumerable method's walk of its own receiver
-   (`self`, or the `__self` of a yielding method inlined at its call) is
-   not: it yields the items, whatever made them. */
+/* The name a walk over a value that is no collection reports. Inside one of
+   builtins/enumerable.rb's definitions (`v.minmax` is `__enum_minmax(v)`),
+   the walk of its own receiver is that method's: CRuby says
+   "undefined method 'minmax' for an instance of Integer", where the walk
+   named `each`. A call written as a block `index` runs find_index's copy
+   and raises with `index`. Anything else keeps its own name. */
+const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
+  Scope *s = id >= 0 ? comp_scope_of(c, id) : NULL;
+  if (!s || !s->name || strncmp(s->name, "__enum_", 7) != 0) return name;
+  if (recv >= 0) {
+    NodeKind rk = nt_kind(c->nt, recv);
+    const char *rn = rk == NK_LocalVariableReadNode ? nt_str(c->nt, recv, "name") : NULL;
+    if (rk != NK_SelfNode && !(rn && sp_streq(rn, "__self"))) return name;
+  }
+  /* a block index runs find_index's copy, and its walk raises with index */
+  const char *wa = s->def_node >= 0 ? nt_str(c->nt, s->def_node, "enum_walk_as") : NULL;
+  if (wa) return wa;
+  static char buf[4][96];
+  static int k;
+  char *o = buf[k++ & 3];
+  snprintf(o, 96, "%s", s->name + 7);
+  /* a clone's name carries `__<n>` (`__enum_any?__12`) */
+  char *cut = strstr(o + 1, "__");
+  if (cut) *cut = 0;
+  return o[0] ? o : name;
+}
+/* A collector reads the result of its each block. Enumerable's internal
+   walks normally only consume elements, but each_with_object passes the
+   user's block result back to each and returns the memo separately. */
 int an_each_collector_arm(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "each")) return 0;
+  if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_EACH)) return 0;
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || recv < 0) return 0;
   /* (an Enumerator's each reads through its enum_each_wrap hop) */
   if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") && nt_ref(nt, recv, "receiver") >= 0)
     recv = nt_ref(nt, recv, "receiver");
-  if (nt_kind(nt, recv) == NK_SelfNode) return 0;
-  if (nt_kind(nt, recv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, recv, "name"), "__self")) return 0;
+  if ((nt_kind(nt, recv) == NK_SelfNode ||
+       (nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_name_is(nt, recv, SYM_U_SELF))) &&
+      !is_with_object_alias(enum_walk_name(c, id, recv, NULL))) return 0;
   return an_program_makes_collector_enum(c) || an_program_reads_yielder_yield(c);
 }
 
@@ -1033,6 +1068,14 @@ int an_block_in_collector_arm(Compiler *c, int id) {
          nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR;
 }
 
+/* Does Ruby throw away every value the literal block of call id answers:
+   its call drops them (cplan_block_value_ignored: each, times, a method
+   whose yields drop them) and the block does not also run as the proc a
+   collector's Enumerator reads (an_block_in_collector_arm)? */
+int an_block_value_dropped(Compiler *c, int id) {
+  return id >= 0 && cplan_block_value_ignored(c, id) && !an_block_in_collector_arm(c, id);
+}
+
 /* The block of a call whose target hands the block on to a poly receiver, or
    to a method that keeps it. The target is yield-inlined, so the block is
    spliced into its body -- and lands on the dispatch or the keeper's call
@@ -1068,6 +1111,9 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
     return 1;
   if (an_block_in_collector_arm(c, id)) return 1;
   int cls, mi = a_block_call_target(c, id, 1, &cls, NULL, NULL, NULL);
+  /* a `new` on a boxed receiver, a Class value read out of a container: its dispatch hands the block to the
+     class's initialize as a real proc, which may keep it or run it as the object's (`instance_eval(&)`) */
+  if (mi < 0 && recv >= 0 && sp_streq(name, "new") && infer_type(c, recv) == TY_POLY) return 1;
   if (mi < 0) return 0;
   /* a yielding method a subclass overrides is not spliced: the cls_id switch
      calls its proc-form clone with the block as a real proc */
@@ -1193,10 +1239,8 @@ int a_scope_returns_a_yield(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
   /* an explicit `return yield ...` anywhere in the body */
-  for (int id = 0; id < nt->count; id++) {
-    if (c->nscope[id] != mi) continue;
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_ReturnNode) continue;
+  NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+    if (id >= c->node_cap || c->nscope[id] != mi) continue;
     if (a_subtree_has_yield(nt, nt_ref(nt, id, "arguments"), 0)) return 1;
   }
   /* the body's tail, which is the value a method without `return` answers */
@@ -1250,7 +1294,16 @@ const char *a_type_proc_block_param(Compiler *c, int create, int pn) {
   const char *bpn = nt_str(nt, bpar, "name");
   Scope *pbs = comp_scope_of(c, create);
   LocalVar *blv = (bpn && pbs) ? scope_local_intern(pbs, bpn) : NULL;
-  if (blv && blv->type == TY_UNKNOWN) { lv_set_type(blv, TY_PROC); blv->is_block_param = 1; }
+  if (blv) {
+    blv->is_block_param = 1;
+    /* A reassignment can store a non-Proc alongside the incoming block.
+       Keep the slot boxed through the write pass, including in a cell. */
+    if (subtree_writes_var(c, create, bpn, VW_LOCAL)) {
+      lv_set_type(blv, TY_POLY);
+      blv->rbs_seeded = 1;
+    }
+    else if (blv->type == TY_UNKNOWN) lv_set_type(blv, TY_PROC);
+  }
   return bpn;
 }
 
@@ -1326,7 +1379,10 @@ void mark_proc_captures(Compiler *c) {
   McBody *mc_bodies = NULL;
   for (int id = 0; id < nt->count; id++)
     if (a_proc_create_or_lifted(c, id) || a_block_forwarded_to_proc(c, id)) {
-      int body = a_proc_body(c, id); if (body >= 0) a_mark_subtree(c, body, inproc); }
+      int body = a_proc_body(c, id), pn = a_proc_params_node(c, id);
+      if (body >= 0) a_mark_subtree(c, body, inproc);
+      if (pn >= 0) a_mark_subtree(c, pn, inproc);
+    }
 
   /* Which proc frame each node belongs to: the INNERMOST proc whose body
      contains it, or -1 for the enclosing scope's own code. A local written in
@@ -1347,6 +1403,8 @@ void mark_proc_captures(Compiler *c) {
       if (!a_proc_create_or_lifted(c, id) && !a_block_forwarded_to_proc(c, id)) continue;
       int body = a_proc_body(c, id);
       if (body >= 0) a_count_subtree(c, body, pdepth, 0);
+      int pn = a_proc_params_node(c, id);
+      if (pn >= 0) a_count_subtree(c, pn, pdepth, 0);
     }
     int maxd = 0;
     for (int id = 0; id < nt->count; id++) {
@@ -1359,6 +1417,8 @@ void mark_proc_captures(Compiler *c) {
         if (pdepth[id] != d) continue;
         int body = a_proc_body(c, id);
         if (body >= 0) a_stamp_subtree(c, body, procof, id, 0);
+        int pn = a_proc_params_node(c, id);
+        if (pn >= 0) a_stamp_subtree(c, pn, procof, id, 0);
       }
   }
   free(pdepth);
@@ -1388,9 +1448,8 @@ void mark_proc_captures(Compiler *c) {
   }
   for (int qi = 0; qi < nql; qi++) {
     int q = ql[qi];
-    const char *qnames[64];
-    int qnn = a_param_slot_names(nt, a_proc_params_node(c, q), a_frame_cells_params(c, q, qproc[q]), qnames, 64);
-    for (int k = 0; k < qnn; k++) mp_add(&qix, qnames[k], -1, q);
+    a_index_frame_params(&qix, nt, q, a_proc_params_node(c, q),
+                         a_frame_cells_params(c, q, qproc[q]), qproc[q]);
   }
 
   for (int id = 0; id < nt->count; id++) {
@@ -1445,7 +1504,7 @@ void mark_proc_captures(Compiler *c) {
       const char *cnm2 = nt_str(nt, id, "name");
       int crecv2 = nt_ref(nt, id, "receiver");
       if (cnm2 && crecv2 >= 0 && nt_kind(nt, crecv2) == NK_ConstantReadNode &&
-          nt_str(nt, crecv2, "name") && sp_streq(nt_str(nt, crecv2, "name"), "ENV")) {
+          nt_name_is(nt, crecv2, SYM_ENV)) {
         int ern = 0; const int *ereqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &ern) : NULL;
         Scope *epbs = comp_scope_of(c, id);
         for (int ek = 0; ek < ern && ek < 2 && epbs; ek++) {
@@ -1463,7 +1522,7 @@ void mark_proc_captures(Compiler *c) {
       const char *fbn = nt_str(nt, id, "name");
       int fbr = nt_ref(nt, id, "receiver");
       if (fbn && sp_streq(fbn, "blocking") && fbr >= 0 && nt_kind(nt, fbr) == NK_ConstantReadNode &&
-          nt_str(nt, fbr, "name") && sp_streq(nt_str(nt, fbr, "name"), "Fiber")) {
+          nt_name_is(nt, fbr, SYM_FIBER)) {
         int frn = 0; const int *freqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &frn) : NULL;
         Scope *fbs = frn > 0 ? comp_scope_of(c, id) : NULL;
         const char *fpn = fbs ? nt_str(nt, freqs[0], "name") : NULL;
@@ -1533,19 +1592,12 @@ void mark_proc_captures(Compiler *c) {
              nested block with nowhere to read the enclosing loop variable, and
              the emitter had to reject the whole program. */
           int q_is_proc = qproc[q];
-          int q_is_block = !q_is_proc;   /* listed: a proc or a block call */
-          /* The cell is fresh for every iteration (#4462), the binding Ruby
-             gives each, so a `proc {}` / lambda / Fiber / Thread body that
-             outlives its iteration shares it too: kept by value, its writes
-             to the parameter were lost. */
-          if (!q_is_proc && !q_is_block) continue;
-          const char *qnames[64];
-          int qnn = a_param_slot_names(nt, a_proc_params_node(c, q), a_frame_cells_params(c, q, q_is_proc), qnames, 64);
-          int has = 0;
-          for (int k = 0; k < qnn && !has; k++) if (sp_streq(qnames[k], nm)) has = 1;
-          if (!has) continue;
+          /* The index already established that q binds nm. A closure
+             in a default sees earlier slots of this same frame too. */
           int qb = a_proc_body(c, q);
-          if (qb >= 0 && mc_body_contains(nt, qb, id, mc_bidx, mc_nroots, &mc_bodies, &mc_nbodies, &mc_capbodies)) {
+          int pnq = q_is_proc ? a_proc_params_node(c, q) : -1;
+          if ((qb >= 0 && mc_body_contains(nt, qb, id, mc_bidx, mc_nroots, &mc_bodies, &mc_nbodies, &mc_capbodies)) ||
+              (pnq >= 0 && mc_body_contains(nt, pnq, id, mc_bidx, mc_nroots, &mc_bodies, &mc_nbodies, &mc_capbodies))) {
             owned_q = 1; shadow = !q_is_proc;
           }
         }
