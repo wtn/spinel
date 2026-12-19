@@ -1712,8 +1712,12 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
     if (why) return fx_denied(recv, name, argc, argv, blk, why);
     return fx_invoke_b(m, recv, argc, argv, blk);
   }
-  /* an undef of the name hides the builtin method too */
-  if (fx_undef_hides(recv, fx_name_sym(name))) fx_no_method(recv, name, FX_MISS_METHOD);
+  /* an undef of the name hides the builtin method too; method_missing
+     answers, as for any method the class lacks */
+  if (fx_undef_hides(recv, fx_name_sym(name))) {
+    if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
+    fx_no_method(recv, name, FX_MISS_METHOD);
+  }
   /* an instance of a subclass of BasicObject has no builtin method of
      Kernel or Object: method_missing, or a NoMethodError */
   if (fx_basic_only(recv, name)) {
