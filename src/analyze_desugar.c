@@ -34459,8 +34459,22 @@ int desugar_builtin_scalar_defs(Compiler *c) {
        program's method of the name) */
     if (nt_int(nt, id, "prim_alias_call", 0)) continue;
     const char *cn0 = nt_str(nt, id, "name");
+    /* a send of a literal name (`3.send(:near, 3)`), which desugar_public_send_recv retargets onto the name later and
+       keeps this call's copy: a method the program adds to `module Comparable` is the site's as a written call is */
+    int sent_lit = 0;
+    if (cn0 && (sp_streq(cn0, "send") || sp_streq(cn0, "__send__") || sp_streq(cn0, "public_send")) &&
+        nt_ref(nt, id, "receiver") >= 0) {
+      int sa = 0; const int *sv = nt_call_args(nt, id, &sa);
+      NodeKind sk = sa >= 1 ? nt_kind(nt, sv[0]) : NK_NilNode;
+      const char *sn = sk == NK_SymbolNode ? nt_str(nt, sv[0], "value") : sk == NK_StringNode ? nt_str(nt, sv[0], "content") : NULL;
+      if (sn && *sn) { cn0 = sn; sent_lit = 1; }
+    }
     int bx = -1, gd = -1;
-    for (int k = 0; k < SP_BX_N && gd < 0; k++) {
+    /* (a method the program adds to `module Comparable` is found ahead of a reopening of Integer or Float that
+       defines the name too: the call's copy answers the other Comparable classes, and an Integer or Float that
+       defines it itself keeps the ordinary call, below) */
+    for (int k0 = 0; k0 < SP_BX_N && gd < 0; k0++) {
+      int k = k0 == 0 ? SP_BX_COMPARABLE : k0 <= SP_BX_COMPARABLE ? k0 - 1 : k0;
       int idx = sp_builtin_extra_name_index(k, cn0);
       if (idx >= 0 && gdef[k] && gdef[k][idx] >= 0) { bx = k; gd = gdef[k][idx]; break; }
       if (!cn0) continue;
@@ -34468,6 +34482,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
         if (sp_streq(odef_name[k][m], cn0) && odef_def[k][m] >= 0) { bx = k; gd = odef_def[k][m]; break; }
     }
     if (gd < 0) continue;
+    if (sent_lit && (bx != SP_BX_COMPARABLE || !nt_int(nt, gd, "bx_own", 0) || nt_int(nt, gd, "bx_prev", 0) > 0 || nt_int(nt, gd, "bx_opaque", 0))) continue;
     /* a private or protected method's copy takes no call with an explicit
        receiver other than self (`__self` in a copy); with more than one
        version, the one the call picks answers (desugar_builtin_scalar_calls) */
