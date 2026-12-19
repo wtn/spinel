@@ -596,6 +596,31 @@ static sp_RbVal fx_hook_to_str(int cls_id, void *p, int *found) {
   return r;
 }
 
+/* The to_json of an object of the program that the json generator reaches
+   (JSON.generate, JSON.dump, a nested value): its String, called with a
+   State, or NULL for an object with none, which the generator writes as its
+   to_s. */
+static const char *fx_hook_to_json(sp_RbVal v, void *w) {
+  (void)w;
+  if (v.tag != SP_TAG_OBJ || v.cls_id < 0 || !v.v.p) return NULL;
+  FxMethod *m = fx_find_method(fx_lookup_class(v), sp_sym_intern("to_json"));
+  if (!m) return NULL;
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal json, st = sp_box_nil();
+  if (fx_const_lookup(L.object, sp_sym_intern("JSON"), &json) && fx_class_value(json)) {
+    SP_GC_ROOT_RBVAL(json);
+    sp_RbVal sk;
+    if (fx_const_lookup(fx_class_value(json), sp_sym_intern("State"), &sk)) st = fx_send(sk, "new", 0, NULL);
+  }
+  SP_GC_ROOT_RBVAL(st);
+  sp_RbVal r = fx_invoke(m, v, st.tag == SP_TAG_NIL ? 0 : 1, &st);
+  if (L.ctl != FX_CTL_NONE) return NULL;
+  SP_GC_ROOT_RBVAL(r);
+  if (!sp_rbval_is_string(r))
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected String)", sp_poly_class_name(r)));
+  return sp_rbval_string_bytes(r);
+}
+
 /* A class with a singleton to_str, for a Class value in a String slot
    (sp_poly_arg_str_chk_slow): found is 0 for a class with none. */
 static sp_RbVal fx_hook_class_to_str_u(sp_Class c, int *found) {
@@ -673,6 +698,7 @@ static void fx_array_init(void) {
   sp_obj_to_a_fn = fx_hook_to_a;
   sp_obj_to_int_fn = fx_hook_to_int;
   sp_obj_to_str_fn = fx_hook_to_str;
+  sp_obj_to_json_fn = fx_hook_to_json;
   sp_class_user_to_str_fn = fx_hook_class_to_str;
   sp_obj_to_path_fn = fx_hook_to_path;
   sp_bm_desc_fn = fx_method_desc_hook;
