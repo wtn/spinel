@@ -13,6 +13,8 @@
 # only when an idle helper stole it before its first run, which happens on a
 # lightly loaded machine, so the test pins the placement under load.
 ENV["SPINEL_WORKERS"] = "4"
+# (each sibling on its own helper: SPINEL_PLACE_SIBLINGS=2 would put the two on one)
+ENV["SPINEL_PLACE_SIBLINGS"] = "1"
 ENV["RUBY_THREAD_TIMESLICE"] = "100"
 
 def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
