@@ -3498,6 +3498,15 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	grep -q 'strict_setter_instance_side.rb:13: an attribute writer given a Array' "$$tmp/w.err" || { echo "inline-rbs-test: FAIL (strict_setter_instance_side: the write was not refused for its slot)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
 	if $(SPINEL) $(IRB)/strict_setter_class_side.rb --strict-rbs -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1; then echo "inline-rbs-test: FAIL (strict_setter_class_side compiled)"; ok=0; fi; \
 	grep -q -e 'strict_setter_class_side.rb:9: --strict-rbs:.*@items is declared Array\[String\] at .*strict_setter_class_side.rb:5 but this assigns Array\[Integer\]' "$$tmp/w.err" || { echo "inline-rbs-test: FAIL (strict_setter_class_side: the class object's writer was not checked against its declaration)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	if SP_COLLECT_ERRORS=1 $(SPINEL) $(IRB)/strict_boxed_slots.rb --strict-rbs -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1; then echo "inline-rbs-test: FAIL (strict_boxed_slots compiled)"; ok=0; fi; \
+	grep -q -e 'strict_boxed_slots.rb:27: --strict-rbs:.*parameter s of echo is declared String at .*strict_boxed_slots.rb:14 but this call passes Integer' "$$tmp/w.err" && \
+	grep -q -e 'strict_boxed_slots.rb:18: --strict-rbs:.*Box#pick is declared to return String at .*strict_boxed_slots.rb:17 but this returns Integer' "$$tmp/w.err" && \
+	grep -q -e 'strict_boxed_slots.rb:22: --strict-rbs:.*@g is declared String at .*strict_boxed_slots.rb:8 but this assigns Integer' "$$tmp/w.err" || { echo "inline-rbs-test: FAIL (strict_boxed_slots: a boxed String parameter, return or ivar was not checked against its declaration)"; sed -n 1,6p "$$tmp/w.err"; ok=0; }; \
+	$(SPINEL) $(IRB)/strict_boxed_slots_ok.rb --strict-rbs -c --no-line-map -o "$$tmp/w.c" >"$$tmp/w.err" 2>&1 || { echo "inline-rbs-test: FAIL (strict_boxed_slots_ok: a true boxed slot was refused)"; sed -n 1,5p "$$tmp/w.err"; ok=0; }; \
+	if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/w.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/wb" 2>/dev/null; then \
+	  "$$tmp/wb" > "$$tmp/wb.out" 2>"$$tmp/wb.err"; rc=$$?; [ $$rc -eq 0 ] || { echo "inline-rbs-test: FAIL (strict_boxed_slots_ok exited $$rc; CRuby exits 0)"; ok=0; }; \
+	  cmp -s "$$tmp/wb.out" $(IRB)/strict_boxed_slots_ok.expected || { echo "inline-rbs-test: FAIL (strict_boxed_slots_ok output differs from CRuby)"; ok=0; }; \
+	else echo "inline-rbs-test: FAIL (strict_boxed_slots_ok: C did not compile)"; ok=0; fi; \
 	for g in mixin_hint_module_first mixin_hint_class_first; do \
 	  $(SPINEL) $(IRB)/mixin_class_hint.rb --rbs $(IRB)/sig/$$g -c --no-line-map -o "$$tmp/h.c" 2>"$$tmp/h.err" || { echo "inline-rbs-test: FAIL ($$g: a class's --rbs signature beside the module's stopped the compile)"; sed -n 1,5p "$$tmp/h.err"; ok=0; }; \
 	  if $(CC) -O0 -Ilib $(RBS_SEED_STRICT) "$$tmp/h.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/hx" 2>/dev/null; then \
