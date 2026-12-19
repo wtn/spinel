@@ -2860,6 +2860,12 @@ spinel: 1 refusal, nothing written
 == test/reject/new_receiver_class_method_still_reached.rb [promote] rc=1
 spinel: test/reject/new_receiver_class_method_still_reached.rb:6: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written
+== test/reject/object_alias_yield_block_call.rb [default] rc=1
+spinel: test/reject/object_alias_yield_block_call.rb:9: a call with a block, by an alias, of a reopened Object's yielding method is not supported by AOT compilation
+spinel: 1 refusal, nothing written
+== test/reject/object_alias_yield_block_call.rb [promote] rc=1
+spinel: test/reject/object_alias_yield_block_call.rb:9: a call with a block, by an alias, of a reopened Object's yielding method is not supported by AOT compilation
+spinel: 1 refusal, nothing written
 == test/reject/object_builtin_alias_late_include.rb [default] rc=1
 spinel: test/reject/object_builtin_alias_late_include.rb:9: K#old_to_s: alias of the builtin to_s that the class later overrides is not supported; see docs/limitations.md
 == test/reject/object_builtin_alias_late_include.rb [promote] rc=1

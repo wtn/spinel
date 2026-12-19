@@ -8123,6 +8123,9 @@ int emit_root_reopen_call(Compiler *c, int id, Buf *b, const NodeTable *nt, int 
 }
 static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi) {
   if (emit_reopen_block_call(c, id, recv, mi, NULL, b)) return 1;
+  /* (a yielding method has no function of its own, and its clone is made only for a name a call reaches: an alias's call is refused) */
+  if (c->scopes[mi].yields && scope_proc_form_of(c, mi) < 0 && nt_ref(nt, id, "block") >= 0)
+    unsupported_feature(c, id, "a call with a block, by an alias, of a reopened Object's yielding method is not supported by AOT compilation");
   if (g_plan_check) ucall_observe(c, id, mi, ci, 0);
   /* a top-level def takes no self: the receiver runs for its effect, then the call */
   int top = c->scopes[mi].class_id < 0;
