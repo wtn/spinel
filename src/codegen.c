@@ -26137,6 +26137,10 @@ static int program_needs_class_machinery(Compiler *c) {
   /* ...and a class that mixes a module in: module-aware dispatch and
      Module#include? / < walk the chain with the module (sp_class_le_mod) */
   if (c->ntoplevel_includes > 0) return 1;
+  /* the declaration and hook of sp_bsub_cls_of (an Array, Hash, String,
+     Time or Range subclass) need its body, which the bank writes, even for a
+     subclass with no instance of its own */
+  if (program_has_arysub(c)) return 1;
   /* a method_defined? only the run time answers reads the table the bank
      writes (emit_refl_method_defined) */
   if (refl_md_dynamic_used(c)) return 1;
