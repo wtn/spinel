@@ -29269,7 +29269,72 @@ static void own_enum_to_enum(NodeTable *nt, int id, const char *mname) {
   free(lamreq);
   free(pre);
 }
+/* The own Enumerable methods that open with `return to_enum(:name, <their parameters, in order>) unless block_given?`
+   (enum_for too, no size block): a blockless call of one answers that Enumerator, so `recv.to_enum(:name)` on a builtin
+   receiver may be the call `recv.name` */
+static char **g_enum_guarded = NULL;
+static int g_enum_guarded_n = 0;
+int an_enum_own_guarded(const char *nm) {
+  for (int i = 0; nm && i < g_enum_guarded_n; i++) if (sp_streq(g_enum_guarded[i], nm)) return 1;
+  return 0;
+}
+static void own_enum_guard_note(const NodeTable *nt, int def, const char *nm) {
+  int ok = 0, pn = nt_ref(nt, def, "parameters"), body = nt_ref(nt, def, "body");
+  int nreq = 0, nopt = 0, npost = 0, nkw = 0;
+  const int *reqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &nreq) : NULL;
+  const int *opts = pn >= 0 ? nt_arr(nt, pn, "optionals", &nopt) : NULL;
+  if (pn >= 0) { nt_arr(nt, pn, "posts", &npost); nt_arr(nt, pn, "keywords", &nkw); }
+  int plain = pn < 0 || (npost == 0 && nkw == 0 && nt_ref(nt, pn, "rest") < 0 && nt_ref(nt, pn, "keyword_rest") < 0 &&
+                         nt_ref(nt, pn, "block") < 0);
+  int bn = 0; const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (plain && bn > 0 && nt_is_cond_kind(nt_kind(nt, bb[0])) && nt_ref(nt, bb[0], "subsequent") < 0) {
+    int g = bb[0], stm = nt_ref(nt, g, "statements"), sn = 0;
+    const int *sb = stm >= 0 ? nt_arr(nt, stm, "body", &sn) : NULL;
+    int pred = nt_ref(nt, g, "predicate");
+    int guard_ok = 0;
+    if (nt_kind(nt, g) == NK_IfNode) {
+      if (pred >= 0 && nt_kind(nt, pred) == NK_CallNode && nt_str(nt, pred, "name") && sp_streq(nt_str(nt, pred, "name"), "!")) {
+        pred = nt_ref(nt, pred, "receiver"); guard_ok = 1;
+      }
+    }
+    else guard_ok = 1;
+    if (guard_ok && pred >= 0 && nt_kind(nt, pred) == NK_CallNode && nt_ref(nt, pred, "receiver") < 0 &&
+        nt_str(nt, pred, "name") && sp_streq(nt_str(nt, pred, "name"), "block_given?") && sn == 1 &&
+        nt_kind(nt, sb[0]) == NK_ReturnNode) {
+      int rc = 0; const int *rv = nt_call_args(nt, sb[0], &rc);
+      if (rc == 1 && nt_kind(nt, rv[0]) == NK_CallNode) {
+        int call = rv[0], recv = nt_ref(nt, call, "receiver"), ac = 0;
+        const char *cn = nt_str(nt, call, "name");
+        const int *av = nt_call_args(nt, call, &ac);
+        if (cn && (sp_streq(cn, "to_enum") || sp_streq(cn, "enum_for")) &&
+            (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && nt_ref(nt, call, "block") < 0 &&
+            ac == 1 + nreq + nopt && nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), nm)) {
+          ok = 1;
+          for (int k = 0; k < nreq + nopt && ok; k++) {
+            int pr = k < nreq ? reqs[k] : opts[k - nreq];
+            const char *pnm = nt_str(nt, pr, "name");
+            ok = nt_kind(nt, av[k + 1]) == NK_LocalVariableReadNode && pnm && nt_str(nt, av[k + 1], "name") &&
+                 sp_streq(nt_str(nt, av[k + 1], "name"), pnm);
+          }
+        }
+      }
+    }
+  }
+  int at = -1;
+  for (int i = 0; i < g_enum_guarded_n; i++) if (sp_streq(g_enum_guarded[i], nm)) at = i;
+  if (ok && at < 0) {
+    char **g = (char **)realloc(g_enum_guarded, sizeof(char *) * (size_t)(g_enum_guarded_n + 1));
+    if (!g) return;
+    g_enum_guarded = g;
+    g_enum_guarded[g_enum_guarded_n++] = sp_xstrdup(nm);
+  }
+  else if (!ok && at >= 0) {
+    free(g_enum_guarded[at]);
+    g_enum_guarded[at] = g_enum_guarded[--g_enum_guarded_n];
+  }
+}
 static int own_enum_generic(NodeTable *nt, BiRoots *br, int def, const char *cls) {
+  { const char *gdn = nt_str(nt, def, "name"); if (gdn) own_enum_guard_note(nt, def, gdn); }
   int copy = nt_clone_subtree(nt, def);
   if (copy < 0) return -1;
   bi_self_to_local(nt, br, copy, cls, 1);
@@ -29530,7 +29595,7 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
    reaches those calls. 2 when such a name may be built (an interpolation at
    the send, or a local some write of which builds one), so any method can
    be meant; 1 when only names the program spells can; 0 for neither. */
-static int bi_program_calls_late(const NodeTable *nt, int n0) {
+static int bi_program_calls_late(const NodeTable *nt, int n0, int nbuiltin) {
   int late = 0;
   /* the locals some write of which builds a name, collected once: a scan of
      the writes per held site was a walk of the table per `&blk` forward */
@@ -29570,6 +29635,15 @@ static int bi_program_calls_late(const NodeTable *nt, int n0) {
         if (mac < 1) continue;
         if (nt_kind(nt, mav[0]) != NK_SymbolNode && nt_kind(nt, mav[0]) != NK_StringNode) held = mav[0];
         else { if (late < 1) late = 1; continue; }
+      }
+      /* (`recv.to_enum(:name)` on a builtin receiver becomes `recv.name` in the fixpoint: for a method a
+         reopening of Enumerable adds, a name it spells) */
+      else if ((sp_streq(nm, "to_enum") || sp_streq(nm, "enum_for")) && nt_ref(nt, id, "receiver") >= 0) {
+        int tac; const int *tav = nt_call_args(nt, id, &tac);
+        if (tac >= 1 && nt_kind(nt, tav[0]) == NK_SymbolNode && late < 1 &&
+            builtin_enum_name_index(nt_str(nt, tav[0], "value")) >= nbuiltin &&
+            an_enum_own_guarded(nt_str(nt, tav[0], "value"))) late = 1;
+        continue;
       }
       else if (is_send_family(nm)) {
         int sac; const int *sav = nt_call_args(nt, id, &sac);
@@ -29855,7 +29929,7 @@ int desugar_builtins(Compiler *c) {
      Symbol or a String, a reopening's own method, or any name where a send
      builds one. An unreachable copy reaches no C, but its block parameters
      still put their names in the symbol table (the Proc#parameters names interned after the passes). */
-  int late = bi_program_calls_late(nt, n0);
+  int late = bi_program_calls_late(nt, n0, nbuiltin);
   ANameHash spelled; memset(&spelled, 0, sizeof spelled);
   /* (a method_missing of the program's that sends the name it is given
      takes the name of any call the program writes: `w.partition`) */

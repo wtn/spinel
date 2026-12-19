@@ -440,6 +440,7 @@ int an_rational_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Rational
 int an_defines_for_class_value(Compiler *c, const char *name);
 int an_enum_own_find_index(Compiler *c, int id);
 int an_enum_prog_method(Compiler *c, const char *nm);
+int an_enum_own_guarded(const char *nm);
 /* Can no method of the program take `name`: no def of it or of method_missing, and no alias, define_method, attr_* or Struct / Data member that names it (or names a method only the run time knows)? */
 int an_name_binder_free(Compiler *c, const char *name);
 /* ...as how asks (NB_*): does no def (NB_NO_DEFS: no def counts), alias, define_method, attr_* or Struct / Data
