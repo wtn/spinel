@@ -29014,6 +29014,11 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
    |i| }, File.open / IO.open, a Struct's to_h, the __enum_ rewrites onto
    builtins/enumerable.rb, and a call to a user method that yields (answers
    changed in bit 0, and bit 1 for the loop's continue) */
+/* a call by an alias's name (`alias tap3 tap2`) of the method scope mi */
+static int pf_alias_name_call(Compiler *c, const char *name, int mi) {
+  const Scope *s = &c->scopes[mi];
+  return s->name && !sp_streq(s->name, name);
+}
 static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id, int block, const char *name, int recv) {
   int changed = 0;
   /* ENV's conflict block sees the incoming value before String conversion. */
@@ -29248,7 +29253,8 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       else if (ty_is_array(rt0) || ty_is_obj_array(rt0) || ty_is_hash(rt0)) {
         const CallPlan rp = cplan_user_fresh(c, id);
         if (rp.mi >= 0 && rp.via == UC_REOPEN &&
-            rp.owner_ci == comp_core_class(c, ty_is_hash(rt0) ? CORE_HASH : CORE_ARRAY) &&
+            (rp.owner_ci == comp_core_class(c, ty_is_hash(rt0) ? CORE_HASH : CORE_ARRAY) ||
+             (rp.owner_ci == comp_core_class(c, CORE_OBJECT) && pf_alias_name_call(c, name, rp.mi))) &&
             c->scopes[rp.mi].yields)
           mi = rp.mi;
       }
