@@ -119,6 +119,27 @@ grid = { Pt.new(1, 2) => :here }
 p grid[Pt.new(1, 2)]
 p grid[Pt.new(2, 1)]
 
+# slice hashes a matching key for lookup and insertion.
+class SliceKey
+  attr_reader :hash_calls
+
+  def initialize
+    @hash_calls = 0
+  end
+
+  def hash
+    @hash_calls += 1
+    15
+  end
+end
+key = SliceKey.new
+source = { key => 1 }
+before = key.hash_calls
+part = source.slice(key)
+p [part.values, key.hash_calls - before]
+missing = SliceKey.new
+p [source.slice(missing), missing.hash_calls]
+
 # splat, ... and anonymous forwarding
 def three(a, b, c) = [a, b, c]
 args = [1, 2]

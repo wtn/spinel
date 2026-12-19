@@ -12,6 +12,8 @@ a = Key.new
 h[a] = 1
 h[Key.new] = 2
 p h.size, h[a], h[Key.new], h.key?(a)
+p h.slice.compare_by_identity?, h.slice(Key.new, a).values
+p Hash.new(:absent).slice.default
 h[:s] = 3
 p h[:s], h.compare_by_identity?
 g = { Key.new => 1 }
