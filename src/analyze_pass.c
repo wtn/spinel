@@ -29494,7 +29494,9 @@ static int cs_proc_followed(const NodeTable *nt, int node) {
     return 1;
   case NK_CallNode:
     nt_call_args(nt, node, &argc);
-    return argc == 0;
+    /* (a receiverless call of a def with arguments answers the proc its
+       body ends in: `def pick(f) = f ? A : B`) */
+    return argc == 0 || nt_ref(nt, node, "receiver") < 0;
   default:
     return 0;
   }
@@ -29558,7 +29560,7 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
     TyKind art = rcv >= 0 ? infer_type(c, rcv) : TY_UNKNOWN;
     nt_call_args(nt, recv, &nargs);
     MethodLookup ml = { .def_class = -1 };
-    if (!an || depth > 4 || nargs != 0) return 0;
+    if (!an || depth > 4 || (nargs != 0 && rcv >= 0)) return 0;
     if (rcv < 0 || ty_is_object(art)) {
       Scope *cs = comp_scope_of(c, recv);
       int cls = rcv >= 0 ? ty_object_class(art) : cs ? cs->class_id : -1;
@@ -29572,6 +29574,7 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
       }
     }
     else return 0;
+    if (nargs != 0) return 0;
     char ivn[300];
     snprintf(ivn, sizeof ivn, "@%s", an);
     NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
