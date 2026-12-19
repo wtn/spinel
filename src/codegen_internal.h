@@ -1784,6 +1784,7 @@ void emit_retf_return(int eid, int has_retval, Buf *b);
 void emit_main_exit(Buf *b);
 /* The assignment target for an inlined method's parameter, spelled by the same
    rule that declared it (a cell-promoted one is `(*_cell_x)`). See codegen.c. */
+void emit_inlined_rbs_need_box(Compiler *c, Scope *m, int tag, Buf *b, int din);
 int emit_inlined_param_target(Compiler *c, Scope *m, const char *pname,
                               const char *rn, Buf *b);
 /* A Proc local held in a cell or a capture field: its raw int slot as the

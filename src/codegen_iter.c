@@ -576,6 +576,7 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
     ren_unpark(&park);
     buf_puts(b, pc ? ");\n" : ";\n");
   }
+  emit_inlined_rbs_need_box(c, m, tag, b, din);
   view_unbind(argov_saved);
 }
 
