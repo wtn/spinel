@@ -17444,6 +17444,21 @@ static int guard_return_of(const NodeTable *nt, int call) {
   }
   return -1;
 }
+/* Is receiver node `recv` of a to_enum a local or a `Const.new` with no arguments, which a later read gives what it
+   gives now? */
+static int te_lazy_name_ok(const char *m) {
+  static const char *const cls[] = { "Array", "Hash", "String", "Range", "Integer", "Float", "Symbol", "Enumerator", "Object", "Struct", "IO", "Time", NULL };
+  if (builtin_enum_name_index(m) >= 0 || poly_blockless_enum_name(m) || is_each_walk(m) || builtin_object_method_known(m)) return 0;
+  for (int k = 0; cls[k]; k++) if (builtin_method_known(cls[k], m)) return 0;
+  return 1;
+}
+static int te_lazy_recv_ok(const NodeTable *nt, int recv) {
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_LocalVariableReadNode) return 1;
+  return rk == NK_CallNode && nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "new") &&
+         nt_ref(nt, recv, "arguments") < 0 && nt_ref(nt, recv, "block") < 0 && nt_ref(nt, recv, "receiver") >= 0 &&
+         nt_kind(nt, nt_ref(nt, recv, "receiver")) == NK_ConstantReadNode;
+}
 static int desugar_to_enum(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -17490,6 +17505,39 @@ static int desugar_to_enum(Compiler *c) {
       if (has_block) nt_node_set_ref(nt, id, "block", -1);
       comp_grow_node_arrays(c);
       c->nscope[empty] = c->nscope[id];
+      changed = 1;
+      continue;
+    }
+    /* `recv.to_enum(:m)` of a boxed receiver, m other than each: the Enumerator is built lazily, as CRuby's is,
+       `Enumerator.new { |__ey| recv.m { |*__ev| __ey.yield(*__ev) } }`, so a receiver with no m raises its
+       NoMethodError when the Enumerator is iterated. The receiver is a local, or a `Const.new`, which reads
+       nothing the later run would see differently. */
+    if (rt == TY_POLY && recv >= 0 && !self_recv && extra == 0 && szb < 0 && !has_block && !sp_streq(m, "each") && te_lazy_name_ok(m) &&
+        te_lazy_recv_ok(nt, recv) && !an_user_defines_or_reads(c, nt_str(nt, id, "name")) &&
+        !program_makes_method(nt, n0, nt_str(nt, id, "name"))) {
+      int lbase = nt->count, lencl = c->nscope[id];
+      int lrecv = nt_clone_subtree(nt, recv);
+      if (nt_kind(nt, recv) == NK_LocalVariableReadNode) nt_node_set_int(nt, lrecv, "depth", nt_int(nt, recv, "depth", 0) + 1);
+      int fyield = te_yield_step(nt);
+      int evrest = nt_new_node(nt, "RestParameterNode"); nt_node_set_str(nt, evrest, "name", "__ev");
+      int inner_params = nt_new_node(nt, "ParametersNode"); nt_node_set_ref(nt, inner_params, "rest", evrest);
+      int inner_bp = nt_new_node(nt, "BlockParametersNode"); nt_node_set_ref(nt, inner_bp, "parameters", inner_params);
+      int inner_blk = nt_new_node(nt, "BlockNode");
+      nt_node_set_ref(nt, inner_blk, "parameters", inner_bp);
+      nt_node_set_ref(nt, inner_blk, "body", te_stmts1(nt, fyield));
+      int mcall = te_call(nt, lrecv, m, -1, inner_blk);
+      int eyreq = nt_new_node(nt, "RequiredParameterNode"); nt_node_set_str(nt, eyreq, "name", "__ey");
+      int outer_params = nt_new_node(nt, "ParametersNode"); nt_node_set_arr(nt, outer_params, "requireds", &eyreq, 1);
+      int outer_bp = nt_new_node(nt, "BlockParametersNode"); nt_node_set_ref(nt, outer_bp, "parameters", outer_params);
+      int outer_blk = nt_new_node(nt, "BlockNode");
+      nt_node_set_ref(nt, outer_blk, "parameters", outer_bp);
+      nt_node_set_ref(nt, outer_blk, "body", te_stmts1(nt, mcall));
+      nt_node_set_str(nt, id, "name", "new");
+      nt_node_set_ref(nt, id, "receiver", te_const(nt, "Enumerator"));
+      nt_node_set_ref(nt, id, "arguments", -1);
+      nt_node_set_ref(nt, id, "block", outer_blk);
+      comp_grow_node_arrays(c);
+      comp_stamp_new_scope(c, lbase, lencl);
       changed = 1;
       continue;
     }
