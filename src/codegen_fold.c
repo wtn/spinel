@@ -1983,7 +1983,12 @@ static int emit_gsub_block_split(Compiler *c, int id, int recv, Buf *b) {
     buf_printf(g_pre, "_t%d = %s;\n", tres, dval.p ? dval.p : "sp_box_nil()");
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
     char rt[32]; snprintf(rt, sizeof rt, "_t%d", tres);
-    emit_unbox_text(c, repr_as_ty(c, id), rt, b);
+    /* (a slot that reads the call as a String handle, a method answering
+       one, takes the box's handle: the bytes did not build there) */
+    Repr r = repr_of(c, id);
+    if (r.kind != RK_BOXED && repr_as_ty(c, id) == TY_STRING && (native_handle_wanted(c, id) || repr_native_call_handle(c, id)))
+      buf_printf(b, "sp_poly_as_strbuf(%s)", rt);
+    else emit_unbox_text(c, repr_as_ty(c, id), rt, b);
   }
   free(spre.p); free(sval.p); free(dpre.p); free(dval.p);
   return ok;
