@@ -1241,6 +1241,10 @@ an Integer Range by another way (the answer of a method that returns its
 argument, say) raises ArgumentError (`bad value for range`) there. A literal
 Range of Symbols (`:a..:e`) is such a boxed Range too.
 
+#### A `Range#to_json` the program defines, and a Range of Floats, Strings, Times or objects
+
+With `require "json"`, `JSON.generate` calls a program's `Range#to_json` (also one from an included module) for an Integer Range. A program that defines the method and has a Range of Floats, Strings, Times or objects is refused at the `def`: the method has a body for an Integer Range alone, and the generator would write `"a..c"` for the other kinds where CRuby calls the method.
+
 #### A String Range keeps the String objects of its endpoints
 
 A Range of Strings keeps the String objects its endpoints were made from,
