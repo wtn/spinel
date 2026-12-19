@@ -393,9 +393,13 @@ end
 # The bare spec plus the with-block spec in one 10-column row; a side the
 # probe could not prove is the -1/NULL sentinel quartet (never fires).
 NO_SPEC = [-1, -1, nil, nil]
+# slice_after with a block takes no pattern, but CRuby's error for one is "both pattern and block are
+# given", not an arity message, so the probe proves no count
+BLOCK_PINS = { "slice_after" => [0, 0, nil, "0"] }
 def full_spec_of(recv, m, private_ok: false)
   bare = spec_of(recv, m, private_ok: private_ok)
   blk = spec_of(recv, m, block: true, private_ok: private_ok)
+  blk ||= BLOCK_PINS[m.to_s] if bare == [1, 1, "1", "1"]
   return nil if bare.nil? && blk.nil?
   [*(bare || NO_SPEC), *(blk || NO_SPEC)]
 end
