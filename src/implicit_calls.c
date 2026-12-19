@@ -368,6 +368,16 @@ int ic_call_converts_to_str(Compiler *c, int id) {
   int mi = cplan_user_fresh(c, id).mi;
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
+  /* (a splat binds no parameter statically: an object beside it reaches a String parameter, which the splat call
+     converts at run time) */
+  for (int a = 0; a < an; a++) {
+    if (nt_kind(nt, av[a]) != NK_SplatNode) continue;
+    for (int i = 0; i < m->nparams; i++) {
+      LocalVar *lv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+      if (lv && lv->type == TY_STRING) return 1;
+    }
+    break;
+  }
   ArgLayout L;
   call_layout(c, m, av, an, &L);
   int hit = 0;

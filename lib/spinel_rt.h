@@ -14693,6 +14693,13 @@ static SP_INLINE SP_UNUSED sp_RbVal sp_rbs_need_tag(sp_RbVal v, int want, const 
    be read as that class's object (#10154). nil passes, as above. */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_rbs_need_cls(sp_RbVal v, int cls, const char *wantname) {
   if (SP_LIKELY(v.tag == SP_TAG_NIL || (v.tag == SP_TAG_OBJ && v.cls_id == cls))) return v;
+  /* a String slot takes a program's object through its #to_str, as the call without a splat converts it */
+  if (cls == SP_BUILTIN_STRBUF && v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_str_fn) {
+    SP_GC_ROOT_RBVAL(v);
+    int found = 0;
+    sp_RbVal r = sp_obj_to_str_fn((int)v.cls_id, v.v.p, &found);
+    if (found && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STRBUF) return r;
+  }
   /* ("a Time" names the class as "Time") */
   if (wantname[0] == 'a' && wantname[1] == ' ') wantname += 2;
   else if (wantname[0] == 'a' && wantname[1] == 'n' && wantname[2] == ' ') wantname += 3;
