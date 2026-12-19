@@ -1,0 +1,20 @@
+Zlib::GzipFile::Error
+"multi-part gzip file is not supported"
+"hello"
+10
+Zlib::GzipFile::Error
+"not in gzip format"
+[32, "encrypted gzip file is not supported"]
+[32, "encrypted gzip file is not supported"]
+[64, "unknown flags 0x40"]
+[64, "unknown flags 0x40"]
+[128, "unknown flags 0xffffff80"]
+[128, "unknown flags 0xffffff80"]
+[192, "unknown flags 0xffffffc0"]
+[192, "unknown flags 0xffffffc0"]
+[224, "encrypted gzip file is not supported"]
+[224, "encrypted gzip file is not supported"]
+[34, "multi-part gzip file is not supported"]
+[34, "multi-part gzip file is not supported"]
+[65, "unknown flags 0x41"]
+[65, "unknown flags 0x41"]
