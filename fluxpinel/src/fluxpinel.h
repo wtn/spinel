@@ -965,7 +965,10 @@ static sp_RbVal fx_run_source_as(const FxSource *s, int main);
 
 /* fiber.c */
 static int fx_queue_kind(FxClass *k);
-static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv);
+static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk);
+static int fx_native_own(const char *name);
+static int fx_native_hit(int kind, const char *name);
+static sp_RbVal fx_queue_inner(sp_RbVal self);
 static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out);
 
