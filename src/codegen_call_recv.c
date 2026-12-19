@@ -2769,7 +2769,11 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
   /* a forward of the inlined method's block where its caller gave none is
      no block: an index outside the Array raises, as CRuby's does, where the
      absent block's nil was answered */
-  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && resolve_forwarded_block(c, blk) < 0) blk = -1;
+  int rb = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? resolve_forwarded_block(c, blk) : 0;
+  const char *rproc = rb < 0 ? forwarded_real_proc(blk, rb) : NULL;
+  /* (a `&b` that resolves to itself holds a real proc, called at run time) */
+  int real_proc = rb > 0 && rb == blk;
+  if (rb < 0 && !rproc) blk = -1;
   TyKind et = ty_array_elem(rt);
   /* the whole expression's inferred type: poly when the default (or
      block value) type differs from the element type -- box both arms */
@@ -2818,6 +2822,20 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
     else if (hraw) emit_strbuf_handle_of(c, argv[1], b);
     else emit_expr(c, argv[1], b);
     buf_puts(b, "; })");
+  }
+  else if (rproc || real_proc) {
+    /* a proc the method was handed (`&b`): called with the missing index, boxed */
+    int tp = ++g_tmp;
+    Buf pp; memset(&pp, 0, sizeof pp);
+    if (rproc) buf_puts(&pp, rproc);
+    else emit_forwarded_proc_arg(c, blk, &pp);
+    buf_printf(b, " ({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); if (!_t%d) sp_raise_cls(\"IndexError\","
+                  " sp_sprintf(\"index %%lld outside of array bounds: -%%lld...%%lld\","
+                  " (long long)_t%d, (long long)_t%d, (long long)_t%d));"
+                  " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
+                  " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); }); })",
+               tp, pp.p ? pp.p : "NULL", tp, tp, ti, tn, tn, ti, ti, tp);
+    free(pp.p);
   }
   else if (blk >= 0) {
     /* fetch(i) { |i| default }: an out-of-bounds index yields the

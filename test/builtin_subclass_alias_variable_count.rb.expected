@@ -1,0 +1,17 @@
+1
+4
+2
+"bc"
+"bc"
+2
+0
+18
+4
+0
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+"9"
+"9"
+IndexError: index 9 outside of array bounds: -1...1
