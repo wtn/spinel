@@ -2222,6 +2222,10 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/enumerable_reopen_struct_one_skipped.rb:5: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
 spinel: test/reject/enumerable_reopen_struct_one_skipped.rb:6: unsupported call: node N (CallNode `first`) recv=-/ty-1 argc=1 arg0ty3
 spinel: 2 refusals, nothing written
+== test/reject/enumerator_blockless_map_with_object.rb [default] rc=1
+spinel: test/reject/enumerator_blockless_map_with_object.rb:2: with_object on the blockless map, select or reject of an Enumerator is not supported by AOT compilation
+== test/reject/enumerator_blockless_map_with_object.rb [promote] rc=1
+spinel: test/reject/enumerator_blockless_map_with_object.rb:2: with_object on the blockless map, select or reject of an Enumerator is not supported by AOT compilation
 == test/reject/enumerator_own_with_object.rb [default] rc=1
 spinel: test/reject/enumerator_own_with_object.rb:17: Enumerator#with_object of the program's own (an Enumerator reopening, or a module it prepends or includes) is not supported
 == test/reject/enumerator_own_with_object.rb [promote] rc=1

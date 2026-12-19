@@ -21059,6 +21059,27 @@ int desugar_blockless_enum_chain(Compiler *c) {
     } else if (pblk < 0 && rt == TY_ENUMERATOR && nt_ref(nt, p, "arguments") < 0) {
       for (int i = 0; reads[i] && !hit; i++) hit = sp_streq(pn, reads[i]);
     }
+    /* an Enumerator's blockless walk under a block call: `e.map.each { }` is `e.map { }`; `e.map.with_index(n) { }` is
+       `e.with_index(n).map { }`, for map and collect; with_object is refused */
+    if (!hit && rt == TY_ENUMERATOR && pblk >= 0 && nt_kind(nt, pblk) == NK_BlockNode) {
+      int pa = nt_ref(nt, p, "arguments"), pac = 0;
+      if (pa >= 0) nt_arr(nt, pa, "arguments", &pac);
+      if (sp_streq(pn, "each") && pa < 0) {
+        nt_node_set_ref(nt, p, "receiver", recv);
+        nt_node_set_str(nt, p, "name", mn);
+        changed = 1;
+      }
+      else if (is_with_index_alias(pn) && pac <= 1 && (sp_streq(mn, "map") || sp_streq(mn, "collect"))) {
+        nt_node_set_str(nt, id, "name", "with_index");
+        nt_node_set_ref(nt, id, "arguments", pa);
+        nt_node_set_ref(nt, p, "arguments", -1);
+        nt_node_set_str(nt, p, "name", mn);
+        changed = 1;
+      }
+      else if (is_with_object_alias(pn))
+        unsupported_feature(c, p, "with_object on the blockless map, select or reject of an Enumerator is not supported by AOT compilation");
+      continue;
+    }
     if (!hit) continue;
     nt_node_set_ref(nt, p, "receiver", recv);
     changed = 1;
