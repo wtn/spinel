@@ -487,6 +487,14 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   return 1;
 }
 
+typedef struct { const FxBlock *blk; sp_int i; sp_RbVal memo; int use_memo; } FxTransformIdx;
+
+static sp_RbVal fx_transform_idx_step(void *ctx, int argc, sp_RbVal *argv) {
+  FxTransformIdx *t = (FxTransformIdx *)ctx;
+  sp_RbVal v = argc == 0 ? sp_box_nil() : argv[0];
+  return fx_y2(t->blk, v, t->use_memo ? t->memo : sp_box_int(t->i++));
+}
+
 /* The methods of an Array or a Range that take a block. */
 static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
@@ -508,6 +516,24 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     }
     *out = r;
     return 1;
+  }
+  /* each, with_index and with_object on the Enumerator of a blockless
+     transform_keys or transform_values: the method runs on the Hash, and
+     its block is the one of the call with the index (the memo) added */
+  if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p) {
+    const sp_Enumerator *te = (const sp_Enumerator *)r.v.p;
+    int memo = FX_IS("with_object") || FX_IS("each_with_object");
+    if (te->has_src && te->meth && !strncmp(te->meth, "transform_", 10) && fx_is_hash(te->source) &&
+        ((argc == 0 && (FX_IS("each") || FX_IS("each_with_index"))) ||
+         (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT))) || (memo && argc == 1))) {
+      FxTransformIdx ti = { .blk = blk, .i = FX_IS("with_index") && argc == 1 ? argv[0].v.i : 0,
+                            .memo = memo ? argv[0] : sp_box_nil(), .use_memo = memo };
+      SP_GC_ROOT_RBVAL(ti.memo);
+      FxBlock cb = { .cfn = fx_transform_idx_step, .ctx = &ti };
+      sp_RbVal res = fx_send_b(te->source, te->meth, 0, NULL, FX_IS("each") ? blk : &cb);
+      *out = memo && L.ctl == FX_CTL_NONE ? argv[0] : res;
+      return 1;
+    }
   }
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);

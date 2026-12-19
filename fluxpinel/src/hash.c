@@ -593,6 +593,23 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     *out = bang ? r : fx_hash_box(o);
     return 1;
   }
+  /* transform_keys, transform_keys!, transform_values and
+     transform_values! with no block: an Enumerator over the keys (the
+     values) that remembers the method; each { } on it is in iter.c */
+  if (!blk && argc == 0 && (FX_IS("transform_keys") || FX_IS("transform_keys!") || FX_IS("transform_values") ||
+                            FX_IS("transform_values!"))) {
+    SP_GC_ROOT_RBVAL(r);
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    for (sp_int i = 0; i < h->len; i++) sp_PolyArray_push(a, name[10] == 'k' ? h->keys[h->order[i]] : h->vals[h->order[i]]);
+    const char *m = sp_sprintf("%s", name);
+    SP_GC_ROOT_STR(m);
+    sp_Enumerator *e = sp_Enumerator_new_from_items(a);
+    SP_GC_ROOT(e);
+    sp_enum_with_src(e, r, m);
+    *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+    return 1;
+  }
   if (!blk) return 0;
   /* the methods with a block that answer a Hash */
   int sel = FX_IS("select") || FX_IS("filter"), rej = FX_IS("reject");
