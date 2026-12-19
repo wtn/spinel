@@ -69,6 +69,7 @@ module OpenSSL
               "unsupported cipher: #{name} (this package has #{CIPHERS.keys.join(", ")})"
       end
       @encrypting = true
+      @direction_set = false
       @key = ""
       @iv = ""
       @iv_len = nil
@@ -87,12 +88,14 @@ module OpenSSL
     # both work.
     def encrypt
       @encrypting = true
+      @direction_set = true
       reinit if @ctr
       self
     end
 
     def decrypt
       @encrypting = false
+      @direction_set = true
       reinit if @ctr
       self
     end
@@ -166,7 +169,12 @@ module OpenSSL
     # because #final is what verifies it.
     def auth_tag=(t)
       raise ::OpenSSL::Cipher::CipherError, "authentication tag not supported by this cipher" if @ctr
-      raise TypeError, "no implicit conversion of #{t.class} into String" unless t.is_a?(String)
+      unless t.is_a?(String)
+        what = t.nil? ? "nil" : t == true ? "true" : t == false ? "false" : t.class.to_s
+        raise TypeError, "no implicit conversion of #{what} into String"
+      end
+      # an encrypting cipher makes its tag, and takes none; one with no direction yet takes it
+      raise ::OpenSSL::Cipher::CipherError, "unable to set AEAD tag: tag not needed" if @direction_set && @encrypting
       # OpenSSL takes a GCM tag of 1 to 16 bytes (CRuby's two messages)
       raise ::OpenSSL::Cipher::CipherError, "unable to set AEAD tag: invalid tag" if t.bytesize == 0
       raise ::OpenSSL::Cipher::CipherError, "unable to set AEAD tag: failed to get parameter" if t.bytesize > 16
@@ -231,7 +239,7 @@ module OpenSSL
         out.byteslice(@emitted, out.bytesize - 16 - @emitted)
       else
         if @expected_tag.empty?
-          raise AuthTagError, "AEAD authentication tag verification failed"
+          raise AuthTagError, "AEAD authentication tag verification failed: tag not set"
         end
         out = Native.aes_gcm_decrypt(@name, @key, @iv, @auth_data, data, @expected_tag)
         # The verdict is the answer's own first byte, not a second call: an
@@ -239,7 +247,7 @@ module OpenSSL
         # "forged", and an out-of-band verdict can be read after another
         # thread has overwritten it. last_error is only the wording.
         raise ::OpenSSL::Cipher::CipherError, reason("AES-GCM decrypt failed") if out.empty?
-        raise AuthTagError, "AEAD authentication tag verification failed" if out.getbyte(0) == 0
+        raise AuthTagError, "AEAD authentication tag verification failed: bad decrypt" if out.getbyte(0) == 0
         out.byteslice(1 + @emitted, out.bytesize - 1 - @emitted)
       end
     end
@@ -248,7 +256,10 @@ module OpenSSL
     # tag_len, when given, is the length of the tag that is read: 1 to 16.
     def auth_tag(tag_len = nil)
       raise ::OpenSSL::Cipher::CipherError, "authentication tag not supported by this cipher" if @ctr
-      raise ::OpenSSL::Cipher::CipherError, "auth_tag is not available until final" unless @done
+      # only an encrypting cipher that has finished holds a tag to read
+      unless @encrypting && @done
+        raise ::OpenSSL::Cipher::CipherError, "retrieving the authentication tag failed: tag not set"
+      end
       tag = [@auth_tag].join
       return tag if tag_len.nil?
       n = tag_len
