@@ -19316,6 +19316,16 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     emit_boxed(c, recv, b); buf_printf(b, ", \"%s\")", name);
     return 1;
   }
+  /* a blockless collector over an endless Range: the step-1 Enumerator, which
+     remembers the method and has the endless size */
+  if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && repr_as_ty(c, id) == TY_ENUMERATOR &&
+      range_endless_collector_name(name) && range_lit_endless_each(c, recv)) {
+    int te = ++g_tmp, tr = ++g_tmp;
+    buf_printf(b, "({ sp_Range _t%d = ", tr); emit_expr(c, recv, b);
+    buf_printf(b, "; sp_Enumerator *_t%d = sp_range_endless_step(sp_box_int(_t%d.first), sp_box_int(1)); "
+                  "sp_enum_with_src(_t%d, sp_box_range(_t%d), SPL(\"%s\")); })", te, tr, te, tr, name);
+    return 1;
+  }
   /* A blockless map or selecting call there is the same snapshot under its
      own #inspect name, as the typed array arm below builds it. */
   if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
