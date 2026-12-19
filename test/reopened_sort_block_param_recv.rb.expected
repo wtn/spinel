@@ -1,0 +1,9 @@
+[:asort, [true, 1]]
+[:asort, [false, 2]]
+[:asort, [true, 1]]
+[:asort, [true, 1]]
+[:asort, [true, 1]]
+NoMethodError
+[:asort, [true, 1]]
+[:asort, [true, 1]]
+[:asort, [true, 1]]
