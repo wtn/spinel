@@ -37933,6 +37933,12 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
            (`def length = nil` in an unrelated class), the call's slot was an
            sp_oint the builtin's sp_int could not initialize. */
         else if (rt == TY_POLY && !cplan_builtin_call(c, v)) return poly_dispatch_nullable(c, v, cn);
+        /* (a rescued value takes the same dispatch for a method of its class's) */
+        else if (rt == TY_EXCEPTION) {
+          int argc;
+          nt_call_args(nt, v, &argc);
+          if (exc_user_method_name(c, v, cn, argc)) return poly_dispatch_nullable(c, v, cn);
+        }
         /* a class or module value only the run time knows (`g.upd` with g
            a module): any class's method of the name the dispatch can reach,
            as emit's class-value switch reaches them (#8985) */
@@ -39926,12 +39932,13 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     int ca = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
     TyKind rt = infer_type(c, recv);
-    if (an != 1 || (!ty_is_object(rt) && rt != TY_POLY)) continue;
+    if (an != 1 || (!ty_is_object(rt) && rt != TY_POLY && rt != TY_EXCEPTION)) continue;
     if (!nullable_int_value(c, av[0])) continue;
     /* a boxed receiver's write reaches the member of every class that
        takes it, as `s[:x] = v` below does (#8769) */
     for (int cid = ty_is_object(rt) ? ty_object_class(rt) : 0; cid < c->nclasses; cid++) {
       if (ty_is_object(rt) && cid != ty_object_class(rt)) break;
+      if (rt == TY_EXCEPTION && !class_is_exc_subclass(c, cid)) continue;
       ClassInfo *ci = NULL; int iv = -1;
       if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
         char ivb[300];
@@ -57909,6 +57916,12 @@ static void vt_freeze_marks(Compiler *c, int id) {
         c->classes[q2].is_value_type = 0;
         c->classes[q2].freeze_observed = 1;
       }
+    /* (a rescued value: an instance of any exception class of the program) */
+    else if (frt == TY_EXCEPTION && (sp_streq(fzn, "freeze") || fz_clone)) {
+      int nxs = 0;
+      const int *xs = comp_exc_subclasses(c, &nxs);
+      for (int i = 0; i < nxs; i++) c->classes[xs[i]].freeze_observed = 1;
+    }
   }
   else {
     Scope *fs = comp_scope_of(c, id);

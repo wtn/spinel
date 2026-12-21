@@ -1757,7 +1757,7 @@ int poly_exc_cand(Compiler *c, const char *name) {
   const int *xs = comp_exc_subclasses(c, &nxs);
   for (int i = 0; i < nxs; i++)
     if (call_answers(c, -1, xs[i], name, 0, NULL)) return 1;
-  return 0;
+  return exc_subclass_writes(c, name);
 }
 
 static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int prim_cand, int exc_cand,
@@ -2064,6 +2064,24 @@ static int poly_key_reopen(Compiler *c, int cls, const char *nm) {
    its own for pick_name (when given) re-keyed to the builtin exception
    reopening defining it that is nearest the runtime class up its ancestry,
    or to no arm when none is above it (NoMethodError). */
+/* `(_t<tv> is an exception ? its user class : `, the key of the rest following */
+static void emit_exc_key_open(Compiler *c, int tv, Buf *b) {
+  buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_EXCEPTION", tv, tv);
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_is_exc_subclass(c, k)) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
+  buf_printf(b, ")) ? sp_exc_user_cls_id(_t%d) : ", tv);
+}
+/* The key a switch over the classes with an accessor of attr takes: emit_obj_switch_key's, and for an
+   exception the class it was raised as where an exception class of the program's has the accessor. */
+void emit_attr_switch_key(Compiler *c, int tv, const char *attr, Buf *b) {
+  int nxs = 0, exc = 0;
+  const int *xs = comp_exc_subclasses(c, &nxs);
+  for (int i = 0; i < nxs && !exc; i++)
+    exc = exc_class_writes(c, xs[i], attr) || call_answers(c, -1, xs[i], attr, 0, NULL);
+  if (exc) emit_exc_key_open(c, tv, b);
+  emit_obj_switch_key(c, tv, b);
+  if (exc) buf_puts(b, ")");
+}
 static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int prim_cand, int exc_cand,
                                         const char *pick_name, Buf *b) {
   /* a boxed IO handle keys by its kind to the reopening that has the method */
@@ -2116,10 +2134,7 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
     }
     /* a user subclass instance boxed under its static class (`rescue Base
        => e`) keys by the class it was raised as, too */
-    buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_EXCEPTION", tv, tv);
-    for (int k = 0; k < c->nclasses; k++)
-      if (class_is_exc_subclass(c, k)) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
-    buf_printf(b, ")) ? sp_exc_user_cls_id(_t%d) : ", tv);
+    emit_exc_key_open(c, tv, b);
     emit_poly_dispatch_key_pick(c, tv, key_guard, prim_cand, 0, NULL, b);
     buf_puts(b, ")");
     return;
@@ -20285,9 +20300,14 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
   buf_puts(b, "; } } ");
 }
 /* the boxed value _t<tv> is an instance of class k: an Array, Hash, String
-   or Time subclass instance is boxed as its builtin (#7449) */
+   or Time subclass instance is boxed as its builtin (#7449), an exception
+   as SP_BUILTIN_EXCEPTION or a class above its own */
 static void vis_precheck_key(Compiler *c, int k, int tv, Buf *b) {
-  if (c->classes[k].ary_root > 0) buf_printf(b, "sp_bsub_cls_of(_t%d) == %d", tv, k);
+  if (class_is_exc_subclass(c, k)) {
+    emit_exc_key_open(c, tv, b);
+    buf_printf(b, "-1) == %d", k);
+  }
+  else if (c->classes[k].ary_root > 0) buf_printf(b, "sp_bsub_cls_of(_t%d) == %d", tv, k);
   else buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d", tv, tv, k);
 }
 /* A protected method of class k's chain that call id may reach from a method whose class is a proper ancestor of the

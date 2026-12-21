@@ -1,0 +1,33 @@
+8
+10
+5
+5
+:o
+9
+10
+10
+"set"
+6
+7
+"AppError"
+"Deep"
+"Other"
+4
+4
+4
+undefined method 'depth=' for an instance of Other
+undefined method 'depth=' for an instance of IOError
+[1, 2]
+1
+3
+4
+10
+private method 'secret=' called for an instance of Guarded
+FrozenError
+4
+3
+4
+undefined method 'level=' for an instance of Other
+undefined method 'secret=' for an instance of Other
+FrozenError
+4

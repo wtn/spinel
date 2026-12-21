@@ -1757,6 +1757,8 @@ typedef enum { EXC_CALL, EXC_SUPER, EXC_INIT, EXC_TEXT } CplanExcUse;
 CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse use, int skip, int *n);
 int cplan_exc_reopened(Compiler *c, const char *name, int skip);
 int exc_subclass_defines(Compiler *c, const char *name);
+int exc_subclass_writes(Compiler *c, const char *name);
+int exc_class_writes(Compiler *c, int k, const char *base);
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc);
 int exc_class_defines(Compiler *c, int id, const char *name);
 int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci);

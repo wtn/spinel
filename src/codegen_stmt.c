@@ -16358,6 +16358,8 @@ static int boxed_writer_of(Compiler *c, int k, const char *base, int *mi, int *d
     if (!attr) kmi = -1;
   }
   *mi = kmi; *def_class = wmdc;
+  /* (an exception's writer an undef or a remove_method took away) */
+  if (kmi < 0 && attr && class_is_exc_subclass(c, k) && !exc_class_writes(c, k, base)) return -1;
   return kmi < 0 && !attr ? -1 : attr;
 }
 /* (site: the call the dispatch stands for, whose writer of its time is asked) */
@@ -17782,7 +17784,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       }
       else buf_puts(b, val);
       buf_puts(b, "; "); emit_poly_vis_precheck(c, tgt, tv, b);
-      buf_puts(b, "switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
+      buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
       int back = -1, fresh = val && masgn_el_fresh_array(c, id, tgt, at, &back);
@@ -20592,7 +20594,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
                arm and write through its NULL pointer (#4048). Ask the tag,
                as every other cls_id dispatch does. */
             buf_puts(b, " "); emit_poly_vis_precheck(c, id, tv, b);
-            buf_puts(b, "switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
+            buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, b); buf_puts(b, ") {");
             char src[32]; snprintf(src, sizeof src, "_t%d", tval);
             char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
             emit_boxed_writer_arms_h(c, base, nm, objp, src, at_eff, at_eff_h, argv[0], tv, tval, 0, 0, -1, 0, -1, b);
@@ -21973,7 +21975,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
          index 0 (cf. issue #1576 and emit_poly_dispatch_key): key a non-object
          value to a sentinel matching no case so it lands in the default raise
          rather than dereferencing v.p through a wrong cast. */
-      buf_puts(b, "switch ("); emit_obj_switch_key(c, trecv, b); buf_puts(b, ") {\n");
+      buf_puts(b, "switch ("); emit_attr_switch_key(c, trecv, attr, b); buf_puts(b, ") {\n");
       /* any: an arm stores. wmiss: a class has the reader and no writer.
          unplaced: a class has the writer but its store cannot be placed */
       int any = 0, wmiss = 0, unplaced = 0;

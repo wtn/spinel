@@ -10767,7 +10767,16 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
      the subclass defines its own override (#1415). */
   /* A subclass may override a reopened method. Ask the same boxed
      dispatch that will see the actual receiver before joining reopenings. */
-  if (recv >= 0 && rt == TY_EXCEPTION && !face_active() && exc_user_method_name(c, id, name, argc)) {
+  /* (a face on another node, the `yield.inspect` this call is the block's value of, leaves it as it is) */
+  if (recv >= 0 && rt == TY_EXCEPTION && face_of(recv) == TY_UNKNOWN && exc_user_method_name(c, id, name, argc)) {
+    /* (the value assigned, typed outside the boxed face: it may read an exception itself) */
+    int sac = 0; const int *sav = nt_call_args(nt, id, &sac);
+    if (sac == 1 && call_is_setter_assign(nt, id)) {
+      *out = infer_type(c, sav[0]);
+      /* (an empty literal is the boxed dispatch's, and the nil of `e&.code = nil` stands beside the guard's) */
+      if (an_bare_empty_container(c, sav[0]) || (*out == TY_NIL && nt_safe_nav(nt, id))) *out = TY_POLY;
+      return 1;
+    }
     an_face_push(recv, TY_POLY);
     int sv_um = g_exc_um_infer; g_exc_um_infer = id;
     TyKind ut = infer_call(c, id);

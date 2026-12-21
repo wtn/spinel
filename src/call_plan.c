@@ -1653,15 +1653,60 @@ CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse u
   return arms;
 }
 
+/* The names the runtime answers for an exception itself. */
+static const char *const exc_surface[] = {
+  "message", "to_s", "to_str", "inspect", "full_message", "detailed_message", "exception",
+  "backtrace", "backtrace_locations", "set_backtrace", "cause", "class",
+  "==", "!=", "===", "=~", "!", "eql?", "equal?", "hash", "object_id", "nil?", "frozen?",
+  "freeze", "dup", "clone", "itself", "is_a?", "kind_of?", "instance_of?", "respond_to?",
+  "send", "__send__", "public_send", "method", "tap", "then", "instance_variable_get",
+  "instance_variable_set", "instance_variables", "<=>", "display", NULL };
+static int exc_surface_name(const char *name) {
+  for (int i = 0; exc_surface[i]; i++) if (sp_streq(name, exc_surface[i])) return 1;
+  return 0;
+}
 /* 1 iff a user class that descends from an exception class defines `name`,
-   as a method or an attr_reader (#8376): a rescued value is typed
-   TY_EXCEPTION rather than as its user class, so the ordinary user-method
-   routing never sees such a definition and the builtin arms must stand
-   down for it themselves. */
+   as a method, an attr_reader (#8376) or an attr_writer: a rescued value is
+   typed TY_EXCEPTION rather than as its user class, so the ordinary
+   user-method routing never sees such a definition and the builtin arms must
+   stand down for it themselves. */
 int exc_subclass_defines(Compiler *c, const char *name) {
   for (int k = 0; k < c->nclasses; k++)
     if (class_is_exc_subclass(c, k) && call_answers(c, -1, k, name, 0, NULL)) return 1;
-  return 0;
+  return exc_subclass_writes(c, name);
+}
+/* Does `x.base = v` on an instance of exception class k find a writer, the
+   program loaded: the first definition in lookup order, mixins included,
+   with no undef or remove_method in force. The load record is asked first;
+   where it cannot place one, the plan is, and a name the program removes
+   anywhere has none. */
+int exc_class_writes(Compiler *c, int k, const char *base) {
+  char setter[300];
+  snprintf(setter, sizeof setter, "%s=", base);
+  LoadPoint loaded = { .region = -1 };
+  if (elab_instance_removal_at(c, k, setter, loaded)) return 0;   /* (a mixin's undef included) */
+  int at = elab_method_at(c, k, setter, 0, loaded, NULL);
+  if (at != ELAB_UNKNOWN) return at == ELAB_YES;
+  for (int i = 0; i < c->nclasses; i++) {
+    ClassInfo *ci = &c->classes[i];
+    if (name_list_has(ci->undefs, ci->nundefs, setter) || name_list_has(ci->removes, ci->nremoves, setter)) return 0;
+  }
+  return call_answers(c, -1, k, base, CT_WRITER, NULL);
+}
+/* ... or has an attr_writer of `name` (`code=`). Not of a name the runtime
+   answers for an exception itself where the class has a method of it too
+   (`attr_accessor :message`): the reader is the runtime's, which does not
+   read what the writer stores, so the call stays a NoMethodError. */
+int exc_subclass_writes(Compiler *c, const char *name) {
+  char base[256];
+  if (!setter_base_name(name, base, sizeof base) || !comp_name_writer_any(c, base)) return 0;
+  int nxs = 0, writes = 0, own = exc_surface_name(base);
+  const int *xs = comp_exc_subclasses(c, &nxs);
+  for (int i = 0; i < nxs; i++) {
+    if (own && call_answers(c, -1, xs[i], base, 0, NULL)) return 0;
+    if (exc_class_writes(c, xs[i], base)) writes = 1;
+  }
+  return writes;
 }
 
 /* The boxed dispatch checks a rescued value's own class before falling
@@ -1678,15 +1723,8 @@ static int exc_super_reaches_reopen(Compiler *c, int k, const char *name) {
   return 0;
 }
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
-  static const char *const surface[] = {
-    "message", "to_s", "to_str", "inspect", "full_message", "detailed_message", "exception",
-    "backtrace", "backtrace_locations", "set_backtrace", "cause", "class",
-    "==", "!=", "===", "=~", "!", "eql?", "equal?", "hash", "object_id", "nil?", "frozen?",
-    "freeze", "dup", "clone", "itself", "is_a?", "kind_of?", "instance_of?", "respond_to?",
-    "send", "__send__", "public_send", "method", "tap", "then", "instance_variable_get",
-    "instance_variable_set", "instance_variables", "<=>", "display", NULL };
   if (!name) return 0;
-  for (int i = 0; surface[i]; i++) if (sp_streq(name, surface[i])) return 0;
+  if (exc_surface_name(name)) return 0;
   if (!exc_subclass_defines(c, name)) return 0;
   /* A class-gated reader (exc_gated_acc_fn) goes through the boxed
      dispatch too: it takes the program's classes to their own method, and
