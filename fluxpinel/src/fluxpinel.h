@@ -25,7 +25,7 @@ typedef enum { FX_M_DEF, FX_M_READER, FX_M_WRITER, FX_M_FFI, FX_M_ENTRY, FX_M_EX
 enum { FX_VIS_PUBLIC, FX_VIS_PRIVATE, FX_VIS_PROTECTED };
 
 /* Why a call missed, for the words of NoMethodError (fx_no_method). */
-enum { FX_MISS_METHOD, FX_MISS_VCALL, FX_MISS_PRIVATE, FX_MISS_PROTECTED };
+enum { FX_MISS_METHOD, FX_MISS_VCALL, FX_MISS_PRIVATE, FX_MISS_PROTECTED, FX_MISS_SUPER };
 
 /* The class id and the slot of the last access of one ivar. An object of
    that class id keeps the ivar at that slot, because a slot never moves.
@@ -553,6 +553,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
                             sp_RbVal *out);
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out);
+static int fx_builtin_module_name(sp_RbVal r, const char *name);
 static FxClass *fx_class_named(const char *name);
 static FxClass *fx_class_named_any(const char *name);
 static const char *fx_class_key(const FxClass *c);

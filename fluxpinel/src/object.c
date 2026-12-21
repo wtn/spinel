@@ -1074,6 +1074,10 @@ static __attribute__((noreturn)) void fx_no_method(sp_RbVal self, const char *na
   if (why == FX_MISS_PRIVATE || why == FX_MISS_PROTECTED)
     sp_raise_cls("NoMethodError", sp_sprintf("%s method '%s' called for %s",
                                              why == FX_MISS_PRIVATE ? "private" : "protected", name, on));
+  if (why == FX_MISS_SUPER) {
+    sp_exc_stage_name(name);
+    sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s' for %s", name, on));
+  }
   sp_raise_cls("NoMethodError", sp_sprintf("undefined method '%s' for %s", name, on));
 }
 
@@ -1090,13 +1094,7 @@ static __attribute__((noreturn)) void fx_no_method_args(sp_RbVal self, const cha
 /* The NoMethodError of a super that finds no method, with the name, the
    arguments and the receiver. */
 static __attribute__((noreturn)) void fx_no_super(sp_RbVal self, const char *name, int argc, sp_RbVal *argv) {
-  sp_PolyArray *a = sp_PolyArray_new();
-  SP_GC_ROOT(a);
-  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
-  sp_exc_stage_key(sp_box_poly_array(a));
-  sp_exc_stage_recv(self);
-  sp_exc_stage_name(name);
-  sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s' for %s", name, fx_recv_words(self)));
+  fx_no_method_args(self, name, argc, argv, FX_MISS_SUPER);
 }
 
 /* Whether name is a method of Object or Kernel in CRuby. Such a call does
@@ -1198,8 +1196,9 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
                                int why, sp_RbVal *out) {
   if (fx_ffi_attached_call(r, name, argc, argv, blk, out)) return 1;
   int refused = why == FX_MISS_PRIVATE || why == FX_MISS_PROTECTED;
-  /* (a method of Object that the class undefined is missing too) */
-  FxMethod *m = !refused && fx_object_method_name(name) && !fx_undef_hides(r, sp_sym_intern(name)) ? NULL : fx_find_hook(r, "method_missing");
+  /* (a method of Object that the class undefined, or that a BasicObject lacks, is missing too) */
+  int object = fx_object_method_name(name) && !fx_basic_only(r, name) && !fx_undef_hides(r, sp_sym_intern(name));
+  FxMethod *m = !refused && object ? NULL : fx_find_hook(r, "method_missing");
   if (!m) return 0;
   SP_GC_SAVE();
   sp_PolyArray *a = sp_PolyArray_new();

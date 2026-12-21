@@ -2235,6 +2235,22 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
                                 const pm_node_t *bnode, FxBlock *lit, sp_RbVal *holder);
 
+/* A super that finds no method: method_missing, or a NoMethodError. */
+static sp_RbVal fx_super_missing(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  sp_RbVal out;
+  if (fx_method_missing(self, name, argc, argv, blk, FX_MISS_SUPER, &out)) return out;
+  fx_trace_missing("super#", name, argc);
+  fx_no_super(self, name, argc, argv);
+}
+
+/* Whether a super with a block may reach a builtin method of the name that Fluxpinel lacks. */
+static int fx_super_block_gap(sp_RbVal self, const char *name) {
+  if (fx_basic_only(self, name)) return 0;
+  if (fx_object_method_name(name) || fx_builtin_module_name(self, name)) return 1;
+  if (fx_find_hook(self, "method_missing")) return 0;
+  return !fx_is_fx_object(self) || fx_builtin_base(fx_class_of(self));
+}
+
 /* super, and super with no arguments, which passes the parameters. Both
    pass the block of the method, unless the super has its own. */
 static sp_RbVal fx_super(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
@@ -2280,8 +2296,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
      neither */
   if (at) {
     const char *undef = sp_sym_to_s(m->orig ? m->orig : m->name);
-    fx_trace_missing("super#", undef, argc);
-    fx_no_super(f->self, undef, argc, argv);
+    return fx_super_missing(f->self, undef, argc, argv, blk);
   }
   /* the builtin method of the name the method was written with, as the
      search above: an alias goes on to its first name */
@@ -2323,7 +2338,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     /* (a record whose class has no each of the program: the members) */
     if (rk && !data_enum_to_h && fx_record_core(f->self, name, argc, argv, blk, &out)) return out;
     if (fx_queue_delegate(f->self, name, argc, argv, blk, &out)) return out;
-    if (blk) fx_gap(sp_sprintf("super with a block to the builtin %s", name));
+    if (blk && fx_super_block_gap(f->self, name)) fx_gap(sp_sprintf("super with a block to the builtin %s", name));
     if (fx_object_core(f->self, name, argc, argv, &out)) return out;
   } else if (argc == 1 && fx_bsub_tail(f->self) && (!strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?"))) {
     /* the builtin operator reads the values: on the instance it would run
@@ -2352,7 +2367,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     }
   } else if (fx_builtin_call(f->self, name, argc, argv, blk, &out)) {
     return out;
-  } else if (blk) {
+  } else if (blk && fx_super_block_gap(f->self, name)) {
     /* the method that CRuby finds is not a builtin one that Fluxpinel
        knows (a method of a module that a singleton class includes) */
     fx_gap(sp_sprintf("super with a block to the builtin %s", name));
@@ -2403,8 +2418,8 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       (!strcmp(name, "singleton_method_added") || !strcmp(name, "singleton_method_removed") ||
        !strcmp(name, "singleton_method_undefined")))
     return sp_box_nil();
-  fx_trace_missing("super#", name, argc);
-  fx_no_super(f->self, name, argc, argv);
+  L.kwhash = kw;
+  return fx_super_missing(f->self, name, argc, argv, blk);
 }
 
 /* ---- control flow ---- */
