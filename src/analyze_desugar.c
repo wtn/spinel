@@ -14579,6 +14579,95 @@ static int dsend_block_iter_name(const char *m) {
   for (int k = 0; it[k]; k++) if (sp_streq(m, it[k])) return 1;
   return 0;
 }
+/* Kernel's methods that hand a block their receiver get an arm of a computed send only where the program spells the
+   name, as a Symbol or a String, and the block blk does not itself yield (a copy of it has no one result type) */
+static const char *const dsend_kblk[] = { "tap", "then", "yield_self" };
+/* Has an undef taken `name` from program class cid, where send id runs? */
+static int dsend_undeffed(Compiler *c, int id, int cid, const char *name) {
+  CplanPresence pr;
+  cplan_presence(c, id, cid, CT_REACH, name, &pr);
+  return pr.undef;
+}
+/* Does the program undefine Kernel's `name` for a class the receiver of send id may be, or reopen Kernel, Object
+   or BasicObject for it? Asked of the whole program: a send in a block has no point an undef is known to precede. */
+static int dsend_kblk_undef(Compiler *c, int id, int recv, TyKind rt, const char *name) {
+  if (root_reopen_holds(c, name)) return 1;
+  if (ty_is_object(rt)) return dsend_undeffed(c, id, ty_object_class(rt), name);
+  for (int k = 0; ty_is_untyped(rt) && k < c->nclasses; k++)
+    if (!comp_class_is_module(c, &c->classes[k]) && !cls_fact_excludes(c, recv, k) && dsend_undeffed(c, id, k, name))
+      return 1;
+  return 0;
+}
+static int dsend_has_value_next(const NodeTable *nt, int node) {
+  if (node < 0 || nt_is_scope_owner_kind(nt_kind(nt, node))) return 0;
+  if (nt_kind(nt, node) == NK_NextNode && nt_ref(nt, node, "arguments") >= 0) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (dsend_has_value_next(nt, ch)) return 1;
+  return 0;
+}
+static int dsend_subtree_yields_nil(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  if (nt_kind(nt, node) == NK_YieldNode) {
+    int argc = 0;
+    const int *argv = nt_call_args(nt, node, &argc);
+    if (!argc) return 1;
+    for (int i = 0; i < argc; i++) if (nt_kind(nt, argv[i]) == NK_NilNode) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (dsend_subtree_yields_nil(nt, ch)) return 1;
+  return 0;
+}
+/* Does a method of a class, a module or one object of the program yield a literal nil, or nothing? */
+static int dsend_yields_nil(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_ClassNode, id)
+    if (!nt_int(nt, id, "node_bi", 0) && dsend_subtree_yields_nil(nt, id)) return 1;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, id)
+    if (!nt_int(nt, id, "node_bi", 0) && dsend_subtree_yields_nil(nt, id)) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, id)
+    if (nt_ref(nt, id, "receiver") >= 0 && dsend_subtree_yields_nil(nt, id)) return 1;
+  return 0;
+}
+/* May an arm take a copy of block blk and type it as the method's own would? Only a block of plain parameters and
+   no `next` value: `_2`, an optional, rest or keyword parameter and a destructured one are left out, and so is
+   more than one parameter on a receiver that may be an Array (it spreads). Nor one with a parameter where the
+   program yields nil: the shared block, left without the arm's receiver, may then join nil with a number. */
+static int dsend_blk_copies(const NodeTable *nt, TyKind rt, int blk) {
+  if (nt_kind(nt, blk) != NK_BlockNode) return 1;
+  if (dsend_has_value_next(nt, nt_ref(nt, blk, "body"))) return 0;
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp < 0) return 1;
+  if (dsend_yields_nil(nt)) return 0;
+  if (nt_kind(nt, bp) == NK_NumberedParametersNode) return nt_int(nt, bp, "maximum", 0) <= 1;
+  int ps = nt_ref(nt, bp, "parameters");
+  if (ps < 0) return 1;
+  int nreq = 0, nopt = 0, npost = 0, nkw = 0;
+  const int *req = nt_arr(nt, ps, "requireds", &nreq);
+  nt_arr(nt, ps, "optionals", &nopt);
+  nt_arr(nt, ps, "posts", &npost);
+  nt_arr(nt, ps, "keywords", &nkw);
+  if (nopt || npost || nkw || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 ||
+      nt_ref(nt, ps, "block") >= 0) return 0;
+  for (int i = 0; i < nreq; i++)
+    if (nt_kind(nt, req[i]) != NK_RequiredParameterNode) return 0;
+  return nreq <= 1 || !(ty_is_array(rt) || ty_is_untyped(rt));
+}
+static unsigned dsend_kblk_spelled(Compiler *c, int id, int recv, TyKind rt, int blk) {
+  const NodeTable *nt = c->nt;
+  unsigned m = 0;
+  if (blk < 0 || fpi_has_yield(nt, nt_ref(nt, blk, "body"))) return 0;
+  if (!dsend_blk_copies(nt, rt, blk)) return 0;
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(nt, pass ? NK_StringNode : NK_SymbolNode, lit) {
+      const char *s = nt_str(nt, lit, pass ? "content" : "value");
+      if (!s || nt_int(nt, lit, "node_bi", 0)) continue;
+      for (int k = 0; k < 3; k++) if (sp_streq(s, dsend_kblk[k])) m |= 1u << k;
+    }
+  for (int k = 0; k < 3; k++)
+    if ((m & (1u << k)) && dsend_kblk_undef(c, id, recv, rt, dsend_kblk[k])) m &= ~(1u << k);
+  return m;
+}
 /* Does a send's argument list (past the name) pass keywords? */
 static int dsend_has_keywords(const NodeTable *nt, const int *argv, int argc) {
   for (int k = 1; k < argc; k++) {
@@ -14794,6 +14883,18 @@ static int dsend_arm_block(Compiler *c, NodeTable *nt, int blk, Scope *sc) {
   for (int i = 0; i < np; i++) {
     /* (a declaration of its own, not a copy of the source's that shares its slots: local_names_check) */
     if (nt_int(nt, to[i], "clone_of", -1) >= 0) nt_node_set_int(nt, to[i], "clone_of", to[i]);
+    /* (`_1` and `it` are bound by the names the copy's parameter node holds, which take its slots too; `it` is in
+       no list of locals. A block reading `_2` is left as it was: it spreads its value) */
+    int pn = nt_kind(nt, to[i]) == NK_LambdaNode ? to[i] : nt_ref(nt, to[i], "parameters");
+    int max = pn < 0 ? 0 : pn == to[i] ? (int)nt_int(nt, pn, "numbered_max", 0)
+              : nt_kind(nt, pn) == NK_NumberedParametersNode ? (int)nt_int(nt, pn, "maximum", 0) : 0;
+    for (int q = 1; max == 1 && q <= max; q++) {
+      char key[8];
+      snprintf(key, sizeof key, "n%d", q);
+      const char *nm = nt_str(nt, pn, key);
+      const char *w = nm && nt_slot_minted(nt, nm) ? nt_slot_written(nt, nm) : NULL;
+      if (w) nt_node_set_str(nt, pn, key, nt_slot_name(nt, w, comp_node_tag(c, to[i])));
+    }
     int n = 0;
     const char *const *ls = nt_scope_locals(nt, to[i], &n);
     if (n <= 0) continue;
@@ -15147,12 +15248,16 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       TyKind rt = infer_type(c, recv);
       ANameHash answers; memset(&answers, 0, sizeof answers);
       dsend_param_literals(c, splat_src >= 0 ? splat_src : dsend_name_local(c, argv[0]), splat_src >= 0, &answers);
-      /* (only for a send with no block, or a literal block that takes no parameter: an arm of Kernel's `then` or
-         `yield_self` hands a block its receiver, and the block's parameter, shared with the other arms, then
-         has no one type, which the emitted C does not carry) */
+      /* (only for a send with no block, or a literal block that takes no parameter, or any literal block where
+         the program spells Kernel's `tap`, `then` or `yield_self`, whose arms each take a copy of it: bi_blk) */
       { int bl = nt_ref(nt, id, "block");
-        if (bl < 0 || (nt_kind(nt, bl) == NK_BlockNode && nt_ref(nt, bl, "parameters") < 0))
-          dsend_expr_literals(nt, argv[0], &answers, 0); }
+        unsigned spelled = bl >= 0 ? dsend_kblk_spelled(c, id, recv, rt, bl) : 0;
+        if (bl < 0 || (nt_kind(nt, bl) == NK_BlockNode && (spelled || nt_ref(nt, bl, "parameters") < 0)))
+          dsend_expr_literals(nt, argv[0], &answers, 0);
+        /* (no receiver's own names list Kernel's block methods, and a name from a variable or a table reaches them) */
+        for (int k = 0; k < 3; k++)
+          if ((spelled & (1u << k)) && !anh_has(&answers, dsend_kblk[k]))
+            anh_add(&answers, sp_xstrdup(dsend_kblk[k])); }
       /* (a receiver of no known kind answers every class's names: the memo's set, dsn_all_names) */
       const ANameHash *all_seen = NULL, *all_any = NULL; char **all = NULL; int nall = 0;
       if (ty_is_object(rt)) {
@@ -15367,6 +15472,15 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         if (kern && obj_recv >= 0 && !nrest && splat_src < 0 && dsend_copy_may_spell(c, source, "clone", &open, nscopes) &&
             !cplan_undef_before(c, id, obj_recv, "clone"))
           dsend_add_missing(&own, &nown, &cap, "clone");
+        /* A computed name can spell Kernel's tap, then or yield_self where no literal does, so a send with a
+           block takes them as arms too. */
+        { int bl = nt_ref(nt, id, "block");
+          if (kern && computed && bl >= 0 && nt_kind(nt, bl) == NK_BlockNode) {
+            unsigned spelled = dsend_kblk_spelled(c, id, recv, rt, bl);
+            for (int k = 0; k < 3; k++)
+              if (spelled & (1u << k))
+                dsend_add_missing(&own, &nown, &cap, dsend_kblk[k]);
+          } }
         if (kern && sn0 && (sp_streq(sn0, "send") || sp_streq(sn0, "__send__"))) {
           for (int k = 0; k < ncand; k++) {
             if (!anh_has(&c->dsn.lits, cand[k]) || !object_private_method_name(cand[k])) continue;
@@ -15483,9 +15597,13 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     int sblk = nt_ref(nt, id, "block");
     /* (a receiver typed as a builtin class: its arms' methods hand the block values of several kinds) */
     int bi_blk = 0;
+    unsigned kblk_copy = 0;   /* a program object's: the Kernel block methods whose arms alone take a copy */
     if (sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && recv >= 0) {
       TyKind brt = infer_type(c, recv);
       bi_blk = brt != TY_CLASS && !ty_is_untyped(brt) && builtin_class_of_type(brt) != NULL;
+      /* (an arm of Kernel's tap, then or yield_self hands the block the receiver, beside arms whose methods yield
+         something else: one parameter for both has no one type) */
+      kblk_copy = !bi_blk && ty_is_object(brt) ? dsend_kblk_spelled(c, id, recv, brt, sblk) : 0;
     }
     /* (the type is asked ahead of the nodes this lowering makes) */
     int drun = 0;
@@ -15560,6 +15678,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       /* (a boxed socket write's literal keeps them: its arm is the
          retargeted call, which reaches them as send does) */
       if (!sock_name && (sp_streq(use[k], "initialize") || sp_streq(use[k], "initialize_copy"))) continue;
+      /* (an undefined tap, then or yield_self gets no arm, however its name reached the list) */
+      if (!sock_name && sblk >= 0 && recv >= 0 && ty_is_object(infer_type(c, recv)) &&
+          (sp_streq(use[k], dsend_kblk[0]) || sp_streq(use[k], dsend_kblk[1]) || sp_streq(use[k], dsend_kblk[2])) &&
+          dsend_undeffed(c, id, ty_object_class(infer_type(c, recv)), use[k])) continue;
       /* nor, for a computed name, a method the compiler made for itself
          (the enumerator's `__enumw_map`, a builtin's per-site copy): no
          Ruby name reaches it, and the dispatch raises NoMethodError for its
@@ -15656,7 +15778,11 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         }
       }
       /* (a builtin receiver's arms each take a copy of a literal block of their own: dsend_arm_block) */
-      if (sblk >= 0) nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
+      if (sblk >= 0) {
+        int own_blk = bi_blk;
+        for (int j = 0; j < 3 && !own_blk; j++) own_blk = (kblk_copy & (1u << j)) && sp_streq(use[k], dsend_kblk[j]);
+        nt_node_set_ref(nt, call, "block", own_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
+      }
       nt_node_set_str(nt, call, "name", use[k]);
       comp_sym_intern(c, use[k]);
       /* (a Hash's transform_keys! / transform_values! { } arm lowers as the

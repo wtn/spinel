@@ -1,0 +1,6 @@
+undefined method 'tap' for an instance of A
+undefined method 'then' for an instance of B
+undefined method 'yield_self' for an instance of A
+A
+B
+1
