@@ -1022,6 +1022,15 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b);
    and one it raises again keeps its own (sp_raise_cls takes no frame for a
    re-raise). */
 int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
+  /* the raise of a blockless tap (desugar_value_callable_forwards) stages the reason of a yield without a block */
+  if (x->recv < 0 && nt_int(c->nt, x->id, "lje_noreason", 0)) {
+    nt_node_set_int((NodeTable *)c->nt, x->id, "lje_noreason", 0);
+    buf_puts(b, "(sp_exc_stage_key(sp_box_sym(sp_sym_intern(\"noreason\"))), ");
+    int r = emit_op_kernel_raise(c, x, b);
+    buf_puts(b, ")");
+    nt_node_set_int((NodeTable *)c->nt, x->id, "lje_noreason", 1);
+    return r;
+  }
   Buf site = {0};
   if (x->recv >= 0 || !emit_raise_site(c, x->id, NULL, &site)) {
     free(site.p);
