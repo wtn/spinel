@@ -1,0 +1,10 @@
+1
+after 1
+false
+after autoclose false
+"q"
+true
+after close 1
+"closed stream"
+after close 2
+end
