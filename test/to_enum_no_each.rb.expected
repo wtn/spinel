@@ -1,0 +1,14 @@
+Enumerator
+Enumerator
+Enumerator
+Enumerator
+Enumerator
+NoMethodError
+"undefined method 'each' for an instance of Object"
+NoMethodError
+"undefined method 'foo' for an instance of Object"
+Enumerator
+[1, 2]
+[2, 4]
+5
+[5, 6]
