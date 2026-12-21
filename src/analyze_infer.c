@@ -9639,7 +9639,8 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
 
 static int infer_kernel_fallback_ret(Compiler *c, int id, const NodeTable *nt, const char *name, int argc, const int *argv, TyKind *out) {
   if (infer_kernel_bare(c, id, nt, name, argc, argv, out)) return 1;
-  if (nt_ref(nt, id, "block") >= 0) return 0;
+  /* (Kernel's output functions leave a block unused, a `&x` of a Proc or nil too: emit_op_kernel_output) */
+  if (!call_block_arg_callable(c, id)) return 0;
   const BuiltinOp *ko = bop_kernel_fn_named(name);
   if (!ko || ko->emit != BOPE_KERNEL_OUTPUT) return 0;
   if (is_inspect_print(name)) {
@@ -12708,7 +12709,7 @@ static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const c
   /* Kernel#p returns its argument (one arg; several return the array), so it
      composes as an expression: x = p(y), f(p(y)). Statement-position p keeps
      its own emitter; this types the value form. */
-  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (is_inspect_print(name)) && nt_ref(nt, id, "block") < 0 && argc >= 1) {
+  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (is_inspect_print(name)) && call_block_arg_callable(c, id) && argc >= 1) {
     /* a splat among them leaves their count to run time: nil, the one, or the array */
     if (nt_argv_has_splat(nt, argv, argc)) { *out = TY_POLY; return 1; }
     *out = argc >= 2 ? TY_POLY_ARRAY : infer_type(c, argv[0]);   /* p(a, b, ...) returns the array of its arguments */
@@ -12716,7 +12717,7 @@ static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const c
   }
   /* Kernel#puts / #print return nil; typed so the value form composes. */
   if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (is_text_print(name)) &&
-      nt_ref(nt, id, "block") < 0) {
+      call_block_arg_callable(c, id)) {
     *out = TY_NIL;
     if (send) return 1;
     const CallPlan p = cplan_user_fresh(c, id);
@@ -12729,12 +12730,12 @@ static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const c
   /* Kernel#warn / #printf / p() (no args) return nil in value position. */
   if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (sp_streq(name, "warn") || is_printf_name(name) ||
                    ((is_inspect_print(name)) && argc == 0)) &&
-      nt_ref(nt, id, "block") < 0) {
+      call_block_arg_callable(c, id)) {
     *out = TY_NIL;
     return 1;
   }
   /* Kernel#putc returns its argument. */
-  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && sp_streq(name, "putc") && argc == 1 && nt_ref(nt, id, "block") < 0) {
+  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && sp_streq(name, "putc") && argc == 1 && call_block_arg_callable(c, id)) {
     *out = infer_type(c, argv[0]);
     return 1;
   }
