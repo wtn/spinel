@@ -18037,6 +18037,7 @@ static void emit_loop_exit(Buf *b, int indent, int is_break) {
 }
 
 /* A bare jump overwrites any result pending across an ensure. */
+static int yield_block_value_void(Compiler *c);
 static void emit_jump_nil(Compiler *c, Buf *b, int indent, const char *var, TyKind ty, int opt, int handle) {
   const char *nil = g_cg.loop.res_poly ? "sp_box_nil()" : handle ? "NULL" :
                     ty != TY_UNKNOWN ? res_zero(c, ty, opt) : NULL;
@@ -23203,6 +23204,14 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
             vt9[nv9++] = view_push(c, vn9, g_cg.loop.next_ty);
             if (vn9 != nv[0]) vt9[nv9++] = view_push(c, nv[0], g_cg.loop.next_ty);
           }
+        }
+        /* (`next yield` of a block that answers no value: run it, and the next answers nil) */
+        if (!g_cg.loop.res_poly && nt_kind(nt, nv[0]) == NK_YieldNode && yield_block_value_void(c)) {
+          emit_stmt(c, nv[0], b, indent);
+          emit_jump_nil(c, b, indent, g_cg.loop.next_var, g_cg.loop.next_ty, g_cg.loop.next_oint, g_cg.loop.next_handle);
+          while (nv9 > 0) view_pop(c, vt9[--nv9]);
+          emit_loop_exit(b, indent, 0);
+          return;
         }
         emit_indent(b, indent); buf_printf(b, "%s = ", g_cg.loop.next_var);
         /* A typed-array arm into a poly-array slot converts: the slot took
