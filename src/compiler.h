@@ -1930,6 +1930,9 @@ typedef struct {
   int n_cext_stubs;
   CextExtension *cext_extensions;
   int n_cext_extensions;
+  int exc_joined;       /* two exceptions of different classes joined into an exception slot (exc_type_join):
+                           its box carries the object's own class (emit_exc_own_box) */
+  int exc_join_off;     /* ... and none is joined any more (exc_join_verify) */
   int parsed_nodes;     /* the node count analyze_program starts with: a node below it is the program's own text */
   int block_arg_conv;   /* cplan_block_arg: 0 not asked, 1 only the builtins convert a `&` value, 2 the program defines a converter */
   CextClass *cext_classes;

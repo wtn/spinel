@@ -961,6 +961,7 @@ int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind arg1,
    destabilize it). */
 
 int (*g_ty_obj_lca)(int a, int b);
+int (*g_ty_exc_join)(TyKind a, TyKind b);
 TyKind ty_unify(TyKind a, TyKind b) {
   if (a == b) return a;
   if (a == TY_UNKNOWN) return b;
@@ -1017,6 +1018,8 @@ TyKind ty_unify(TyKind a, TyKind b) {
     int k = g_ty_obj_lca(ty_object_class(a), ty_object_class(b));
     if (k >= 0) return ty_object(k);
   }
+  /* two exceptions with no class of the program's in common */
+  if (g_ty_exc_join && g_ty_exc_join(a, b)) return TY_EXCEPTION;
   return TY_POLY;
 }
 

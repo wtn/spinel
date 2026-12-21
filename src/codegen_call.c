@@ -13449,7 +13449,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   if (argc == 1 && recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt) &&
       (is_equal_name(name) ? cplan_builtin_call(c, id) || !call_answers(c, -1, ty_object_class(rt), "equal?", 0, &ml)
                            : nt_name_is(nt, id, SYM_EQ) && cplan_builtin_call(c, id) && !comp_chain_core_answers(c, ty_object_class(rt), name))) {
-    if (ty_is_object(a0) && !comp_ty_value_obj(c, a0)) {
+    if ((ty_is_object(a0) && !comp_ty_value_obj(c, a0)) || (a0 == TY_EXCEPTION && slot_takes_subclass(c, a0, rt))) {
       buf_puts(b, "((void *)("); emit_expr(c, recv, b); buf_puts(b, ") == (void *)(");
       emit_expr(c, argv[0], b); buf_puts(b, "))");
     }
@@ -14238,7 +14238,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
        identity is unrepresentable; rather than silently diverge (structural
        equality would say true where CRuby says false) we refuse and ask for an
        explicit ==. */
-    if (recv >= 0 && ty_is_object(rt) && ty_is_object(a0)) {
+    if (recv >= 0 && ty_is_object(rt) && (ty_is_object(a0) || (a0 == TY_EXCEPTION && slot_takes_subclass(c, a0, rt)))) {
       /* a user exception subclass keeps Exception#==, which is class plus
          message, not Object#== identity; its struct's leading members mirror
          sp_Exception so the base helper reads it (#3743) */
@@ -14246,7 +14246,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       /* (unless it includes Comparable and defines <=>, whose == comes before Exception's) */
       int cmp_eq = class_is_comparable(c, ek) && cplan_has_method(c, id, ek, "<=>", CT_METHODS);
       if (class_is_exc_subclass(c, ty_object_class(rt)) && !cmp_eq &&
-          class_is_exc_subclass(c, ty_object_class(a0))) {
+          (a0 == TY_EXCEPTION || class_is_exc_subclass(c, ty_object_class(a0)))) {
         buf_printf(b, "(%ssp_exc_eq((sp_Exception *)(", eq ? "" : "!");
         emit_expr(c, recv, b);
         buf_puts(b, "), (sp_Exception *)(");
@@ -14275,7 +14275,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     /* Exception#== / #!=: same class + same message; any non-exception
        operand is simply unequal (#2748). */
     if (recv >= 0 && rt == TY_EXCEPTION) {
-      if (a0 == TY_EXCEPTION) {
+      if (a0 == TY_EXCEPTION || slot_takes_subclass(c, rt, a0)) {
         buf_printf(b, "(%ssp_exc_eq((sp_Exception *)(", eq ? "" : "!");
         emit_expr(c, recv, b);
         buf_puts(b, "), (sp_Exception *)(");

@@ -1,0 +1,96 @@
+: app (AppError)
+AppError app app
+#<AppError: app>
+true
+nil
+true
+true
+true
+: io (IOError)
+IOError io io
+#<IOError: io>
+false
+nil
+false
+true
+false
+: disk: full (DiskError)
+DiskError disk: full full
+#<DiskError: full>
+true
+nil
+false
+true
+false
+9
+18
+6
+true
+undefined method 'code=' for an instance of IOError
+tagged
+undefined method 'tag' for an instance of IOError
+up
+AppError: down
+4
+IOError: io
+nil
+cond io case io
+io
+cond
+slot
+slot
+io if io or
+if
+io
+slot
+io
+y
+true
+io
+false
+true
+true
+false
+true
+false
+true
+true
+false
+false
+false
+true
+true
+false
+true
+0
+true
+1
+true
+true
+true
+true
+true
+true
+true
+:a
+1
+1
+1
+same
+7
+"io"
+first
+io
+5
+4
+2
+:no_method
+false
+true
+:no_method
+:no_method
+false
+true
+:no_method
+false
+true

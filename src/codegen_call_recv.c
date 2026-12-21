@@ -21395,6 +21395,13 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
   /* (two arithmetic sequences by their begin, end, step and exclude_end?;
      any other Enumerator only to itself) */
   else if (rt == TY_ENUMERATOR && !is_equal) fn = "sp_aseq_eq";
+  /* an instance of the program's exception class is an exception */
+  Buf up; memset(&up, 0, sizeof up);
+  if (rt == TY_EXCEPTION && slot_takes_subclass(c, rt, at)) {
+    buf_printf(&up, "(sp_Exception *)(%s)", a);
+    a = up.p;
+    at = rt;
+  }
   int t = ++g_tmp;
   /* receiver, then operand, into temps; then the test (negated for !=) */
   buf_printf(b, "({ %s _t%d = %s; ", cty, t, r);
@@ -21427,10 +21434,14 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
   }
   else if (at == TY_POLY) {
     const char *bid = ty_nullable_builtin_id(rt);
+    int nxs = 0;
     buf_printf(b, "sp_RbVal _u%d = %s; ", t, a);
     if (!bid) buf_printf(&test, "((void)_u%d, 0)", t);
     else {
-      buf_printf(&test, "(_u%d.tag == SP_TAG_OBJ && _u%d.cls_id == %s && ", t, t, bid);
+      if (rt == TY_EXCEPTION && comp_exc_subclasses(c, &nxs) && nxs > 0)
+        buf_printf(&test, "(_u%d.tag == SP_TAG_OBJ && (_u%d.cls_id == %s || sp_is_exc_subclass_cls(_u%d.cls_id)) && ",
+                   t, t, bid, t);
+      else buf_printf(&test, "(_u%d.tag == SP_TAG_OBJ && _u%d.cls_id == %s && ", t, t, bid);
       if (fn) buf_printf(&test, "%s(_t%d, (%s)_u%d.v.p))", fn, t, cty, t);
       else buf_printf(&test, "_u%d.v.p == (void *)_t%d)", t, t);
     }
@@ -21451,6 +21462,7 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
   }
   buf_printf(b, "(sp_bool)%s(%s); })", is_ne ? "!" : "", test.p ? test.p : "0");
   free(test.p);
+  free(up.p);
   free(ct.p);
 }
 

@@ -8123,6 +8123,11 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
    (#3418). Emits nothing when the two types are unrelated: a cast there would
    paper over a real mismatch. */
 void emit_obj_upcast_prefix(Compiler *c, TyKind slot, TyKind val, Buf *b) {
+  /* an exception class of the program's starts with the runtime's struct */
+  if (slot == TY_EXCEPTION && ty_is_object(val) && class_is_exc_subclass(c, ty_object_class(val))) {
+    buf_puts(b, "(sp_Exception *)");
+    return;
+  }
   if (!ty_is_object(slot) || !ty_is_object(val)) return;
   int sc = ty_object_class(slot), vc = ty_object_class(val);
   if (sc < 0 || vc < 0 || sc == vc) return;

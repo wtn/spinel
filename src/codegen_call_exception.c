@@ -221,7 +221,6 @@ typedef enum {
   EXCM_FULL_MESSAGE,
   EXCM_MESSAGE,
   EXCM_TO_S,
-  EXCM_TO_STR,
   EXCM_INSPECT,
   EXCM_EXCEPTION,
   EXCM_BACKTRACE,
@@ -236,7 +235,6 @@ static ExcMethod exc_method_kind(const char *m) {
     {"full_message",     EXCM_FULL_MESSAGE},
     {"message",          EXCM_MESSAGE},
     {"to_s",             EXCM_TO_S},
-    {"to_str",           EXCM_TO_STR},
     {"inspect",          EXCM_INSPECT},
     {"exception",        EXCM_EXCEPTION},
     {"backtrace",        EXCM_BACKTRACE},
@@ -383,8 +381,10 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         /* (a class that includes Comparable and defines <=> answers == by it: that module comes before Exception) */
         !(mk != EXCM_EXCEPTION && sp_streq(name, "==") && class_is_comparable(c, xc) && cplan_has_method(c, id, xc, "<=>", CT_METHODS))) {
       if (mk == EXCM_EXCEPTION) { emit_exc_exception(c, recv, argv[0], b); return 1; }
-      buf_puts(b, "sp_exc_eq((sp_Exception *)("); emit_expr(c, recv, b);
-      buf_puts(b, "), (sp_Exception *)("); emit_expr(c, argv[0], b); buf_puts(b, "))");
+      /* (eql? is Object's, the same instance) */
+      int same = sp_streq(name, "eql?");
+      buf_puts(b, same ? "((void *)(" : "sp_exc_eq((sp_Exception *)("); emit_expr(c, recv, b);
+      buf_puts(b, same ? ") == (void *)(" : "), (sp_Exception *)("); emit_expr(c, argv[0], b); buf_puts(b, "))");
       return 1;
     }
     if (mk == EXCM_EXCEPTION && argc == 0 && !cplan_has_method(c, id, xc, name, 0)) {
@@ -399,7 +399,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       emit_exc_render_text(c, id, recv, 1, mk == EXCM_FULL_MESSAGE, argc, argv, b);
       return 1;
     }
-    if (mk == EXCM_MESSAGE || mk == EXCM_TO_S || mk == EXCM_TO_STR) {
+    if (mk == EXCM_MESSAGE || mk == EXCM_TO_S) {
       /* the class's OWN to_s answers whatever it answers -- a Symbol, say --
          so it cannot go through the message helpers, whose result is a string
          (#3714) */
@@ -699,8 +699,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       if (argc == 1) { emit_exc_exception(c, recv, argv[0], b); return 1; }
       break;
     case EXCM_MESSAGE:
-    case EXCM_TO_S:
-    case EXCM_TO_STR: {
+    case EXCM_TO_S: {
       /* NULL-guard: a nil $! (outside any rescue) has no message. */
       int t = hoist_exc_recv(c, recv);
       char e[48]; snprintf(e, sizeof e, "_t%d", t);

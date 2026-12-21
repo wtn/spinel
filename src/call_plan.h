@@ -1760,6 +1760,9 @@ int exc_subclass_defines(Compiler *c, const char *name);
 int exc_subclass_writes(Compiler *c, const char *name);
 int exc_class_writes(Compiler *c, int k, const char *base);
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc);
+/* does a slot typed as an exception reach each method the program's exception classes define? */
+int exc_slot_dispatches(Compiler *c);
+int exc_join_verify(Compiler *c);
 int exc_class_defines(Compiler *c, int id, const char *name);
 int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci);
 

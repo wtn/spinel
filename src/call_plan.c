@@ -1655,7 +1655,7 @@ CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse u
 
 /* The names the runtime answers for an exception itself. */
 static const char *const exc_surface[] = {
-  "message", "to_s", "to_str", "inspect", "full_message", "detailed_message", "exception",
+  "message", "to_s", "inspect", "full_message", "detailed_message", "exception",
   "backtrace", "backtrace_locations", "set_backtrace", "cause", "class",
   "==", "!=", "===", "=~", "!", "eql?", "equal?", "hash", "object_id", "nil?", "frozen?",
   "freeze", "dup", "clone", "itself", "is_a?", "kind_of?", "instance_of?", "respond_to?",
@@ -1721,6 +1721,132 @@ static int exc_super_reaches_reopen(Compiler *c, int k, const char *name) {
   for (int q = 0; q < nk; q++)
     if (ks[q] != k && is_descendant(c, k, ks[q]) && exc_own_method(c, ks[q], name) >= 0) return 1;
   return 0;
+}
+/* Conversions, hooks the runtime calls and reflection an exception slot has no arm for. */
+static const char *const exc_unreached[] = {
+  "method_missing", "to_str", "to_a", "to_ary", "to_h", "to_hash", "to_proc", "to_i", "to_int", "to_f",
+  "to_sym", "to_path", "to_io", "to_enum", "enum_for", "each", "call", "coerce", "!~", "methods",
+  "singleton_class", "singleton_methods", "public_methods", "private_methods", "protected_methods",
+  "public_method", "singleton_method", "instance_variable_defined?", "remove_instance_variable", "extend",
+  "define_singleton_method", "instance_eval", "instance_exec", "initialize_copy", "initialize_dup",
+  "initialize_clone", "marshal_dump", "_dump", "pretty_print", NULL };
+/* Does the program take a Method of a name an exception has (`e.method(:message)`)?
+   Its wrapper is made for the type its receiver has then, and keeps it, so
+   such a program's slots stay boxed from the start. */
+static int exc_method_taken(Compiler *c) {
+  static const char *const makers[] = { "method", "public_method" };
+  const NodeTable *nt = c->nt;
+  int nxs = 0;
+  const int *xs = comp_exc_subclasses(c, &nxs);
+  for (int m = 0; m < 2; m++)
+    for (int id = an_calls_named_first(c, makers[m]); id >= 0; id = an_calls_named_next(id)) {
+      int argc = 0;
+      const int *argv = nt_call_args(nt, id, &argc);
+      if (nt_ref(nt, id, "receiver") < 0 || argc != 1) continue;
+      const char *of = an_literal_name(nt, argv[0]);
+      if (!of || exc_surface_name(of)) return 1;
+      for (int i = 0; i < nxs; i++) if (call_answers(c, -1, xs[i], of, 0, NULL)) return 1;
+    }
+  return 0;
+}
+/* Does a slot typed as an exception reach each method the program's exception
+   classes define? One of a name in exc_surface, a conversion or a hook the
+   runtime calls is lost there (the builtin's runs), so a program that defines
+   one keeps the slot boxed. message is the exception: its readers ask the
+   object's class. */
+int exc_slot_dispatches(Compiler *c) {
+  if (exc_method_taken(c)) { c->exc_join_off = 1; return 0; }
+  int nxs = 0;
+  const int *xs = comp_exc_subclasses(c, &nxs);
+  for (int i = 0; i < nxs; i++) {
+    for (int n = 0; exc_surface[n]; n++)
+      if (!sp_streq(exc_surface[n], "message") && call_answers(c, -1, xs[i], exc_surface[n], 0, NULL)) return 0;
+    for (int n = 0; exc_unreached[n]; n++)
+      if (call_answers(c, -1, xs[i], exc_unreached[n], 0, NULL)) return 0;
+  }
+  return 1;
+}
+/* Does call id, not one of the program's methods, take its argument number i
+   as an exception? A container, a comparison with one and a printer box it;
+   another builtin reads the operand's own kind, and has none for it. */
+static int exc_operand_taken(Compiler *c, int id, const char *name, int i, int argc) {
+  static const char *const kernel[] = { "p", "pp", "puts", "print", "warn", "raise", "format", "sprintf", NULL };
+  static const char *const array[] = { "<<", "push", "append", "unshift", "prepend", "include?", "==", "!=", NULL };
+  static const char *const hash[] = { "[]=", "store", "[]", "fetch", "key?", "has_key?", "include?", "member?", "delete", "==", "!=", NULL };
+  static const char *const search[] = { "index", "find_index", "rindex", "delete", "count", "key", "value?", "has_value?", NULL };
+  static const char *const exception[] = { "==", "!=", "===", "eql?", "equal?", "exception", NULL };
+  static const char *const io[] = { "puts", "print", "write", "<<", NULL };
+  int recv = nt_ref(c->nt, id, "receiver");
+  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+  if (rt == TY_METHOD && (is_bind_call(name) || sp_streq(name, "bind"))) return 0;
+  if (recv >= 0 && (ty_is_untyped(rt) || ty_is_object(rt) || rt == TY_PROC || rt == TY_METHOD || rt == TY_NIL)) return 1;
+  if (is_new_name(name) && nt_is_const_ref_kind(nt_kind(c->nt, recv))) {
+    int k = const_node_class_index(c, recv);
+    const char *cn = k >= 0 ? c->classes[k].name : nt_str(c->nt, recv, "name");
+    return (k >= 0 && !c->classes[k].is_builtin_const && c->classes[k].core_slot < 0) || (cn && is_exc_name(cn));
+  }
+  if (rt == TY_CLASS) return is_new_name(name) || sp_streq(name, "exception") || sp_streq(name, "===") || sp_streq(name, "==") || an_user_defines_method(c, name);
+  if (ty_is_array(rt) && i == argc - 1 && (sp_streq(name, "[]=") || sp_streq(name, "insert"))) return i > 0;
+  const char *const *names = recv < 0 ? kernel : ty_is_array(rt) ? array : ty_is_hash(rt) ? hash
+                           : rt == TY_EXCEPTION ? exception : rt == TY_IO ? io : NULL;
+  for (int n = 0; names && names[n]; n++) if (sp_streq(name, names[n])) return 1;
+  /* (a search among boxed values, or exceptions) */
+  if ((ty_is_array(rt) && !ty_is_prim_array(rt)) || (ty_is_hash(rt) && ty_hash_val(rt) == TY_POLY))
+    for (int n = 0; search[n]; n++) if (sp_streq(name, search[n])) return 1;
+  return recv < 0 && an_user_defines_method(c, name);
+}
+static int exc_join_refused(Compiler *c) {
+  static const NodeKind opw[] = { NK_LocalVariableOperatorWriteNode, NK_InstanceVariableOperatorWriteNode,
+                                  NK_GlobalVariableOperatorWriteNode, NK_ClassVariableOperatorWriteNode,
+                                  NK_IndexOperatorWriteNode, NK_CallOperatorWriteNode };
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *name = nt_str(nt, id, "name");
+    int argc = 0, recv = nt_ref(nt, id, "receiver");
+    const int *argv = nt_call_args(nt, id, &argc);
+    if (!name || nt_int(nt, id, "rt_probe", 0)) continue;   /* (a respond_to?'s probe never runs) */
+    int asked = argc == 0 && (sp_streq(name, "-@") || sp_streq(name, "+@") || sp_streq(name, "~"));
+    /* (to_str is no method of an exception: the slot raises as the box does) */
+    for (int n = 0; exc_unreached[n] && !asked; n++) asked = !sp_streq(name, "to_str") && sp_streq(name, exc_unreached[n]);
+    asked |= argc > 0 && (sp_streq(name, "clone") ||
+                          (is_send_family(name) && !an_literal_name(nt, argv[0])));
+    if (asked && recv >= 0 && infer_type(c, recv) == TY_EXCEPTION) return 1;
+    int blk = nt_ref(nt, id, "block");
+    if (nt_kind(nt, blk) == NK_BlockArgumentNode && infer_type(c, nt_ref(nt, blk, "expression")) == TY_EXCEPTION) return 1;
+    for (int i = 0; i < argc; i++)
+      if (infer_type(c, argv[i]) == TY_EXCEPTION && cplan_user_fresh(c, id).mi < 0 &&
+          !exc_operand_taken(c, id, name, i, argc)) return 1;
+  }
+  /* `super(e)` into a builtin's initialize, and a bare one that hands it a parameter */
+  NT_FOREACH_KIND(nt, NK_SuperNode, id) {
+    int argc = 0;
+    const int *argv = nt_call_args(nt, id, &argc);
+    Scope *s = comp_scope_of(c, id);
+    for (int i = 0; i < argc; i++)
+      if (infer_type(c, argv[i]) == TY_EXCEPTION && (!s || cplan_super_target(c, id, s, NULL) < 0)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
+    Scope *s = comp_scope_of(c, id);
+    for (int i = 0; s && i < s->nparams; i++) {
+      LocalVar *p = scope_local(s, s->pnames[i]);
+      if (p && p->type == TY_EXCEPTION && cplan_super_target(c, id, s, NULL) < 0) return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_RangeNode, id)
+    if (infer_type(c, nt_ref(nt, id, "left")) == TY_EXCEPTION || infer_type(c, nt_ref(nt, id, "right")) == TY_EXCEPTION) return 1;
+  for (size_t k = 0; k < sizeof opw / sizeof *opw; k++)
+    NT_FOREACH_KIND(nt, opw[k], id)
+      if (infer_type(c, nt_ref(nt, id, "value")) == TY_EXCEPTION) return 1;
+  return 0;
+}
+/* A program that hands an exception to a builtin with no arm for one
+   (`"%s" % e`, `1 + e`, a catch tag) keeps the slots of two exception
+   classes boxed: each round widens them again. 1 when that is found. */
+int exc_join_verify(Compiler *c) {
+  if (!c->exc_joined || c->exc_join_off || !exc_join_refused(c)) return 0;
+  c->exc_join_off = 1; c->exc_joined = 0;
+  comp_touch_global();
+  return 1;
 }
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   if (!name) return 0;
@@ -33383,6 +33509,8 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       }
       if (rt_probe_answer(c, id, &yes)) {
         if (yes && recv >= 0 && rt_probe_unfounded(c, id, rt, qm)) yes = 0;
+        /* (a conversion no exception has, `to_str`, types as another builtin's) */
+        if (yes && rt == TY_EXCEPTION && !an_user_defines_or_reads(c, qm) && !builtin_instance_method_known("Exception", qm)) yes = 0;
         if (yes && rt == TY_CLASS && recv >= 0) return rto;
         if (recv >= 0 && rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv)) rto.nil_obj = 1;
         resolved = 1;

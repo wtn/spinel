@@ -1,0 +1,43 @@
+own to_s
+own to_s
+"own cause"
+true
+true
+true
+true
+own display
+
+Integer
+"missing zork [1]"
+io
+io
+nil
+false
+false
+false
+false
+io
+IOError
+undefined method 'zork' for an instance of IOError
+nil
+own to_s
+own to_s
+"own cause"
+true
+true
+true
+true
+own display
+
+Integer
+"missing zork [1]"
+io
+io
+nil
+false
+false
+false
+false
+io
+IOError
+undefined method 'zork' for an instance of IOError

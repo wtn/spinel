@@ -10822,8 +10822,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
     if (rt == TY_EXCEPTION && (is_exception_message(name)) &&
         exc_has_nonstring_msg_override(c))
       { *out = TY_POLY; return 1; }
-    if (sp_streq(name, "message") || sp_streq(name, "to_s") ||
-        sp_streq(name, "to_str") || sp_streq(name, "inspect") ||
+    if (sp_streq(name, "message") || sp_streq(name, "to_s") || sp_streq(name, "inspect") ||
         sp_streq(name, "full_message") || sp_streq(name, "detailed_message"))
       { *out = TY_STRING; return 1; }
     /* #exception answers an instance of the receiver's own class -- itself

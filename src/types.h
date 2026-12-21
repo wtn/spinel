@@ -342,6 +342,7 @@ TyIterShape ty_iter_shape(const char *name);
    and handled when they appear). */
 TyKind ty_unify(TyKind a, TyKind b);
 extern int (*g_ty_obj_lca)(int a, int b);
+extern int (*g_ty_exc_join)(TyKind a, TyKind b);
 
 /* User-defined object types are encoded above the built-in range so the
    flat TyKind node-type array still works: a class with index i has type

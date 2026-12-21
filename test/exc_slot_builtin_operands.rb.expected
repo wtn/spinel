@@ -1,0 +1,42 @@
+failed: m
+m 3
+5
+TypeError: no implicit conversion of E1 into String
+TypeError: no implicit conversion of E1 into String
+TypeError: no implicit conversion of E1 into String
+TypeError: no implicit conversion of E1 into String
+TypeError: E1 can't be coerced into Integer
+ArgumentError: comparison of Integer with E1 failed
+false
+false
+TypeError: no implicit conversion of E1 into Integer
+TypeError: no implicit conversion of E1 into Array
+TypeError: no implicit conversion of E1 into Integer
+TypeError: no implicit conversion of E1 into String
+TypeError: no implicit conversion of E1 into String
+TypeError: no implicit conversion of E1 into Integer
+TypeError: E1 can't be coerced into Integer
+TypeError: no implicit conversion of E1 into String
+failed: n
+n 3
+5
+TypeError: no implicit conversion of IOError into String
+TypeError: no implicit conversion of IOError into String
+TypeError: no implicit conversion of IOError into String
+TypeError: no implicit conversion of IOError into String
+TypeError: IOError can't be coerced into Integer
+ArgumentError: comparison of Integer with IOError failed
+false
+false
+TypeError: no implicit conversion of IOError into Integer
+TypeError: no implicit conversion of IOError into Array
+TypeError: no implicit conversion of IOError into Integer
+TypeError: no implicit conversion of IOError into String
+TypeError: no implicit conversion of IOError into String
+TypeError: no implicit conversion of IOError into Integer
+TypeError: IOError can't be coerced into Integer
+TypeError: no implicit conversion of IOError into String
+"one"
+0
+"io"
+0

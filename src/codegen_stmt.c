@@ -16277,6 +16277,7 @@ int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b) {
 
 /* See codegen_internal.h. */
 int slot_takes_subclass(Compiler *c, TyKind slot, TyKind val) {
+  if (slot == TY_EXCEPTION) return ty_is_object(val) && class_is_exc_subclass(c, ty_object_class(val));
   if (!ty_is_object(slot) || !ty_is_object(val)) return 0;
   int sc = ty_object_class(slot), vc = ty_object_class(val);
   if (sc < 0 || vc < 0 || sc == vc) return 0;

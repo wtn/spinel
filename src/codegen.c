@@ -997,8 +997,10 @@ static void rc_note(Compiler *c, int node, int form, int why, int from_text) {
 /* A program exception of type t whose class has subclasses: its box takes
    the class its name names (sp_user_exc_class), since the object carries a
    name in place of an id and a slot of the class may hold a subclass's.
+   So does a slot typed as an exception where one holds the program's (exc_joined).
    0 and nothing written for any other type. */
 static int exc_own_box_applies(Compiler *c, TyKind t) {
+  if (t == TY_EXCEPTION) return c->exc_joined;
   int cid = ty_is_object(t) ? ty_object_class(t) : -1, sub = 0;
   if (cid < 0 || cid >= c->nclasses || !class_is_exc_subclass(c, cid) || comp_ty_value_obj(c, t)) return 0;
   for (int k = 0; k < c->nclasses && !sub; k++) sub = k != cid && c->classes[k].parent == cid;
@@ -1009,7 +1011,8 @@ static int emit_exc_own_box(Compiler *c, TyKind t, const char *expr, Buf *b) {
   int ep = ++g_tmp;
   buf_printf(b, "({ void *_t%d = (void *)(%s); _t%d ? sp_box_obj(_t%d, ({ sp_Class _k%d = sp_user_exc_class(((sp_Exception *)_t%d)->cls_name);"
                 " _k%d.cls_id >= 0 ? (int)_k%d.cls_id : ", ep, expr, ep, ep, ep, ep, ep, ep);
-  arysub_box_id(c, t, b);
+  if (t == TY_EXCEPTION) buf_puts(b, "SP_BUILTIN_EXCEPTION");
+  else arysub_box_id(c, t, b);
   buf_puts(b, "; })) : sp_box_nil(); })");
   return 1;
 }
@@ -1033,6 +1036,7 @@ void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b) {
     buf_printf(b, "sp_box_str_new(%s)", expr);
     return;
   }
+  if (t == TY_EXCEPTION && emit_exc_own_box(c, t, expr, b)) { RCT(RF_NULLABLE); return; }
   const TyTraits *tr = ty_traits_of(t);
   if (tr) {
     if (!tr->box_text) {
@@ -3488,6 +3492,13 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
      SP_TAG_OBJ over NULL. */
   { const char *nbid = ty_nullable_builtin_id(t);
     if (nbid) {
+      if (t == TY_EXCEPTION && c->exc_joined) {
+        Buf ex = expr_buf(c, node);
+        emit_exc_own_box(c, t, ex.p ? ex.p : "NULL", b);
+        free(ex.p);
+        RC(RF_NULLABLE, RW_NONE);
+        return;
+      }
       buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
       buf_printf(b, "), %s)", nbid);
       RC(RF_NULLABLE, RW_NONE);
