@@ -25,3 +25,13 @@ a.send(:initialize_copy, a)
 p a
 a.replace(a)
 p a
+
+# a subclass receiver, with and without an initialize_copy of its own
+class SubA < Array; end
+class SubH < Hash; end
+class SubS < String; end
+class OwnA < Array; def initialize_copy(o); super; push(:own); end; end
+sa = SubA.new([3]); sa.send(:initialize_copy, [1, 2]); p sa
+sh = SubH.new; sh[:z] = 1; sh.send(:initialize_copy, {a: 2}); p sh
+ss = SubS.new("xy"); ss.send(:initialize_copy, "abc"); p ss
+oa = OwnA.new([3]); oa.send(:initialize_copy, [7]); p oa

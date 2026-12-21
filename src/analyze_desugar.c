@@ -41144,8 +41144,14 @@ int desugar_core_initialize_calls(Compiler *c) {
     TyKind rt = infer_type(c, recv);
     if (rt == TY_UNKNOWN) rt = core_init_fresh_recv(c, recv);
     int core = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : rt == TY_STRING ? CORE_STRING : -1;
+    int sub = -1;   /* the class of a subclass receiver of an Array, a Hash or a String */
+    if (core < 0 && ty_is_object(rt) && nt_str(nt, id, "send_blind") && sp_streq(nt_str(nt, id, "name"), "initialize_copy")) {
+      const char *bn = builtin_class_name_of_id(class_builtin_parent(c, ty_object_class(rt)));
+      core = !bn ? -1 : sp_streq(bn, "Array") ? CORE_ARRAY : sp_streq(bn, "Hash") ? CORE_HASH : sp_streq(bn, "String") ? CORE_STRING : -1;
+      sub = ty_object_class(rt);
+    }
     if (core < 0) continue;
-    int ci = comp_core_class(c, core);
+    int ci = sub >= 0 ? sub : comp_core_class(c, core);
     /* a.send(:initialize_copy, b) replaces the contents with b's, as replace does (a direct call is private) */
     if (sp_streq(nt_str(nt, id, "name"), "initialize_copy")) {
       int ac1 = 0; const int *av1 = nt_call_args(nt, id, &ac1);
