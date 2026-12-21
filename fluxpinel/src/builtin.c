@@ -2098,6 +2098,13 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
       argc--;
     }
     sp_int base = argc == 2 && argv[1].tag == SP_TAG_INT ? argv[1].v.i : 0;
+    /* a Complex with a real part past the word: the part's own to_i */
+    sp_RbVal wide;
+    if (argc == 1 && fx_complex_wide_part(argv[0], &wide)) {
+      SP_GC_ROOT_RBVAL(wide);
+      *out = fx_send(wide, "to_i", 0, NULL);
+      return 1;
+    }
     *out = sp_kernel_Integer_val(argv[0], base, raise);
     return 1;
   }

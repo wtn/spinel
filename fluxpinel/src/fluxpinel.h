@@ -806,6 +806,7 @@ static int fx_rs_lacks(sp_RbVal r, const char *mn);
 static int fx_rs_errno_name(const char *name);
 static void fx_rs_errno_names_push(sp_PolyArray *a);
 static int fx_rs_own(sp_RbVal r, const char *mn);
+static int fx_complex_wide_part(sp_RbVal r, sp_RbVal *part);
 static int fx_rs_own_of(const char *cls, const char *mn);
 static int fx_rs_own_private_of(const char *cls, const char *mn);
 static const char *fx_rs_owner(const char *cls, const char *mn);

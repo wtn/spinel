@@ -86,6 +86,16 @@ static int fx_real_complex_op(sp_RbVal r, const char *name, sp_RbVal c, sp_RbVal
   return 1;
 }
 
+/* The real part of a Complex with an exact 0 imaginary part when the part is past sp_int (the typed answers of the
+   runtime are a word): the Integer or the Float it is. */
+static int fx_complex_wide_part(sp_RbVal r, sp_RbVal *part) {
+  if (!fx_is_complex(r)) return 0;
+  const sp_Complex c = *(sp_Complex *)r.v.p;
+  if (c.im != 0.0 || sp_complex_im_is_f(c) || !isfinite(c.re) || fabs(c.re) < 9223372036854775808.0) return 0;
+  *part = sp_complex_re_is_f(c) ? sp_box_float(c.re) : sp_poly_to_i_meth_v(sp_box_float(c.re));
+  return 1;
+}
+
 /* The methods of a Complex, and of a real number with a Complex operand,
    that the generic arms of fx_core and the wrappers answer wrongly. ==
    compares with any number (sp_complex_eq); a Complex has no order, so <,
@@ -115,6 +125,16 @@ static int fx_complex_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   if (argc == 1 && FX_IS("fdiv") && fx_is_real(argv[0])) {
     *out = sp_box_complex(sp_complex_div_real(*(sp_Complex *)r.v.p, sp_poly_to_f_with_rational(argv[0])));
     return 1;
+  }
+  /* to_i, to_int, to_r and rationalize of a real part past sp_int (the typed answer of the runtime is a word): the
+     part as the Integer or the Float it is, and its own method; a Complex with an imaginary part is the runtime's */
+  if ((argc == 0 && (FX_IS("to_i") || FX_IS("to_int") || FX_IS("to_r"))) || (argc <= 1 && FX_IS("rationalize"))) {
+    sp_RbVal part;
+    if (fx_complex_wide_part(r, &part)) {
+      SP_GC_ROOT_RBVAL(part);
+      *out = fx_send(part, FX_IS("to_int") ? "to_i" : name, argc, argv);
+      return 1;
+    }
   }
   if (FX_IS("<") || FX_IS("<=") || FX_IS(">") || FX_IS(">=") || FX_IS("between?") || FX_IS("clamp"))
     sp_raise_nomethod(sp_nomethod_msg(name, r));
