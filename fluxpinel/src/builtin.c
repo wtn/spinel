@@ -778,6 +778,8 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     /* String#eql? is true only for another String. sp_poly_eql would call
        the == of an operand that has a to_str. */
     if (!strcmp(name, "eql?")) {
+      /* two Arrays: the elements by fx_value_eql, which sends the eql? of a class that undefines it */
+      if (fx_is_array(r) && fx_is_array(a)) { *out = sp_box_bool(fx_array_eql_core(r, a)); return 1; }
       *out = sp_box_bool((!fx_is_string(r) || fx_is_string(a)) && sp_poly_eql(r, a));
       return 1;
     }

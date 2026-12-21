@@ -2120,7 +2120,7 @@ static int fx_hash_eql_core(sp_RbVal a, sp_RbVal b) {
   return fx_hash_eql(a, b);
 }
 
-/* Array#eql?: the same length, and each element eql? to the one at its index, the same object first (sp_poly_rb_eql).
+/* Array#eql?: the same length, and each element eql? to the one at its index, the same object first (fx_value_eql).
    An eql? of the program may change either Array: the lengths are read again at each index, and the two elements
    are rooted across the call. */
 static int fx_array_eql_core(sp_RbVal a, sp_RbVal b) {
@@ -2136,7 +2136,7 @@ static int fx_array_eql_core(sp_RbVal a, sp_RbVal b) {
     if (i >= y->len) return 0;
     v = x->data[i];
     w = y->data[i];
-    if (!sp_poly_rb_eql(v, w)) return 0;
+    if (!fx_value_eql(v, w)) return 0;
   }
   return x->len == y->len;
 }
