@@ -1263,7 +1263,8 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
   int id = x->id, recv = x->recv, argc = x->argc;
   const char *name = x->name;
   const int *argv = call_args(nt, id, &argc);
-  int has_blk = nt_ref(nt, id, "block") >= 0;
+  /* (these leave a block unused: a literal one, or a `&x` that hands a Proc or nil and so runs nothing) */
+  int has_blk = nt_ref(nt, id, "block") >= 0 && !call_block_arg_callable(c, id);
   if (recv < 0 && !has_blk) refuse_unredirected_output(c, id);
   if (recv >= 0) return 0;
   uint8_t op = KERNEL_OP_FIND(k_output_ops, name);
