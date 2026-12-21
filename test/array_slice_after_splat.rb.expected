@@ -1,0 +1,8 @@
+[[1, 2], [3, 4]]
+[[1, 2], [3, 4]]
+[[1, 2], [3, 4]]
+[[1, 2, 3], [4]]
+sa: wrong number of arguments (given 2, expected 1)
+sa: wrong number of arguments (given 0, expected 1)
+sr: wrong number of arguments (given 2, expected 1)
+sr: wrong number of arguments (given 0, expected 1)
