@@ -1,8 +1,9 @@
 # A widened parameter's value travels a call a round through the locals and
-# returns it reaches. Here a Thread block's IO goes through five classes
-# before it reaches Link.new, about two rounds a class, and the re-bind
-# stopped at eight rounds: Link#initialize kept the Sealed that Secure#wrap
-# answers, and the IO was a TypeError at the call.
+# returns it reaches. Here a Thread block's IO, left untyped by the optional
+# parameter beside it, goes through five classes before it reaches Link.new,
+# about two rounds a class, and the re-bind stopped at eight rounds:
+# Link#initialize kept the Sealed that Secure#wrap answers, and the IO was a
+# TypeError at the call.
 
 class Link
   def initialize(conn)
@@ -72,6 +73,6 @@ class Achasan
 end
 
 r, w = IO.pipe
-Thread.new(w) { |c| p Seongsu.new.run(c) }.join
+Thread.new(w) { |c, _ = nil| p Seongsu.new.run(c) }.join
 w.close
 p r.read

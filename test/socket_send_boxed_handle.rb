@@ -1,8 +1,9 @@
 # A socket's #send is BasicSocket#send, which overrides Object#send. On a
-# socket a block or a thread takes as its parameter, or one read out of an
-# Array (a boxed handle), `s.send(data, 0, host, port)` was Object#send and
-# raised NoMethodError naming the payload. It is the socket's write there
-# too, and a value of another class still takes Object#send.
+# socket a block takes as its parameter, or a thread's block beside an
+# optional one, or one read out of an Array (a boxed handle), `s.send(data, 0,
+# host, port)` was Object#send and raised NoMethodError naming the payload. It
+# is the socket's write there too, and a value of another class still takes
+# Object#send.
 require "socket"
 
 rx = UDPSocket.new
@@ -19,7 +20,7 @@ p [rx.recv(32), rx.recv(32)]
 # a connected socket's two-argument form, through a thread's parameter
 tx = UDPSocket.new
 tx.connect("127.0.0.1", port)
-p Thread.new(tx) { |s| s.send("Kondae", 0) }.value
+p Thread.new(tx) { |s, _ = nil| s.send("Kondae", 0) }.value
 p rx.recv(32)
 
 # a class of the program's own beside a socket takes Object#send, by a

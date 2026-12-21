@@ -1,14 +1,15 @@
-# A widened parameter's value is stored into the ivars it reaches before
-# the returns are derived again. Hop#run hands what Plain#wrap answers back
-# to itself, and in the main fixpoint that recursive call was the one typed
+# A widened parameter's value is stored into the ivars it reaches before the
+# returns are derived again. Hop#run hands what Plain#wrap answers back to
+# itself, and in the main fixpoint that recursive call was the one typed
 # caller of its `conn`: with `conn` unknown, `wrap` answered Secure#wrap's
-# Sealed. So `Sealed.new(conn)` made `@io` a Sealed, and Sealed#write,
-# which answers `@io.write`, called only itself and had no value. Plain#serve's
-# `conn`, a Thread block's argument that no typed call binds, is widened
-# after the fixpoint, and the widening reaches Hop#run's `conn` and
-# Sealed#initialize; `@io` widened only after the last pass that gives a
-# method with no value its return. Sealed#write and Link#deliver were
-# emitted void, and every thread printed nil.
+# Sealed. So `Sealed.new(conn)` made `@io` a Sealed, and Sealed#write, which
+# answers `@io.write`, called only itself and had no value. Plain#serve's
+# `conn`, a Thread block's argument that no typed call binds (an optional
+# parameter beside it leaves it untyped), is widened after the fixpoint, and
+# the widening reaches Hop#run's `conn` and Sealed#initialize; `@io` widened
+# only after the last pass that gives a method with no value its return.
+# Sealed#write and Link#deliver were emitted void, and every thread printed
+# nil.
 
 class Link
   def initialize(conn)
@@ -43,8 +44,8 @@ class Hop
 end
 
 r, w = IO.pipe
-Thread.new(w) { |c| p Plain.new.serve(c, "Seongsu") }.join
-Thread.new(w) { |c| p Secure.new.serve(c, "Achasan") }.join
-Thread.new(w) { |c| p Hop.new.run(c, 0) }.join
+Thread.new(w) { |c, _ = nil| p Plain.new.serve(c, "Seongsu") }.join
+Thread.new(w) { |c, _ = nil| p Secure.new.serve(c, "Achasan") }.join
+Thread.new(w) { |c, _ = nil| p Hop.new.run(c, 0) }.join
 w.close
 p r.read

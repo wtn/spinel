@@ -42031,20 +42031,33 @@ static int rbp_reads(const NodeTable *nt, int node, const char *name, int level)
   return 0;
 }
 
-/* Is p, a required or optional parameter of the block with parameter list ps and this body, one the body
+/* Is block id the body of a `Thread.new` or a `Fiber.new`? It runs once in a frame of its own. */
+static int rbp_runs_once(Compiler *c, LowerCtx *lc, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = lower_parents(c, lc);
+  int call = par ? par[id] : -1;
+  const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == id ? nt_str(nt, call, "name") : NULL;
+  int recv = cn ? nt_ref(nt, call, "receiver") : -1;
+  return (recv_is_const(c, nt, recv, "Thread") && (sp_streq(cn, "new") || sp_streq(cn, "start") || sp_streq(cn, "fork"))) ||
+         (recv_is_const(c, nt, recv, "Fiber") && sp_streq(cn, "new"));
+}
+
+/* Is p, a required or optional parameter of block id with parameter list ps and this body, one the body
    assigns, no default of the list reads (the default runs before the split's write), and no nested block or
-   lambda captures? A parameter written with a leading underscore says it is unused: it keeps its slot. */
-static int rbp_reassigned(const NodeTable *nt, int ps, int body, int p) {
+   lambda captures? A parameter written with a leading underscore says it is unused: it keeps its slot. A body
+   that runs once (rbp_runs_once) splits those two as well. */
+static int rbp_reassigned(Compiler *c, LowerCtx *lc, int id, int ps, int body, int p) {
+  const NodeTable *nt = c->nt;
   if (nt_kind(nt, p) != NK_RequiredParameterNode && nt_kind(nt, p) != NK_OptionalParameterNode) return 0;
   const char *pn = nt_str(nt, p, "name"), *wn = nt_wname(nt, p);
-  if (!pn || !wn || wn[0] == '_' || !rbp_writes(nt, body, pn, 0)) return 0;
+  if (!pn || !wn || !rbp_writes(nt, body, pn, 0)) return 0;
   int on = 0; const int *opts = nt_arr(nt, ps, "optionals", &on);
   for (int i = 0; i < on; i++) if (rbp_reads(nt, nt_ref(nt, opts[i], "value"), pn, 0)) return 0;
   int kn = 0; const int *kws = nt_arr(nt, ps, "keywords", &kn);
   for (int i = 0; i < kn; i++) if (rbp_reads(nt, nt_ref(nt, kws[i], "value"), pn, 0)) return 0;
   /* a parameter a nested block or lambda captures keeps its one cell per
      iteration, which only a block parameter has */
-  return !rbp_captured(nt, body, pn, 0);
+  return (wn[0] != '_' && !rbp_captured(nt, body, pn, 0)) || rbp_runs_once(c, lc, id);
 }
 
 int desugar_reassigned_block_params_left(Compiler *c, LowerCtx *lc, int id) {
@@ -42052,11 +42065,11 @@ int desugar_reassigned_block_params_left(Compiler *c, LowerCtx *lc, int id) {
   int ps, body, rn = 0;
   if (!rbp_block(nt, id, &ps, &body)) return 0;
   const int *rq = nt_arr(nt, ps, "requireds", &rn);
-  for (int i = 0; i < rn; i++) if (rbp_reassigned(nt, ps, body, rq[i])) return 1;
+  for (int i = 0; i < rn; i++) if (rbp_reassigned(c, lc, id, ps, body, rq[i])) return 1;
   /* (an optional one too, `|a, n = 0| n = [nil] if c`: its slot took the write's type alone where the
      iteration binds it from a boxed element) */
   int on = 0; const int *op = nt_arr(nt, ps, "optionals", &on);
-  for (int i = 0; i < on; i++) if (rbp_reassigned(nt, ps, body, op[i])) return 1;
+  for (int i = 0; i < on; i++) if (rbp_reassigned(c, lc, id, ps, body, op[i])) return 1;
   return 0;
 }
 
@@ -42072,7 +42085,7 @@ int desugar_reassigned_block_params_at(Compiler *c, LowerCtx *lc, int id) {
   rn += on;
   int *pre = NULL; int npre = 0;
   for (int i = 0; i < rn; i++) {
-    if (!rbp_reassigned(nt, ps, body, rq[i])) continue;
+    if (!rbp_reassigned(c, lc, id, ps, body, rq[i])) continue;
     const char *pn = nt_str(nt, rq[i], "name");
     char *orig = sp_xstrdup(pn);   /* copy: nt_set_str frees pn's storage */
     /* the parameter keeps the name it was written with (nt_wname), and its slot takes a name of its own */

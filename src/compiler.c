@@ -5647,6 +5647,22 @@ int comp_plain_class(Compiler *c, int cid) {
   }
   return cid >= 0 && cid < c->nclasses && !class_is_exc_subclass(c, cid) && is_plain_builtin_superclass(class_builtin_parent(c, cid));
 }
+/* May a Thread block's parameter take type t from Thread.new's argument? An
+   Integer or a Float; an IO or an object of a program class, whose slot is
+   the pointer in the box and holds nil as NULL. A class over a builtin one
+   or an exception class has a box of its own kind, and stays boxed. */
+int thread_param_typed(Compiler *c, TyKind t) {
+  if (ty_is_int_or_float(t) || t == TY_IO) return 1;
+  if (!ty_is_object(t)) return 0;
+  int cid = ty_object_class(t), n = 0;
+  if (cid < 0 || cid >= c->nclasses || class_is_exc_subclass(c, cid) || is_builtin_reopen(c->classes[cid].name)) return 0;
+  for (int k = cid; k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) {
+    ClassInfo *ci = &c->classes[k];
+    if (ci->is_native_class || ci->nsub_root > 0 || comp_ary_root(c, k) >= 0 || comp_class_is_module(c, ci)) return 0;
+    if (k == ci->parent) break;
+  }
+  return 1;
+}
 int comp_comparable_reaches(Compiler *c, int cid) {
   return cid >= 0 && cid < c->nclasses && mixin_reaches(c, cid, 1, NULL);
 }

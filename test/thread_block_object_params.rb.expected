@@ -1,0 +1,43 @@
+2
+4
+6
+5
+true
+"piped"
+"hello"
+[10, 120, 7]
+16
+[20, 1]
+[22, nil]
+nil
+[24, 26]
+[28, 1]
+[32, 34]
+36
+380
+true
+nil
+"undefined method 'twice' for nil"
+"undefined method 'read' for nil"
+3
+11
+true
+42
+"other"
+44
+"other"
+3
+46
+"other"
+50
+nil
+54
+"other"
+[59, 60]
+64
+62
+[Failure, "failed: r1", "r1"]
+ArgumentError
+64
+"other"
+[[0, 3450], [1, 3450], [2, 3450], [3, 3450]]

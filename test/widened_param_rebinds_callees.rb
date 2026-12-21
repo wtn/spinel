@@ -1,9 +1,9 @@
-# A parameter no typed call binds -- a Thread block's, which Thread.new's
-# arguments do not type -- is widened to poly after the main fixpoint. A
-# method that answers it on one class and an object of another class on a
-# subclass then answers either, and a parameter that value reaches holds
-# either: it is not left typed as the subclass's object alone, which made
-# the IO a TypeError at the call.
+# A parameter no typed call binds -- a Thread block's with an optional one
+# beside it, which Thread.new's arguments do not type -- is widened to poly
+# after the main fixpoint. A method that answers it on one class and an object
+# of another class on a subclass then answers either, and a parameter that
+# value reaches holds either: it is not left typed as the subclass's object
+# alone, which made the IO a TypeError at the call.
 
 class Link
   def initialize(conn)
@@ -35,7 +35,7 @@ class Secure < Plain
 end
 
 r, w = IO.pipe
-Thread.new(w) { |c| p Plain.new.serve(c) }.join
-Thread.new(w) { |c| p Secure.new.serve(c) }.join
+Thread.new(w) { |c, _ = nil| p Plain.new.serve(c) }.join
+Thread.new(w) { |c, _ = nil| p Secure.new.serve(c) }.join
 w.close
 p r.read

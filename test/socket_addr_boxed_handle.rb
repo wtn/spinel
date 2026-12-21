@@ -1,5 +1,6 @@
 # addr / peeraddr on a socket handle held in a boxed slot: a socket passed
-# into a Thread, or read out of an Array.
+# into a Thread whose block has an optional parameter, or read out of an
+# Array.
 require "socket"
 
 srv = TCPServer.new("127.0.0.1", 0)
@@ -7,7 +8,7 @@ port = srv.addr[1]
 done = Queue.new
 server_side = Thread.new do
   c = srv.accept
-  Thread.new(c) do |cc|
+  Thread.new(c) do |cc, _ = nil|
     peer = cc.peeraddr
     mine = cc.addr
     line = [peer[0], peer[3], mine[0], mine[1] == port]

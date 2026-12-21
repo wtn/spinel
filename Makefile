@@ -1930,6 +1930,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	@tmp=$$(mktemp -d /tmp/spinel-infer.XXXXXX); ok=1; \
 	$(SPINEL) test/object_array_map_identity.rb -c --no-line-map -o "$$tmp/oai.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile object_array_map_identity)"; ok=0; }; \
 	awk '/^struct sp_Store_s \{/,/^\}/' "$$tmp/oai.c" | grep -Fq 'sp_PtrArray * iv_items;' || { echo "infer-test: FAIL (a map answering its element kept an Array of one class boxed)"; ok=0; }; \
+	$(SPINEL) test/thread_block_object_params.rb -c --no-line-map -o "$$tmp/tbop.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (thread_block_object_params: -c)"; ok=0; }; \
+	grep -q '^static.* sp_twice_of(sp_Box \* lv_box)' "$$tmp/tbop.c" && grep -q '^static.* sp_send_line(sp_File \* lv_io, ' "$$tmp/tbop.c" || { echo "infer-test: FAIL (a Thread block's parameter given an object or an IO was boxed)"; ok=0; }; \
 	$(SPINEL) test/allocate_own_def_keeps_ivar_types.rb -c --no-line-map -o "$$tmp/aod.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (allocate_own_def_keeps_ivar_types: -c)"; ok=0; }; \
 	awk '/^struct sp_Pool_s \{/,/^\}/' "$$tmp/aod.c" | grep -Fq 'sp_bool iv_f;' || { echo "infer-test: FAIL (a program's own def allocate, called on an instance, boxed the ivars of its class as if Class#allocate left them unset)"; ok=0; }; \
 	awk '/^struct sp_Slab_s \{/,/^\}/' "$$tmp/aod.c" | grep -Fq 'sp_int iv_size;' || { echo "infer-test: FAIL (a class's own allocate boxed its Integer ivar)"; ok=0; }; \

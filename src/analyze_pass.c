@@ -30862,10 +30862,10 @@ int infer_block_params(Compiler *c) {
   /* Thread.new(w) { |wid| ... }: the block takes Thread.new's arguments,
      the first for a lone parameter and one each for several. They cross the
      runtime boundary boxed, as a Fiber's resume value does, and the body
-     unboxes an Integer or a Float parameter on entry (emit_fiber_new_here);
-     any other kind, an argument missing or spread, or a parameter of
-     another form leaves them all boxed, as --int-overflow=promote, which
-     boxes every Integer, does. A worker loop over its index
+     unboxes a parameter of a kind thread_param_typed takes on entry
+     (emit_fiber_new_here); any other kind is boxed, and an argument missing
+     or spread, or a parameter of another form, leaves them all boxed, as
+     --int-overflow=promote, which boxes every Integer, does. A worker loop over its index
      (`i = wid; while i < n; ...; i += nt`) ran on boxed values. The nil
      an argument can be is the parameter's too (the nil marking pass). */
   for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
@@ -30890,7 +30890,7 @@ int infer_block_params(Compiler *c) {
       if (!p || nt_kind(nt, reqs[k]) != NK_RequiredParameterNode) continue;
       TyKind at = other ? TY_POLY : infer_type(c, argv[k]);
       if (at == TY_UNKNOWN) continue;
-      if (!ty_is_int_or_float(at)) at = TY_POLY;
+      if (!thread_param_typed(c, at)) at = TY_POLY;
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
       TyKind merged = ty_unify(lv->type, at);
       if (merged != lv->type) { lv_set_type(lv, merged); changed = 1; }

@@ -3502,6 +3502,7 @@ int        comp_is_own_reader(ClassInfo *ci, const char *name);
 int        comp_enum_answers_first(Compiler *c, int id, int cid, const char *name);
 int        comp_comparable_answers_first(Compiler *c, int id, int cid, const char *name);
 int        comp_comparable_reaches(Compiler *c, int cid);
+int        thread_param_typed(Compiler *c, TyKind t);   /* a Thread block's parameter may take the type from its argument */
 int        comp_enum_reaches(Compiler *c, int cid);   /* Enumerable among its ancestors */
 /* The one write of constant `name` in the program (a ConstantWriteNode), or -1 where it is written
    never or more than once: an alias (`Impl = ::Hash`, `Impl = Base`) is followed through it. */

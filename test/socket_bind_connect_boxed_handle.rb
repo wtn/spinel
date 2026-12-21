@@ -1,8 +1,8 @@
-# A socket a block or a thread takes as its parameter, or one read out of an
-# Array, is a boxed handle. #bind, #connect, #listen, #recv_nonblock,
-# #local_address, #remote_address, #getsockname and #getpeername on one
-# raised NoMethodError naming the socket's class; they answer as on a typed
-# socket.
+# A socket a block takes as its parameter, or a thread's block beside an
+# optional one, or one read out of an Array, is a boxed handle. #bind,
+# #connect, #listen, #recv_nonblock, #local_address, #remote_address,
+# #getsockname and #getpeername on one raised NoMethodError naming the
+# socket's class; they answer as on a typed socket.
 require "socket"
 
 socks = [UDPSocket.new, UDPSocket.new]
@@ -13,7 +13,7 @@ ports = socks.map { |s| s.local_address.ip_port }
 p ports == socks.map { |s| s.addr[1] }
 
 # each one connected to the other, one through a thread's parameter
-t = Thread.new(socks[0]) { |s| s.connect("127.0.0.1", ports[1]) }
+t = Thread.new(socks[0]) { |s, _ = nil| s.connect("127.0.0.1", ports[1]) }
 p t.value
 p socks[1].connect("127.0.0.1", ports[0])
 p socks.map { |s| s.remote_address.ip_port } == ports.reverse
@@ -42,8 +42,8 @@ peer = servers[0].accept
 p conns.map { |c| c.remote_address.ip_address }
 p conns.map { |c| c.remote_address.ip_port == port }
 p conns.map { |c| Socket.unpack_sockaddr_in(c.getpeername) == [port, "127.0.0.1"] }
-p Thread.new(peer) { |c| c.getsockname }.value == conns[0].getpeername
-p Thread.new(peer) { |c| c.local_address.ip_port }.value == port
+p Thread.new(peer) { |c, _ = nil| c.getsockname }.value == conns[0].getpeername
+p Thread.new(peer) { |c, _ = nil| c.local_address.ip_port }.value == port
 
 # a class of the program's own that answers #connect, beside a socket
 class Ferry

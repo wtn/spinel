@@ -11422,14 +11422,22 @@ void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node) {
   if (iarg >= 0) buf_printf(b, ", 1, _t%d); })", arg);
   else buf_puts(b, ", 0, sp_box_nil()); })");
 }
-/* A Thread block's parameter typed from Thread.new's argument, an Integer or
-   a Float (infer_block_params): the runtime hands the value over boxed, and
-   the body takes it out on entry, checked, into a slot of its type. 0 for
-   any other parameter, which the caller binds boxed. */
+/* A Thread block's parameter typed from Thread.new's argument
+   (thread_param_typed, infer_block_params): the runtime hands the value over
+   boxed, and the body takes it out on entry, checked, into a slot of its
+   type, rooted where the collector follows it. 0 for any other parameter,
+   which the caller binds boxed. */
 static int emit_thread_param_unbox(Compiler *c, LocalVar *lv, const char *bpn, const char *expr, Buf *pb) {
-  if (!lv || (!ty_is_int_or_float(lv->type))) return 0;
+  if (!lv || !thread_param_typed(c, lv->type)) return 0;
   buf_puts(pb, "    ");
   emit_slot_ctype(c, lv, pb);
+  if (!ty_is_int_or_float(lv->type)) {
+    buf_printf(pb, " lv_%s = ", bpn);
+    emit_unbox_nilable_text(c, lv->type, expr, pb);
+    buf_puts(pb, ";\n");
+    if (cell_is_typed_ptr(c, lv)) buf_printf(pb, "    SP_GC_ROOT(lv_%s);\n", bpn);
+    return 1;
+  }
   buf_printf(pb, " lv_%s = sp_bm_arg_%s%s(%s);\n", bpn, lv->type == TY_INT ? "int" : "float",
              slot_is_oint(lv) ? "_or_nil" : "", expr);
   return 1;
@@ -11869,7 +11877,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
       if (typed) emit_slot_ctype(c, blv, &ct);
       const char *cty = typed ? ct.p : "sp_RbVal";
       buf_printf(pb, "    %s *_cell_%s = (%s *)sp_gc_alloc(sizeof(%s), NULL, %s);\n", cty, bp0, cty, cty,
-                 typed ? "NULL" : "sp_cell_scan_rbval");
+                 !typed ? "sp_cell_scan_rbval" : ty_is_int_or_float(blv->type) ? "NULL" : cell_scan_fn(blv->type));
       buf_printf(pb, "    SP_GC_ROOT(_cell_%s);\n", bp0);
       buf_printf(pb, "    *_cell_%s = lv_%s;\n", bp0, bpn);
       free(ct.p);

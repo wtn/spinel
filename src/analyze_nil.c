@@ -1802,8 +1802,8 @@ static void nf_bind_reduce_elem(NF *f, LocalVar *lv, int seed, int blk) {
 }
 
 /* The parameters of the block `blk` call `id` passes: what the callee's
-   yields hand them, the receiver for tap and then, an accumulator's start;
-   a proc's or a lambda's caller is not seen. */
+   yields hand them, the receiver for tap and then, an accumulator's start,
+   Thread.new's arguments; a proc's or a lambda's caller is not seen. */
 static void nf_bind_block(NF *f, int id, int blk, int mi, int **yields, int *nyields) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
@@ -1926,6 +1926,10 @@ static void nf_bind_block(NF *f, int id, int blk, int mi, int **yields, int *nyi
       }
     }
   }
+  /* (a parameter thread_param_typed typed has its argument at its own place) */
+  int thr = mi < 0 && cn && sp_streq(cn, "new") && recv_is_const(c, nt, nt_ref(nt, id, "receiver"), "Thread");
+  int thr_argc = 0;
+  const int *thr_argv = thr ? nt_call_args(nt, id, &thr_argc) : NULL;
   for (int i = 0; i < 9; i++) {
     const char *pn = block_param_name(c, blk, i);
     if (!pn) break;
@@ -1934,7 +1938,8 @@ static void nf_bind_block(NF *f, int id, int blk, int mi, int **yields, int *nyi
     if (!lv) lv = nf_local_of(f, blk, pn);
     if (!lv || !nf_open(lv->obj_may_nil) || !nf_tracked(f->c, lv->type)) continue;
     int why = NFW_NONE;
-    if (all) why = NFW_CALLER;
+    if (thr) why = i < thr_argc ? nf_expr(f, thr_argv[i]) : NFW_NIL;
+    else if (all) why = NFW_CALLER;
     else if (from_recv) why = i > 0 ? NFW_NIL : nf_expr(f, nt_ref(nt, id, "receiver"));
     else if (acc >= 0) why = i == 0 ? nf_expr(f, acc) : NFW_NONE;
     else {
