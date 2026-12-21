@@ -771,16 +771,20 @@ static void fx_feats_seen(sp_StrArray *feats) {
   fx_feats_seen_len = feats->len;
   fx_feats_seen_sum = fx_feats_sum(feats);
 }
-static int fx_source_held(const char *real) {
+/* feature: the path that the file would be listed as, or NULL. A file that runs now under another path (a link to
+   it) is not held for it: CRuby loads the feature again, as it lists a file only when its run ends. */
+static int fx_source_held_as(const char *real, const char *feature) {
   sp_StrArray *feats = sp_get_loaded_features();
   if (feats) fx_feats_seen(feats);
   for (int i = 0; i < L.nsources; i++) {
     const FxSource *s = L.sources[i];
     if (!s->loaded || strcmp(s->real, real)) continue;
+    if (s->loaded == 1 && feature && strcmp(s->path, feature)) continue;
     if (s->loaded != 2 || fx_feature_listed(feats, s->path)) return 1;
   }
   return 0;
 }
+static int fx_source_held(const char *real) { return fx_source_held_as(real, NULL); }
 
 /* Set while the file of a library CRuby has before the program (fx_require_lib's preloaded) loads */
 static int fx_load_preloaded;
@@ -802,7 +806,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra) {
     }
 #endif
   /* a listed feature path answers false whatever file it names now (a link retargeted since) */
-  if (fx_source_held(real) || (feature && fx_feature_listed(sp_get_loaded_features(), feature))) {
+  if (fx_source_held_as(real, feature) || (feature && fx_feature_listed(sp_get_loaded_features(), feature))) {
     free(feature);
     free(real);
     return 0;
@@ -1212,7 +1216,7 @@ static int fx_autoload_provided(const char *path) {
     }
     char *real = fx_real_path(file);
     if (!real) return 0;
-    int found = fx_source_held(real) || (feats && fx_feature_listed(feats, real));
+    int found = fx_source_held_as(real, file) || (feats && fx_feature_listed(feats, real));
     free(real);
     return found;
   }
@@ -1241,7 +1245,7 @@ static int fx_autoload_provided(const char *path) {
     char *real = fx_real_path(cand);
     if (real) {
       selected = 1;
-      int found = fx_source_held(real) || (feats && fx_feature_listed(feats, real));
+      int found = fx_source_held_as(real, real) || (feats && fx_feature_listed(feats, real));
       free(real);
       if (found) return 1;
     }
