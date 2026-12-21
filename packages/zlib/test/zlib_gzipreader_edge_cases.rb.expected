@@ -1,0 +1,10 @@
+hdr_fextra: Zlib::GzipFile::Error: unexpected end of file
+gunzip_fextra: Zlib::GzipFile::Error: unexpected end of string
+hdr_fname: Zlib::GzipFile::Error: unexpected end of file
+gunzip_fname: Zlib::GzipFile::Error: unexpected end of string
+hdr_fcomment: Zlib::GzipFile::Error: unexpected end of file
+gunzip_fcomment: Zlib::GzipFile::Error: unexpected end of string
+ungetc: "éx"
+bin_getc: ["\xC3", "\xA9", "X", 3]
+bin_each_char: ["\xC3", "\xA9", "X"]
+open_notgz: Zlib::GzipFile::Error: not in gzip format
