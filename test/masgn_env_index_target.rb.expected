@@ -1,0 +1,10 @@
+{"SP_MASGN_A" => "one"}
+"two"
+["inner", "b"]
+["two", nil]
+3
+"cee"
+["key C", "rhs"]
+nil
+1
+no implicit conversion of Integer into String
