@@ -41133,7 +41133,7 @@ static TyKind core_init_fresh_recv(Compiler *c, int recv) {
 }
 int desugar_core_initialize_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const char *const calls_of[] = { "initialize", NULL };
+  static const char *const calls_of[] = { "initialize", "initialize_copy", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
   int changed = 0;
   for (int q = 0; q < ncalls; q++) {
@@ -41146,6 +41146,17 @@ int desugar_core_initialize_calls(Compiler *c) {
     int core = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : rt == TY_STRING ? CORE_STRING : -1;
     if (core < 0) continue;
     int ci = comp_core_class(c, core);
+    /* a.send(:initialize_copy, b) replaces the contents with b's, as replace does (a direct call is private) */
+    if (sp_streq(nt_str(nt, id, "name"), "initialize_copy")) {
+      int ac1 = 0; const int *av1 = nt_call_args(nt, id, &ac1);
+      if (!nt_str(nt, id, "send_blind") || nt_ref(nt, id, "block") >= 0 || ac1 != 1 || !core_init_plain_args(nt, av1, ac1)) continue;
+      if (ci >= 0 && call_target(c, id, ci, "initialize_copy", CT_METHODS, NULL) >= 0) continue;
+      TyKind x = infer_type(c, av1[0]);
+      if (!(core == CORE_ARRAY ? ty_is_array(x) : core == CORE_HASH ? ty_is_hash(x) : x == TY_STRING)) continue;
+      nt_node_set_str(nt, id, "name", "replace");
+      changed = 1;
+      continue;
+    }
     if (ci >= 0 && call_target(c, id, ci, "initialize", CT_METHODS, NULL) >= 0) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
