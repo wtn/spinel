@@ -1,0 +1,8 @@
+1
+2
+3
+"A"
+"B"
+"wrong argument type Integer (expected Array)"
+"wrong argument type String (expected Array)"
+"no implicit conversion of Integer into String"
