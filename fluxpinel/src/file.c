@@ -1359,6 +1359,18 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
   return 1;
 }
 
+/* foreach with a block reads the lines; with none, an Enumerator that does so when it is walked */
+static int fx_file_foreach_any(const FxClass *k, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (blk) return fx_file_foreach(argc, argv, blk, out);
+  if (argc < 1) return 0;
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray_push(a, sp_box_sym(sp_sym_intern("foreach")));
+  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+  *out = fx_to_enum_b(fx_class_box(k), (int)a->len, a->data, NULL);
+  return 1;
+}
+
 static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
   if (k->cls_id >= 0) return 0;
@@ -1368,7 +1380,10 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   if (!strcmp(k->name, "IO")) {
     if (FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_io", "IO", fx_is_io_conv, out);
     /* IO.foreach reads a path, as File.foreach does */
-    if (FX_IS("foreach")) return blk && fx_file_foreach(argc, argv, blk, out);
+    if (FX_IS("foreach")) return fx_file_foreach_any(k, argc, argv, blk, out);
+    /* IO.read and the others read a path, as File's do */
+    if (!blk && (FX_IS("read") || FX_IS("readlines") || FX_IS("binread") || FX_IS("write") || FX_IS("binwrite")))
+      return fx_file_fn(name, argc, argv, out);
     if (FX_IS("popen") && argc >= 1) return fx_io_popen(argc, argv, blk, out);
     /* IO.console (io/console): the terminal of the process, /dev/tty opened
        once for reading and writing and answered each time, as CRuby does;
@@ -1453,7 +1468,7 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     *out = blk && FX_IS("open") ? fx_file_with(f, blk) : sp_box_obj(f, SP_BUILTIN_IO);
     return 1;
   }
-  if (FX_IS("foreach") && blk) return fx_file_foreach(argc, argv, blk, out);
+  if (FX_IS("foreach")) return fx_file_foreach_any(k, argc, argv, blk, out);
   if (blk) return 0;
   return fx_file_fn(name, argc, argv, out);
 }
