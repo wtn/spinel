@@ -691,13 +691,17 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
      with x a Hash.new(1) held boxed): the run time checks it is a Hash and
      writes its entries, default and default proc back into the receiver,
      the call's answer (not where the call is typed another variant) */
-  if (ty_is_hash(rt) && cvk == TY_UNKNOWN && !dyn && ot == TY_POLY && repr_of(c, argv[0]).kind == RK_BOXED &&
-      repr_as_ty(c, x->id) == rt) {
+  if (ty_is_hash(rt) && cvk == TY_UNKNOWN && !dyn && !ty_is_hash(ot) && !ty_is_object(ot) &&
+      (ot != TY_POLY || repr_of(c, argv[0]).kind == RK_BOXED) &&
+      (repr_as_ty(c, x->id) == rt ||
+       (repr_as_ty(c, x->id) == TY_POLY_POLY_HASH && nt_is_hash_kind(nt_kind(c->nt, recv))))) {
     int th = ++g_tmp;
+    int widen = repr_as_ty(c, x->id) != rt;   /* a literal receiver, which nothing else holds: its PolyPoly copy is the receiver */
     buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); (void)%s(sp_box_obj(_t%d, %s), ", th, op, th, hash_box_cls(rt));
     emit_boxed(c, argv[0], b);
-    buf_printf(b, ", %d); _t%d; })", keys, th);
+    if (widen) buf_printf(b, ", %d); sp_poly_as_pp_hash(sp_box_obj(_t%d, %s), \"replace\"); })", keys, th, hash_box_cls(rt));
+    else buf_printf(b, ", %d); _t%d; })", keys, th);
     free(cv.p);
     return 1;
   }

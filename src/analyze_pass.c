@@ -7214,6 +7214,8 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          local to the universally-boxed PolyPoly hash, and so does a boxed
          other, which holds whichever variant the value really is. */
       TyKind ot = infer_type(c, argv[0]);
+      /* a value held boxed (an Integer under promote) is a boxed other */
+      if (!ty_is_hash(ot) && ot != TY_POLY && !ty_is_object(ot) && repr_of(c, argv[0]).kind == RK_BOXED) ot = TY_POLY;
       /* another Hash subclass instance holds its class's Hash */
       if (ty_is_object(ot) && comp_ary_is_hash(c, ty_object_class(ot))) {
         ot = comp_ary_kind(c, ty_object_class(ot));
