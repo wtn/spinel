@@ -50373,8 +50373,11 @@ static int scg_qual_reaches(const NodeTable *nt, const int *parent, const ScgQua
  * as a def of its own, and the call dispatches as for any overridden method:
  *
  *   def tap = (yield(self); self)        def then = yield(self)
+ *
+ * A call on self of one of Kernel's methods with no arguments (itself,
+ * frozen?, ..) reads the receiver inline the same way, and takes `def m = super`.
  */
-static void kyo_add_def(NodeTable *nt, int cls, const char *name) {
+static void kyo_add_def(NodeTable *nt, int cls, const char *name, int yields) {
   int body = class_def_body(nt, cls);
   if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) {
     body = fwd_new_node_like(nt, cls, "StatementsNode");
@@ -50382,12 +50385,15 @@ static void kyo_add_def(NodeTable *nt, int cls, const char *name) {
     class_def_set_body(nt, cls, body);
   }
   int d = fwd_new_node_like(nt, cls, "DefNode"), db = fwd_new_node_like(nt, cls, "StatementsNode");
-  int y = fwd_new_node_like(nt, cls, "YieldNode"), args = fwd_new_node_like(nt, cls, "ArgumentsNode");
-  int me = fwd_new_node_like(nt, cls, "SelfNode");
-  nt_node_set_arr(nt, args, "arguments", &me, 1);
-  nt_node_set_ref(nt, y, "arguments", args);
-  int st[2] = { y, -1 };
-  if (sp_streq(name, "tap")) st[1] = fwd_new_node_like(nt, cls, "SelfNode");
+  int st[2] = { -1, -1 };
+  if (yields) {
+    int args = fwd_new_node_like(nt, cls, "ArgumentsNode"), me = fwd_new_node_like(nt, cls, "SelfNode");
+    st[0] = fwd_new_node_like(nt, cls, "YieldNode");
+    nt_node_set_arr(nt, args, "arguments", &me, 1);
+    nt_node_set_ref(nt, st[0], "arguments", args);
+    if (sp_streq(name, "tap")) st[1] = fwd_new_node_like(nt, cls, "SelfNode");
+  }
+  else st[0] = fwd_new_node_like(nt, cls, "ForwardingSuperNode");
   nt_node_set_arr(nt, db, "body", st, st[1] >= 0 ? 2 : 1);
   nt_node_set_str(nt, d, "name", name);
   nt_node_set_ref(nt, d, "body", db);
@@ -50475,24 +50481,37 @@ static int kyo_must_stand_aside(const NodeTable *nt, const char *name, int n0) {
 }
 int desugar_kernel_yield_override(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const char *const names[] = { "tap", "then", "yield_self" };
+  static const char *const names[] = { "tap", "then", "yield_self",   /* (the first three yield) */
+    "itself", "frozen?", "dup", "clone", "freeze", "hash", "nil?", "instance_variables" };
   int n0 = nt->count, changed = 0;
   int *parent = NULL;
   ScgQual q; memset(&q, 0, sizeof q);
-  for (int ni = 0; ni < 3; ni++) {
+  for (int ni = 0; ni < (int)(sizeof names / sizeof names[0]); ni++) {
     const char *name = names[ni];
-    /* a block may reach the name, no call of it goes without one, and each
-       def of it stands in a class body */
-    int defs = 0, blocks = 0, other = 0;
+    int yields = ni < 3;
+    /* a block may reach the name and no call of it goes without one, or, for
+       the others, a call on self goes without arguments; and each def of it
+       stands in a class body */
+    int defs = 0, blocks = 0, other = 0, bare = 0;
     for (int id = 0; id < n0; id++) {
       NodeKind k = nt_kind(nt, id);
       const char *nm = k == NK_DefNode || k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
       if (!nm) continue;
-      if (k == NK_DefNode) defs += sp_streq(nm, name);
-      else if (sp_streq(nm, name)) { if (nt_ref(nt, id, "block") >= 0) blocks = 1; else other = 1; }
+      if (k == NK_DefNode) {
+        if (!sp_streq(nm, name)) continue;
+        defs++;
+        if (!yields && nt_ref(nt, id, "parameters") >= 0) other = 1;
+      }
+      else if (sp_streq(nm, name)) {
+        int recv = nt_ref(nt, id, "receiver"), an = 0;
+        nt_call_args(nt, id, &an);
+        if (nt_ref(nt, id, "block") >= 0) blocks = 1;
+        else if (yields) other = 1;
+        else if (!an && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) bare = 1;
+      }
       else if (is_send_family(nm) && nt_ref(nt, id, "block") >= 0) blocks = 1;
     }
-    if (!defs || !blocks || other || kyo_must_stand_aside(nt, name, n0)) continue;
+    if (!defs || !(yields ? blocks : bare) || other || kyo_must_stand_aside(nt, name, n0)) continue;
     if (!parent) {
       parent = an_parent_map(nt);
       if (!parent) break;
@@ -50518,7 +50537,7 @@ int desugar_kernel_yield_override(Compiler *c) {
         ok &= class_def_is_class(nt, x) && (sup < 0 || (sn && sp_streq(sn, "Object")));
       }
       if (!ok || !q.qn[q.head[top]] || is_builtin_class_name(q.qn[q.head[top]])) continue;
-      kyo_add_def(nt, q.head[top], name);
+      kyo_add_def(nt, q.head[top], name, yields);
       changed = 1;
     }
   }
