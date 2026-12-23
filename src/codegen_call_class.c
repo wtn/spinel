@@ -7243,6 +7243,16 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int *arm_k9 = NULL, *arm_mi9 = NULL;
       unsigned low9 = 0;
       int narm9 = ncand9 > 0 || nwrong9 > 0 ? cplan_cls_value_arms(c, id, name, argc, &arm_k9, &arm_mi9, &low9) : 0;
+      /* (an entry no reached call takes is not compiled: no value here is of its class, and an arm would name a
+         function that is not there) */
+      int kept9 = 0;
+      for (int i = 0; i < narm9; i++) {
+        if (c->scopes[arm_mi9[i]].entry != ENTRY_NONE && !comp_scope_may_run(c, arm_mi9[i]) &&
+            cplan_cls_arm_takes(c, id, arm_mi9[i], argc, splat9)) continue;
+        arm_k9[kept9] = arm_k9[i];
+        arm_mi9[kept9++] = arm_mi9[i];
+      }
+      narm9 = kept9;
       if (ncand9 > 0 || nwrong9 > 0) {
         /* Every candidate must accept exactly this call's positional args (no
            block/yield). Different candidates may declare different param

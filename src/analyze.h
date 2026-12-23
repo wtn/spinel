@@ -1299,6 +1299,11 @@ int elab_main_object_one_entry(Compiler *c, const char *name);
    calls, which the arm reads of the version's visibility cell. Asked once
    per version (LrDef.arm_vis). */
 int elab_version_vis(Compiler *c, const ElabVersion *ev);
+/* The visibility method `name` (a class method when sg) has for call id on class cls by a word of a subclass
+   (`public :m`, `public_class_method :m`) that changed the one it inherits: the nearest class on cls's chain with an
+   entry of the name holds words alone, which surely run, ahead of the call. That class then has an entry of its own,
+   which no later word of the parent changes. -1 for any other. */
+int elab_class_word_vis(Compiler *c, int cls, int sg, const char *name, int id);
 int elab_physical_version_vis(Compiler *c, const ElabVersion *ev);
 /* ...and the visibility words that write that cell (`public :m`, in the
    version's history or the one that is one table entry with it), by the

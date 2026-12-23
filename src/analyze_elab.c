@@ -29364,6 +29364,38 @@ int elab_method_vis_at(Compiler *c, int cls, const char *name, int sg, LoadPoint
   return !sg && d && lr_word_gated(c, d) && elab_method_vis_gated(c, name) ? -1 : v;
 }
 
+/* See analyze.h. */
+int elab_class_word_vis(Compiler *c, int cls, int sg, const char *name, int id) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name || id < 0 || id >= elab_fresh(c)->n) return -1;
+  for (int k = cls, d = 0; k >= 0 && k < c->nclasses && d <= lr_chain_bound(c); k = lr_super(c, k), d++) {
+    const LrHist *h = lr_hist(r, k, sg, name, 0);
+    const LrClass *kc = lr_class(r, k);
+    /* (a module mixed in may answer ahead of the word) */
+    for (int i = 0; kc && i < kc->nmix; i++)
+      if (kc->mix[i].kind == (sg ? LR_SG_PREPEND : LR_PREPEND) ||
+          (kc->mix[i].kind == (sg ? LR_EXTEND : LR_INCLUDE) && (!h || !h->n))) return -1;
+    if (!h || !h->n) continue;
+    for (int i = 0; i < h->n; i++) {
+      const LrDef *w = &h->v[i];
+      if (w->kind != LR_VIS || w->may || w->body || w->unplaced || w->absent || w->cut || w->gate ||
+          elab_point_partial(c, w->node)) return -1;
+    }
+    const LrDef *last = &h->v[h->n - 1];
+    LoadPoint pw = elab_point_of(c, h->v[0].node), pl = elab_point_of(c, last->node);
+    if (pw.region < 0 || pl.region < 0 || (elab_cmp(pl, elab_point_from(c, id)) != PROG_BEFORE && !elab_def_before_call(c, id, last->node))) return -1;
+    /* (one whose method an undef or a remove above may take away: the parent's version tells) */
+    for (int a = lr_super(c, k), e = d; a >= 0 && a < c->nclasses && e <= lr_chain_bound(c); a = lr_super(c, a), e++) {
+      const LrHist *ah = lr_hist(r, a, sg, name, 0);
+      for (int i = 0; ah && i < ah->n; i++) if (ah->v[i].kind == LR_UNDEF || ah->v[i].kind == LR_REMOVE) return -1;
+    }
+    /* (the first word makes the entry, which the later ones change) */
+    int was = lr_vis_at(c, k, name, sg, pw);
+    return was >= 0 && was != h->v[0].vis ? last->vis : -1;
+  }
+  return -1;
+}
+
 /* A visibility change to an inherited method is barred from the normal
    version list (lr_body_word_barred). It must not hide the inherited
    visibility before the call. For reflection after a known run we can
