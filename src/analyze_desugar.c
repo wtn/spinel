@@ -53340,6 +53340,19 @@ static int nil_split_prog_name(Compiler *c, int id, const char *nm) {
   int mi = nk >= 0 ? call_target(c, id, nk, nm, 0, &ml) : -1;
   return mi >= 0 && ml.def_class == nk && c->scopes[mi].def_node >= 0;
 }
+/* Does call id of a name the builtin type rt has (no method of the program's
+   for rt) take the split too: NilClass's method of the name answers another
+   type than the builtin, whose slot does not hold nil's answer? */
+static int nil_split_builtin_differs(Compiler *c, int id, TyKind rt, const char *nm) {
+  int core = rt == TY_STRING ? CORE_STRING : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT
+           : ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : -1;
+  /* (an operator, and an arm of a send whose name is computed, keep their own emission, which tests the nil) */
+  if (core < 0 || !(nm[0] == '_' || isalpha((unsigned char)nm[0])) || nt_int(c->nt, id, "dyn_arm", 0)) return 0;
+  int k = comp_core_class(c, core), mi = call_target(c, id, comp_core_class(c, CORE_NILCLASS), nm, 0, NULL);
+  if (mi < 0 || (k >= 0 && call_target(c, id, k, nm, 0, NULL) >= 0) || !builtin_instance_name_known(nm)) return 0;
+  TyKind bt = infer_type(c, id), nr = (TyKind)c->scopes[mi].ret;
+  return !ty_is_untyped(bt) && !ty_is_unknown_or_void(bt) && nr != TY_UNKNOWN && nr != bt;
+}
 typedef struct { int id; const char *name; unsigned char always; } NilSplitCand;   /* always: 2 for a NilClass method of the program's */
 static struct {
   const NodeTable *nt; int cnt, n, cap; unsigned ver; unsigned long edits;
@@ -53423,15 +53436,16 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     TyKind rt = infer_type(c, recv);
     /* (and a String's call of a method a reopening of String defines: its answer for a String, nil's for nil) */
     int sk = rt == TY_STRING ? comp_core_class(c, CORE_STRING) : -1;
-    if (sk >= 0 && call_target(c, id, sk, nm, 0, NULL) < 0) continue;
+    int differs = nil_split_prog_name(c, id, nm) && nil_split_builtin_differs(c, id, rt, nm);
+    if (sk >= 0 && call_target(c, id, sk, nm, 0, NULL) < 0 && !differs) continue;
     /* (a Bignum is held by its pointer too, whose NULL is the nil: the call of Integer's method would take it;
        an Integer or a Float that may be nil takes the split for a NilClass method of the program's, whose
        answer need not fit the number's method's slot) */
     int onum = (rt == TY_INT || rt == TY_FLOAT) && always == 2;
-    if (!ty_is_object(rt) && rt != TY_BIGINT && !onum && sk < 0) continue;
+    if (!ty_is_object(rt) && rt != TY_BIGINT && !onum && sk < 0 && !differs) continue;
     int k = sk >= 0 ? sk : rt == TY_BIGINT || rt == TY_INT ? comp_core_class(c, CORE_INTEGER)
           : rt == TY_FLOAT ? comp_core_class(c, CORE_FLOAT) : ty_object_class(rt);
-    if (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k)) continue;
+    if (!differs && (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k))) continue;
     int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
     int splat = 0;
     for (int i = 0; i < argc; i++) {
@@ -53439,7 +53453,8 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
       splat |= ak == NK_SplatNode || ak == NK_BlockArgumentNode;
     }
     if (splat) continue;
-    if (always == 2) {
+    if (differs) { /* (a builtin's method, which no class of the program's holds) */ }
+    else if (always == 2) {
       /* (the class's own method ran with a NULL self where CRuby runs NilClass's) */
       if (call_target(c, id, k, nm, 0, NULL) < 0 && call_attr_target(c, id, k, nm, 0, NULL) == 0) continue;
     } else if (!always) {
@@ -53472,6 +53487,7 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     int pa = ast_args(nt, &rd, 1);
     int pred = ast_call(nt, nt_new_node(nt, "NilNode"), "==", pa);
     nt_node_set_ref(nt, pred, "block", -1);
+    nt_mark_builtin_call(nt, pred);   /* (the program's NilClass#== is no nil test) */
     int tst = ast_stmts(nt, &nilc, 1);
     int kst = ast_stmts(nt, &keep, 1);
     int kel = nt_new_node(nt, "ElseNode"); nt_node_set_ref(nt, kel, "statements", kst);

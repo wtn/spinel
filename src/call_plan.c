@@ -25362,6 +25362,8 @@ PolyPlan cplan_poly_cls_values(Compiler *c, int id) {
    nor a block: 1. */
 int cplan_nil_scalar_form_ok(Compiler *c, int id, const char *name) {
   const NodeTable *nt = c->nt;
+  /* (the non-nil arm of a nil split, desugar_nilable_object_nil_methods: its receiver is not nil) */
+  if (nt_int(nt, id, "nil_split_kept", 0)) return 0;
   int args = nt_ref(nt, id, "arguments");
   int has_splat = args >= 0 && nt_args_has_splat(nt, args);
   if (!has_splat && nt_ref(nt, id, "block") < 0) return 1;
