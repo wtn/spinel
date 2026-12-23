@@ -410,7 +410,8 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       /* a class with no method of the name while classes below it have one
          (#4023): the boxed dispatch's answer, whose nil the analysis marks
          (nullable_int_value, poly_dispatch_nullable) */
-      if (mi < 0 && cplan_subclass_dispatch(c, node, cid, nm)) return nullable_int_value(c, node);
+      if (mi < 0 && cplan_subclass_dispatch(c, node, cid, nm))
+        return nullable_int_value(c, node) || (blk >= 0 && kp.mi >= 0 && an_dispatch_hands_block_nil(c, node, cid, kp.mi, nm));
     }
     else if (nt_is_const_ref_kind(nt_kind(nt, r))) {
       int rci = const_node_class_index(c, r);
@@ -457,17 +458,19 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       int em = call_target(c, node, -1, nm, CT_TOP | CT_INCLUDED, NULL);
       if (em >= 0 && c->scopes[em].class_id >= 0 && comp_class_is_module(c, &c->classes[c->scopes[em].class_id])) mi = em;
     }
+    /* (the class a dispatch to a subclass's override goes by: an object
+       receiver's, or an instance method's self's) */
+    int dcid = -1, dmi = mi >= 0 ? mi : cplan_plan_root_switch(c, &kp, kp.owner_ci) ? kp.mi : -1;
+    if (dmi >= 0 && oint_kind(comp_ntype(c, node))) {
+      if (r >= 0 && ty_is_object(rt)) dcid = ty_object_class(rt);
+      else if (r < 0) { Scope *self = comp_scope_of(c, node); if (self && !self->is_cmethod) dcid = self->class_id; }
+      if (dcid >= 0 && blk >= 0 && an_dispatch_hands_block_nil(c, node, dcid, dmi, nm)) return 1;
+    }
     /* a method whose return widened past the call's (a yielding method
        answering its block, typed per call site): the call's own analysis */
     if (mi >= 0 && (ty_is_untyped(c->scopes[mi].ret))) return nullable_int_value(c, node);
-    /* the dispatch to a subclass's override, on an object receiver or on
-       an instance method's self */
-    if (mi >= 0 && oint_kind(comp_ntype(c, node))) {
-      int dcid = -1;
-      if (r >= 0 && ty_is_object(rt)) dcid = ty_object_class(rt);
-      else if (r < 0) { Scope *self = comp_scope_of(c, node); if (self && !self->is_cmethod) dcid = self->class_id; }
-      if (dcid >= 0 && dispatch_answers_nil(c, node, dcid, nm, mi)) return 1;
-    }
+    /* the dispatch to a subclass's override */
+    if (mi >= 0 && dcid >= 0 && dispatch_answers_nil(c, node, dcid, nm, mi)) return 1;
     /* ...and a class method's call of a sibling: an inherited body runs for
        its class and each subclass, each calling its own class's method of the
        name, and one of them answering nil (`def self.dp = nil` in Base, 80 in

@@ -36463,7 +36463,7 @@ static int pf_scope_named(Compiler *c, const Scope *src, const char *name) {
   if (src->class_id < 0) return comp_method_index(c, name);
   return (src->is_cmethod ? comp_cmethod_in_class : comp_method_in_class)(c, src->class_id, name);
 }
-static char *pf_top_receiver_versions(Compiler *c, int n0) {
+static char *pf_top_receiver_versions(Compiler *c, int n0, ANameHash *over) {
   const NodeTable *nt = c->nt;
   char *mark = sp_xcalloc(n0 > 0 ? (size_t)n0 : 1, 1);
   /* (the names a top-level def yields under, any version of them: a call
@@ -36476,11 +36476,22 @@ static char *pf_top_receiver_versions(Compiler *c, int n0) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *name = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    if (!name || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) continue;
+    if (!name) continue;
+    /* (a bare call's def is spliced in, but where a class below self's overrides it: cplan_self_root_override) */
+    int self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+    if (self) {
+      const Scope *ss = comp_scope_of(c, id);
+      if (!ss || ss->class_id < 0 || ss->is_cmethod || !cplan_class_has_below(c, ss->class_id)) continue;
+    }
     int tm = call_target(c, -1, -1, name, CT_TOP, NULL);
-    if (tm < 0 || !c->scopes[tm].name || !anh_has(&yielding, c->scopes[tm].name)) continue;
+    if (tm < 0 || !c->scopes[tm].name || (nt_ref(nt, id, "block") < 0 && !anh_has(&yielding, c->scopes[tm].name))) continue;
     const CallPlan p = cplan_user_fresh(c, id);
-    if (p.mi >= 0 && p.mi < n0 && cplan_root_reopen_call(c, id, &p) && c->scopes[p.mi].class_id < 0) mark[p.mi] = 1;
+    if (p.mi < 0 || p.mi >= n0 || c->scopes[p.mi].class_id >= 0) continue;
+    if (p.via == UC_INST && cplan_plan_root_switch(c, &p, p.owner_ci)) {
+      mark[p.mi] = c->scopes[p.mi].yields;
+      if (!anh_has(over, name)) anh_add(over, name);
+    }
+    if (!self && cplan_root_reopen_call(c, id, &p)) mark[p.mi] = 1;
   }
   anh_free(&yielding);
   return mark;
@@ -37047,7 +37058,8 @@ int make_yield_proc_forms(Compiler *c) {
   int made = 0, n0 = c->nscopes;
   mark_ctor_cycles(c);
   char *init_versions = pf_init_versions(c, n0);
-  char *top_recv = pf_top_receiver_versions(c, n0);
+  ANameHash top_over; memset(&top_over, 0, sizeof top_over);
+  char *top_recv = pf_top_receiver_versions(c, n0, &top_over);
   PfImpliedSites implied_sites = { 0 };
   char *entry_arms = pf_entry_arm_versions(c, n0);
   PfNames names = { 0 };
@@ -37142,8 +37154,8 @@ int make_yield_proc_forms(Compiler *c) {
     int entry_arm = (src->replaced && named >= 0 && named != s && c->scopes[named].entry && !c->scopes[named].yields) ||
                     (s < n0 && entry_arms[s]);
     /* (whether a caller other than the unspliced call of blk_captured may run the clone) */
-    int other_caller = src->class_id < 0 || shadow_clone || exc_init || exc_reopen || display || conv || exc_text || hook ||
-                       case_eqq || init_version || entry_arm ||
+    int other_caller = src->class_id < 0 || (!src->is_cmethod && anh_has(&top_over, src->name)) || shadow_clone ||
+                       exc_init || exc_reopen || display || conv || exc_text || hook || case_eqq || init_version || entry_arm ||
                        pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) || pf_alias_wanted(c, src) ||
                        pf_in_class_dispatch(c, src) || (src->ctor_cycle && ctor_graph_init(c, s)) ||
                        pf_cmethod_super_wanted(c, s);
@@ -37272,6 +37284,7 @@ int make_yield_proc_forms(Compiler *c) {
   free(init_versions);
   free(entry_arms);
   free(top_recv);
+  anh_free(&top_over);
   free(implied_sites.v);
   free(implied_sites.name);
   pf_names_free(&names);
@@ -37784,6 +37797,62 @@ static int poly_dispatch_nullable(Compiler *c, int v, const char *cn) {
    result slot still has to hold an arm's nil). */
 int an_poly_dispatch_nullable(Compiler *c, int v, const char *cn) {
   return poly_dispatch_nullable(c, v, cn);
+}
+
+static int call_block_tail(Compiler *c, int call);
+static int block_jumps_nil(Compiler *c, int blk);
+/* Can the block call `call` hands to its method answer nil: the literal's
+   tail or a jump of it, or, for the caller's own block passed on, that of a
+   block written at one of the caller's calls? */
+static int call_block_answers_nil(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, call, "block"), tails[64], n = 0;
+  if (blk < 0) return 0;
+  if (nt_kind(nt, blk) == NK_BlockNode) {
+    if (block_jumps_nil(c, blk) || (tails[0] = call_block_tail(c, call)) < 0) return 1;
+    n = 1;
+  }
+  else {
+    Scope *fs = call_forwards_own_block(c, call) ? comp_scope_of(c, call) : NULL;
+    if (!fs) return 1;
+    int sv_ybn = yield_block_tails_next; yield_block_tails_next = 1;
+    n = yield_block_tails(c, (int)(fs - c->scopes), tails, (int)(sizeof tails / sizeof tails[0]));
+    yield_block_tails_next = sv_ybn;
+    if (n >= (int)(sizeof tails / sizeof tails[0])) return 1;
+  }
+  for (int i = 0; i < n; i++) {
+    TyKind t = infer_type(c, tails[i]);
+    if (ty_is_nil_void_or_unknown(t) || t == TY_POLY || nullable_int_value(c, tails[i])) return 1;
+  }
+  return 0;
+}
+int an_dispatch_hands_block_nil(Compiler *c, int call, int cid, int mi, const char *name) {
+  if (cid < 0 || nt_ref(c->nt, call, "block") < 0) return 0;
+  int nd = 0, over = 0, takes = mi >= 0 && c->scopes[mi].yields;
+  const int *ds = comp_descendants(c, cid, &nd);
+  for (int i = 0; i < nd && !(over && takes); i++) {
+    int kmi = call_target(c, call, ds[i], name, 0, NULL);
+    if (kmi < 0 || kmi == mi) continue;
+    over = 1;
+    takes |= c->scopes[kmi].yields || (c->scopes[kmi].blk_param && c->scopes[kmi].blk_param[0]);
+  }
+  return over && takes && call_block_answers_nil(c, call);
+}
+
+/* The same question of the switch between Object's method or a top-level def
+   and the overrides below the receiver's class (cplan_plan_root_switch),
+   whose arms the plan names. */
+static int root_switch_nullable(Compiler *c, int v, const CallPlan *p, const char *cn) {
+  TyKind vt = infer_type(c, v);
+  int nil_rides = vt == TY_INT || vt == TY_FLOAT || vt == TY_NIL, nd = 0;
+  const int *ds = comp_descendants(c, p->owner_ci, &nd);
+  if (nil_rides && an_dispatch_hands_block_nil(c, v, p->owner_ci, p->mi, cn)) return 1;
+  for (int i = -1; i < nd; i++) {
+    int si = i < 0 ? p->mi : call_target(c, v, ds[i], cn, 0, NULL);
+    /* (a nil-answering one whatever the call is typed: a `break` of another kind boxes the call, not the switch) */
+    if (si >= 0 && (c->scopes[si].ret == TY_NIL || (nil_rides ? method_answers_nil(&c->scopes[si]) : c->scopes[si].ret_nullable_int))) return 1;
+  }
+  return 0;
 }
 
 /* Call `call` on class `cid` dispatches over the method `name` resolves to
@@ -42391,7 +42460,10 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
              one: the call runs the boxed dispatch (#4023), and its answer is
              typed by that dispatch's arms (an_subclass_dispatch_ret), so it
              may be nil where an arm's may */
-          if (mi < 0 && cplan_subclass_dispatch(c, v, ty_object_class(rt), cn)) return poly_dispatch_nullable(c, v, cn);
+          if (mi < 0 && cplan_subclass_dispatch(c, v, ty_object_class(rt), cn)) {
+            const CallPlan sp = cplan_user_fresh(c, v);
+            return cplan_plan_root_switch(c, &sp, ty_object_class(rt)) ? root_switch_nullable(c, v, &sp, cn) : poly_dispatch_nullable(c, v, cn);
+          }
         }
         else if (nt_is_const_ref_kind(nt_kind(nt, rcv))) {
           int rci = const_node_class_index(c, rcv);
@@ -42504,11 +42576,12 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     if (rcv < 0) {
       if (mi >= 0 && method_answers_nil(&c->scopes[mi])) return 1;
       Scope *ss = comp_scope_of(c, v);
+      if (ss && ss->class_id >= 0 && !ss->is_cmethod && an_dispatch_hands_block_nil(c, v, ss->class_id, mi, cn)) return 1;
       return ss && ss->class_id >= 0 &&
              dispatch_answers_nil(c, v, ss->class_id, cn, ss->is_cmethod && mi >= 0 && c->scopes[mi].is_cmethod);
     }
     TyKind rt = nn_node_type(c, rcv);
-    if (ty_is_object(rt)) return dispatch_answers_nil(c, v, ty_object_class(rt), cn, 0);
+    if (ty_is_object(rt)) return an_dispatch_hands_block_nil(c, v, ty_object_class(rt), mi, cn) || dispatch_answers_nil(c, v, ty_object_class(rt), cn, 0);
     if (nt_is_const_ref_kind(nt_kind(nt, rcv)))
       return dispatch_answers_nil(c, v, const_node_class_index(c, rcv), cn, 1);
     /* `self.class.m` in an instance method: the class methods of self's
@@ -49768,6 +49841,14 @@ static int bo_may_be_dropped(Compiler *c, int id, int be, ANameHash *names) {
   return 1;
 }
 
+/* May `**h` be held as {**h}? Not where a #to_hash of the program always
+   raises: a Hash literal that spreads its answer has no type. */
+static int bo_spreads_held(Compiler *c) {
+  for (int s = an_scopes_named_first(c, "to_hash"); s >= 0; s = an_scopes_named_next(c, "to_hash", s))
+    if (!c->scopes[s].is_cmethod && scope_always_raises(c, s)) return 0;
+  return 1;
+}
+
 /* `recv.m(args, &expr)`: Ruby evaluates the receiver, then the arguments, then
    the block expression. The emitted C passes the block as one more function
    argument (or hoists it ahead of a Class-value dispatch, #4992), and C leaves
@@ -49783,6 +49864,7 @@ static int bo_may_be_dropped(Compiler *c, int id, int be, ANameHash *names) {
    the parentheses, keeping its id, line and scope. */
 static void desugar_block_arg_order(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int spreads = -1;   /* may a `**` be held: bo_spreads_held, asked at the first */
   ANameHash names;
   memset(&names, 0, sizeof names);
   for (int id = from; id < count; id++) {
@@ -49830,6 +49912,10 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
       else if (ak == NK_KeywordHashNode) {
         int en = 0; const int *el = nt_arr(nt, av0[k], "elements", &en);
         for (int e = 0; e < en; e++) {
+          if (nt_kind(nt, el[e]) == NK_AssocSplatNode && nt_ref(nt, el[e], "value") >= 0) {
+            if (spreads < 0) spreads = bo_spreads_held(c);
+            if (spreads) { ahead = 1; continue; }
+          }
           if (nt_kind(nt, el[e]) != NK_AssocNode) { plain = 0; break; }
           int key = nt_ref(nt, el[e], "key"), value = nt_ref(nt, el[e], "value");
           if (bo_may_act(c, key) || bo_may_act(c, value)) { ahead = 1; last_kw_effect = e; }
@@ -49893,6 +49979,15 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
         int *el = sp_xmalloc(sizeof(int) * (size_t)(en > 0 ? en : 1));
         for (int e = 0; e < en; e++) el[e] = el0[e];
         for (int e = 0; e < en; e++) {
+          /* `**h` spreads what h holds now, as `*a` does: {**h} is held. */
+          if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {
+            int hash = nt_new_node(nt, "HashNode");
+            nt_node_set_arr(nt, hash, "elements", &el[e], 1);
+            int held = bo_hoist(&h, hash, 1);
+            el[e] = nt_new_node(nt, "AssocSplatNode");
+            nt_node_set_ref(nt, el[e], "value", held);
+            continue;
+          }
           /* A literal keyword is the parameter name. It cannot change
              and replacing it with a temporary loses the binding. */
           if (nt_kind(nt, nt_ref(nt, el[e], "key")) != NK_SymbolNode)
@@ -49900,6 +49995,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
           /* A later keyword value may also write a local read here. */
           bo_hold_ref(&h, el[e], "value", effect, e < last_kw_effect);
         }
+        nt_node_set_arr(nt, av[k], "elements", el, en);
         free(el);
       }
       else av[k] = bo_hoist(&h, av[k], bo_read_rebound(c, av[k], effect) ||
