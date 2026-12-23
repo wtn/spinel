@@ -1,0 +1,14 @@
+[:group, 1]
+[:group, 2]
+[[:group, 3], [:group, 3]]
+[:group, 4]
+true
+[:other, 1]
+[:second, 2]
+[[:late, 1], [:late, 1]]
+[:group, 1, :sub]
+[:group, 2]
+[[:group, 3, :sub], [:group, 3]]
+[:hooked, 5]
+protected method 'make' called for class Hooked
+[[:module, 1], [:module, 1]]

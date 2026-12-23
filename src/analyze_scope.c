@@ -13933,6 +13933,27 @@ static int extend_alias_over_own_above(Compiler *c, int ci, int ms) {
   return 0;
 }
 
+/* Does a module stand in front of class k's own class side (`singleton_class.prepend M`)? */
+static int extend_alias_side_prepended(Compiler *c, int k) {
+  int n = 0;
+  const LrMixin *mx = elab_class_mixins(c, k, &n);
+  for (int i = 0; i < n; i++) if (mx[i].kind == LR_SG_PREPEND) return 1;
+  return 0;
+}
+/* Does class ci alias `nw` on its own class side, where no call meets the module's alias (node decl) before that?
+   Not under a prepend of ci's class side or of one below it, whose super does not find the class's alias. */
+static int extend_alias_own_alias(Compiler *c, int ci, const char *nw, int decl) {
+  const ClassInfo *k = &c->classes[ci];
+  int own = -1;
+  for (int a = 0; a < k->naliases && own < 0; a++)
+    if (k->alias_sg && k->alias_sg[a] == 1 && k->alias_node[a] >= 0 && sp_streq(k->alias_new[a], nw)) own = k->alias_node[a];
+  if (own < 0 || elab_point_may(c, own) || decl < 0 || elab_version_met(c, ci, 1, nw, decl) || extend_alias_side_prepended(c, ci)) return 0;
+  int n = 0;
+  const int *below = comp_descendants(c, ci, &n);
+  for (int i = 0; i < n; i++) if (extend_alias_side_prepended(c, below[i])) return 0;
+  return 1;
+}
+
 /* An instance alias in module mod_id of `name`, which the class ci that
    extends the module defines as its own class method (`alias copied
    original` in the module, `def self.original` in the class): the alias
@@ -13948,6 +13969,7 @@ static void extend_alias_refuse_own(Compiler *c, int mod_id, int ci, const char 
        copy an earlier extend made does not, this module coming first */
     int own = comp_cmethod_in_class(c, ci, m->alias_new[i]);
     if (own >= 0 && !c->scopes[own].is_extend_copy) continue;
+    if (own < 0 && extend_alias_own_alias(c, ci, m->alias_new[i], m->alias_node[i])) continue;
     char msg[512];
     snprintf(msg, sizeof msg, "%s.%s: alias in the extended module %s of a class method %s defines itself is not "
              "supported; see docs/limitations.md", c->classes[ci].name, m->alias_new[i], m->name, c->classes[ci].name);

@@ -3060,6 +3060,14 @@ spinel: test/reject/extend_alias_of_name_the_class_reads.rb:5: Holder.copied: al
 spinel: test/reject/extend_alias_over_earlier_copy.rb:11: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
 == test/reject/extend_alias_over_earlier_copy.rb [promote] rc=1
 spinel: test/reject/extend_alias_over_earlier_copy.rb:11: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_own_alias_called_before.rb [default] rc=1
+spinel: test/reject/extend_alias_own_alias_called_before.rb:4: Group.make: alias in the extended module Commands of a class method Group defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_own_alias_called_before.rb [promote] rc=1
+spinel: test/reject/extend_alias_own_alias_called_before.rb:4: Group.make: alias in the extended module Commands of a class method Group defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_own_alias_prepended.rb [default] rc=1
+spinel: test/reject/extend_alias_own_alias_prepended.rb:4: Group.make: alias in the extended module Commands of a class method Group defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_own_alias_prepended.rb [promote] rc=1
+spinel: test/reject/extend_alias_own_alias_prepended.rb:4: Group.make: alias in the extended module Commands of a class method Group defines itself is not supported; see docs/limitations.md
 == test/reject/extend_array_super_takes_the_block.rb [default] rc=1
 spinel: test/reject/extend_array_super_takes_the_block.rb:10: Object#extend is not supported on an Array that cannot be followed to every call on it: extended with M at line 9, here it is the receiver of `each` with a block, which the super of the module's method would pass on (see docs/limitations.md)
 spinel: 1 refusal, nothing written
