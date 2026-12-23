@@ -14890,6 +14890,33 @@ static TyKind an_lone_arm_ty(Compiler *c, int b) {
   return k ? (k == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH) : t;
 }
 
+/* May a call of `name` come without a block? Yes where one is written with none or a `&` argument, where the name
+   is a Symbol or a String (a send, a Method, `&:name`, an alias), and for `initialize`, which `new` enters. Read
+   from the program's text once per name: method_may_lack_block reads them all again for each method of the name. */
+static int name_may_come_blockless(Compiler *c, const char *name) {
+  static const NodeTable *of;
+  static int count;
+  static SpStrIntMap memo, syms;
+  const NodeTable *nt = c->nt;
+  if (of != nt || count != nt->count) {
+    sp_strint_free_owned(&memo); sp_strint_free_owned(&syms);
+    of = nt; count = nt->count;
+    NT_FOREACH_KIND(nt, NK_SymbolNode, y)
+      if (nt_str(nt, y, "value")) sp_strint_put_copy(&syms, nt_str(nt, y, "value"), 1, 64);
+    NT_FOREACH_KIND(nt, NK_StringNode, y)
+      if (nt_str(nt, y, "content")) sp_strint_put_copy(&syms, nt_str(nt, y, "content"), 1, 64);
+  }
+  if (sp_strint_get(&syms, name, 0) || sp_streq(name, "initialize")) return 1;
+  int known = sp_strint_get(&memo, name, 0);
+  if (known) return known - 1;
+  int may = 0;
+  for (int u = an_calls_named_first(c, name); u >= 0 && !may; u = an_calls_named_next(u)) {
+    int b = nt_ref(nt, u, "block");
+    may = b < 0 || nt_kind(nt, b) != NK_BlockNode;
+  }
+  sp_strint_put_copy(&memo, name, may + 1, 64);
+  return may;
+}
 /* The value of the `super` node id in s that reaches method mi. */
 static TyKind super_target_ret(Compiler *c, Scope *s, int mi, int id) {
   /* `super(x) { }`: the literal block is spliced into the yielding parent
@@ -14943,6 +14970,13 @@ static TyKind super_target_ret(Compiler *c, Scope *s, int mi, int id) {
     if (!ty_is_unknown_or_void(yt) && tl >= 0 && c->scopes[mi].ret_noblock != TY_UNKNOWN && method_may_lack_block(c, smi))
       yt = ty_unify(yt, (TyKind)c->scopes[mi].ret_noblock);
     if (!ty_is_unknown_or_void(yt)) return has_ret ? ty_unify(sret, yt) : yt;
+  }
+  /* (and one whose other arm is not the yield itself answers either arm: `block_given? ? [name, yield] : name`
+     reached without a block is the name. A super in a define_method body is left alone.) */
+  if (c->scopes[mi].yields && tl >= 0 && !ty_is_unknown_or_void(sret) && c->scopes[mi].ret_noblock != TY_UNKNOWN &&
+      s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_DefNode) {
+    TyKind both = ty_unify(sret, (TyKind)c->scopes[mi].ret_noblock);
+    if (both != sret && s->name && name_may_come_blockless(c, s->name)) return both;
   }
   return sret;
 }
