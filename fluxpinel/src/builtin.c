@@ -1257,7 +1257,7 @@ static int fx_block_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
     if (fx_send(recv, "end", 0, NULL).tag == SP_TAG_NIL) return 0;
   } else if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p) {
     sp_RbVal size = fx_send(recv, "size", 0, NULL);
-    if (!fx_is_integer(size)) return 0;
+    if (!fx_is_integer(size) || fx_step_chunk_gap(recv, name)) return 0;
   } else if (!fx_is_hash(recv)) {
     return 0;
   }

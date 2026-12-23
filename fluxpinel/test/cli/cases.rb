@@ -96,6 +96,12 @@ CLI_CASES = [
     env: { "HOME" => Dir.tmpdir },
     out: /unsupported undef of an interpolated name \(PM_UNDEF_NODE\) \(NotImplementedError\).*unsupported block for the builtin Integer#succ \(NotImplementedError\).*^2\n+\z/m },
   { args: ["-e", "1.succ { 2 }"], out: /\A\z/, status: 2 },
+  # CRuby answers an Enumerator for these over a step of Rational ends; an
+  # Array of the elements is not one
+  { args: ["--irb", "-f", "--nocolorize", "--noprompt"],
+    stdin: "s = (1r..4r).step(1)\ns.chunk { 1 }\ns.chunk_while { 1 }\ns.each_with_index.slice_when { 1 }\n1 + 1\n",
+    env: { "HOME" => Dir.tmpdir },
+    out: /#chunk \(NotImplementedError\).*#chunk_while \(NotImplementedError\).*#slice_when \(NotImplementedError\).*^2\n+\z/m },
   # a super to a builtin method that Fluxpinel lacks does not reach method_missing
   { args: ["super_unlisted.rb"],
     out: /\Aoriginal_message: super\ncorrections: super\nminute: super\nnosuch_zzz: super\n\[:hook, :nosuch_zzz\]\n\z/ },

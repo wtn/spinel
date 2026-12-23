@@ -224,3 +224,7 @@ shown { [(zero..Time.at(3 * half)).step(half).to_a.size, (from..from + half).ste
 
 # each_with_object over a stepped Range has its size, none for an endless one
 shown { [(1r..3r).step(1), (2**64..2**64 + 6).step(2), (1r..).step(1), (2**64..).step(1)].map { _1.each_with_object([]).size } }
+
+# chunk and its kin of a step of Integers, and of the elements of one of Rationals
+shown { [(1..4).step(1).chunk_while { _1 < _2 }.to_a, (1r..4r).step(1).to_a.slice_when { _2 == 3 }.to_a] }
+shown { (1r..4r).step(1).slice_before { _1 == 3 }.to_a }

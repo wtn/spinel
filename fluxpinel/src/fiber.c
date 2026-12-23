@@ -258,6 +258,19 @@ static FxFiberData *fx_toenum_data(sp_RbVal r) {
   return d->kind == FX_FIB_TOENUM ? d : NULL;
 }
 
+/* chunk, chunk_while and slice_when of an Enumerator over the step of a Range
+   of objects stay a gap, though the step has a size: CRuby answers an
+   Enumerator, and the Array of the elements is not one. */
+static int fx_step_chunk_gap(sp_RbVal r, const char *name) {
+  if (!FX_IS("chunk") && !FX_IS("chunk_while") && !FX_IS("slice_when")) return 0;
+  while (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p) {
+    const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+    const FxFiberData *d = fx_toenum_data(r);
+    r = d ? d->recv : e->is_aseq ? sp_aseq_receiver((sp_Enumerator *)e) : e->source;
+  }
+  return r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_OBJ_RANGE;
+}
+
 /* each with a block on an Enumerator of to_enum: the method of the
    receiver with that block, as Enumerator#each calls it. The answer of
    the method is the answer of the call (`a.to_enum.each { }` is a). */

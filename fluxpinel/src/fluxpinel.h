@@ -572,6 +572,7 @@ static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *
 static FxClass *fx_class_named(const char *name);
 static FxClass *fx_class_named_any(const char *name);
 static const char *fx_class_key(const FxClass *c);
+static int fx_step_chunk_gap(sp_RbVal r, const char *name);   /* fiber.c */
 static int fx_prelude_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out);   /* prelude.c */
 static int fx_prelude_has(sp_RbVal r, const char *name);

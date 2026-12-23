@@ -323,6 +323,11 @@ static int fx_endless_step(const sp_Enumerator *src) {
 }
 
 static sp_RbVal fx_indexed_enum(const sp_Enumerator *src, sp_Enumerator *e) {
+  /* a generator's pairs keep the Enumerator they read, for fx_step_chunk_gap */
+  if (src->gen && !e->has_src && e->source.tag == SP_TAG_NIL) {
+    sp_gc_wb(e);
+    e->source = sp_box_obj((void *)src, SP_BUILTIN_ENUMERATOR);
+  }
   if (fx_endless_step(src)) sp_enum_size_nil(e);
   return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
 }
