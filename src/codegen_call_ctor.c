@@ -754,6 +754,8 @@ void emit_ctor_arm_param(Compiler *c, Scope *is, int j, const ArgLayout *L, cons
   if (pt == TY_POLY) buf_puts(out, at);
   /* a parameter slot that holds its nil takes the box with it */
   else if (oint_kind(pt) && pp && slot_is_oint(pp)) buf_printf(out, "%s(%s)", oint_unbox(pt), at);
+  /* (a nil stays a Bignum slot's nil, as a method's arm takes it) */
+  else if (pt == TY_BIGINT) emit_unbox_nilable_repr(c, repr_rendered(c, pt, pt_h), at, out);
   else emit_unbox_repr(c, repr_rendered(c, pt, pt_h), at, out);
 }
 
@@ -812,6 +814,8 @@ static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, cons
     if (ty_is_object(ptc) && ty_is_object(atc) &&
         (upcast || (!comp_ty_value_obj(c, ptc) && !comp_ty_value_obj(c, atc))) &&
         is_descendant(c, ty_object_class(atc), ty_object_class(ptc))) continue;
+    /* (an Integer into a parameter that also takes a Bignum is made one by the arm's unbox) */
+    if (ptc == TY_BIGINT && atc == TY_INT) continue;
     if (!ty_is_untyped(ptc) && !ty_is_untyped(atc) && ptc != atc)
       return 1;
   }

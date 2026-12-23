@@ -2515,6 +2515,7 @@ int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const 
         TyKind at0 = atmp_ty[L.arg[a]];
         /* emit_poly_temp_as / emit_poly_shared_arg convert between String faces. */
         if (ty_is_string(at0) && ty_is_string(pt)) continue;
+        if (pt == TY_BIGINT && at0 == TY_INT) continue;
         if (!ty_is_untyped(pt) && !ty_is_untyped(at0) &&
             pt != at0) incompat8 = 1;
       }
@@ -11391,6 +11392,11 @@ static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *
   /* a typed Array into a general Array parameter: rebuilt with boxed
      elements (a raw pass reads its elements as another layout), rooted
      across the other parameters' reads, as the String copy above */
+  else if (pt == TY_BIGINT && at == TY_INT) {
+    int t = ++g_tmp;
+    buf_printf(g_pre, "sp_Bigint *_t%d = sp_bigint_new_int(%s); SP_GC_ROOT(_t%d); ", t, tn, t);
+    buf_printf(pa, "_t%d", t);
+  }
   else if (pt == TY_POLY_ARRAY && ty_is_prim_array(at)) {
     int t = ++g_tmp;
     buf_printf(g_pre, "sp_PolyArray *_t%d = ", t);
