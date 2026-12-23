@@ -255,6 +255,7 @@ const char *sp_exc_cur_cls(void);
 const char *sp_exc_cur_msg(void);
 void *sp_exc_cur_obj(void);
 void sp_fiber_reraise(const char *cls, const char *msg, void *obj);
+void sp_fiber_reraise_inject(const char *cls, const char *msg, void *obj);
 int sp_exc_cls_matches(const char *raised, const char *target);   /* lib/sp_exc.c */
 
 static inline sp_RbVal sp_box_nil(void) { sp_RbVal r; r.tag = SP_TAG_NIL; r.cls_id = 0; r.v.i = 0; return r; }
@@ -366,29 +367,19 @@ extern void  __tsan_switch_to_fiber(void *fiber, unsigned flags);
 #define SP_TSAN_SWITCH(to)         ((void)0)
 #endif
 
-/* The root fiber is a static, not a GC allocation -- but `Fiber.current`
-   hands it to user code, where a rooted local makes the collector mark
-   it. Lay a 0xfd skip byte directly before it so sp_gc_mark's tag-byte
-   protocol bails out instead of treating .bss as a GC header. The guard
-   array is exactly one alignment unit, so its last byte always directly
-   precedes `root` (no compiler padding can slip in between). */
-/* In the threaded build the root fiber is per-worker (SP_TLS): each OS worker's
-   native scheduler stack is its own root coroutine, so the green thread running
-   on a worker transfers back to *that* worker's root. The 0xfd guard byte still
-   directly precedes `root` in each thread's TLS block, so sp_gc_mark's tag-byte
-   protocol skips it there too. sp_fiber_current cannot be statically initialized
-   to &sp_fiber_root once the root is thread-local (that address is not a
-   constant), so each worker sets it via sp_fiber_worker_init before running any
-   fiber; the single-threaded build keeps the constant static init unchanged
-   (byte-identical). */
-static SP_TLS struct { char guard[_Alignof(sp_Fiber)]; sp_Fiber root; } sp_fiber_root_box
-    = { .guard = { [_Alignof(sp_Fiber) - 1] = (char)SP_STATIC_GUARD }, .root = {0} };
+/* Fiber.current can be frozen even on the root fiber. Each worker has
+   its own root on its native stack and sets sp_fiber_current at startup
+   since a TLS address is not a constant initializer. */
+typedef struct { sp_static_gc_hdr guard; sp_Fiber root; } sp_root_fiber_box;
+_Static_assert(offsetof(sp_root_fiber_box, root) == sizeof(sp_gc_hdr), "padding before the root fiber");
+static SP_TLS sp_root_fiber_box sp_fiber_root_box = { .guard = SP_STATIC_GC_HDR_INIT };
 #define sp_fiber_root (sp_fiber_root_box.root)
 #ifdef SP_THREADS
 SP_TLS sp_Fiber *sp_fiber_current = NULL;              /* set by sp_fiber_worker_init */
 #else
 SP_TLS sp_Fiber *sp_fiber_current = &sp_fiber_root;    /* extern: read by the generated TU */
 #endif
+SP_TLS unsigned char sp_main_asking_name;
 
 /* Adopt the calling OS thread's root fiber as its current coroutine. Called once
    per worker before it runs any green thread (worker 0 from sp_sched_init; helper
@@ -450,8 +441,115 @@ static void (*sp_fiber_fault_chain)(int) = 0;
 static void sp_fiber_fault_flush(void) {
   if (ftrylockfile(stdout) == 0) { fflush(stdout); funlockfile(stdout); }
 }
+/* ---- a call on nil that faulted (sp_sig_null_raise_fn) ---------------
+   A release build does not test a receiver it typed as an object, a Hash or
+   a Struct before using it, and nil is the NULL there: an @ivar read before
+   the method that assigns it has run faults on the first load or store
+   through it. CRuby raises NoMethodError, and so does this, from the fault,
+   under all of these:
+     - the address is within SP_NULL_WINDOW of NULL, above it (a field) or
+       below it (the GC header in front of an object): not a wild pointer;
+     - the kernel reports a fault of the address (SEGV_MAPERR / ACCERR,
+       BUS_ADRERR), not a protection trap: an x86-64 non-canonical address
+       comes as SI_KERNEL with si_addr 0;
+     - the faulting instruction is in the program's code or the runtime's
+       (sp_fiber_null_bounds): not libc (malloc, stdio and their locks),
+       a shared library, a C extension or a --link object;
+     - the runtime is not in a region a jump would leave half done
+       (sp_sig_fault_unsafe: a collection, a held runtime lock). The
+       allocator's slow path is not counted: its malloc is libc's, which
+       the text test leaves out, and counting it cost every refill.
+   The raise is the stack overflow's: plain stores and a longjmp, nothing
+   that allocates or locks, so it is safe from the handler. A fault in the
+   handler itself is not re-entered: SIGSEGV is blocked while it runs, and
+   the kernel ends the process. */
+#define SP_NULL_WINDOW ((uintptr_t)64 << 10)
+static uintptr_t sp_fiber_text_lo, sp_fiber_text_hi, sp_fiber_ext_lo, sp_fiber_ext_hi;
+static int sp_fiber_null_ok = 0;
+#if defined(__APPLE__)
+#include <mach-o/getsect.h>
+#include <mach-o/dyld.h>
+#endif
+#if (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__))
+/* (the C runtime's entry, first in the main text, after the cold, startup
+   and hot sections the linker gathers from every input) */
+extern char _start[] __attribute__((weak));
+#endif
+/* The code a fault on nil is raised out of: the program's and the
+   runtime's, [start of the main text, sp_fiber_text_end) less
+   [sp_fiber_ext_begin, sp_fiber_ext_end), the C from outside the program
+   (lib/textmark/sp_fiber_text_end.c has the link order). The start is
+   _start on ELF, below which lie every input's cold, startup and hot
+   sections, libc's and an extension's among them; on Mach-O it is the
+   start of __TEXT,__text. Each of the program's and the runtime's own
+   cold or startup functions falls below it too, and a fault there stays a
+   crash. A link without the three markers, with them out of that order,
+   or with malloc inside the range (libc linked in ahead of the end),
+   converts nothing. */
+static void sp_fiber_null_bounds(void) {
+  uintptr_t lo = 0;
+#if defined(__APPLE__) && (defined(__x86_64__) || defined(__arm64__) || defined(__aarch64__))
+  unsigned long sz = 0;
+  /* (the executable's header, asked of dyld: its symbol is none a shared library, an extension's, links against.
+     There the markers are the library's, out of the executable's text, and nothing is converted) */
+  const void *mh = _dyld_get_image_header(0);
+  if (mh) lo = (uintptr_t)getsectiondata(mh, "__TEXT", "__text", &sz);
+  if (sp_fiber_text_marks[2] < lo || sp_fiber_text_marks[2] > lo + sz) return;
+#elif (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__))
+  lo = (uintptr_t)_start;
+#endif
+  uintptr_t xb = sp_fiber_text_marks[0], xe = sp_fiber_text_marks[1], hi = sp_fiber_text_marks[2];
+  uintptr_t m = (uintptr_t)(void *)&malloc;
+  if (!lo || !(lo < xb && xb < xe && xe < hi) || (m >= lo && m < hi)) return;
+  sp_fiber_text_lo = lo; sp_fiber_text_hi = hi;
+  sp_fiber_ext_lo = xb; sp_fiber_ext_hi = xe;
+  sp_fiber_null_ok = 1;
+}
+static uintptr_t sp_fiber_fault_pc(void *uctx) {
+  if (!uctx) return 0;
+  ucontext_t *uc = (ucontext_t *)uctx;
+  (void)uc;
+#if defined(__APPLE__) && defined(__x86_64__)
+  return (uintptr_t)uc->uc_mcontext->__ss.__rip;
+#elif defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
+  return (uintptr_t)__darwin_arm_thread_state64_get_pc(uc->uc_mcontext->__ss);
+#elif defined(__linux__) && defined(__x86_64__)
+  return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+#elif defined(__linux__) && defined(__aarch64__)
+  return (uintptr_t)uc->uc_mcontext.pc;
+#elif defined(__FreeBSD__) && defined(__x86_64__)
+  return (uintptr_t)uc->uc_mcontext.mc_rip;
+#elif defined(__FreeBSD__) && defined(__aarch64__)
+  return (uintptr_t)uc->uc_mcontext.mc_gpregs.gp_elr;
+#elif defined(__linux__) && defined(__i386__)
+  return (uintptr_t)uc->uc_mcontext.gregs[REG_EIP];
+#elif defined(__FreeBSD__) && defined(__i386__)
+  return (uintptr_t)uc->uc_mcontext.mc_eip;
+#else
+  return 0;
+#endif
+}
+static int sp_fiber_null_fault_here(int sig, siginfo_t *si, void *uctx) {
+  if (!sp_sig_null_raise_fn || !sp_fiber_null_ok || !si || sp_sig_fault_unsafe) return 0;
+  if (sig == SIGSEGV) {
+#if defined(SEGV_MAPERR) && defined(SEGV_ACCERR)
+    if (si->si_code != SEGV_MAPERR && si->si_code != SEGV_ACCERR) return 0;
+#else
+    return 0;   /* (the wasi-libc shim has no fault codes) */
+#endif
+  } else {
+#ifdef BUS_ADRERR
+    if (si->si_code != BUS_ADRERR) return 0;
+#else
+    return 0;
+#endif
+  }
+  uintptr_t a = (uintptr_t)si->si_addr;
+  if (!(a < SP_NULL_WINDOW || a >= (uintptr_t)0 - SP_NULL_WINDOW)) return 0;
+  uintptr_t pc = sp_fiber_fault_pc(uctx);
+  return pc >= sp_fiber_text_lo && pc < sp_fiber_text_hi && !(pc >= sp_fiber_ext_lo && pc < sp_fiber_ext_hi);
+}
 static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
-  (void)uctx;
   sp_Fiber *f = sp_fiber_current;
   char *a = si ? (char *)si->si_addr : NULL;
   /* The thread's own stack ran past its end: the fault lands in the OS guard
@@ -484,6 +582,18 @@ static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
 #endif
     sp_stack_overflow_raise_fn();   /* returns only if no handler is armed */
   }
+  if (!thread_overflow && !fiber_overflow && sp_fiber_null_fault_here(sig, si, uctx)) {
+    sp_sig_unblock(SIGSEGV, SIGBUS);
+#ifdef __APPLE__
+    { extern int __sigreturn(void *, int, uintptr_t);
+      __sigreturn(NULL, 0x80000000 /* UC_RESET_ALT_STACK */, 0); }
+#endif
+    sp_sig_null_raise_fn();   /* returns only if no handler is armed */
+    /* uncaught: CRuby's report of it, and its status */
+    sp_fiber_fault_flush();
+    sp_fiber_fault_write(SP_NULL_FAULT_MSG " (NoMethodError)\n");
+    _exit(1);
+  }
   if (thread_overflow) {
     /* Nothing to rescue it: report it as the uncaught exception it is and
        leave, rather than letting the default disposition kill the process on
@@ -507,6 +617,11 @@ static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
 }
 #endif
 void (*sp_stack_overflow_raise_fn)(void) = 0;
+void (*sp_sig_null_raise_fn)(void) = 0;   /* (see sp_fiber_null_fault_here) */
+/* the addresses of the link's three markers (sp_fiber_ext_begin,
+   sp_fiber_ext_end, sp_fiber_text_end), each set by its own object's
+   constructor: 0 for one the link left out (lib/textmark/) */
+uintptr_t sp_fiber_text_marks[3];
 SP_TLS char *sp_thread_stack_lo = 0;
 SP_TLS char *sp_thread_stack_hi = 0;
 
@@ -613,6 +728,7 @@ static void sp_fiber_fault_arm(void) {
   /* the allocator's slow paths check the stack left through these */
   SP_ATOMIC_STORE(&sp_stack_headroom_low_fn, sp_stack_headroom_low, __ATOMIC_RELAXED);
   SP_ATOMIC_STORE(&sp_stack_too_deep_fn, sp_stack_too_deep, __ATOMIC_RELAXED);
+  sp_fiber_null_bounds();
   int sigs[2] = { SIGSEGV, SIGBUS };
   for (int i = 0; i < 2; i++) {
     struct sigaction cur;
@@ -894,6 +1010,9 @@ void sp_fiber_mark_roots(sp_Fiber *f) {
     }
   }
   if (f->exc_ctx) sp_exc_ctx_mark(f->exc_ctx);
+  /* (its saved `$~`: a worker's root fiber is no heap object that
+     sp_Fiber_scan reaches) */
+  sp_re_slot_mark(f->re_slot);
   if (f->raised) {
     if (f->raised_obj) sp_gc_mark(f->raised_obj);
     if (f->raised_msg) sp_mark_string(f->raised_msg);
@@ -1036,7 +1155,7 @@ static void sp_Fiber_fin(void *p) {
   if (f->tsan_fiber) __tsan_destroy_fiber(f->tsan_fiber);
 #endif
 }
-static void sp_Fiber_scan(void*p){sp_Fiber*f=(sp_Fiber*)p;if(f->user_data)sp_gc_mark(f->user_data);if(f->storage)sp_gc_mark(f->storage);if(f->attrs)sp_gc_mark(f->attrs);if(f->return_to)sp_gc_mark(f->return_to);if(f->re_owner)sp_gc_mark(f->re_owner);sp_re_slot_mark(f->re_slot);
+static void sp_Fiber_scan(void*p){sp_Fiber*f=(sp_Fiber*)p;if(f->user_data)sp_gc_mark(f->user_data);if(f->storage)sp_gc_mark(f->storage);if(f->attrs)sp_gc_mark(f->attrs);if(f->consumer)sp_gc_mark(f->consumer);if(f->return_to)sp_gc_mark(f->return_to);if(f->re_owner)sp_gc_mark(f->re_owner);sp_re_slot_mark(f->re_slot);
   /* a reachable suspended fiber keeps what its stack holds (its published
      roots); the running one's roots are live, a dead one's are gone */
   if(f!=sp_fiber_collecting&&f!=sp_fiber_current&&f->state!=3)sp_fiber_mark_roots(f);}
@@ -1204,7 +1323,7 @@ static int sp_fiber_inject_next(sp_Fiber*f,struct sp_fiber_inj**out){
    first so a rescue/retry does not re-fire it. */
 /* (an exception raised into a wait ends it: sp_sched_wait_span's mark) */
 void sp_sched_wait_span(int on);
-static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);sp_sched_wait_span(0);struct sp_fiber_inj*nx=NULL;int kind=sp_fiber_inject_lock(f);const char*cl=f->inj_cls;const char*ms=f->inj_msg;void*ob=f->inj_obj;sp_fiber_inject_unlock(f,sp_fiber_inject_next(f,&nx));free(nx);if(kind==2)sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));else sp_fiber_reraise(cl,ms,ob);/* kind 1 (Fiber#raise) and 3 (Thread#raise) both re-raise */}
+static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);sp_sched_wait_span(0);struct sp_fiber_inj*nx=NULL;int kind=sp_fiber_inject_lock(f);const char*cl=f->inj_cls;const char*ms=f->inj_msg;void*ob=f->inj_obj;sp_fiber_inject_unlock(f,sp_fiber_inject_next(f,&nx));free(nx);if(kind==2)sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));else sp_fiber_reraise_inject(cl,ms,ob);/* kind 1 (Fiber#raise) and 3 (Thread#raise) both re-raise */}
 
 /* Thread #kill / #raise support: the scheduler sets a pending inject on a target
    thread's fiber, then fires it (sp_fiber_fire_inject_if_pending) when that
@@ -1263,14 +1382,21 @@ void sp_fiber_undefer_inject(void){sp_Fiber*f=sp_fiber_current;if(f&&f->inject_d
    #kill is no exception, and CRuby takes it for an Integer, so only Integer's
    ancestors (Object, Kernel, BasicObject among them) mask it. */
 int sp_exc_nearest_cls(const char *raised, const char *const *targets, int n);   /* lib/sp_exc.c */
+int (*sp_fiber_imask_match_fn)(const char *, void *, const char *const *, int);
+const char *(*sp_fiber_imask_key_fn)(sp_RbVal);
 static const char *const sp_kill_line[6] = { "Integer", "Numeric", "Comparable", "Object", "Kernel", "BasicObject" };
-static int sp_imask_timing(const sp_imask *m, int is_kill, const char *cls) {
+static int sp_imask_timing_of(const sp_imask *m, int is_kill, const char *cls, void *obj) {
   static const char *const root_line[] = { "Object", "Kernel", "BasicObject" };
   for (; m; m = m->prev) {
     if (is_kill) {
       for (int a = 0; a < 6; a++)
         for (int i = 0; i < m->n; i++) if (!strcmp(m->cls[i], sp_kill_line[a])) return m->mode[i];
       continue;
+    }
+    if (cls && sp_fiber_imask_match_fn) {
+      int hit = sp_fiber_imask_match_fn(cls, obj, m->cls, m->n);
+      if (hit >= 0) return m->mode[hit];
+      if (hit != SP_IMASK_UNKNOWN_CLASS) continue;
     }
     /* (an exception's own line ends at Exception; Object, Kernel and
        BasicObject are above it) */
@@ -1285,18 +1411,34 @@ static int sp_imask_timing(const sp_imask *m, int is_kill, const char *cls) {
     for (int a = 0; a < 3; a++)
       for (int i = 0; i < m->n; i++) if (!strcmp(m->cls[i], root_line[a])) return m->mode[i];
   }
-  return SP_IMASK_IMMEDIATE;
+  return -1;
 }
+/* The masks of the logical thread, innermost entry first, kept on its home
+   fiber: CRuby keeps them per thread, so a Fiber the thread resumes inside a
+   mask runs under it, and a mask a Fiber enters stays in force after the
+   Fiber yields or transfers away, until its block ends */
+static sp_Fiber *sp_imask_home(void) {
+  sp_Fiber *h = sp_thread_imask_home();
+  return h ? h : &sp_fiber_root;
+}
+static int sp_imask_timing(int is_kill, const char *cls, void *obj) {
+  const sp_Fiber *h = sp_imask_home();
+  int t = h->imask ? sp_imask_timing_of(h->imask, is_kill, cls, obj) : -1;
+  return t >= 0 ? t : SP_IMASK_IMMEDIATE;
+}
+static int sp_imask_any(void) { return sp_fiber_current && sp_imask_home()->imask != NULL; }
 /* Do f's masks hold the interrupt pending in slot s now: at a blocking wait
    (blocking) only a :never holds it, elsewhere an :on_blocking too. A
    Fiber#raise (kind 1) is no interrupt of the thread's, and no mask holds it. */
 static int sp_fiber_masked(sp_Fiber *f, sp_Fiber *s, int blocking) {
-  if (!f || !f->imask || !s || !SP_INJECT_PEEK(s)) return 0;
+  (void)f;
+  if (!sp_imask_any() || !s || !SP_INJECT_PEEK(s)) return 0;
   int kind = sp_fiber_inject_lock(s);
   const char *cl = s->inj_cls;
+  void *ob = s->inj_obj;
   sp_fiber_inject_unlock(s, kind);
   if (kind != 2 && kind != 3) return 0;
-  int t = sp_imask_timing(f->imask, kind == 2, cl);
+  int t = sp_imask_timing(kind == 2, cl, ob);
   return t == SP_IMASK_NEVER || (t == SP_IMASK_ON_BLOCKING && !blocking);
 }
 /* The slot an interrupt of the running thread waits in: the fiber's own, or
@@ -1305,22 +1447,39 @@ static sp_Fiber *sp_fiber_inj_slot(sp_Fiber *f) {
   if (!f || SP_INJECT_PEEK(f) || f->thread_main || f == &sp_fiber_root) return f;
   return sp_thread_inject_home();
 }
-void sp_fiber_imask_push(sp_imask *m) { sp_Fiber *f = sp_fiber_current; if (!f) return; m->prev = f->imask; f->imask = m; }
-void sp_fiber_imask_pop(sp_imask *m) { sp_Fiber *f = sp_fiber_current; if (f && f->imask == m) f->imask = m->prev; }
-int sp_fiber_imask_defers(int is_kill, const char *cls) {
-  sp_Fiber *f = sp_fiber_current;
-  if (!f || !f->imask) return 0;
-  int t = sp_imask_timing(f->imask, is_kill, cls);
+/* (a node of its own on the home fiber's list, so a mask a Fiber left
+   suspended inside its block never points into that Fiber's stack; the
+   block's end unlinks it, wherever it is in the list by then) */
+void sp_fiber_imask_push(sp_imask *m) {
+  if (!sp_fiber_current) return;
+  sp_imask *e = malloc(sizeof *e);
+  if (!e) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  *e = *m;
+  sp_Fiber *h = sp_imask_home();
+  e->prev = h->imask; h->imask = e;
+}
+void sp_fiber_imask_pop(sp_imask *m) {
+  if (!sp_fiber_current) return;
+  for (sp_imask **p = &sp_imask_home()->imask; *p; p = &(*p)->prev)
+    if ((*p)->cls == m->cls) { sp_imask *e = *p; *p = e->prev; free(e); return; }
+}
+int sp_fiber_imask_defers(int is_kill, const char *cls, void *obj) {
+  if (!sp_imask_any()) return 0;
+  int t = sp_imask_timing(is_kill, cls, obj);
   return t == SP_IMASK_NEVER || t == SP_IMASK_ON_BLOCKING;
 }
 /* Thread.pending_interrupt?(err): an interrupt of the running thread waits,
    one that is a kind of err where err names a class or module (a #kill is an
    Integer's) */
-static int sp_inj_is_a(int kind, const char *cls, const char *err) {
+static int sp_inj_is_a(int kind, const char *cls, void *obj, const char *err) {
   if (!err) return 1;
   if (kind == 2) {
     for (int a = 0; a < 6; a++) if (!strcmp(err, sp_kill_line[a])) return 1;
     return 0;
+  }
+  if (cls && sp_fiber_imask_match_fn) {
+    int hit = sp_fiber_imask_match_fn(cls, obj, &err, 1);
+    if (hit != SP_IMASK_UNKNOWN_CLASS) return hit >= 0;
   }
   return sp_exc_cls_matches(cls, err);
 }
@@ -1329,8 +1488,8 @@ int sp_fiber_pending_interrupt(const char *err) {
   if (!s || !SP_INJECT_PEEK(s)) return 0;
   int kind = sp_fiber_inject_lock(s), ans = 0;
   if (kind == 2 || kind == 3) {
-    ans = sp_inj_is_a(kind, s->inj_cls, err);
-    for (struct sp_fiber_inj *n = s->inj_qh; n && !ans; n = n->next) ans = sp_inj_is_a(3, n->cls, err);
+    ans = sp_inj_is_a(kind, s->inj_cls, s->inj_obj, err);
+    for (struct sp_fiber_inj *n = s->inj_qh; n && !ans; n = n->next) ans = sp_inj_is_a(3, n->cls, n->obj, err);
   }
   sp_fiber_inject_unlock(s, kind);
   return ans;
@@ -1387,12 +1546,20 @@ else{SP_TSAN_SWITCH(f->caller_fiber);sp_ctx_swap(&f->ctx,&f->caller_ctx);}}
    that shares (re_shared) runs in the registers of the one that entered it
    (`enter`: a resume or a transfer into it, not a return to it). */
 static sp_Fiber*sp_fiber_re_eff(sp_Fiber*f){return f->re_shared&&f->re_owner?f->re_owner:f;}
+/* The fiber whose registers are live: an Enumerator's generator records it
+   when it is made (sp_Enumerator_new_gen), and runs in it */
+sp_Fiber*sp_fiber_re_home(void){return sp_fiber_current?sp_fiber_re_eff(sp_fiber_current):NULL;}
 static void sp_fiber_re_switch(sp_Fiber*from,sp_Fiber*to,int enter){
   sp_Fiber*ef=sp_fiber_re_eff(from);
-  if(enter&&to->re_shared&&to->re_owner!=ef){sp_gc_wb((void*)to);to->re_owner=ef;}
+  /* (the trap thread's runs in the one that entered it; an Enumerator's
+     bound to no fiber yet, in the first one that enters it) */
+  if(enter&&to->re_shared&&(to->re_shared==1||!to->re_owner)&&to!=ef){sp_gc_wb((void*)to);to->re_owner=ef;}
   sp_Fiber*et=sp_fiber_re_eff(to);
   if(ef==et)return;
   if(!ef->re_slot)ef->re_slot=sp_re_slot_new();
+  /* (the slot is ef's, whose scan marks its strings: remembered, as ef may
+     be neither of the two whose roots the switch saves) */
+  sp_gc_wb((void*)ef);
   sp_re_slot_save(ef->re_slot);
   sp_re_slot_load(et->re_slot);
 }

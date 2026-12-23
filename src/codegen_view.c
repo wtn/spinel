@@ -73,17 +73,17 @@
 
 /* what an entry overrides: the node's type, one representation flag, or
    the arm context */
-enum { VK_IO_BUILTIN = -23, VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
-       VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
+enum { VK_PRE_RESULT = -24, VK_IO_BUILTIN = -23, VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
+       VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_STR_TRANSFORM = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
-       VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19 };
+       VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19, VK_BOXED_TEMPS = -22 };
 static struct { Compiler *c; int id; int kind; int saved; int val; NodeTypeView prior; ArmCtx arm_saved; const void *pre; } view_stack[VIEW_MAX];
 static int view_face = -1;   /* the innermost face entry, or -1 */
 static int view_stmt = -1;   /* the innermost statement entry, or -1 */
 static int view_sp;
 static int view_nodes;   /* the entries that view a node (all but VK_ARM) */
 
-ArmCtx g_arm = { -1, -1, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1 };
+ArmCtx g_arm = { -1, -1, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1, -1 };
 
 /* Argument-hoist overrides: emit_args_filled pre-evaluates GC-hazardous
    call arguments into rooted temps; emit_expr then substitutes the temp
@@ -92,43 +92,42 @@ ArmCtx g_arm = { -1, -1, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1,
 static int  argov_node0[2 * MAX_ARG_OVERRIDE];
 static char argov_text0[2 * MAX_ARG_OVERRIDE][ARGOV_TEXT_LEN];
 static unsigned char argov_flag0[2 * MAX_ARG_OVERRIDE];
-CgArgovState g_argov = { argov_node0, argov_text0, argov_flag0, 0 };
+static BoundTemps argov_temps0[2 * MAX_ARG_OVERRIDE];
+CgArgovState g_argov = { argov_node0, argov_temps0, argov_text0, argov_flag0, 0 };
 static int g_argov_cap = 2 * MAX_ARG_OVERRIDE;
 /* See codegen_internal.h. */
 void argov_reserve(void) {
-  if (g_n_argov + 1 + MAX_ARG_OVERRIDE <= g_argov_cap) return;
-  int cap = 2 * (g_n_argov + 1 + MAX_ARG_OVERRIDE);
+  if (g_argov.n + 1 + MAX_ARG_OVERRIDE <= g_argov_cap) return;
+  int cap = 2 * (g_argov.n + 1 + MAX_ARG_OVERRIDE);
   int *nodes = sp_xmalloc(sizeof *nodes * (size_t)cap);
   char (*texts)[ARGOV_TEXT_LEN] = sp_xmalloc(sizeof *texts * (size_t)cap);
   if (!nodes || !texts) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  memcpy(nodes, g_argov_node, sizeof *nodes * (size_t)g_n_argov);
-  memcpy(texts, g_argov_text, sizeof *texts * (size_t)g_n_argov);
+  memcpy(nodes, g_argov.node, sizeof *nodes * (size_t)g_argov.n);
+  memcpy(texts, g_argov.text, sizeof *texts * (size_t)g_argov.n);
   unsigned char *flags = sp_xcalloc((size_t)cap, 1);
-  memcpy(flags, g_argov_flag, (size_t)g_n_argov);
-  if (g_argov_node != argov_node0) { free(g_argov_node); free(g_argov_text); free(g_argov_flag); }
-  g_argov_node = nodes; g_argov_text = texts; g_argov_flag = flags; g_argov_cap = cap;
+  memcpy(flags, g_argov.flag, (size_t)g_argov.n);
+  BoundTemps *temps = sp_xmalloc(sizeof *temps * (size_t)cap);
+  memcpy(temps, g_argov.temps, sizeof *temps * (size_t)g_argov.n);
+  if (g_argov.node != argov_node0) {
+    free(g_argov.temps); free(g_argov.node); free(g_argov.text); free(g_argov.flag);
+  }
+  g_argov.temps = temps;
+  g_argov.node = nodes; g_argov.text = texts; g_argov.flag = flags; g_argov_cap = cap;
 }
 
 /* A bound text is what the emitters compare and print: --share-check's
    marks in it would be neither, and could outgrow the slot. `oint`: the
    temp holds an Integer / Float with its nil beside the value. */
 static int view_bind_v(int node, int oint, const char *fmt, va_list ap) {
-  if (g_n_argov + 1 > g_argov_cap) argov_reserve();
-  int slot = g_n_argov++;
-  g_argov_node[slot] = node;
-  g_argov_flag[slot] = (unsigned char)(oint ? ARGOV_OINT : 0);
-  int n;
-  n = vsnprintf(g_argov_text[slot], sizeof g_argov_text[0], fmt, ap);
-  /* (one representation: a node bound to a temp held by face reads it as bytes) */
-  if (n > 2 && g_argov_text[slot][0] == '_' && g_argov_text[slot][1] == 't') {
-    char *end = NULL;
-    long tn = strtol(g_argov_text[slot] + 2, &end, 10);
-    if (end && *end == '\0' && one_face_is((int)tn, node))
-      n = snprintf(g_argov_text[slot], sizeof g_argov_text[0], "sp_strbuf_read(_t%ld)", tn);
-  }
-  if (n < 0 || (size_t)n >= sizeof g_argov_text[0]) {
+  if (g_argov.n + 1 > g_argov_cap) argov_reserve();
+  int slot = g_argov.n++;
+  g_argov.node[slot] = node;
+  g_argov.temps[slot] = (BoundTemps){ -1, -1, -1 };
+  g_argov.flag[slot] = (unsigned char)(oint ? ARGOV_OINT : 0);
+  int n = vsnprintf(g_argov.text[slot], sizeof g_argov.text[0], fmt, ap);
+  if (n < 0 || (size_t)n >= sizeof g_argov.text[0]) {
     fprintf(stderr, "spinel: internal error: a bound node's text is %d bytes, over the %d a slot holds (ARGOV_TEXT_LEN): %.40s...\n",
-            n, ARGOV_TEXT_LEN - 1, g_argov_text[slot]);
+            n, ARGOV_TEXT_LEN - 1, g_argov.text[slot]);
     abort();
   }
   return slot;
@@ -151,25 +150,77 @@ int view_bind_o(int node, const char *fmt, ...) {
 
 /* See codegen_internal.h. */
 static int view_ran(int slot) {
-  g_argov_flag[slot] |= ARGOV_RAN;
+  g_argov.flag[slot] |= ARGOV_RAN;
   return slot;
 }
-int view_bind_temp(int node, int t) { return view_ran(view_bind(node, "_t%d", t)); }
-int view_bind_temp_o(int node, int t) { return view_ran(view_bind_o(node, "_t%d", t)); }
+int view_substitute_str_read(int node, int handle) {
+  int slot = view_bind(node, "sp_strbuf_read(_t%d)", handle);
+  g_argov.temps[slot].read_handle = handle;
+  return slot;
+}
+int view_substitute_temp(int node, int t) {
+  if (one_face_is(t, node)) return view_substitute_str_read(node, t);
+  int slot = view_bind(node, "_t%d", t);
+  g_argov.temps[slot].value = t;
+  return slot;
+}
+int view_bind_temp(int node, int t) { return view_ran(view_substitute_temp(node, t)); }
+int view_bind_temp_form(int node, int t, int optional) {
+  int slot = view_bind_temp(node, t);
+  if (optional) g_argov.flag[slot] |= ARGOV_OINT;
+  return slot;
+}
 int view_bind_temp_read(int node, const char *reader, int t) {
   return view_ran(view_bind(node, "%s(_t%d)", reader, t));
 }
 
-int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type) {
-  int mark = view_mark();
+/* Keep the handle on the live override itself. A shadowing expression
+   must hide the outer handle even when it has none of its own. */
+static BoundTemps bound_temps(int node) {
+  int slot = view_slot_for(node);
+  return slot >= 0 ? g_argov.temps[slot] : (BoundTemps){ -1, -1, -1 };
+}
+int view_rendered_temp(int node, int from, const char *text, char *is_o) {
+  for (int i = g_argov.n - 1; text && i >= from; i--) {
+    if (g_argov.node[i] != node) continue;
+    if (!sp_streq(g_argov.text[i], text)) return -1;
+    if (is_o) *is_o = (char)(g_argov.flag[i] & ARGOV_OINT);
+    return g_argov.temps[i].value;
+  }
+  return -1;
+}
+
+int ran_first_temp_of(int node) { return bound_temps(node).value; }
+int ran_first_handle(int node) { return bound_temps(node).handle; }
+int ran_first_read_handle(int node) {
+  BoundTemps t = bound_temps(node);
+  return t.read_handle == t.handle ? t.handle : -1;
+}
+
+void ran_first_bind(int v, int t, int th) { ran_first_bind_o(v, t, th, 0); }
+int ran_first_bind_o(int v, int t, int th, int to) {
+  argov_reserve();
+  int slot = view_bind_temp_form(v, t, to);
+  g_argov.temps[slot].handle = th;
+  return slot;
+}
+void ran_first_bind_read(int v, int th) {
+  argov_reserve();
+  int slot = view_ran(view_substitute_str_read(v, th));
+  g_argov.temps[slot].handle = th;
+}
+
+ViewMark view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type) {
+  ViewMark mark = view_mark();
   view_bind_temp(node, temp);
   view_push(c, node, type);
   return mark;
 }
 
 void view_unbind(int n) {
-  ran_first_unbind(n);
-  g_n_argov = n;
+  /* Each pushed binding initializes its own metadata, so popping or
+     shadowing a slot also hides its temporary and String handle. */
+  g_argov.n = n;
 }
 
 /* See codegen_internal.h. A parked binding keeps its slot and its text; its
@@ -179,14 +230,14 @@ void view_unbind(int n) {
 static int view_open_mark(int kind, int node, int v, const void *p);
 int view_bind_park(Compiler *c, const Scope *m, int call) {
   int n = 0;
-  for (int i = 0; i < g_n_argov; i++) {
-    int node = g_argov_node[i], in = 0;
+  for (int i = 0; i < g_argov.n; i++) {
+    int node = g_argov.node[i], in = 0;
     const int *par = node >= 0 ? codegen_node_parents(c, node) : NULL;
     for (int p = node; par && p >= 0 && p < c->nt->count && p != call && !in; p = par[p])
       in = p == m->def_node || p == m->body;
     if (!in) continue;
     view_open_mark(VK_BIND_PARKED, i, node, NULL);
-    g_argov_node[i] = BIND_PARKED(node);
+    g_argov.node[i] = BIND_PARKED(node);
     n++;
   }
   return n;
@@ -195,39 +246,69 @@ void view_bind_unpark(Compiler *c, int n) {
   while (n-- > 0) view_pop(c, view_sp - 1);
 }
 
-/* Does node's latest binding, the one emit_expr writes, carry flag `bit`?
-   No binding carries none. */
+int view_slot_for(int node) {
+  if (node < 0) return -1;
+  for (int i = g_argov.n - 1; i >= 0; i--)
+    if (g_argov.node[i] == node) return i;
+  return -1;
+}
+
+/* The expression's own substitution wins over any binding of its
+   parenthesized value. A binding without a handle still shadows one. */
+int view_value_slot(Compiler *c, int v) {
+  if (!g_argov.n || v < 0) return -1;
+  int slot = view_slot_for(v);
+  if (slot >= 0) return slot;
+  int inner = nt_paren_single(c->nt, v);
+  return inner == v ? -1 : view_slot_for(inner);
+}
+
 static int view_latest_has(int node, unsigned char bit) {
-  if (node < 0) return 0;
-  for (int i = g_n_argov - 1; i >= 0; i--)
-    if (g_argov_node[i] == node) return (g_argov_flag[i] & bit) != 0;
-  return 0;
+  int slot = view_slot_for(node);
+  return slot >= 0 && (g_argov.flag[slot] & bit) != 0;
 }
 /* See codegen_internal.h. */
 int view_ran_first(int node) { return view_latest_has(node, ARGOV_RAN); }
 const char *view_held_text(int node) {
-  if (node < 0) return NULL;
-  for (int i = g_n_argov - 1; i >= 0; i--)
-    if (g_argov_node[i] == node) return (g_argov_flag[i] & ARGOV_HELD) ? g_argov_text[i] : NULL;
-  return NULL;
+  int slot = view_slot_for(node);
+  return slot >= 0 && (g_argov.flag[slot] & ARGOV_HELD) ? g_argov.text[slot] : NULL;
 }
 int view_held(int node) { return view_held_text(node) != NULL; }
 void view_hold(int slot) {
-  if (slot >= 0 && slot < g_n_argov && (g_argov_flag[slot] & ARGOV_RAN)) g_argov_flag[slot] |= ARGOV_HELD;
+  if (slot >= 0 && slot < g_argov.n && (g_argov.flag[slot] & ARGOV_RAN)) g_argov.flag[slot] |= ARGOV_HELD;
 }
 void view_hold_handle(int slot) {
   view_hold(slot);
-  if (slot >= 0 && slot < g_n_argov && (g_argov_flag[slot] & ARGOV_HELD)) g_argov_flag[slot] |= ARGOV_HANDLE;
+  if (slot >= 0 && slot < g_argov.n && (g_argov.flag[slot] & ARGOV_HELD)) g_argov.flag[slot] |= ARGOV_HANDLE;
+}
+int view_copied(int node) { return view_latest_has(node, ARGOV_COPIED); }
+void view_mark_copied(int node, int start) {
+  /* An arm must not change what a sibling knows about a temporary
+     from outside the dispatch. Only mark a binding made here. */
+  int slot = view_slot_for(node);
+  if (slot >= start) g_argov.flag[slot] |= ARGOV_COPIED;
 }
 int view_held_handle(int node) { return view_held(node) && view_latest_has(node, ARGOV_HANDLE); }
+/* Mark only the visible binding. A writer that resolved a variable's
+   own slot directly never comes through this fallback. */
+void emit_recv_lvalue(Compiler *c, int node, Buf *b) {
+  int slot = view_value_slot(c, node);
+  if (slot >= 0) g_argov.flag[slot] |= ARGOV_STORE;
+  emit_expr(c, node, b);
+}
+int view_store_since(int first) {
+  for (int i = first; i < g_argov.n; i++)
+    if (g_argov.flag[i] & ARGOV_STORE) return 1;
+  return 0;
+}
 void view_retain(int slot) {
-  if (slot >= 0 && slot < g_n_argov && (g_argov_flag[slot] & ARGOV_RAN))
-    g_argov_flag[slot] |= ARGOV_RETAINED;
+  if (slot >= 0 && slot < g_argov.n && (g_argov.flag[slot] & ARGOV_RAN))
+    g_argov.flag[slot] |= ARGOV_RETAINED;
 }
 int view_retained(int node) {
   if (node < 0) return 0;
-  for (int i = g_n_argov - 1; i >= 0; i--)
-    if (g_argov_node[i] == node && (g_argov_flag[i] & ARGOV_RETAINED)) return 1;
+  for (int i = g_argov.n - 1; i >= 0; i--)
+    if (g_argov.node[i] == node && (g_argov.flag[i] & ARGOV_RETAINED)) return 1;
   return 0;
 }
 
@@ -295,7 +376,7 @@ int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm) {
 
 /* The builtin arm and its own gap watch have one lifetime. */
 void view_push_builtin_probe(int id, int *hit) {
-  view_push_arm(id, g_prbd_skip, 1);
+  view_push_arm(id, g_arm.prbd_skip, 1);
   g_arm.gap_watch = id;
   g_arm.gap_hit = hit;
 }
@@ -328,6 +409,12 @@ int view_push_masgn_back(const MasgnBack *mb) {
 int view_push_root_arm(int cid) {
   int tok = view_save_arm();
   g_arm.root_arm = cid;
+  return tok;
+}
+
+int view_push_at_checked(int id) {
+  int tok = view_save_arm();
+  g_arm.at_checked = id;
   return tok;
 }
 
@@ -364,16 +451,45 @@ int view_face_top_is_retype(void) {
   return view_face >= 0 && view_stack[view_face].kind == VK_RETYPE_FACE;
 }
 
-/* The innermost type view (view_push) on `node`, if one is open. A view
+/* Like a BindingView, one view covers a whole set of nodes. Install
+   each override as its argument runs so the following arguments see it.
+   The view owns the saved types even if a refusal abandons the call. */
+struct BoxedTemps {
+  int n, cap;
+  struct { int node; NodeTypeView prior; } *items;
+};
+
+void view_hold_boxed_temp(Compiler *c, int node, int temp, BoxedTemps **group) {
+  if (!*group) {
+    int tok = view_open_mark(VK_BOXED_TEMPS, node, 0, NULL);
+    view_stack[tok].c = c;
+    view_stack[tok].pre = *group = sp_xcalloc(1, sizeof **group);
+    view_nodes++;
+  }
+  BoxedTemps *v = *group;
+  SP_VEC_ENSURE(v->items, v->cap, v->n + 1, 4);
+  view_hold(view_bind_temp(node, temp));
+  v->items[v->n].node = node;
+  unsigned long e0 = comp_ty_edits;
+  v->items[v->n++].prior = exchange_type_view(c, node, (NodeTypeView){ TY_POLY, 1 });
+  comp_view_ty_edits += comp_ty_edits - e0;
+}
+
+/* The innermost type view on `node`, if one is open. A view
    overrides the node's cached type for the emission it covers, so a per-site
    answer for that node (yield_site_type) must yield to it too: a redispatched
    receiver is a yield whose site type is the block's own, not the view's. */
 int view_type_top(int node, TyKind *kind) {
-  for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].id == node && (view_stack[i].kind == VK_TYPE || view_stack[i].kind == VK_RETYPE_FACE)) {
+  for (int i = view_sp - 1; i >= 0; i--) {
+    if (view_stack[i].kind == VK_BOXED_TEMPS) {
+      const BoxedTemps *v = view_stack[i].pre;
+      for (int j = v->n - 1; j >= 0; j--)
+        if (v->items[j].node == node) { *kind = TY_POLY; return 1; }
+    } else if (view_stack[i].id == node && (view_stack[i].kind == VK_TYPE || view_stack[i].kind == VK_RETYPE_FACE)) {
       *kind = (TyKind)view_stack[i].val;
       return 1;
     }
+  }
   return 0;
 }
 
@@ -432,14 +548,14 @@ int view_push_ie_body(Compiler *c, int body, int cls, int call, int discard) {
   view_stack[tok].c = c;
   view_stack[tok].pre = v;
   view_nodes++;
-  v->node = g_ie_poly_node;
-  v->discard = g_ie_discard_value;
-  v->nil_ivars = g_ie_nil_ivars;
+  v->node = g_cg.arm.ie_poly_node;
+  v->discard = g_cg.self.ie_discard_value;
+  v->nil_ivars = g_cg.self.ie_nil_ivars;
   int fallback = call >= 0 && cls < 0;
   if (call >= 0) {
-    g_ie_poly_node = call;
-    g_ie_discard_value = discard;
-    if (fallback) g_ie_nil_ivars = call + 1;
+    g_cg.arm.ie_poly_node = call;
+    g_cg.self.ie_discard_value = discard;
+    if (fallback) g_cg.self.ie_nil_ivars = call + 1;
   }
   v->body = ie_body_retype(c, body, cls, fallback);
   return tok;
@@ -464,8 +580,8 @@ const void *view_conversion(Compiler *c, int *node) {
 
 /* The fallback is a view of one call. A nested arm or a refused probe
    must restore the enclosing fallback along with its type and bindings. */
-int io_builtin_view_open(Compiler *c, int node) {
-  int mark = view_mark();
+ViewMark io_builtin_view_open(Compiler *c, int node) {
+  ViewMark mark = view_mark();
   int tok = view_open_mark(VK_IO_BUILTIN, node, c->io_builtin_node, NULL);
   view_stack[tok].c = c;
   c->io_builtin_node = node;
@@ -473,17 +589,27 @@ int io_builtin_view_open(Compiler *c, int node) {
   return mark;
 }
 
-int view_push_target(Compiler *c, int node, const char *name) {
-  int tok = view_open_mark(VK_TARGET, node, 0, name);
+int view_push_target(Compiler *c, int node, const char *name, ViewTarget kind) {
+  int tok = view_open_mark(VK_TARGET, node, kind, name);
   view_stack[tok].c = c;
   view_nodes++;
   return tok;
 }
-const char *view_call_name(Compiler *c, int node) {
-  for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].kind == VK_TARGET && view_stack[i].c == c && view_stack[i].id == node)
+const char *view_target(Compiler *c, int node, int replacement_only) {
+  for (int i = view_sp - 1; i >= 0; i--) {
+    if (view_stack[i].c != c || view_stack[i].id != node) continue;
+    if (view_stack[i].kind == VK_STR_TRANSFORM)
+      return replacement_only ? NULL : ((const StrTransform *)view_stack[i].pre)->plain;
+    if (view_stack[i].kind == VK_TARGET) {
+      if (replacement_only && view_stack[i].saved != TARGET_REPLACE) return NULL;
       return (const char *)view_stack[i].pre;
-  return nt_str(c->nt, node, "name");
+    }
+  }
+  return NULL;
+}
+const char *view_call_name(Compiler *c, int node) {
+  const char *target = view_target(c, node, 0);
+  return target ? target : nt_str(c->nt, node, "name");
 }
 
 /* A Class-valued receiver known to name class ci for this emission (a
@@ -508,19 +634,23 @@ int view_class_is(Compiler *c, int node, unsigned reads) {
 }
 unsigned view_class_is_read(int tok) { return tok >= 0 && tok < view_sp ? (unsigned)view_stack[tok].val : 0; }
 
-/* A re-entered call whose enclosing emission already tested its receiver.
-   This marks the call, whereas VR_NIL_TESTED marks a receiver value. */
-int view_push_call_nil_tested(Compiler *c, int id) {
-  int tok = view_open_mark(VK_CALL_NIL_TESTED, id, 0, NULL);
+int view_push_str_transform(Compiler *c, int id, StrTransform *t) {
+  int tok = view_open_mark(VK_STR_TRANSFORM, id, 0, t);
   view_stack[tok].c = c;
   view_nodes++;
   return tok;
 }
 
-int view_call_nil_tested(Compiler *c, int id) {
+StrTransform *view_str_transform(const Compiler *c, int id) {
+  if (!view_nodes) return NULL;
   for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].kind == VK_CALL_NIL_TESTED && view_stack[i].c == c && view_stack[i].id == id) return 1;
-  return 0;
+    if (view_stack[i].kind == VK_STR_TRANSFORM && view_stack[i].c == c && view_stack[i].id == id)
+      return (StrTransform *)view_stack[i].pre;
+  return NULL;
+}
+int view_own_match(const Compiler *c, int id) {
+  const StrTransform *t = view_str_transform(c, id);
+  return t && t->own_match;
 }
 
 /* An element write whose index the enclosing joint guard tested, and with
@@ -565,6 +695,29 @@ int view_str_shadow(const Compiler *c, int id) {
     if (view_stack[i].kind == VK_STR_SHADOW && view_stack[i].c == c && view_stack[i].id == id)
       return view_stack[i].saved;
   return 0;
+}
+
+/* A result capture follows the existing unwind path on an arm refusal.
+   It leaves type views and the method plan unchanged. */
+int view_capture_result(OperandResult *result, Buf *pre, Buf *value) {
+  *result = (OperandResult){ .pre = pre, .value = value, .tmp = -1 };
+  return view_open_mark(VK_PRE_RESULT, -1, 0, result);
+}
+
+OperandResult *view_operand_result(const Buf *value) {
+  for (int i = view_sp - 1; i >= 0; i--) {
+    if (view_stack[i].kind != VK_PRE_RESULT) continue;
+    OperandResult *r = (OperandResult *)view_stack[i].pre;
+    return r->pre == g_pre && r->value == value ? r : NULL;
+  }
+  return NULL;
+}
+
+/* A wrapper around the returned slot or a retracted prelude cancels reuse. */
+int view_finish_result(Compiler *c, int tok) {
+  const OperandResult *r = view_stack[tok].pre;
+  view_pop(c, tok);
+  return r->value->len == r->value_end && r->pre->len >= r->pre_end ? r->tmp : -1;
 }
 
 /* An operand the nil arm's head already evaluated into a temp ahead of the call. */
@@ -670,8 +823,10 @@ int view_push_binding(Compiler *c, int block, const ArmBinding *b, const int *bb
   if (!b->changed) return -1;
   if (view_sp >= VIEW_MAX) view_too_deep();
   unsigned long e0 = comp_ty_edits;
+  view_nodes++;
   ArmRead read = arm_read(c, block, b->type[0], b, bb, bn);
   arm_bind_slots(b, 0);
+  view_nodes--;
   int tok = binding_open(c, block, b, read);
   comp_view_ty_edits += comp_ty_edits - e0;
   return tok;
@@ -682,9 +837,11 @@ int view_push_binding(Compiler *c, int block, const ArmBinding *b, const int *bb
 int view_push_iteration(Compiler *c, int block, TyKind kind, int pair) {
   if (view_sp >= VIEW_MAX) view_too_deep();
   unsigned long e0 = comp_ty_edits;
+  view_nodes++;
   ArmBinding b = pair < 0 ? iteration_binding(c, block, kind) : (ArmBinding){0};
   arm_bind_slots(&b, 0);
   ArmRead read = iteration_read(c, block, kind, pair);
+  view_nodes--;
   int tok = binding_open(c, block, &b, read);
   comp_view_ty_edits += comp_ty_edits - e0;
   return tok;
@@ -692,12 +849,13 @@ int view_push_iteration(Compiler *c, int block, TyKind kind, int pair) {
 
 /* the entry on top, put back */
 static void view_close(int tok) {
+  if (view_stack[tok].kind == VK_PRE_RESULT) return;
   if (view_stack[tok].kind == VK_IE_BODY) {
     IeView *v = (IeView *)view_stack[tok].pre;
     ie_body_restore(view_stack[tok].c, v->body);
-    g_ie_poly_node = v->node;
-    g_ie_discard_value = v->discard;
-    g_ie_nil_ivars = v->nil_ivars;
+    g_cg.arm.ie_poly_node = v->node;
+    g_cg.self.ie_discard_value = v->discard;
+    g_cg.self.ie_nil_ivars = v->nil_ivars;
     free(v);
     view_nodes--;
     return;
@@ -712,7 +870,7 @@ static void view_close(int tok) {
   if (view_stack[tok].kind == VK_STMT) { view_stmt = view_stack[tok].saved; return; }
   if (view_stack[tok].kind == VK_BIND_PARKED) {
     /* (a refusal may have dropped the binding itself: its slot is then free, or another's) */
-    if (g_argov_node[view_stack[tok].id] == BIND_PARKED(view_stack[tok].saved)) g_argov_node[view_stack[tok].id] = view_stack[tok].saved;
+    if (g_argov.node[view_stack[tok].id] == BIND_PARKED(view_stack[tok].saved)) g_argov.node[view_stack[tok].id] = view_stack[tok].saved;
     return;
   }
   if (view_stack[tok].kind == VK_IO_BUILTIN) {
@@ -720,6 +878,14 @@ static void view_close(int tok) {
   } else if (view_stack[tok].kind == VK_BINDING) {
     BindingView *v = (BindingView *)view_stack[tok].pre;
     binding_view_restore(view_stack[tok].c, v);
+    free(v);
+  } else if (view_stack[tok].kind == VK_BOXED_TEMPS) {
+    BoxedTemps *v = (BoxedTemps *)view_stack[tok].pre;
+    unsigned long e0 = comp_ty_edits;
+    for (int i = v->n - 1; i >= 0; i--)
+      exchange_type_view(view_stack[tok].c, v->items[i].node, v->items[i].prior);
+    comp_view_ty_edits += comp_ty_edits - e0;
+    free(v->items);
     free(v);
   } else if (view_stack[tok].kind == VK_TYPE) {
     unsigned long e0 = comp_ty_edits;
@@ -746,21 +912,26 @@ void view_pop(Compiler *c, int tok) {
 }
 
 int view_depth(void) { return view_nodes; }
+int view_depth_beside(const Compiler *c, int id) {
+  int n = view_nodes;
+  for (int i = view_sp - 1; i >= 0 && n > 0; i--)
+    if (view_stack[i].kind == VK_STR_TRANSFORM && view_stack[i].c == c && view_stack[i].id != id) n--;
+  return n;
+}
 
 /* the stack's position and the bindings' fill, for view_unwind: every
    entry opened since, the arm context's too, and every binding */
-int view_mark(void) { return view_sp << 16 | (g_n_argov & 0xffff); }
+ViewMark view_mark(void) { return (ViewMark){ view_sp, g_argov.n }; }
 
 /* A refusal longjmps out of an emission past its view_pop. The recovery
    point saved the depth before it and puts back every view opened since,
    the latest first, so a dropped arm leaves no node seen as another kind. */
-void view_unwind(int mark) {
-  int depth = mark >> 16;
-  while (view_sp > depth) {
+void view_unwind(ViewMark mark) {
+  while (view_sp > mark.depth) {
     view_sp--;
     view_close(view_sp);
   }
-  if (g_n_argov > (mark & 0xffff)) view_unbind(mark & 0xffff);
+  if (g_argov.n > mark.bindings) view_unbind(mark.bindings);
 }
 
 /* A constant receiver whose read effect already ran (saved is zero), or

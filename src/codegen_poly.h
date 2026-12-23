@@ -58,8 +58,11 @@ typedef struct {
   const unsigned char *atmp_h;
   const PolyKw *kw;
   const struct PolyPlan_s *plan;   /* the dispatch's plan (cplan_poly_arms) */
+  const unsigned char *skip_cls;   /* classes (by id, 1 = skip) handled by another switch arm */
 } PolyUserArgs;
 void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUserArgs *U, Buf *b);
+int poly_arm_default_allocates(Compiler *c, Scope *m, int a);
+TyKind emit_poly_arm_binding_type(Compiler *c, LocalVar *param, Buf *pre);
 void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L, const PolyArgs *A, const char *selfd, const char *lead, Buf *pre, Buf *cb);
 int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int *argv, const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, int tv, Buf *cb, TyKind *mret, int *mret_h);
 int emit_poly_native_arm_stmt(Compiler *c, const char *call, TyKind mret, int mret_h, TyKind ret, int so, int tr, int is_setter_val, Buf *b);
@@ -67,10 +70,9 @@ int  poly_arm_count(Compiler *c, Scope *m, int kwh, int pos_argc, int splat, cha
 int  poly_kw_splat_ok(Compiler *c, int el);
 int  poly_kw_any_key(Compiler *c, int kwh);
 int  obj_class_unrelated(Compiler *c, int a, int b);
+int  native_pattern_pair(Compiler *c, int nm, const NativeMethod **re, const NativeMethod **str);
 int  poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int *argv,
                           const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind *mret, int *mret_h);
-int  emit_poly_user_arm_n(Compiler *c, int id, int k, const char *call, TyKind mret, Scope *ms, TyKind ret,
-                          int tr, int so, int is_setter_val, Buf *b);
 /* The temp a String dispatch whose answer a pickup takes keeps a user arm's
    publication in, set while its user arms are written (0: none) */
 int  poly_pred_kind(const char *name, int argc);
@@ -118,6 +120,7 @@ typedef struct {
   int kwh_tmp;          /* the keyword Hash a callable arm takes, declared ahead
                            of the pre-arms (emit_poly_callable_kwh_decl); 0 for none */
 } PolyTemps;
+void emit_poly_class_row(Compiler *c, const char *name, const PolyTemps *T, Buf *b);
 int  emit_poly_callable_kwh_decl(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T,
                                  const PolyKw *kw, Buf *b);
 void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T, Buf *b);
@@ -139,7 +142,8 @@ int  poly_num_arm(const char *name, int argc);
 void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
                             const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, int done,
                             Buf *b);
-int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, int argc, const int *argv, const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, int tv, int tr, int blk_tmp2, Buf *b);
+int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, const PolyTemps *T,
+                              const PolyKw *kw, int blk_tmp2, Buf *b);
 int emit_poly_aset_default(Compiler *c, const char *name, int argc, const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b);
 void emit_kwh_pos_hash(Compiler *c, const PolyKw *kw, int boxed, Buf *out);
 /* May an arm whose parameter of type `kpt` receives the collapsed keyword

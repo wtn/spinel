@@ -81,10 +81,26 @@
 # define SP_COLD
 #endif
 
+/* On a header function the program may not call. gcc at -O0 writes out
+   every static function a unit defines, called or not, and only an inline
+   one waits for a caller: hello world compiled 1,153 functions.
+   clang, and gcc when optimizing, leave an uncalled one out by themselves,
+   and there `inline` would move what gets inlined, so the word is given to
+   gcc at -O0 alone. That gcc inlines nothing it is not forced to, so
+   noinline asks it for nothing, and it warns where a function is both. */
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__OPTIMIZE__)
+# define SP_O0_INLINE inline
+# define SP_NOINLINE
+#else
+# define SP_O0_INLINE
+#endif
+
+#ifndef SP_NOINLINE
 #if SP_HAS_ATTRIBUTE(noinline) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(3, 1))
 # define SP_NOINLINE __attribute__((noinline))
 #else
 # define SP_NOINLINE
+#endif
 #endif
 
 /* `inline` stays: only the forcing is a hint. The generated C spells it
@@ -95,6 +111,19 @@
 # define SP_ALWAYS_INLINE
 #endif
 #define SP_INLINE inline SP_ALWAYS_INLINE
+
+/* A function the runtime archive defines whose body a generated unit keeps for
+   inlining: gnu_inline's `extern inline` hands the body to the optimizer and
+   never writes out a copy, so where the unit does not inline it (at -O0, or
+   where the call is not worth it) the unit calls the archive's one, and a
+   unit that never calls it compiles nothing for it. Without the attribute,
+   SP_HAVE_ARCHIVE_INLINE is 0 and the header leaves the body out. */
+#if SP_HAS_ATTRIBUTE(gnu_inline) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(4, 2))
+# define SP_ARCHIVE_INLINE extern inline __attribute__((gnu_inline))
+# define SP_HAVE_ARCHIVE_INLINE 1
+#else
+# define SP_HAVE_ARCHIVE_INLINE 0
+#endif
 
 #if SP_HAS_ATTRIBUTE(unused) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(3, 0))
 # define SP_UNUSED __attribute__((unused))

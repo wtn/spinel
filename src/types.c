@@ -2,6 +2,7 @@
 #include "builtin_ops.h"
 #include "builtin_names.h"
 #include <limits.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,10 +16,13 @@ static const PolyFace ty_poly_face_tbl[] = {
      to String and keeps its existing dispatch. */
   {"rand", PF_RANDOM, 0, -1, -1},
   {"bytes", PF_RANDOM, 1, -1, -1},
+  {"random_number", PF_RANDOM, 1, 1, -1},
   {"seed", PF_RANDOM, 0, -1, -1},
   /* String value-form mutators: the non-bang transform runs against the
      unboxed contents and the result is written back through the box. */
-  {"gsub!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"sub!", PF_STRING | PF_STR_BANG, 0, -1, -1},
+  /* (gsub!(pattern) with no block is no edit: an Enumerator, as gsub's) */
+  {"gsub!", PF_STRING | PF_STR_BANG, 0, -1, 1}, {"gsub!", PF_STRING | PF_STR_BANG, 0, 0, 0},
+  {"gsub!", PF_STRING | PF_STR_BANG, 2, -1, 0}, {"sub!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"upcase!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"downcase!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"capitalize!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"swapcase!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"strip!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"lstrip!", PF_STRING | PF_STR_BANG, 0, -1, -1},
@@ -47,15 +51,15 @@ static const PolyFace ty_poly_face_tbl[] = {
      narrowing to sp_int truncated a Bignum; they answer by the box's tag now
      (sp_poly_int_*, #4665) */
   {"times", PF_INT, 0, 0, 1}, {"upto", PF_INT, 1, 1, 1}, {"downto", PF_INT, 1, 1, 1},
-  {"step", PF_INT | PF_FLOAT, 0, 2, 1},   /* no limit: the endless Integer walk (the Float arm declines it) */
+  {"step", PF_INT | PF_FLOAT | PF_RATIONAL, 0, 2, 1},   /* no limit: the endless Integer walk (the Float arm declines it) */
   /* the blockless form materializes the sequence the way the typed
      emitters do (an Integer or a Float array), boxed since the arms
      disagree, so `.to_a` / `.map` read it as the Enumerator's answer (#4779);
      an Integer or Float Range's step(n) materializes the same way */
-  {"step", PF_INT | PF_FLOAT | PF_RANGE | PF_FRANGE, 1, 2, 0},
+  {"step", PF_INT | PF_FLOAT | PF_RATIONAL | PF_RANGE | PF_FRANGE, 1, 2, 0},
   /* with no argument at all, a step of 1 as an Enumerator: a number's
      endless walk, a Range's members (sp_poly_step_noarg) */
-  {"step", PF_INT | PF_FLOAT | PF_RANGE | PF_FRANGE, 0, 0, 0},
+  {"step", PF_INT | PF_FLOAT | PF_RATIONAL | PF_RANGE | PF_FRANGE, 0, 0, 0},
   /* a String Range's blockless step answers an Enumerator, built by its
      own rows: with no row here a boxed one was a NoMethodError */
   {"step", PF_SRANGE, 0, 1, 0},
@@ -67,19 +71,20 @@ static const PolyFace ty_poly_face_tbl[] = {
      kind, so leaving it out made a boxed Array's bsearch a NoMethodError.
      A String Range's bsearch is its TypeError, raised by its own row. */
   {"step", PF_RANGE | PF_FRANGE | PF_SRANGE | PF_TRANGE | PF_ORANGE, 0, 1, 1},
-  {"bsearch", PF_ARRAY | PF_RANGE | PF_FRANGE | PF_SRANGE, 0, 0, 1},
+  {"bsearch", PF_ARRAY | PF_ARRAY_LIVE | PF_RANGE | PF_FRANGE | PF_SRANGE, 0, 0, 1},
   /* bsearch_index with a block is Array's alone (a Range has none) */
-  {"bsearch_index", PF_ARRAY, 0, 0, 1},
+  {"bsearch_index", PF_ARRAY | PF_ARRAY_LIVE, 0, 0, 1},
   /* minmax is Range's own, read off the endpoints (a Float Range cannot be
      walked), beside the Enumerable row below that walks a collection */
   {"minmax", PF_RANGE | PF_FRANGE | PF_SRANGE, 0, 0, -1},
   /* The Enumerable names a boxed receiver shares with Array: its elements
      (a hash's [key, value] pairs) materialize into a poly array once. */
-  {"minmax", PF_ENUM, 0, -1, -1}, {"tally", PF_ENUM, 0, -1, -1}, {"product", PF_ENUM, 0, -1, -1},
-  {"combination", PF_ENUM, 0, -1, -1}, {"permutation", PF_ENUM, 0, -1, -1},
+  {"minmax", PF_ENUM, 0, -1, -1}, {"tally", PF_ENUM, 0, -1, -1},
   {"group_by", PF_ENUM, 0, -1, 1}, {"partition", PF_ENUM, 0, -1, 1},
   {"each_with_object", PF_ENUM, 0, -1, 1}, {"chunk_while", PF_ENUM, 0, -1, 1},
   {"slice_when", PF_ENUM, 0, -1, 1},
+  /* the pattern forms: the materialized groups of the elements (emit_op_array_slice_groups) */
+  {"slice_before", PF_ENUM, 1, 1, 0}, {"slice_after", PF_ENUM, 1, 1, 0},
   /* Names served by unboxing to an Array, on an Array at run time; a mutator
      writes its result back into a typed original. */
   {"sort!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 0, -1}, {"sort_by!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 0, 1},
@@ -88,6 +93,9 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"flatten!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 1, 0}, {"fill", PF_ARRAY | PF_MUT | PF_VAL_SELF, 1, 3, 0},
   {"fill", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 2, 1},
   {"to_ary", PF_ARRAY, 0, 0, 0}, {"transpose", PF_ARRAY, 0, 0, 0},
+  /* (no Enumerable names: a Hash, a String or a Range has none of them) */
+  {"product", PF_ARRAY, 0, -1, -1},
+  {"combination", PF_ARRAY, 0, -1, -1}, {"permutation", PF_ARRAY, 0, -1, -1},
   /* and the Enumerable names that had no arm at all */
   {"grep", PF_ENUM, 1, 1, -1}, {"minmax_by", PF_ENUM, 0, 0, 1},
   /* The String mutators String alone owns. */
@@ -135,6 +143,8 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"rassoc", PF_ARRAY, 1, 1, 0}, {"rassoc", PF_HASH, 1, 1, 0},
   {"fetch_values", PF_ARRAY, 0, 0, -1}, {"fetch_values", PF_ARRAY, 1, -1, 0},
   {"fetch_values", PF_HASH, 0, 0, -1}, {"fetch_values", PF_HASH, 1, -1, 0},
+  /* ...and the block form, the block's value for a missing index or key */
+  {"fetch_values", PF_ARRAY, 1, -1, 1}, {"fetch_values", PF_HASH, 1, -1, 1},
   /* fetch's block form: the dispatch that serves the argument forms has no
      block to call on a miss */
   {"fetch", PF_ARRAY, 1, 2, 1}, {"fetch", PF_HASH, 1, 2, 1},
@@ -165,19 +175,23 @@ static const PolyFace ty_poly_face_tbl[] = {
      (`x.merge(*hs)` passed the list itself, a TypeError): the typed
      emitter spreads them. A plain merge keeps its boxed arm. */
   {"merge", PF_HASH | PF_SPREAD | PF_SPREAD_ONLY, 0, -1, -1},
+  /* and merge!'s and update's, blockless, which the typed emitter walks the list for */
+  {"merge!", PF_HASH | PF_MUT | PF_VAL_SELF | PF_SPREAD | PF_SPREAD_ONLY, 0, -1, 0},
+  {"update", PF_HASH | PF_MUT | PF_VAL_SELF | PF_SPREAD | PF_SPREAD_ONLY, 0, -1, 0},
 
   {"union", PF_ARRAY, 0, 0, 0}, {"difference", PF_ARRAY, 0, 0, 0}, {"intersection", PF_ARRAY, 0, 0, 0},
   {"zip", PF_ARRAY | PF_HASH | PF_RANGE, 0, 0, 0},
   {"index", PF_ARRAY | PF_STRING, 0, 0, 0}, {"rindex", PF_ARRAY | PF_STRING, 0, 0, 0},
-  {"find_index", PF_ARRAY | PF_HASH, 0, 0, 0}, {"bsearch", PF_ARRAY, 0, 0, 0},
-  {"sort_by", PF_ARRAY | PF_HASH | PF_RANGE, 0, 0, 0},
+  {"find_index", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0}, {"bsearch", PF_ARRAY, 0, 0, 0},
+  {"sort_by", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0},
   {"slice", PF_ARRAY | PF_STRING | PF_HASH, 0, 0, 0},
   {"start_with?", PF_STRING, 0, 0, 0}, {"end_with?", PF_STRING, 0, 0, 0},
   {"dedup", PF_STRING, 0, 0, 0}, {"encode!", PF_STRING | PF_MUT | PF_VAL_SELF, 0, 0, 0},
   {0, 0, 0, 0, 0}
 };
 static int face_row_matches(const PolyFace *r, int argc, int has_blk, int plain) {
-  if (!plain) return (r->flags & PF_SPREAD) || (r->argc_min == 0 && r->argc_max < 0 && r->blk != 0);
+  if (!plain) return ((r->flags & PF_SPREAD) && (r->blk < 0 || r->blk == (has_blk != 0))) ||
+                    (r->argc_min == 0 && r->argc_max < 0 && r->blk != 0);
   if (r->flags & PF_SPREAD_ONLY) return 0;
   if (argc < r->argc_min || (r->argc_max >= 0 && argc > r->argc_max)) return 0;
   return r->blk < 0 || r->blk == (has_blk != 0);
@@ -312,10 +326,13 @@ int ty_is_hash(TyKind t) {
     if (hash_tbl[i].kind == t) return 1;
   return 0;
 }
+int nil_logic_recv_lacks(TyKind t, const char *name) {
+  int op = name && (strcmp(name, "&") == 0 || strcmp(name, "|") == 0 || strcmp(name, "^") == 0);
+  return op && (t == TY_STRING || ty_is_hash(t) || (ty_is_array(t) && strcmp(name, "^") == 0));
+}
 TyKind ty_hash_of(TyKind key, TyKind val) {
-  /* Under the one-String mode a String handle keys and fills the same Hash
-     kinds as the bytes: the typed containers hold the handle
-     (string-one-repr-design.md). */
+  /* Select the Hash by Ruby type. The runtime keeps frozen String
+     keys as bytes and stores String values as handles. */
   for (unsigned i = 0; i < sizeof hash_tbl / sizeof hash_tbl[0]; i++)
     if (hash_tbl[i].key == key && hash_tbl[i].val == val) return hash_tbl[i].kind;
   return TY_UNKNOWN;
@@ -824,6 +841,13 @@ int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind arg1,
      confirmed empirically (--emit-types on a direct sample(random: r)):
      a KeywordHashNode literal's inferred type is a Hash kind, not TY_INT,
      so no AST-shape inspection is needed, unlike it first looked. */
+  /* String#<< answers its receiver, a String whatever it appends (an
+     Integer appends a codepoint): `x = (yield.instance_variable_get(:@s)
+     << "?")` on a site whose receiver is a String read out of a box */
+  if (!strcmp(name, "<<") && argc == 1 && recv == TY_STRING) {
+    *out = TY_STRING;
+    return 1;
+  }
   if (!strcmp(name, "sample") && argc == 1 && ty_recv_is_plain_array(recv)) {
     *out = ty_is_hash(arg0) ? ty_array_elem(recv) : recv; return 1;
   }
@@ -1021,6 +1045,16 @@ TyKind ty_promote_numeric(TyKind a, TyKind b) {
   return ty_unify(a, b);
 }
 
+TyKind ty_scalar_arith_result(const char *op, TyKind a, TyKind b) {
+  static const TyKind wider[] = { TY_COMPLEX, TY_FLOAT, TY_RATIONAL, TY_INT };
+  int n = (int)(sizeof wider / sizeof wider[0]), ia = 0, ib = 0;
+  while (ia < n && wider[ia] != a) ia++;
+  while (ib < n && wider[ib] != b) ib++;
+  if (ia == n || ib == n) return TY_UNKNOWN;
+  TyKind r = wider[ia < ib ? ia : ib];
+  return r == TY_COMPLEX && sp_streq(op, "%") ? TY_UNKNOWN : r;
+}
+
 TyKind fold_seed_kind(TyKind resolved, const char *node_type) {
   if (resolved != TY_UNKNOWN) return resolved;
   if (node_type && sp_streq(node_type, "ArrayNode")) return TY_POLY_ARRAY;
@@ -1125,6 +1159,13 @@ int ty_object_protocol_family(TyKind t) {
    their own to_s (Thread, Exception, Method) or are not audited here. */
 static int ty_object_protocol_io(TyKind t) { return t == TY_IO || t == TY_DIR; }
 
+/* See types.h. */
+int ty_attr_store_has_op(TyKind t, const char *op, int boxed_recv) {
+  if (t == TY_STRING) return op && sp_streq(op, "+");
+  if (ty_is_array(t)) return !boxed_recv;
+  return ty_is_nil_void_or_unknown(t) || t == TY_POLY || t == TY_BOOL || t == TY_BIGINT || ty_is_int_or_float(t);
+}
+
 int ty_object_protocol_answers(TyKind rt, TyKind at, const char *name, int argc) {
   if (!name) return 0;
   int kind = ty_object_protocol_kind(rt);
@@ -1228,6 +1269,84 @@ char *sp_xstrdup(const char *s) {
   if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   memcpy(p, s, len);
   return p;
+}
+
+void sp_name_drop(SpName *n) {
+  free(n->heap);
+  n->heap = NULL;
+}
+
+const char *sp_namef(SpName *n, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vsnprintf(n->sb, sizeof n->sb, fmt, ap);
+  va_end(ap);
+  /* (the previous heap copy goes last: an argument may be it) */
+  char *old = n->heap;
+  n->heap = NULL;
+  if (r < 0) n->sb[0] = '\0';
+  else if ((size_t)r >= sizeof n->sb) {
+    n->heap = sp_xmalloc((size_t)r + 1);
+    va_start(ap, fmt);
+    vsnprintf(n->heap, (size_t)r + 1, fmt, ap);
+    va_end(ap);
+  }
+  free(old);
+  return n->heap ? n->heap : n->sb;
+}
+
+const char *sp_namecat(SpName *n, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  const char *cur = sp_name_str(n);
+  if (r <= 0) return cur;
+  /* (formatted apart first: an argument may be the text being appended to) */
+  char *add = sp_xmalloc((size_t)r + 1);
+  va_start(ap, fmt);
+  vsnprintf(add, (size_t)r + 1, fmt, ap);
+  va_end(ap);
+  size_t have = strlen(cur), need = have + (size_t)r + 1;
+  if (!n->heap && need <= sizeof n->sb) memcpy(n->sb + have, add, (size_t)r + 1);
+  else {
+    char *h = sp_xmalloc(need);
+    memcpy(h, cur, have);
+    memcpy(h + have, add, (size_t)r + 1);
+    free(n->heap);
+    n->heap = h;
+  }
+  free(add);
+  return sp_name_str(n);
+}
+
+/* The one copy of a name, kept for the run (a mangled name too long for
+   the static buffer its maker returns otherwise) */
+const char *sp_name_keep(const char *s) {
+  static char **tab; static size_t cap, n;
+  if (n * 2 >= cap) {
+    size_t ncap = cap ? cap * 2 : 64;
+    char **nt = sp_xcalloc(ncap, sizeof *nt);
+    for (size_t i = 0; i < cap; i++) {
+      if (!tab[i]) continue;
+      size_t h = 5381;
+      for (const char *p = tab[i]; *p; p++) h = h * 33 + (unsigned char)*p;
+      size_t j = h & (ncap - 1);
+      while (nt[j]) j = (j + 1) & (ncap - 1);
+      nt[j] = tab[i];
+    }
+    free(tab); tab = nt; cap = ncap;
+  }
+  size_t h = 5381;
+  for (const char *p = s; *p; p++) h = h * 33 + (unsigned char)*p;
+  size_t j = h & (cap - 1);
+  while (tab[j]) {
+    if (strcmp(tab[j], s) == 0) return tab[j];
+    j = (j + 1) & (cap - 1);
+  }
+  tab[j] = sp_xstrdup(s);
+  n++;
+  return tab[j];
 }
 
 void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz) {
