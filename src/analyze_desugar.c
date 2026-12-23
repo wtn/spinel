@@ -1522,11 +1522,67 @@ static int struct_in_chain(Compiler *c, int cid) {
   return 0;
 }
 
+/* Where do the program's defs of to_a and to_ary stand? at[k] is the earliest in class k, at[nclasses] the earliest
+   in a module or on an object, which may answer for any class; has[] marks the slots with one. 0 where a class may
+   get one of the two another way (an alias, an attribute, a define_method) or a def's place is not known. */
+typedef struct { LoadPoint *at; char *has; } ToADefs;
+static int to_a_defs_first(Compiler *c, ToADefs *t) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    int nn = nt_ref(nt, al, "new_name");
+    const char *n = nn >= 0 ? an_literal_name(nt, nn) : NULL;
+    if (!n || sp_streq(n, "to_a") || sp_streq(n, "to_ary")) return 0;
+  }
+  static const char *const by[] = { "alias_method", "define_method", "define_singleton_method", "attr", "attr_reader",
+                                    "attr_accessor" };
+  for (size_t k = 0; k < sizeof by / sizeof *by; k++)
+    for (int id = an_calls_named_first(c, by[k]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      for (int i = 0; i < an; i++) {
+        const char *n = an_literal_name(nt, av[i]);
+        if (n && (sp_streq(n, "to_a") || sp_streq(n, "to_ary"))) return 0;
+      }
+    }
+  t->at = sp_xcalloc((size_t)c->nclasses + 1, sizeof *t->at);
+  t->has = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *m = &c->scopes[i];
+    if (m->def_node < 0 || !m->name || !(sp_streq(m->name, "to_a") || sp_streq(m->name, "to_ary")) ||
+        nt_int(nt, m->def_node, "node_bi", 0)) continue;
+    int k = m->class_id >= 0 && !m->is_cmethod && !comp_class_is_module(c, &c->classes[m->class_id]) ? m->class_id : c->nclasses;
+    LoadPoint p = elab_point_of(c, m->def_node);
+    if (p.region < 0) return 0;
+    int cmp = t->has[k] ? elab_cmp(p, t->at[k]) : PROG_BEFORE;
+    if (cmp == PROG_UNKNOWN) return 0;
+    if (cmp == PROG_BEFORE) t->at[k] = p;
+    t->has[k] = 1;
+  }
+  return 1;
+}
+/* Is a def of to_a or to_ary still to come for class cid at point at, and none of its chain ahead? */
+static int to_a_defs_all_after(Compiler *c, const ToADefs *t, int cid, LoadPoint at) {
+  int any = 0;
+  for (int k = c->nclasses; k >= 0; k = k == c->nclasses ? cid : c->classes[k].parent) {
+    if (!t->has[k]) continue;
+    if (elab_cmp(at, t->at[k]) != PROG_BEFORE) return 0;
+    any = 1;
+  }
+  return any;
+}
+/* Does class cid get Enumerable's to_a: it includes Enumerable and has no `entries` of its own, which gives the
+   same Array? */
+static int enum_entries_stand_for_to_a(Compiler *c, int id, int cid) {
+  if (!an_class_includes_enumerable(c, cid)) return 0;
+  int mi = call_target(c, id, cid, "entries", 0, NULL);
+  return mi < 0 || (c->scopes[mi].def_node >= 0 && nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0));
+}
+
 /* `Array(o)` at a point of the load where o's class has neither to_ary nor to_a yet, both defined further on,
    is `[o]`, as CRuby finds it there. Code run later (a method, a block) has no point and keeps the call. */
 int desugar_array_before_to_a(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n = 0, cap = 0, *hit = NULL;
+  int n = 0, cap = 0, *hit = NULL, ne = 0, ecap = 0, *ent = NULL, asked = 0;
+  ToADefs defs = { 0 };
   /* (every call is asked before one is rewritten: an edit makes the next query read the load again) */
   for (int id = an_calls_named_first(c, "Array"); id >= 0; id = an_calls_named_next(id)) {
     int an = 0; const int *av = nt_call_args(nt, id, &an);
@@ -1537,9 +1593,21 @@ int desugar_array_before_to_a(Compiler *c) {
     TyKind t = infer_type(c, arg);
     if (!ty_is_object(t) || nt_kind(nt, arg) == NK_SplatNode) continue;
     int cid = ty_object_class(t);
+    /* (the program's own Array, or code that runs at a time the syntax does not tell) */
+    if (call_target(c, id, -1, "Array", CT_TOP, NULL) >= 0 || cplan_kernel_owned_in_tree(c, id) ||
+        elab_runs_later(c, id) || elab_in_record_kept_block(c, id)) continue;
+    /* an Enumerable ahead of the program's own to_a or to_ary: its to_a, which `entries` is */
+    if (enum_entries_stand_for_to_a(c, id, cid)) {
+      if (!asked) asked = to_a_defs_first(c, &defs) ? 1 : -1;
+      LoadPoint at = elab_point_of(c, id);
+      if (asked > 0 && at.region >= 0 && to_a_defs_all_after(c, &defs, cid, at)) {
+        SP_VEC_ENSURE(ent, ecap, ne + 1, 8);
+        ent[ne++] = id;
+      }
+      continue;
+    }
     int own = call_target(c, id, cid, "to_a", 0, NULL) >= 0, ary = call_target(c, id, cid, "to_ary", 0, NULL) >= 0;
-    if ((!own && !ary) || call_target(c, id, -1, "Array", CT_TOP, NULL) >= 0 || cplan_kernel_owned_in_tree(c, id) ||
-        elab_runs_later(c, id) || elab_in_record_kept_block(c, id) || struct_in_chain(c, cid) || comp_ary_root(c, cid) >= 0 ||
+    if ((!own && !ary) || struct_in_chain(c, cid) || comp_ary_root(c, cid) >= 0 ||
         cplan_class_builtin_has(c, cid, "to_a") || cplan_class_builtin_has(c, cid, "to_ary")) continue;
     LoadPoint p = elab_point_of(c, id);
     if (p.region < 0 || elab_method_at(c, cid, "to_a", 0, p, NULL) != ELAB_NO ||
@@ -1547,7 +1615,17 @@ int desugar_array_before_to_a(Compiler *c) {
     SP_VEC_ENSURE(hit, cap, n + 1, 8);
     hit[n++] = id;
   }
-  if (n && to_a_may_come_unnamed(c)) n = 0;
+  if ((n || ne) && to_a_may_come_unnamed(c)) n = ne = 0;
+  for (int i = 0; i < ne; i++) {
+    int ac = 0; const int *av = nt_call_args(nt, ent[i], &ac);
+    int recv = av[0];
+    nt_node_set_str(nt, ent[i], "name", "entries");
+    nt_node_set_ref(nt, ent[i], "receiver", recv);
+    nt_node_set_ref(nt, ent[i], "arguments", -1);
+  }
+  free(ent);
+  free(defs.at);
+  free(defs.has);
   for (int i = 0; i < n; i++) {
     int ac = 0; const int *av = nt_call_args(nt, hit[i], &ac);
     int one = av[0];
@@ -1555,7 +1633,7 @@ int desugar_array_before_to_a(Compiler *c) {
     nt_node_set_arr(nt, hit[i], "elements", &one, 1);
   }
   free(hit);
-  return n > 0;
+  return n > 0 || ne > 0;
 }
 
 /* A receiverless require or require_relative in a method of a class
