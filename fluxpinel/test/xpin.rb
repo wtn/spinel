@@ -439,7 +439,7 @@ def section_commands(checks, root, _prefix, _sources)
 end
 
 # the usage of `xpin compile`, as a failure of the command shows it
-COMPILE_USAGE = "(xpin compile [--select [--dry-run] [--rewritten DIR]] [--with-irb] FILE [-o OUT])"
+COMPILE_USAGE = "(xpin compile [--select [--dry-run] [--rewritten DIR] [--ext-class A,B]] [--with-irb] FILE [-o OUT])"
 
 # Builds bin/NAME.rb of the project in dir with `xpin compile`, then moves
 # the binary to a directory of its own. It answers the path of the binary,
@@ -629,6 +629,161 @@ def section_compile_irb(checks, root, _prefix, _sources)
              st.success? && err.empty? && !out.include?("hello, world") &&
              ["=> \"hello, irb\"\n", "=> 42\n", "=> \"irb\"\n", "=> true\n", "=> []\n"].all? { |line| out.include?(line) },
              out + err]
+end
+
+# xpin compile of a program with a gem of RubyGems (gems.rb): the command
+# finds the gem as the interpreter does, and spinel takes its directory. A
+# gem with an autoload of a path of the run time makes a binary in which
+# the interpreter runs all of the program, with each file of the gems in
+# the table. With --select, the interpreter runs the autoload and the
+# reads of its constants only. GEM_HOME names the gems of
+# test/xpin/gems/rubygems.
+def section_compile_gems(checks, root, _prefix, _sources)
+  dir = project(root, "gems")
+  home = File.join(dir, "rubygems")
+  libs = %w[datagem-1.2.0 plaingem-2.0.0].flat_map { |g| ["-I", File.join(home, "gems", g, "lib")] }
+  env = ENV_OF_RUN.merge("GEM_HOME" => home, "GEM_PATH" => nil)
+  away = File.join(root, "compiled-gems")
+  FileUtils.mkdir_p(away)
+  want, = Open3.capture2("ruby", *libs, "bin/report.rb", chdir: dir)
+  all = "xpin: the interpreter runs all of the program\n"
+  gems = File.join(File.realpath(home), "gems")
+  told = "xpin: #{gems}/datagem-1.2.0/lib/datagem.rb:6: the gem reads its own place on the disk (__dir__)\n#{all}"
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/report.rb", "-o", "report", chdir: dir)
+  built = st.success? && err.start_with?(told) && err.lines.last.start_with?("xpin: built report with the interpreter in ")
+  checks << ["gems: a gem that needs its files makes the binary with the interpreter", built, err]
+  FileUtils.mv(File.join(dir, "report"), away) if File.file?(File.join(dir, "report"))
+  # --select with such a gem: the interpreter runs the autoload and the
+  # reads of its constants, and the compiled part reads its own place as
+  # a path of this machine
+  datagem = "rubygems/gems/datagem-1.2.0/lib/datagem.rb"
+  machine = "the compiled part reads such a path as a path of this machine"
+  chosen = "xpin: #{datagem}:7: the interpreter runs the autoload\n" \
+           "xpin: #{datagem}:23: the interpreter runs the read of Alpha::NAME\n" \
+           "xpin: #{datagem}:23: the interpreter runs the read of Beta::NAME\n" \
+           "xpin: #{datagem}:6: the gem reads its own place on the disk (__dir__)\n" \
+           "xpin: #{machine} (5 places of the gems)\n" \
+           "xpin: spinel compiles the rest of the program, and the binary has the interpreter for those 3 places\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/report.rb", chdir: dir)
+  checks << ["gems: --select gives the interpreter an autoload of a path of the run, and the reads of its constants",
+             st.success? && out == chosen && err.empty? && !File.exist?(File.join(dir, "report")), out + err]
+  # a gem that spinel compiles, with a read of a data file by __dir__
+  words = "xpin: rubygems/gems/wordgem-0.1.0/lib/wordgem.rb:4: the gem reads its own place on the disk (__dir__)\n" \
+          "xpin: #{machine} (1 place of the gems)\n" \
+          "xpin: spinel compiles bin/words.rb, and the binary has no interpreter\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/words.rb", chdir: dir)
+  checks << ["gems: --select tells a read of the place of a file in a gem that spinel compiles",
+             st.success? && out == words && err.empty?, out + err]
+  # a constant of the program with a value from a constant of the
+  # autoload: spinel does not keep it, and the choice ends
+  kept = "xpin: the interpreter runs all of the program: #{gems}/chaingem-1.0.0/lib/chaingem.rb:9: " \
+         "spinel does not keep the constant GREETING, as it does not know the type of its value\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/chain.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a constant with a value from a constant of an autoload",
+             st.success? && out == kept && err.empty?, out + err]
+  # a class of an autoload is one of the interpreter alone: a read of it
+  # in a compiled file ends the choice. spinel warns of neither read.
+  alone = "Base is a class or a module of a file that the interpreter loads, and the compiled part does not use it\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/sup.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a class under a class of an autoload",
+             st.success? && err.empty? &&
+             out == "xpin: the interpreter runs all of the program: #{File.join(dir, 'bin/sup.rb')}:5: #{alone}",
+             out + err]
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/made.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a new of a class of an autoload",
+             st.success? && err.empty? &&
+             out == "xpin: the interpreter runs all of the program: #{File.join(dir, 'bin/made.rb')}:12: #{alone}",
+             out + err]
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/point.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a class that a file of an autoload makes with Struct.new",
+             st.success? && err.empty? &&
+             out == "xpin: the interpreter runs all of the program: #{File.join(dir, 'bin/point.rb')}:5: #{alone.sub('Base', 'Point')}",
+             out + err]
+  # the binary of such a choice reads the files of the autoload from the
+  # directory of the gem
+  auto, = Open3.capture2("ruby", "-I", File.join(home, "gems", "autogem-1.0.0", "lib"), "bin/auto.rb", "you", chdir: dir)
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "bin/auto.rb", "-o", "auto", chdir: dir)
+  checks << ["gems: --select makes the binary with the interpreter for an autoload and the reads of its constants",
+             st.success? && err.include?("autogem.rb:10: the interpreter runs the autoload\n") &&
+             err.include?("autogem.rb:13: the interpreter runs the read of Words::HELLO\n") &&
+             err.lines.last.start_with?("xpin: built auto with the interpreter for those 3 places in "),
+             err]
+  out, err, st = run(File.join(dir, "auto"), "you", dir: dir)
+  checks << ["gems: that binary reads a constant of an autoload, with the output of CRuby",
+             st.success? && out == auto && auto == "hello, you\nBYE\n!\n" && err.empty?, out + err]
+  # The table of the methods has all classes, so spinel also compiles a
+  # public method that the program does not call. With no rule for its
+  # refusal, the choice ends, and the command tells the classes around
+  # the places for the interpreter: spinel compiles the program with the
+  # table of those.
+  names = "Tablegem,Tablegem::Words"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/table.rb", chdir: dir)
+  checks << ["gems: --select tells the classes of a table with which spinel compiles the program",
+             st.success? && err.empty? && out.lines.size == 2 &&
+             out.lines[0].start_with?("xpin: the interpreter runs all of the program: no rule for ") &&
+             out.lines[0].include?("tablegem.rb:23: ") &&
+             out.lines[1] == "xpin: spinel compiles the program when the interpreter calls the methods of some classes " \
+                             "only: --ext-class #{names} names the classes around the places for the interpreter\n",
+             out + err]
+  table, = Open3.capture2("ruby", "-I", File.join(home, "gems", "tablegem-1.0.0", "lib"), "bin/table.rb", "you", chdir: dir)
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--ext-class", names, "bin/table.rb", "-o", "table",
+                              chdir: dir)
+  checks << ["gems: --select --ext-class makes the binary with a table of those classes only",
+             st.success? && err.include?("xpin: the interpreter calls the methods of these classes only: " \
+                                         "Tablegem, Tablegem::Words\n") &&
+             err.lines.last.start_with?("xpin: built table with the interpreter for those 2 places in "),
+             err]
+  out, err, st = run(File.join(dir, "table"), "you", dir: dir)
+  checks << ["gems: that binary gives the output of CRuby",
+             st.success? && out == table && table == "hello, you\n***\n" && err.empty?, out + err]
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "--ext-class", "Tablegem::Nope",
+                                "bin/table.rb", chdir: dir)
+  checks << ["gems: --select --ext-class has no choice for a class that the program does not have",
+             st.success? && err.empty? &&
+             out == "xpin: the interpreter runs all of the program: --ext-class `Tablegem::Nope` does not name a class " \
+                    "of the program\n",
+             out + err]
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--ext-class", "Tablegem", "bin/table.rb", chdir: dir)
+  checks << ["gems: --ext-class goes with --select",
+             !st.success? && err.start_with?("xpin: --ext-class goes with --select "), err]
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--ext-class", "tablegem", "bin/table.rb", chdir: dir)
+  checks << ["gems: --ext-class takes the names of classes",
+             !st.success? && err.start_with?("xpin: --ext-class needs the names of classes, as A,B::C "), err]
+  plain, = Open3.capture2("ruby", *libs, "bin/plain.rb", "21", chdir: dir)
+  _, err, st = Open3.capture3(env, XPIN, "compile", "bin/plain.rb", "-o", "plain", chdir: dir)
+  checks << ["gems: spinel alone compiles a program whose gem it compiles", st.success? && !err.include?("interpreter"), err]
+  FileUtils.mv(File.join(dir, "plain"), away) if File.file?(File.join(dir, "plain"))
+  # --select with a gem: spinel compiles the files of the gems too, and
+  # the interpreter runs the place that spinel refuses in a gem
+  plugs = %w[plaingem-2.0.0 loadgem-1.0.0].flat_map { |g| ["-I", File.join(home, "gems", g, "lib")] }
+  plug, = Open3.capture2("ruby", *plugs, "bin/plug.rb", "21", chdir: dir)
+  place = "xpin: rubygems/gems/loadgem-1.0.0/lib/loadgem.rb:8: the interpreter runs the load\n"
+  rest = "xpin: spinel compiles the rest of the program, and the binary has the interpreter for that place\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "--rewritten", "kept", "bin/plug.rb", chdir: dir)
+  staged = File.join(dir, "kept/.gems/loadgem-1.0.0/lib/loadgem.rb")
+  checks << ["gems: --select takes a place in a file of a gem",
+             st.success? && out == place + rest && err.empty? && File.file?(staged) && !File.symlink?(staged) &&
+             File.read(staged).include?("(::Fluxpinel.load(path); true)") &&
+             File.symlink?(File.join(dir, "kept/.gems/plaingem-2.0.0/lib/plaingem.rb")),
+             out + err]
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "bin/plug.rb", "-o", "plug", chdir: dir)
+  checks << ["gems: --select makes the binary with the interpreter for that place",
+             st.success? && err.start_with?(place) && err.lines.last.start_with?("xpin: built plug with the interpreter for that place in "),
+             err]
+  # the file of plugins/ is at its path; the gems are not on the machine
+  FileUtils.rm_rf(home)
+  out, err, st = run(File.join(dir, "plug"), "21", dir: dir)
+  checks << ["gems: the binary of --select has the gems in its native part, with the output of CRuby",
+             st.success? && out == plug && plug == "twice: 6\ntrue\n42\n" && err.empty?, out + err]
+  # the binaries run with no file of the gems on the machine
+  FileUtils.rm_rf(dir)
+  out, err, st = run(File.join(away, "report"), dir: away)
+  checks << ["gems: the binary reads each file of the gems from its table, with the output of CRuby",
+             st.success? && out == want && want == "[\"alpha\", \"beta\", 42, [\"one\", \"two\", \"three\"], [\"alpha.rb\", \"beta.rb\"]]\n" && err.empty?,
+             out + err]
+  out, err, st = run(File.join(away, "plain"), "21", dir: away)
+  checks << ["gems: the binary of spinel alone has the gem, with the output of CRuby",
+             st.success? && out == plain && plain == "42\n" && err.empty?, out + err]
 end
 
 # xpin compile --select: the interpreter runs the places that spinel
@@ -926,6 +1081,91 @@ def section_select(checks, root, _prefix, _sources)
     checks << ["select: the rule takes a define_method with #{title}",
                st.success? && out.lines.first.start_with?("xpin: bin/taken.rb:#{line}: the interpreter runs the define_method "), out + err]
   end
+  # bin/sends.rb: a send of a class with such a define_method asks the
+  # interpreter first, which calls a method that it defined. The compiled
+  # send takes any other method: one with a Symbol parameter, a private
+  # one and one of the top level, which the interpreter does not call.
+  want_sends, = Open3.capture2("ruby", "bin/sends.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "--rewritten", "sent", "bin/sends.rb", "-o", "sends", dir: dir)
+  sent = "the interpreter runs the send (the interpreter calls a method that it defined)\n"
+  places = "xpin: bin/sends.rb:14: #{note.chomp.chomp(')')}; the send of line 30 stays compiled: a send on more than one line; " \
+           "the send of line 34 stays compiled: a public_send calls no private method, and the interpreter calls one)\n" \
+           "xpin: bin/sends.rb:15: #{sent}" \
+           "xpin: bin/sends.rb:25: #{sent}" \
+           "xpin: built sends with the interpreter for those 3 places in "
+  checks << ["select: the sends of a class with a define_method of the interpreter", st.success? && err.start_with?(places), err]
+  out, err, st = run(File.join(dir, "sends"), dir: dir)
+  checks << ["select: a send calls the method that the interpreter defined, and the compiled send calls the other methods",
+             st.success? && out == want_sends && err.empty?, out + err]
+  # The new text asks the interpreter, calls it, or does the send of the
+  # file. The other sends are as in the file.
+  text = File.read(File.join(dir, "sent/bin/sends.rb"))
+  given = ["      return (::Fluxpinel.defines?(self, name.to_s) ? ::Fluxpinel.call(self, name.to_s, [*args]) : send(name, *args))",
+           "  def relay(name, a) = (::Fluxpinel.defines?(self, name.to_s) ? ::Fluxpinel.call(self, name.to_s, [a]) : send(name, a))",
+           "    send(name,", "  def open(name) = public_send(name, 3)", "  def fixed(x) = send(:twice, x)"]
+  checks << ["select: the new text of a send asks the interpreter, and has the send of the file",
+             (given - text.lines(chomp: true)).empty? && text.lines.size == File.read(File.join(dir, "bin/sends.rb")).lines.size, text]
+  out, err, st = Open3.capture3("ruby", "-r", File.join(kernel, "fluxpinel_cruby.rb"), "-I", kernel, "bin/sends.rb", chdir: File.join(dir, "sent"))
+  checks << ["select: the file with those sends gives the output of CRuby under CRuby", st.success? && out == want_sends, out + err]
+  # A send that stays compiled, and the reason in the note of the
+  # define_method.
+  stays = {
+    "a block" => ["send(name, *args) { 1 }", "a send with a block"],
+    "keywords" => ["send(name, *args, k: 1)", "a send with keywords"],
+    "a name that is a call" => ["send(name.to_s, *args)", "a send with a name that is no local variable"],
+    "its name in a splat" => ["__send__(*args)", "a __send__ with a name that is no local variable"],
+    "a public_send" => ["public_send(name, *args)", "a public_send calls no private method, and the interpreter calls one"],
+    "a send around it" => ["send(name, send(name, 1))", "a send in the arguments of a send"],
+    "a heredoc" => ["send(name, <<~T.strip)\n      text\n    T", "a send with a heredoc"]
+  }
+  stays.each do |title, (send, reason)|
+    text = "class Stay\n  def method_missing(name, *args)\n    self.class.define_method(name) { 1 }\n    #{send}\n  end\nend\n" \
+           "Stay.new.x if ARGV.size > 9\n"
+    at = project(root, "select", "bin/stay.rb" => text)
+    out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/stay.rb", dir: at)
+    want = "xpin: bin/stay.rb:3: the interpreter runs the define_method (the compiled part does not see a method that it " \
+           "defines; the send of line 4 stays compiled: #{reason})\n"
+    checks << ["select: a send stays compiled with #{title}", st.success? && out.lines.first == want, out + err]
+  end
+  # bin/settings.rb: the interpreter runs the call on a singleton class,
+  # with the self and the locals of its place, and the file that it runs
+  # calls the methods of that call.
+  want_settings, = Open3.capture2("ruby", "bin/settings.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "--rewritten", "set", "bin/settings.rb", "-o", "settings", dir: dir)
+  places = "xpin: bin/settings.rb:10: the interpreter runs the singleton_class (the compiled part does not see a method that it defines)\n" \
+           "xpin: bin/settings.rb:27: the interpreter runs the load\n" \
+           "xpin: built settings with the interpreter for those 2 places in "
+  checks << ["select: a program with a call on a singleton class", st.success? && err.start_with?(places), err]
+  out, err, st = run(File.join(dir, "settings"), dir: dir)
+  checks << ["select: the interpreter defines the methods of a singleton class, and the file that it runs calls them",
+             st.success? && out == want_settings && err.empty?, out + err]
+  # The call of the interpreter has the whole call on the singleton
+  # class, and the lines of that call.
+  text = File.read(File.join(dir, "set/bin/settings.rb"))
+  given = '    ::Fluxpinel.eval_with(self, "Config", "singleton_class.class_eval do\n      define_method(option) { value }\n' \
+          '      define_method(\"\#{option}?\") { !!value }\n    end", ["option", "value"], [option, value], __FILE__, 10'
+  checks << ["select: the call of the interpreter has the whole call on a singleton class",
+             text.lines(chomp: true).include?(given) && text.lines.size == File.read(File.join(dir, "bin/settings.rb")).lines.size, text]
+  # A call on a singleton class that the rule leaves, and one that is no
+  # place of the rule.
+  left = {
+    "a global variable in its block" =>
+      ["    singleton_class.define_method(option) { $count }\n",
+       "bin/left.rb:3: a singleton_class with the global variable $count in it"],
+    "a Proc of the compiled part" =>
+      ["    body = proc { value }\n    singleton_class.define_method(option, &body)\n",
+       "bin/left.rb:4: a singleton_class with the local body that is a Proc of the compiled part"],
+    "no call on it" =>
+      ["    s = singleton_class\n    s.define_method(option) { value }\n",
+       "bin/left.rb:3: a singleton_class that is a value"]
+  }
+  left.each do |title, (body, reason)|
+    text = "class Left\n  def self.set(option, value)\n#{body}  end\n  set(ARGV.empty? ? \"a\" : \"b\", 1)\nend\n"
+    at = project(root, "select", "bin/left.rb" => text)
+    out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/left.rb", dir: at)
+    checks << ["select: the rule leaves a call on a singleton class with #{title}",
+               st.success? && out.lines.last == "xpin: the interpreter runs all of the program: #{reason}\n", out + err]
+  end
 end
 
 # The sections in threads, and their checks in the order of the list.
@@ -933,7 +1173,7 @@ end
 # the load of one section alone.
 SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures
               section_executables section_commands section_compile section_compile_reads section_compile_places
-              section_compile_irb section_select].freeze
+              section_compile_irb section_compile_gems section_select].freeze
 checks = []
 Dir.mktmpdir do |root|
   root = File.realpath(root)

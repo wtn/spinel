@@ -126,6 +126,8 @@ typedef struct {
                                   describes the open file after the path
                                   names another and after the stream closes
                                   (sp_io_stat_handle, sp_cold.c) */
+  int popen_pid;               /* IO.popen without a block: the child the
+                                  close reaps, setting $? (0 for none) */
 } sp_File;
 
 sp_RbVal sp_File_timeout(sp_File *f);
@@ -134,6 +136,9 @@ double sp_io_timeout_seconds(sp_File *f);
 const char *sp_File_read_timed(sp_File *f, sp_int n);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 int sp_io_readiness_fd(sp_File *f, int *buffered);
+#ifdef __APPLE__
+sp_int sp_io_sendfile(sp_File *src, sp_File *dst, sp_int offset, sp_int length);
+#endif
 FILE *sp_io_hold(sp_File *f);      /* a use of the stream, NULL once a close began */
 void sp_io_release(sp_File *f);   /* drops sp_io_hold's use */
 
@@ -152,6 +157,7 @@ const char *sp_io_to_s(sp_File *f);
 sp_File *sp_File_open(const char *path, const char *mode);
 /* pipe(2) wrapper. 0 ok, -1 error. */
 int sp_io_make_pipe(int fds[2]);
+void sp_io_check_fd(int fd);   /* lib/sp_cold.c: raises for a descriptor of the runtime */
 void sp_io_pipe_or_raise(int fds[2]);   /* the pipe, or CRuby's Errno for one the system refuses */
 /* IO.pipe end: wrap a raw pipe fd in a GC-managed sp_File. */
 sp_File *sp_io_fdopen(int fd, const char *mode);
@@ -317,8 +323,101 @@ static inline size_t sp_io_pending(sp_File *f) {
   if (fp->_ub._base && fp->_ur > 0) n += (size_t)fp->_ur;
 #endif
   return n;
+#elif defined(__ANDROID__)
+  /* bionic's FILE is opaque, but it is BSD stdio's, with a layout bionic
+     keeps for the NDK (libc/stdio/local.h): as on NetBSD, _ext points to the
+     ungetc buffer _ub, and while it is in use _r counts its bytes and _ur
+     the buffered bytes after them */
+  struct sp_sbuf { unsigned char *_base; size_t _size; };
+  const struct {
+    unsigned char *_p;
+    int _r, _w;
+#if defined(__LP64__)
+    int _flags, _file;
+#else
+    short _flags, _file;
+#endif
+    struct sp_sbuf _bf;
+    int _lbfsize;
+    void *_cookie, *_close, *_read, *_seek, *_write;
+    struct sp_sbuf _ext;
+    unsigned char *_up;
+    int _ur;
+  } *bsd = (const void *)fp;
+  size_t n = bsd->_r > 0 ? (size_t)bsd->_r : 0;
+  const struct sp_sbuf *ub = (const struct sp_sbuf *)bsd->_ext._base;
+  if (ub && ub->_base && bsd->_ur > 0) n += (size_t)bsd->_ur;
+  return n;
 #else
   return __freadahead(fp);   /* musl */
+#endif
+}
+/* The bytes stdio holds behind a backup buffer, which sp_io_pending does not
+   count: glibc puts a pushed-back byte that differs from the one read in a
+   buffer of its own and keeps the read-ahead aside. 0x100 is its
+   _IO_IN_BACKUP. A read(2) under the stream would step over them. */
+static inline size_t sp_io_behind_backup(FILE *fp) {
+#if defined(__GLIBC__)
+  if ((fp->_flags & 0x100) && fp->_IO_save_end > fp->_IO_save_base)
+    return (size_t)(fp->_IO_save_end - fp->_IO_save_base);
+#else
+  (void)fp;
+#endif
+  return 0;
+}
+/* Whether glibc reads from a backup buffer, emptied or not. */
+static inline int sp_io_in_backup(FILE *fp) {
+#if defined(__GLIBC__)
+  return (fp->_flags & 0x100) != 0;
+#else
+  (void)fp;
+  return 0;
+#endif
+}
+/* Whether a seek would drop a pushed-back byte that is still to be read: one
+   held in a buffer of its own, as a byte pushed back in place is the file's.
+   Where the FILE is opaque, took says the reads have gone past what was held. */
+static inline int sp_io_pushed_left(FILE *fp, int took) {
+#if defined(__GLIBC__)
+  (void)took;
+  return (fp->_flags & 0x100) && fp->_IO_read_ptr < fp->_IO_read_end;
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+  (void)took;
+  return fp->_ub._base && fp->_r > 0;
+#else
+  (void)fp;
+  return !took;
+#endif
+}
+/* The output stdio holds, not yet written to the descriptor: its length, and
+   in *base its bytes, NULL where the FILE is opaque (musl). */
+static inline size_t sp_io_output(FILE *fp, const char **base) {
+  *base = NULL;
+#if defined(__GLIBC__)
+  if (fp->_IO_write_ptr <= fp->_IO_write_base) return 0;
+  *base = fp->_IO_write_base;
+  return (size_t)(fp->_IO_write_ptr - fp->_IO_write_base);
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__)
+  if (!(fp->_flags & __SWR) || !fp->_bf._base || fp->_p <= fp->_bf._base) return 0;
+  *base = (const char *)fp->_bf._base;
+  return (size_t)(fp->_p - fp->_bf._base);
+#elif defined(__ANDROID__)
+  /* BSD stdio's leading fields, as in sp_io_pending; 8 is __SWR */
+  const struct {
+    unsigned char *_p;
+    int _r, _w;
+#if defined(__LP64__)
+    int _flags, _file;
+#else
+    short _flags, _file;
+#endif
+    struct { unsigned char *_base; size_t _size; } _bf;
+  } *bsd = (const void *)fp;
+  if (!(bsd->_flags & 8) || !bsd->_bf._base || bsd->_p <= bsd->_bf._base) return 0;
+  *base = (const char *)bsd->_bf._base;
+  return (size_t)(bsd->_p - bsd->_bf._base);
+#else
+  return __fpending(fp);
 #endif
 }
 /* IO#read with no count on a handle whose read can block: fill to EOF,
@@ -376,8 +475,11 @@ sp_oint sp_sock_connect_nb(sp_File *f, const char *host, sp_int port, sp_bool ex
 sp_oint sp_sock_connect_nb_sa(sp_File *f, const char *sa, sp_int salen,
                                  sp_bool exc);
 sp_bool sp_io_is_a(sp_File *f, const char *cls);
+/* A removed entry passes lookup on. An undef stops it, including
+   builtin fallback. Other keys name the selected class. */
+enum { SP_IO_PICK_REMOVED = -2, SP_IO_PICK_INHERIT = -1, SP_IO_PICK_UNDEF = 0x7ffffffe, SP_IO_PICK_MISS = 0x7fffffff };
 /* Of the reopened IO classes names[] (NULL-ended), the one nearest the
-   handle's kind up its class chain: its idx[] entry, or 0x7fffffff. */
+   handle's kind up its class chain: its idx[] entry, or SP_IO_PICK_MISS. */
 int sp_io_pick_class(sp_File *f, const char *const *names, const int *idx);
 sp_bool sp_io_instance_of(sp_File *f, const char *cls);
 sp_File *sp_sock_udp_new(sp_int family);
@@ -426,6 +528,7 @@ sp_int sp_sock_send(sp_File *f, const char *data, sp_int len, sp_int flags, cons
 sp_int sp_sock_send_sa(sp_File *f, const char *data, sp_int len, sp_int flags, const char *sa);
 sp_int sp_sock_shutdown(sp_File *f, sp_int how);
 sp_int sp_sock_const(const char *n);
+sp_int sp_sock_const_get(const char *name);
 sp_bool sp_sock_const_defined(const char *n);
 const char *sp_sock_recv(sp_File *f, sp_int len);
 sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len);
@@ -442,6 +545,13 @@ void sp_File_puts(sp_File *f, const char *s);
 void sp_File_puts_bin(sp_File *f, const char *s);
 void sp_File_print(sp_File *f, const char *s);
 sp_int sp_File_flush(sp_File *f);
+void sp_io_flush_pending(sp_File *f); /* before a read that bypasses stdio */
+/* IO.copy_stream on a File: seek once before the first byte (returns the
+   count stdio holds), then all n bytes of each chunk, or a raise */
+enum { SP_SEEK_WRITE, SP_SEEK_BEFORE_READ, SP_SEEK_AFTER_READ };
+size_t sp_io_copy_seek(sp_File *f, int when, int took);
+const char *sp_io_copy_read(sp_File *f, size_t max);
+sp_int sp_io_copy_write(sp_File *f, const char *s, size_t n);
 sp_bool sp_File_eof_p(sp_File *f);
 /* IO instance methods riding the underlying fd (#3038). */
 sp_int sp_File_readbyte(sp_File *f);
@@ -469,6 +579,12 @@ sp_int sp_File_pwrite_bin(sp_File *f, const char *s, sp_int off);
 sp_int sp_File_pwrite_n(sp_File *f, const char *s, size_t n, sp_int off);
 void sp_File_advise(sp_File *f, const char *kind, sp_int off, sp_int len);
 void sp_File_close_half(sp_File *f, sp_bool reading);
+/* IO.popen without a block (builtins/io_popen.rb): the child a handle's
+   close reaps, and the two ends of a pipe that both reads and writes */
+sp_File *sp_io_popen_attach(sp_File *f, sp_int pid);
+sp_RbVal sp_io_popen_pid(sp_File *f);
+void sp_io_popen_duplex_pair(int fds[2]);
+sp_File *sp_io_popen_duplex_end(int fds[2], int i);
 sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode);
 sp_int sp_File_seek(sp_File *f, sp_int off, sp_int whence); /* #seek -- whence: 0=SET 1=CUR 2=END */
 sp_int sp_File_tell(sp_File *f);       /* #tell / #pos -- ftello, -1 on closed */

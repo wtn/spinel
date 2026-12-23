@@ -1,8 +1,8 @@
 /* The builtin classes' names and class ids, one X row each (key, name, id,
    BC_* flags): the one source of the table the compiler reads
    (builtin_names.c) and the ids the generated program carries in a builtin's
-   class value (sp_Class.cls_id, SP_BCLS_<key>, sp_builtin_class_id_of). The
-   flags only mean something to the compiler. */
+   class value (sp_Class.cls_id, SP_BCLS_<key>, sp_builtin_class_id_of). Of
+   the flags, the runtime reads only BC_MODULE (which builtins are modules). */
 #ifndef SP_BUILTIN_CLASSES_H
 #define SP_BUILTIN_CLASSES_H
 #include <string.h>
@@ -98,6 +98,7 @@
   X(ENUMERATOR_CHAIN, "Enumerator::Chain", 0, BC_CLASS) \
   X(ENUMERATOR_LAZY, "Enumerator::Lazy", 0, BC_CLASS) \
   X(ENUMERATOR_PRODUCT, "Enumerator::Product", 0, BC_CLASS) \
+  X(FILE_STAT, "File::Stat", 0, BC_CLASS) \
   /* the json package's errors, which lib/sp_exc.c gives their parents (JSONError < StandardError): \
      a known name makes `rescue JSON::JSONError` climb that hierarchy, not compare a name (#7797) */ \
   X(JSON_JSONERROR, "JSON::JSONError", 0, BC_EXCEPTION) \
@@ -110,6 +111,7 @@
   X(ENCODING_UNDEFINEDCONVERSIONERROR, "Encoding::UndefinedConversionError", 0, BC_EXCEPTION) \
   X(ERRNO_ENOENT, "Errno::ENOENT", 0, BC_EXCEPTION) \
   X(ERRNO, "Errno", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
+  X(FILE_CONSTANTS, "File::Constants", 0, BC_CLASS | BC_MODULE) \
   X(FILETEST, "FileTest", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
   X(GC, "GC", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
   X(IO_EAGAINWAITREADABLE, "IO::EAGAINWaitReadable", 0, BC_EXCEPTION) \
@@ -130,6 +132,7 @@
   X(METHOD, "Method", 0, BC_CLASS) \
   X(NOMEMORYERROR, "NoMemoryError", 0, BC_EXCEPTION) \
   X(OBJECTSPACE, "ObjectSpace", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
+  X(MONITOR, "Monitor", 0, BC_CLASS | BC_MONITOR) \
   X(OPENSTRUCT, "OpenStruct", 0, BC_CLASS | BC_OSTRUCT) \
   X(PROCESS, "Process", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
   X(RANDOM, "Random", 0, BC_CLASS) \
@@ -150,4 +153,15 @@ enum {
    switches (a new, a class method) arm on. Looked up through a hash of the
    rows built on first use (lib/sp_poly_cold.c). */
 int sp_builtin_class_id_of(const char *n);
+const char *sp_builtin_class_name_of(const char *n);
+#endif
+/* The BC_* flags of the rows, for a unit that defines SP_BUILTIN_CLASS_FLAGS
+   before including this header: the compiler (src/builtin_names.h, which
+   says what each means) and lib/sp_exc.c, which reads BC_MODULE. Kept out
+   of the generated program's view, which has no use for them. */
+#if defined(SP_BUILTIN_CLASS_FLAGS) && !defined(SP_BUILTIN_CLASS_FLAGS_H)
+#define SP_BUILTIN_CLASS_FLAGS_H
+enum { BC_CLASS = 1, BC_MODULE = 2, BC_EXCEPTION = 4, BC_SOCKET = 8, BC_PLAIN = 16, BC_SG_BOOT = 32, BC_OSTRUCT = 64,
+       BC_TAGGED = 128, BC_EMPTY_NEW = 256, BC_NEW_KEYWORDS = 512, BC_INIT_NO_KEYWORDS = 1024,
+       BC_KEYWORDS_NEW_OWN = 2048, BC_MONITOR = 4096 };
 #endif

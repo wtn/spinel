@@ -51,11 +51,14 @@ module OpenSSL
     # returns OpenSSL's spelling, as CRuby does, which is not always the
     # upcased key (ChaCha20-Poly1305).
     CIPHERS = {
-      "aes-128-gcm" => [16, 12, "AES-128-GCM"],
-      "aes-256-gcm" => [32, 12, "AES-256-GCM"],
-      "aes-128-ctr" => [16, 16, "AES-128-CTR"],
-      "aes-192-ctr" => [24, 16, "AES-192-CTR"],
-      "aes-256-ctr" => [32, 16, "AES-256-CTR"],
+      "aes-128-gcm" => [16, 12, "AES-128-GCM", 1],
+      "aes-256-gcm" => [32, 12, "AES-256-GCM", 1],
+      "aes-128-ctr" => [16, 16, "AES-128-CTR", 1],
+      "aes-192-ctr" => [24, 16, "AES-192-CTR", 1],
+      "aes-256-ctr" => [32, 16, "AES-256-CTR", 1],
+      "aes-128-cbc" => [16, 16, "AES-128-CBC", 16],
+      "aes-192-cbc" => [24, 16, "AES-192-CBC", 16],
+      "aes-256-cbc" => [32, 16, "AES-256-CBC", 16],
     }
 
     # [s].join copies a String's bytes without running a subclass's dup or to_s,
@@ -69,6 +72,7 @@ module OpenSSL
               "unsupported cipher: #{name} (this package has #{CIPHERS.keys.join(", ")})"
       end
       @encrypting = true
+      @direction_set = false
       @key = ""
       @iv = ""
       @iv_len = nil
@@ -80,20 +84,49 @@ module OpenSSL
       @expected_tag = ""
       @done = false
       @ctr = @name.end_with?("-ctr")
+      @cbc = @name.end_with?("-cbc")
+      @aead = !@ctr && !@cbc
       @key_set = false
+      @padding = 1
+      @cbc_buf = String.new(encoding: Encoding::BINARY)
+      @cbc_iv = ""
     end
 
     # CRuby returns self from both, so `c.encrypt; ...` and `c.encrypt.key = k`
     # both work.
     def encrypt
       @encrypting = true
-      reinit if @ctr
+      @direction_set = true
+      if @ctr
+        reinit
+      elsif @cbc
+        cbc_reset
+        @key_set = false
+      end
       self
     end
 
     def decrypt
       @encrypting = false
-      reinit if @ctr
+      @direction_set = true
+      if @ctr
+        reinit
+      elsif @cbc
+        cbc_reset
+        @key_set = false
+      end
+      self
+    end
+
+    def reset
+      if @ctr
+        @emitted = 0
+      elsif @cbc
+        cbc_reset
+      else
+        @auth_data = ""
+        restart
+      end
       self
     end
 
@@ -101,14 +134,19 @@ module OpenSSL
     # the iv length #iv= takes: the cipher's own (12 for GCM) unless the
     # program set another with #iv_len=, as CRuby's GCM takes any
     def iv_len  = @iv_len || CIPHERS[@name][1]
+    def block_size = CIPHERS[@name][3]
+
+    def padding=(pad)
+      @padding = pad.to_int == 0 ? 0 : 1
+    end
 
     def authenticated?
       raise RuntimeError, "Cipher not initialized!" if @name.nil?
-      !@ctr
+      @aead
     end
 
     def iv_len=(n)
-      raise ::OpenSSL::Cipher::CipherError, "cipher does not support AEAD" if @ctr
+      raise ::OpenSSL::Cipher::CipherError, "cipher does not support AEAD" unless @aead
       n = n.to_int
       raise ArgumentError, "iv_len must be positive" unless n > 0
       @iv_len = n
@@ -118,10 +156,14 @@ module OpenSSL
     # A key or an iv of the wrong length is CRuby's ArgumentError, with its
     # message ("key must be 16 bytes"), not a CipherError.
     def key=(k)
+      k = OpenSSL.send(:comparison_string, k)
       raise ArgumentError, "key must be #{key_len} bytes" unless k.bytesize == key_len
       @key = [k].join
       if @ctr
         reinit
+        @key_set = true
+      elsif @cbc
+        cbc_reset
         @key_set = true
       else
         restart
@@ -130,9 +172,17 @@ module OpenSSL
     end
 
     def iv=(v)
+      v = OpenSSL.send(:comparison_string, v)
       raise ArgumentError, "iv must be #{iv_len} bytes" unless v.bytesize == iv_len
       @iv = [v].join
-      @ctr ? @emitted = 0 : restart
+      if @ctr
+        @emitted = 0
+      elsif @cbc
+        cbc_reset
+      else
+        @auth_data = ""
+        restart
+      end
       v
     end
 
@@ -157,7 +207,8 @@ module OpenSSL
 
     # Covered by the tag, absent from the output.
     def auth_data=(a)
-      raise ::OpenSSL::Cipher::CipherError, "AEAD not supported by this cipher" if @ctr
+      a = OpenSSL.send(:comparison_string, a)
+      raise ::OpenSSL::Cipher::CipherError, "AEAD not supported by this cipher" unless @aead
       @auth_data = [a].join
       a
     end
@@ -165,10 +216,13 @@ module OpenSSL
     # The tag to check, on the decrypt side. CRuby takes it before #final,
     # because #final is what verifies it.
     def auth_tag=(t)
-      raise ::OpenSSL::Cipher::CipherError, "authentication tag not supported by this cipher" if @ctr
-      unless t.bytesize == 16
-        raise ::OpenSSL::Cipher::CipherError, "auth tag must be 16 bytes"
-      end
+      t = OpenSSL.send(:comparison_string, t)
+      raise ::OpenSSL::Cipher::CipherError, "authentication tag not supported by this cipher" unless @aead
+      # an encrypting cipher makes its tag, and takes none; one with no direction yet takes it
+      raise ::OpenSSL::Cipher::CipherError, "unable to set AEAD tag: tag not needed" if @direction_set && @encrypting
+      # OpenSSL takes a GCM tag of 1 to 16 bytes (CRuby's two messages)
+      raise ::OpenSSL::Cipher::CipherError, "unable to set AEAD tag: invalid tag" if t.bytesize == 0
+      raise ::OpenSSL::Cipher::CipherError, "unable to set AEAD tag: failed to get parameter" if t.bytesize > 16
       @expected_tag = [t].join
       t
     end
@@ -184,6 +238,7 @@ module OpenSSL
     # Keep the bytes consumed by each call, even if the caller changes its input.
     def update(data)
       return ctr_update(data) if @ctr
+      return cbc_update(data) if @cbc
       raise ::OpenSSL::Cipher::CipherError, "cipher already finished" if @done
       part = [data].join
       needed = @emitted + part.bytesize
@@ -212,6 +267,7 @@ module OpenSSL
         raise ::OpenSSL::Cipher::CipherError, "key not set" unless @key_set
         return String.new(encoding: Encoding::BINARY)
       end
+      return cbc_final if @cbc
       raise ::OpenSSL::Cipher::CipherError, "cipher already finished" if @done
       raise ::OpenSSL::Cipher::CipherError, "key not set" if @key.empty?
       raise ::OpenSSL::Cipher::CipherError, "iv not set" if @iv.empty?
@@ -230,7 +286,7 @@ module OpenSSL
         out.byteslice(@emitted, out.bytesize - 16 - @emitted)
       else
         if @expected_tag.empty?
-          raise AuthTagError, "AEAD authentication tag verification failed"
+          raise AuthTagError, "AEAD authentication tag verification failed: tag not set"
         end
         out = Native.aes_gcm_decrypt(@name, @key, @iv, @auth_data, data, @expected_tag)
         # The verdict is the answer's own first byte, not a second call: an
@@ -238,16 +294,41 @@ module OpenSSL
         # "forged", and an out-of-band verdict can be read after another
         # thread has overwritten it. last_error is only the wording.
         raise ::OpenSSL::Cipher::CipherError, reason("AES-GCM decrypt failed") if out.empty?
-        raise AuthTagError, "AEAD authentication tag verification failed" if out.getbyte(0) == 0
+        raise AuthTagError, "AEAD authentication tag verification failed: bad decrypt" if out.getbyte(0) == 0
         out.byteslice(1 + @emitted, out.bytesize - 1 - @emitted)
       end
     end
 
     # Available after #final on the encrypt side, as in CRuby.
-    def auth_tag
-      raise ::OpenSSL::Cipher::CipherError, "authentication tag not supported by this cipher" if @ctr
-      raise ::OpenSSL::Cipher::CipherError, "auth_tag is not available until final" unless @done
-      [@auth_tag].join
+    # tag_len, when given, is the length of the tag that is read: 1 to 16.
+    def auth_tag(tag_len = nil)
+      # CRuby's order: the length's conversion, the cipher, its sign, the tag
+      n = nil.equal?(tag_len) ? nil : integer_arg(tag_len)
+      raise ::OpenSSL::Cipher::CipherError, "authentication tag not supported by this cipher" unless @aead
+      raise ArgumentError, "negative string size (or size too big)" if n && n < 0
+      # only an encrypting cipher that has finished holds a tag to read
+      unless @encrypting && @done
+        raise ::OpenSSL::Cipher::CipherError, "retrieving the authentication tag failed: tag not set"
+      end
+      tag = [@auth_tag].join
+      return tag unless n
+      raise ::OpenSSL::Cipher::CipherError, "retrieving the authentication tag failed: invalid tag" if n == 0 || n > tag.bytesize
+      tag.byteslice(0, n)
+    end
+
+    # CRuby's NUM2INT
+    private def integer_arg(value)
+      n = Native.int_arg(value)
+      return n unless nil.equal?(n)
+      case value
+      when true, false then raise TypeError, "no implicit conversion of #{value} into Integer"
+      end
+      raise TypeError, "no implicit conversion of #{value.class} into Integer" unless value.respond_to?(:to_int, true)
+      converted = value.__send__(:to_int)
+      unless ::Integer === converted
+        raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{converted.class})"
+      end
+      Native.int_arg(converted)
     end
 
     private
@@ -263,6 +344,46 @@ module OpenSSL
       raise ::OpenSSL::Cipher::CipherError, reason("AES-CTR update failed") unless out.bytesize == data.bytesize
       @emitted += data.bytesize
       out
+    end
+
+    def cbc_reset
+      @cbc_buf = String.new(encoding: Encoding::BINARY)
+      @cbc_iv = ""
+      @done = false
+    end
+
+    def cbc_update(data)
+      raise ::OpenSSL::Cipher::CipherError, "key not set" unless @key_set
+      raise ::OpenSSL::Cipher::CipherError, "cipher already finished" if @done
+      data = OpenSSL.send(:comparison_string, data)
+      return String.new(encoding: Encoding::BINARY) if data.empty?
+      @cbc_iv = @iv.empty? ? "\0" * 16 : @iv if @cbc_iv.empty?
+      @cbc_buf = @cbc_buf + data
+      full = if @encrypting || @padding == 0
+        (@cbc_buf.bytesize / 16) * 16
+      else
+        @cbc_buf.bytesize > 16 ? ((@cbc_buf.bytesize - 1) / 16) * 16 : 0
+      end
+      return String.new(encoding: Encoding::BINARY) if full == 0
+      chunk = @cbc_buf.byteslice(0, full)
+      @cbc_buf = @cbc_buf.byteslice(full, @cbc_buf.bytesize - full)
+      res = Native.aes_cbc(@name, @key, @cbc_iv, chunk, @encrypting ? 1 : 0, 0)
+      raise ::OpenSSL::Cipher::CipherError, reason("AES-CBC update failed") if res.empty?
+      out = res.byteslice(1, res.bytesize - 1)
+      @cbc_iv = @encrypting ? out.byteslice(out.bytesize - 16, 16) : chunk.byteslice(chunk.bytesize - 16, 16)
+      out
+    end
+
+    def cbc_final
+      raise ::OpenSSL::Cipher::CipherError, "key not set" unless @key_set
+      raise ::OpenSSL::Cipher::CipherError, "cipher already finished" if @done
+      @cbc_iv = @iv.empty? ? "\0" * 16 : @iv if @cbc_iv.empty?
+      buf = @cbc_buf
+      res = Native.aes_cbc(@name, @key, @cbc_iv, buf, @encrypting ? 1 : 0, @padding)
+      raise ::OpenSSL::Cipher::CipherError, reason(@encrypting ? "AES-CBC encrypt failed" : "bad decrypt") if res.empty?
+      @done = true
+      @cbc_buf = String.new(encoding: Encoding::BINARY)
+      res.byteslice(1, res.bytesize - 1)
     end
 
     # last_error is per-thread, so this is the caller's own reason; it is the

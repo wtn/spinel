@@ -254,17 +254,24 @@ class Array
     out
   end
 
-  def slice_before
+  def slice_before(*args)
+    use_block = block_given?
+    if use_block
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" unless args.empty?
+    else
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" unless args.size == 1
+    end
+    pat = args[0]
     out = []
     cur = nil
     self.each do |e|
-      if cur && yield(e)
+      hit = use_block ? yield(e) : pat === e
+      if cur && hit
         out << cur
         cur = [e]
       elsif cur
         cur << e
       else
-        yield(e)
         cur = [e]
       end
     end
@@ -272,13 +279,20 @@ class Array
     out
   end
 
-  def slice_after
+  def slice_after(*args)
+    use_block = block_given?
+    if use_block
+      raise ArgumentError, "both pattern and block are given" unless args.empty?
+    else
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" unless args.size == 1
+    end
+    pat = args[0]
     out = []
     cur = nil
     self.each do |e|
       cur ||= []
       cur << e
-      if yield(e)
+      if use_block ? yield(e) : pat === e
         out << cur
         cur = nil
       end
@@ -382,11 +396,22 @@ class Array
 end
 
 class Enumerator
-  def self.produce(*initial)
+  def self.produce(*initial, size: Float::INFINITY)
     if initial.size > 1
       raise ArgumentError, "wrong number of arguments (given #{initial.size}, expected 0..1)"
     end
-    Enumerator.new(Float::INFINITY) do |y|
+    if size.respond_to?(:call)
+      unless size.is_a?(Proc)
+        callee = size
+        size = -> { callee.call }
+      end
+    elsif !(size.nil? || (Float === size && size == Float::INFINITY))
+      raise TypeError, "no implicit conversion of #{true.equal?(size) || false.equal?(size) ? size : size.class} into Integer" unless size.respond_to?(:to_int, true)
+      n = size.__send__(:to_int)
+      raise TypeError, "can't convert #{size.class} to Integer (#{size.class}#to_int gives #{n.class})" unless n.is_a?(Integer)
+      size = n
+    end
+    Enumerator.new(size) do |y|
       v = nil
       first = !initial.empty?
       loop do

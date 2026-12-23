@@ -39,9 +39,9 @@
    assignment sets it, and a read that finds it clear raises NameError
    (codegen_util.c, const_has_flag). The walk reads no types, so the guard
    folds that decide `defined?(K)` before inference (comp_defined_guard_true)
-   can ask it. A program that defines const_missing, which spinel does not
-   call, flags only the constants a `constants` listing alone can see before
-   their assignment, and a name that is also a class's is not flagged.
+   can ask it. A name that is also a class's is not flagged. In a program
+   that defines const_missing the flag is what the hook's guard reads
+   (bc_guard_read: `defined?(X) ? X : K.const_missing(:X)`).
 
    A program that defines a method a definition runs (inherited, included,
    method_added ...) has its definitions counted as code of the program's
@@ -72,7 +72,6 @@ typedef struct {
   char **crefs;      /* the lexical names of the classes and modules flagged reads are written in, as an error shows them */
   int ncrefs, ccrefs;
   int hooks;         /* a definition can run a hook of the program's */
-  int cmissing;      /* the program defines const_missing, which spinel does not call */
   int reopened;      /* a builtin class is reopened: its operators may be the program's */
   int math_own;      /* the program defines on Math or reaches its singleton: its functions may be the program's */
   int native_own;    /* the program defines a method named as a native declaration, or method_missing: such a call may run it */
@@ -390,6 +389,192 @@ static void mark_subclass_presence_read(Compiler *c, const char *rn) {
 
 /* Mark the constants some assignment can follow a read of: LocalVar.const_early
    (see the header comment). */
+/* ---- `M.send(:remove_const, :K)` -----------------------------------------
+   A literal name whose constant the program writes, by assignment or
+   const_set, in that one owner alone: the constant takes a presence flag,
+   the call (marked "const_removes") reads the value and clears the flag, and
+   each later read tests it. A leaf some class or second owner also has could
+   be found by a read after the removal, so it keeps the call refused, as a
+   computed name does. */
+static int cr_owner(const Compiler *c, int cls) { return cls == c->toplevel_class ? -1 : cls; }
+/* the nearest node above `id` that sets self: a def, a body, or a block, which may be run on another self */
+static int cr_self_setter(const NodeTable *nt, const int *par, int id) {
+  for (int d = par[id]; d >= 0; d = par[d]) {
+    NodeKind k = nt_kind(nt, d);
+    if (k == NK_DefNode || k == NK_SingletonClassNode || k == NK_ClassNode || k == NK_ModuleNode ||
+        k == NK_BlockNode || k == NK_LambdaNode)
+      return d;
+  }
+  return -1;
+}
+static int cr_recv_owner(Compiler *c, int call, int recv) {   /* -2: not known */
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+    /* (self is the module in its body, in a `def self.x` or `class << self` method there, and M in
+       `def M.x` or a `class << M` method) */
+    const int *par = comp_parent_map(c);
+    int d = cr_self_setter(nt, par, call);
+    if (d < 0) return -2;
+    if (nt_kind(nt, d) == NK_DefNode) {
+      int dr = nt_ref(nt, d, "receiver");
+      if (dr >= 0 && nt_kind(nt, dr) != NK_SelfNode)
+        return nt_is_const_ref_kind(nt_kind(nt, dr)) ? cr_recv_owner(c, call, dr) : -2;
+      d = cr_self_setter(nt, par, d);
+      if (dr < 0) {
+        if (d < 0 || nt_kind(nt, d) != NK_SingletonClassNode) return -2;
+        int of = nt_ref(nt, d, "expression");
+        if (of >= 0 && nt_is_const_ref_kind(nt_kind(nt, of))) return cr_recv_owner(c, call, of);
+        if (of < 0 || nt_kind(nt, of) != NK_SelfNode) return -2;
+        d = cr_self_setter(nt, par, d);
+      }
+    }
+    if (d < 0 || (nt_kind(nt, d) != NK_ClassNode && nt_kind(nt, d) != NK_ModuleNode)) return -2;
+    int cb = holder_cbody(c, call);
+    return cb >= 0 ? cr_owner(c, cb) : -2;
+  }
+  int k = const_get_recv_class(c, call, recv);
+  return k == CG_OBJECT ? -1 : k >= 0 ? cr_owner(c, k) : -2;
+}
+static const char *cr_literal(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
+  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+}
+/* The names the program removes, sorted, each with what one walk of the
+   program says of it: the constants of the leaf, the owners that write it,
+   and whether a use tests or names more than the flag does (an `||=`, `&&=`
+   or operator write, which test the slot's value, or a path read through a
+   computed module, `self.class::K`, whose NameError names that module). */
+typedef struct { const char *leaf; int n, at, bad, written, lo, hi; } CrName;
+typedef struct { int call, owner; const char *leaf; } CrCall;
+static int cr_name_cmp(const void *a, const void *b) {
+  return strcmp(((const CrName *)a)->leaf, ((const CrName *)b)->leaf);
+}
+static int cr_str_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+static CrName *cr_find(CrName *names, int nn, const char *leaf) {
+  CrName key = { .leaf = leaf };
+  return bsearch(&key, names, (size_t)nn, sizeof *names, cr_name_cmp);
+}
+static void cr_write(CrName *u, int owner) {
+  if (!u->written || owner < u->lo) u->lo = owner;
+  if (!u->written || owner > u->hi) u->hi = owner;
+  u->written = 1;
+}
+/* what each node writes of a removed name. 0 where a const_set names its
+   constant by a computed value, which may be any of them */
+static int cr_uses(Compiler *c, CrName *names, int nn) {
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count; id++) {
+    const char *ty = nt_type(nt, id);
+    if (!ty) continue;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_CallNode) {
+      const char *sn = call_sent_name(nt, id, NULL);
+      if (!is_const_set_name(sn)) continue;
+      const char *cn = nt_str(nt, id, "name");
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      int at = cn && is_const_set_name(cn) ? 0 : 1;
+      const char *v = ac > at ? cr_literal(nt, av[at]) : NULL;
+      if (!v) return 0;
+      CrName *u = cr_find(names, nn, v);
+      if (u) cr_write(u, cr_recv_owner(c, id, nt_ref(nt, id, "receiver")));
+      continue;
+    }
+    if (strncmp(ty, "Constant", 8)) continue;
+    int path = !strncmp(ty, "ConstantPath", 12);
+    int oper = strstr(ty, "OrWriteNode") || strstr(ty, "AndWriteNode") || strstr(ty, "OperatorWriteNode");
+    int write = strstr(ty, "WriteNode") || strstr(ty, "TargetNode");
+    if (!write && k != NK_ConstantPathNode) continue;
+    int target = !path || k == NK_ConstantPathNode || k == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "target");
+    const char *nm = target >= 0 ? nt_str(nt, target, "name") : NULL;
+    CrName *u = nm ? cr_find(names, nn, const_key_leaf(nm)) : NULL;
+    if (!u) continue;
+    if (oper) u->bad = 1;
+    else if (k == NK_ConstantPathNode) {
+      int par = nt_ref(nt, id, "parent");
+      if (par >= 0 && !nt_is_const_ref_kind(nt_kind(nt, par))) u->bad = 1;
+    }
+    else if (path) {
+      int par = nt_ref(nt, target, "parent");
+      cr_write(u, par < 0 ? -1 : cr_recv_owner(c, id, par));
+    }
+    else cr_write(u, cr_owner(c, holder_cbody(c, id)));
+  }
+  return 1;
+}
+static void an_const_removals(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int own_send = 0, own_usend = 0;   /* the program's own `send` / `__send__` runs, whatever it is sent */
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && (is_const_missing_name(dn) || is_remove_const_name(dn))) return;
+    if (!dn || nt_int(nt, d, "node_bi", 0) || nt_file_tier(nt, (int)nt_int(nt, d, "node_file", -1)) == SP_LIB_PACKAGE) continue;
+    if (sp_streq(dn, "send")) own_send = 1;
+    if (sp_streq(dn, "__send__")) own_usend = 1;
+  }
+  CrCall *calls = NULL;
+  int ncalls = 0, ccap = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    const char *sn = cn ? call_sent_name(nt, id, NULL) : NULL;
+    if (!sn || !is_remove_const_name(sn) || nt_ref(nt, id, "block") >= 0) continue;
+    int sent = !is_remove_const_name(cn), recv = nt_ref(nt, id, "receiver");
+    /* (private: a written receiver is a NoMethodError) */
+    if (!sent && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) continue;
+    if (sent && sp_streq(cn, "public_send")) continue;
+    if (sent && (sp_streq(cn, "__send__") ? own_usend : own_send)) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    const char *leaf = ac == (sent ? 2 : 1) ? cr_literal(nt, av[ac - 1]) : NULL;
+    int owner = leaf ? cr_recv_owner(c, id, recv) : -2;
+    if (owner == -2) continue;
+    SP_VEC_ENSURE(calls, ccap, ncalls + 1, 8);
+    calls[ncalls++] = (CrCall){ .call = id, .owner = owner, .leaf = leaf };
+  }
+  if (!ncalls) return;
+  CrName *names = sp_xcalloc((size_t)ncalls, sizeof *names);
+  int nn = 0;
+  for (int i = 0; i < ncalls; i++) names[i].leaf = calls[i].leaf;
+  qsort(names, (size_t)ncalls, sizeof *names, cr_name_cmp);
+  for (int i = 0; i < ncalls; i++)
+    if (!nn || !sp_streq(names[nn - 1].leaf, names[i].leaf)) names[nn++] = names[i];
+  for (int i = 0; i < c->nconsts; i++) {
+    CrName *u = cr_find(names, nn, const_key_leaf(c->consts[i].name));
+    if (u) { u->at = i; u->n++; }
+  }
+  /* (a class owner with a subclass, which inherits the name, is left) */
+  const char **supers = NULL;
+  int nsup = 0, scap = 0, any_super = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, cl) {
+    int sup = nt_ref(nt, cl, "superclass");
+    if (sup < 0) continue;
+    const char *sn = nt_str(nt, sup, "name");
+    if (!sn) { any_super = 1; continue; }
+    SP_VEC_ENSURE(supers, scap, nsup + 1, 8);
+    supers[nsup++] = const_key_leaf(sn);
+  }
+  if (nsup) qsort(supers, (size_t)nsup, sizeof *supers, cr_str_cmp);
+  int known = cr_uses(c, names, nn);
+  for (int i = 0; i < ncalls && known; i++) {
+    int owner = calls[i].owner;
+    CrName *u = cr_find(names, nn, calls[i].leaf);
+    if (!u || u->n != 1 || u->bad || (u->written && (u->lo != owner || u->hi != owner))) continue;
+    int at = u->at;
+    if (comp_class_c_name_exists(c, c->consts[at].name) || comp_class_c_name_exists(c, calls[i].leaf)) continue;
+    if (owner >= 0 && !comp_class_is_module(c, &c->classes[owner])) {
+      const char *on = class_ruby_name(c, owner);
+      const char *ol = on ? const_key_leaf(on) : NULL;
+      if (any_super || (nsup && (!ol || bsearch(&ol, supers, (size_t)nsup, sizeof *supers, cr_str_cmp)))) continue;
+    }
+    c->consts[at].const_early = 1;
+    c->consts[at].const_removed = 1;
+    c->consts[at].const_lit = 0;
+    nt_node_set_int(nt, calls[i].call, "const_removes", at + 1);
+    nt_node_set_int(nt, calls[i].call, "const_removes_from", owner + 1);
+  }
+  free(calls); free(names); free(supers);
+}
+
 void an_const_presence(Compiler *c) {
   const NodeTable *nt = c->nt;
   ConstWalk w = { .c = c, .nt = nt, .clean = 1, .par = comp_parent_map(c) };
@@ -397,13 +582,11 @@ void an_const_presence(Compiler *c) {
   w.settled = sp_xcalloc(nn, 1);
   w.seen = sp_xcalloc(nc, 1);
   w.plain = sp_xcalloc(nc, 1);
-  char *listed_only = sp_xcalloc(nc, 1);      /* per constant: early only to a `constants` listing */
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_DefNode) {
       const char *dn = nt_str(nt, id, "name");
       if (dn && is_definition_hook_name(dn)) w.hooks = 1;
-      if (dn && is_const_missing_name(dn)) w.cmissing = 1;
       if (dn && (is_native_decl_name(dn) || is_method_missing_name(dn))) w.native_own = 1;
     }
     else if (nt_is_class_or_mod_kind(k)) {
@@ -415,7 +598,7 @@ void an_const_presence(Compiler *c) {
     if (k == NK_DefNode || k == NK_SingletonClassNode || k == NK_CallNode) {
       int r = nt_ref(nt, id, k == NK_SingletonClassNode ? "expression" : "receiver");
       if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && is_math_module_name(key_name(c, r)) &&
-          !(k == NK_CallNode && is_math_fn_name(nt_str(nt, id, "name"))))
+          !(k == NK_CallNode && nt_name_has(nt, id, BN_MATH_FN_NAME)))
         w.math_own = 1;
     }
   }
@@ -463,22 +646,16 @@ void an_const_presence(Compiler *c) {
     }
   }
   for (int i = 0; i < c->nconsts; i++) {
-    if (c->consts[i].const_early || !early_reads[i]) continue;
+    if (!early_reads[i]) continue;
     c->consts[i].const_early = 1;
-    listed_only[i] = early_reads[i] == 2;
   }
   /* A name that is also a class's (an alias `Key = Impl::Key`) is one slot of
      the flat table for the value and the class, and a read of the class must
-     not wait for the value. A program that defines const_missing keeps
-     these reads unguarded: spinel does not call it, so a flag would raise
-     the wrong NameError. A constant no read can reach before its
-     assignment, only a `constants` listing, keeps its flag there: the
-     listing leaves it out until it is assigned, as CRuby's does, and no
-     read tests it early. */
+     not wait for the value. */
   for (int i = 0; i < c->nconsts; i++)
-    if (c->consts[i].const_early &&
-        ((w.cmissing && !listed_only[i]) || comp_class_c_name_exists(c, c->consts[i].name)))
+    if (c->consts[i].const_early && comp_class_c_name_exists(c, c->consts[i].name))
       c->consts[i].const_early = 0;
+  an_const_removals(c);
   /* the name a flagged read shows ahead of the constant: "" at the top
      level. Each mark is a string (nt_node_set_str); every mark is found
      first and set after the last read of w.par (comp_parent_map, which the
@@ -577,14 +754,14 @@ void an_const_presence(Compiler *c) {
   for (int i = 0; i < w.ncrefs; i++) free(w.crefs[i]);
   free(w.crefs);
   free(w.settled);
-  free(w.seen); free(w.plain); free(listed_only);
+  free(w.seen); free(w.plain);
   free(first_settled); free(early_reads);
 }
 
 /* A constant whose value never returns (`X = raise ...`) is never set: any
    read of it is one before its assignment. */
 int const_has_flag(const LocalVar *lv) {
-  return lv && ((lv->const_early && (lv->type == TY_NIL || is_scalar_ret(lv->type))) || lv->type == TY_VOID);
+  return lv && (lv->const_removed || (lv->const_early && (lv->type == TY_NIL || is_scalar_ret(lv->type))) || lv->type == TY_VOID);
 }
 /* A header in an unplaced file, and a path write's builder (`A::B =
    Class.new do ... end`, which a value path write was before it), have not
@@ -596,13 +773,23 @@ static int header_in_unplaced_file(Compiler *c, int ci) {
   int node = c->classes[ci].def_node;
   return node >= 0 && elab_point_from(c, node).region > 0;
 }
-/* Is a class/module header node conditional under a branch or loop (either
+/* Is header node in a block or a lambda, which may run no time however the
+   record places the call that takes it (`0.times { class K; end }`)? */
+static int header_in_block(Compiler *c, int node) {
+  const int *par = comp_parent_map(c);
+  for (int p = par[node]; p >= 0; p = par[p])
+    if (nt_is_block_kind(nt_kind(c->nt, p))) return 1;
+  return 0;
+}
+/* Is a class/module header node conditional under a branch, a loop or a
+   block or lambda (header_in_block) (either
    directly in its own file, e.g. `class K; end if flag`, or in a file loaded
    under a non-rescue branch)? Files loaded only inside a rescue clause keep
    the existing static load-model reachability behavior. */
 static int header_under_branch(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  if (node < 0 || !elab_point_may(c, node)) return 0;
+  if (node < 0 || header_in_block(c, node)) return node >= 0;
+  if (!elab_point_may(c, node)) return 0;
   const int *par = comp_parent_map(c);
   for (int v = node, p = par[v]; p >= 0; v = p, p = par[p]) {
     NodeKind k = nt_kind(nt, p);
@@ -628,6 +815,20 @@ static int header_under_branch(Compiler *c, int node) {
   }
   return 0;
 }
+/* Is header node in a body that runs later than its statement, if at all: a lambda's, or a block kept to run later
+   (`proc { class K; end }`, elab_block_runs)? The class is there once the body has run, and a read ahead of it
+   raises NameError, as one ahead of a header under a branch does */
+static int header_in_deferred_body(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = node >= 0 ? par[node] : -1; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_DefNode) return 0;
+    if (k == NK_LambdaNode) return 1;
+    if (k == NK_BlockNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode && elab_block_runs(c, par[p]) == ELAB_BLK_LATER) return 1;
+  }
+  return 0;
+}
 int an_class_needs_presence(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
   /* A builtin already exists; a later header only reopens it. */
@@ -640,8 +841,10 @@ int an_class_needs_presence(Compiler *c, int ci) {
   /* (a builder under a condition, `K = Class.new { } unless defined?(K)`, or a
      class/module header under a branch/loop: the class is present once it has
      run, and a read ahead of it or after it, which it may not have, asks) */
-  if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantWriteNode && elab_point_may(c, node)) return 1;
+  /* A method defined before a record builder can read the class before its assignment. */
+  if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantWriteNode && (class_def_record(c->nt, node) >= 0 || elab_point_may(c, node))) return 1;
   if (node >= 0 && nt_is_class_or_mod_kind(nt_kind(c->nt, node)) && header_under_branch(c, node)) return 1;
+  if (node >= 0 && nt_is_class_or_mod_kind(nt_kind(c->nt, node)) && header_in_deferred_body(c, node)) return 1;
   return c->classes[ci].path_ns || header_in_unplaced_file(c, ci);
 }
 /* A class of the program's own that only plain headers (`class K`, `module
@@ -761,7 +964,7 @@ static int class_presence_at(Compiler *c, int id, int ci, int plain, int program
        method or a proc made before it), or after one that may not have run
        (under a condition), asks its flag */
     LoadPoint rp = elab_point_from(c, id);
-    return rp.region >= 0 && (elab_point_may(c, def) || elab_cmp(rp, elab_point_of(c, def)) != PROG_AFTER) ? ci + 1 : 0;
+    return rp.region >= 0 && (elab_point_may(c, def) || header_in_block(c, def) || elab_cmp(rp, elab_point_of(c, def)) != PROG_AFTER) ? ci + 1 : 0;
   }
   /* a read the record places after the write completes reads the class,
      unless the write may not have run (under a condition, in a file loaded
@@ -809,8 +1012,28 @@ ConstReadEffect an_const_read_effect(Compiler *c, int id) {
      flag, asks none) */
   int cp = const_class_presence(c, id, 0);
   if (cp && !an_class_presence_is_read(c, cp - 1)) cp = 0;
+  /* `Own::LIMIT` with LIMIT in a module Own includes under a condition: found where the include ran */
+  int mg = 0, mm = -1, par = k == NK_ConstantPathNode ? nt_ref(c->nt, id, "parent") : -1;
+  if (par >= 0 && nt_kind_is_constant(nt_kind(c->nt, par))) {
+    int pk = const_node_class_index(c, par);
+    const char *leaf = nt_str(c->nt, id, "qc_orig_name") ? nt_str(c->nt, id, "qc_orig_name") : nt_str(c->nt, id, "name");
+    mm = pk >= 0 ? class_const_by_may_mixin(c, pk, leaf) : -1;
+    if (mm >= 0) mg = pk + 1;
+  }
+  /* (a bare read in a top-level class's body or method, whose lexical scope is the class alone: its ancestry, where
+     an include that may not run brings the name, as `K::NAME` is; not a name the top level holds, which the read
+     finds through Object either way) */
+  else if (k == NK_ConstantReadNode && lv && !const_has_flag(lv)) {
+    const Scope *s = comp_scope_of(c, id);
+    int pk = s ? s->class_id : -1;
+    const char *leaf = nt_str(c->nt, id, "name");
+    if (pk >= 0 && pk < c->nclasses && c->classes[pk].enclosing_class < 0 && leaf && !const_value_path_top(c, leaf)) {
+      mm = class_const_by_may_mixin(c, pk, leaf);
+      if (mm >= 0) mg = pk + 1;
+    }
+  }
   return (ConstReadEffect){ const_has_flag(lv) && (k != NK_ConstantPathNode || const_path_reaches_leaf_const(c, id)) ? lv : NULL,
-                           cp };
+                           cp, mg, mm };
 }
 
 /* See analyze.h. */
@@ -824,7 +1047,7 @@ int an_const_path_keys(Compiler *c, int v, const char **early, int cap, int *rea
      system's table a Socket constant that not every platform defines:
      emit_defined_value) */
   if (vk == NK_ConstantPathNode &&
-      (process_platform_path(c, v) || (socket_table_path(c, v) && !sock_const_always(nt_str(nt, v, "name")))))
+      (process_platform_path(c, v) || (socket_table_path(c, v) && !nt_name_has(nt, v, BN_SOCK_CONST_ALWAYS))))
     return -1;
   /* each leaf must be a member of what its parent names, not only resolve
      by its own name somewhere in the program */
@@ -869,12 +1092,13 @@ int an_const_path_keys(Compiler *c, int v, const char **early, int cap, int *rea
 /* See analyze.h. */
 int an_const_read_may_raise(Compiler *c, int id) {
   if (an_const_path_keys(c, id, NULL, 0, NULL) != 0 || !an_const_effect_runs_nothing(an_const_read_effect(c, id))) return 1;
+  if (const_path_is_private(c, id)) return 1;
   /* (each segment of a path, the leaf first: `Scope::HIDDEN::X` stops at
      the private one, and `Outer::TOPV` read in Item, whose own Outer lacks
      TOPV, at the scope the record settles holds none) */
   for (int seg = id; nt_kind(c->nt, seg) == NK_ConstantPathNode; seg = nt_ref(c->nt, seg, "parent")) {
     int scope = -1;
-    if (const_path_is_private(c, seg) || const_path_misses_toplevel(c, seg) || (elab_path_names_none(c, seg, &scope) && scope >= 0))
+    if (const_path_misses_toplevel(c, seg) || (elab_path_names_none(c, seg, &scope) && scope >= 0))
       return 1;
   }
   return 0;

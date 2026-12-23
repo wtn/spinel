@@ -15,8 +15,10 @@
    a value no table class holds), and hands every other name to
    sp_dsend_dyn.
 
-   Temporary: the table is used where SPINEL_DSEND=table is set at compile
-   time; without it the generated C is what it was. */
+   The table is used from DT_AUTO_NAMES names a send may reach, where the
+   sends' cases make the table's C the smaller (dt_cases_favor_table), or
+   where SPINEL_DSEND=table is set at compile time; elsewhere the generated
+   C is the switch it was. */
 
 #include <stdlib.h>
 #include "codegen_internal.h"
@@ -56,10 +58,38 @@ static struct {
   ANameHash idx;         /* the names, by their index */
 } g_dt = { .on = -1, .mm = -1 };
 
-static int dt_env_table(void) {
+/* The names a send may reach (dt_names) from which the program's sends go to the table with nothing asked: each
+   name is a case of every such send's switch, about 400 bytes of C a name a site, in one C function the C
+   compiler cannot split (4000 names: 1.6 MB, and gigabytes to compile at 16000). Three programs of the test
+   corpus are past it. */
+enum { DT_AUTO_NAMES = 1000 };
+/* SPINEL_DSEND at compile time: `table` takes the table for a program of any size, `switch` never. */
+static int dt_env_mode(void) {
   static int m = -1;
-  if (m < 0) { const char *e = getenv("SPINEL_DSEND"); m = e && sp_streq(e, "table"); }
+  if (m < 0) { const char *e = getenv("SPINEL_DSEND"); m = !e ? 0 : sp_streq(e, "table") ? 1 : sp_streq(e, "switch") ? 2 : 0; }
   return m;
+}
+int dsend_env_mode(void) { return dt_env_mode(); }
+/* Below that, the table where its C is the smaller. A name a builtin
+   answers keeps its case at every send either way; for each other name, a
+   send's switch holds about 360 bytes, the table about 840, and the table
+   some 50 KB of its own (measured with sends of 30 to 2000 such names at 1
+   to 10 sites): the table is the smaller from 3 sites on, with enough
+   names. The C compiler's memory is no larger with the table at any of
+   those points. */
+static int dt_builtin_name(Compiler *c, const char *n);
+static int dt_cases_favor_table(Compiler *c) {
+  long names = 0, cases = 0;
+  for (int i = 0; i < c->dt_names.n; i++) {
+    if (dt_builtin_name(c, c->dt_names.key[i])) continue;
+    names++;
+    cases += c->dt_name_sites ? c->dt_name_sites[i] : 0;
+  }
+  return 3 * cases - 7 * names > 420;
+}
+static int dt_wanted(Compiler *c) {
+  int m = dt_env_mode();
+  return m == 1 || (m == 0 && (c->dt_names.n >= DT_AUTO_NAMES || dt_cases_favor_table(c)));
 }
 
 /* A reopening of a builtin class or module (Integer, Enumerable,
@@ -95,7 +125,6 @@ static int dt_def_ok(Compiler *c, int k, int side) {
 }
 
 /* Does a builtin answer the name, on some value or on some class value? */
-static int dt_builtin_name(Compiler *c, const char *n);
 int dsend_builtin_name(Compiler *c, const char *n) { return dt_builtin_name(c, n); }
 static int dt_builtin_name(Compiler *c, const char *n) {
   int lo = 0, hi = -1;
@@ -115,7 +144,7 @@ int dsend_table_on(Compiler *c) {
   return g_dt.on;
 }
 static int dt_program_ok(Compiler *c) {
-  if (!dt_env_table() || c->dt_names.n == 0) return 0;
+  if (!dt_wanted(c) || c->dt_names.n == 0) return 0;
   /* a define_method of a name the record cannot read defines a method the
      table has no row of; a refinement answers a name by where the send is
      written; a class made at run time carries an id of its own */
@@ -150,7 +179,7 @@ static const char *dt_entry(Compiler *c, int mi, int cls, int *amin, int *amax) 
   ArmProbe ap;
   arm_probe_begin(c, &ap, &pre);
   const char *volatile fn = NULL;
-  if (setjmp(g_unsup_recover) == 0) fn = cls >= 0 ? emit_method_dsend_entry_cls(c, mi, cls, amin, amax) : emit_method_dsend_entry(c, mi, amin, amax);
+  if (setjmp(g_unsup.recover) == 0) fn = cls >= 0 ? emit_method_dsend_entry_cls(c, mi, cls, amin, amax) : emit_method_dsend_entry(c, mi, amin, amax);
   else { fn = NULL; arm_probe_dropped(&ap); }
   arm_probe_end(c, &ap, fn != NULL);
   /* (an entry whose binding left statements for its caller has no caller to put them) */
@@ -185,8 +214,10 @@ static DtAns dt_answer(Compiler *c, int k, const char *n, int side) {
   int fmi = row.mi;
   int amin = 0, amax = 0;
   /* (a method no reached code calls has no function: a send the analysis
-     lets reach it keeps its case, whose default raised for it) */
-  const char *fn = fmi >= 0 && iter_scope_emitted(c, fmi) ? dt_entry(c, fmi, side ? k : -1, &amin, &amax) : NULL;
+     lets reach it keeps its case, whose default raised for it; nor has a
+     class method copied away into each subclass that calls it) */
+  const char *fn = fmi >= 0 && scope_written(c, &c->scopes[fmi]) && !comp_scope_copied_away(c, fmi)
+                       ? dt_entry(c, fmi, side ? k : -1, &amin, &amax) : NULL;
   if (!fn) { a.kind = DT_SITE; return a; }
   a.kind = DT_FN;
   a.mi = fmi;

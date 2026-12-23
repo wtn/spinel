@@ -57,14 +57,16 @@ void sp_fiber_stack_hint(size_t bytes);
 #define SP_PASS_KW 0x40000000
 /* A raise waiting behind the one in a fiber's inject slot: the scheduler marks obj and msg while it waits. */
 struct sp_fiber_inj{struct sp_fiber_inj*next;const char*cls;const char*msg;void*obj;};
-typedef struct sp_Fiber{sp_fiber_ctx ctx;sp_fiber_ctx caller_ctx;char*stack;size_t stack_size;int state;int transferred;sp_RbVal yielded_value;sp_RbVal resumed_value;void(*body)(struct sp_Fiber*);void*user_data;int saved_exc_top;int saved_catch_top;void*exc_ctx;int raised;const char*raised_cls;const char*raised_msg;void*raised_obj;int inject;int inject_defer;const char*inj_cls;const char*inj_msg;void*inj_obj;struct sp_fiber_inj*inj_qh;struct sp_fiber_inj*inj_qt;/* raises waiting behind the one in the slot, first in first out (sp_fiber_set_raise_inject_behind_exit) */void*storage;void*attrs;/* per-fiber attributes (Fiber.attr_accessor): a table of the fiber's own, never copied into a new fiber as `storage` is */void***saved_roots;int saved_nroots;int saved_roots_cap;struct sp_Fiber*resumer;/* the fiber suspended inside #resume of this one, until it returns: the chain from the running fiber back to the root is what the collector roots; every other suspended fiber lives by reference (#4525) */const char*birth_file;sp_int birth_line;int pass_argc;unsigned char pass_kw;/* the last of those values is the call's keywords (`resume(1, k: 2)`), which a block taking keywords binds by name */unsigned owner;/* id + 1 of the thread that made it (#6110); 0: no owner */struct sp_Fiber*return_to;/* where it goes if it ends after a transfer: the innermost fiber still inside a resume (NULL: the thread's main fiber) */unsigned char thread_main;/* a Thread's own fiber (its main fiber) */unsigned char blocking;/* Fiber.new(blocking: true), or inside Fiber.blocking { } */unsigned char stack_released;/* its stack went back to the cache when its thread ended (sp_fiber_release_stack) *//* how many values the first resume passed (-1: not known), so |a| can tell resume(1, 2) from resume([1, 2]) *//* the Fiber.new site, for #inspect */
+typedef struct sp_Fiber{sp_fiber_ctx ctx;sp_fiber_ctx caller_ctx;char*stack;size_t stack_size;int state;int transferred;sp_RbVal yielded_value;sp_RbVal resumed_value;void(*body)(struct sp_Fiber*);void*user_data;int saved_exc_top;int saved_catch_top;void*exc_ctx;int raised;const char*raised_cls;const char*raised_msg;void*raised_obj;int inject;int inject_defer;const char*inj_cls;const char*inj_msg;void*inj_obj;struct sp_fiber_inj*inj_qh;struct sp_fiber_inj*inj_qt;/* raises waiting behind the one in the slot, first in first out (sp_fiber_set_raise_inject_behind_exit) */void*storage;void*attrs;/* per-fiber attributes (Fiber.attr_accessor): a table of the fiber's own, never copied into a new fiber as `storage` is */void***saved_roots;int saved_nroots;int saved_roots_cap;struct sp_Fiber*resumer;/* the fiber suspended inside #resume of this one, until it returns: the chain from the running fiber back to the root is what the collector roots; every other suspended fiber lives by reference (#4525) */const char*birth_file;sp_int birth_line;int pass_argc;unsigned char pass_kw;/* the last of those values is the call's keywords (`resume(1, k: 2)`), which a block taking keywords binds by name */unsigned owner;/* id + 1 of the thread that made it (#6110); 0: no owner */struct sp_Fiber*return_to;/* where it goes if it ends after a transfer: the innermost fiber still inside a resume (NULL: the thread's main fiber) */unsigned char thread_main;/* a Thread's own fiber (its main fiber) */unsigned char blocking;/* Fiber.new(blocking: true), or inside Fiber.blocking { } */unsigned char stack_released;/* its stack went back to the cache when its thread ended (sp_fiber_release_stack) */struct sp_Proc*consumer;/* a generator fiber's: the block Enumerator#each is walking it with (sp_enum_gen_each), whose shape the helper's trampoline block takes (sp_proc_take_shape); NULL: no block, or another walk *//* how many values the first resume passed (-1: not known), so |a| can tell resume(1, 2) from resume([1, 2]) *//* the Fiber.new site, for #inspect */
   unsigned long long uid;           /* never reused, as an address may be once the Fiber is collected: a Mutex's owner Fiber is this (0: none made) */
-  struct sp_imask *imask;           /* the Thread.handle_interrupt masks it runs inside, innermost first (NULL: none) */
+  struct sp_imask *imask;           /* on a thread's home fiber: the thread's Thread.handle_interrupt masks, innermost entry first (NULL: none) */
   /* `$~`: a fiber has its own (CRuby), kept here while another runs
-     (sp_re_slot_new; NULL: it has none yet). An Enumerator's fiber or a
-     Thread's shares the registers of the fiber that entered it, re_owner:
-     an Enumerator's block reads and writes its home frame's, and the
-     scheduler keeps a Thread's (sp_sched.c). */
+     (sp_re_slot_new; NULL: it has none yet). One that shares (re_shared)
+     runs in the registers of another, re_owner: the trap thread's (1) in
+     those of the fiber that enters it, each time; an Enumerator's (2) in
+     those of the fiber it was made in, its block's home frame's, when the
+     same thread runs it, else in those of the fiber that first enters it,
+     as two threads do not share one slot. */
   void *re_slot;
   struct sp_Fiber *re_owner;
   unsigned char re_shared;
@@ -72,7 +74,7 @@ typedef struct sp_Fiber{sp_fiber_ctx ctx;sp_fiber_ctx caller_ctx;char*stack;size
   void *tsan_fiber;                 /* __tsan fiber handle for this coroutine */
   struct sp_Fiber *caller_fiber;    /* who switched into us (the swap-out target) */
 #endif
-}sp_Fiber;
+unsigned char asking_name;/* inside a class method name a NoMethodError text asks (sp_nomethod_user_class_name) */}sp_Fiber;
 /* A thread's fiber is done with its stack once its body has returned and the
    worker has switched off it: the stack goes back to the cache (sp_fiber.c). */
 void sp_fiber_release_stack(sp_Fiber *f);
@@ -84,6 +86,8 @@ void sp_fiber_release_stack(sp_Fiber *f);
    root fiber it is initialized to stays a shared static until per-worker root
    fibers land with the workers.) */
 extern SP_TLS sp_Fiber *sp_fiber_current;
+/* asking_name for a thread whose sp_fiber_current is NULL */
+extern SP_TLS unsigned char sp_main_asking_name;
 
 /* Adopt the calling OS thread's root fiber (its native scheduler stack) as its
    current coroutine, and read that per-worker root back. Worker 0 calls
@@ -109,7 +113,9 @@ static inline unsigned long long sp_fiber_current_uid(void) { return sp_fiber_cu
 sp_RbVal sp_Fiber_resume(sp_Fiber *f, sp_RbVal val);
 sp_RbVal sp_Fiber_yield(sp_RbVal val);
 unsigned sp_thread_owner_id(void);   /* lib/sp_sched.c */
+unsigned sp_thread_cur_id(void);     /* lib/sp_sched.c */
 sp_Fiber *sp_thread_main_fiber(void);   /* lib/sp_sched.c */
+sp_Fiber *sp_thread_imask_home(void);   /* lib/sp_sched.c: where a thread other than the main one keeps its masks */
 sp_Fiber *sp_thread_inject_home(void);   /* lib/sp_sched.c: where a #raise of the running thread waits */
 /* The fiber a green thread switches back to: the one that ran it on this
    worker, else the worker's root. */
@@ -157,6 +163,8 @@ sp_RbVal sp_Fiber_attr_get(sp_Fiber *f, sp_sym k);
 void sp_Fiber_attr_set(sp_Fiber *f, sp_sym k, sp_RbVal v);
 /* Reached from sp_re_mark_globals in the generated TU during a GC pass. */
 void sp_mark_fiber_root_storage(void);
+/* the fiber whose `$~` registers are live (an Enumerator records it) */
+sp_Fiber *sp_fiber_re_home(void);
 
 /* Thread #kill / #raise: the scheduler queues a pending inject on a target
    fiber, then fires it when that thread next runs (in its own context). */
@@ -176,10 +184,16 @@ int  sp_fiber_inject_pending(sp_Fiber *f);   /* lock-free acquire peek */
    ends) is sp_fiber_fire_inject_at_check. */
 enum { SP_IMASK_IMMEDIATE = 0, SP_IMASK_ON_BLOCKING = 1, SP_IMASK_NEVER = 2 };
 typedef struct sp_imask { struct sp_imask *prev; int n; const char **cls; unsigned char *mode; } sp_imask;
+/* A host with its own exception hierarchy can resolve a mask in ancestor order.
+   obj is the exception raised (NULL: none). Return -1 for no matching key, or SP_IMASK_UNKNOWN_CLASS to use the runtime hierarchy. */
+enum { SP_IMASK_UNKNOWN_CLASS = -2 };
+extern int (*sp_fiber_imask_match_fn)(const char *cls, void *obj, const char *const *keys, int n);
+/* ...and key a mask by a key of the class's own that stays the same while the mask is entered (NULL: the class name). */
+extern const char *(*sp_fiber_imask_key_fn)(sp_RbVal k);
 void sp_fiber_imask_push(sp_imask *m);
 void sp_fiber_imask_pop(sp_imask *m);
 void sp_fiber_fire_inject_at_check(void);
-int  sp_fiber_imask_defers(int is_kill, const char *cls);   /* would the running fiber's masks hold it, outside a wait? */
+int  sp_fiber_imask_defers(int is_kill, const char *cls, void *obj);   /* would the running fiber's masks hold it, outside a wait? */
 int  sp_fiber_pending_interrupt(const char *err);   /* Thread.pending_interrupt?(err), NULL for any */
 /* The slot held across a park's publication or a delivery's look at its
    target (#8702, see lib/sp_fiber.c). */
@@ -195,6 +209,19 @@ SP_NORETURN void sp_fiber_raise_kill_self(void);
    signal stack, so the raise runs on memory the overflow did not touch.
    NULL (nothing installed, or no handler armed) keeps the old report. */
 extern void (*sp_stack_overflow_raise_fn)(void);
+/* A release build's call on nil that read or wrote through the NULL nil is
+   (an @ivar no method has assigned yet), raised as CRuby's NoMethodError by
+   the same handler: the generated TU installs sp_raise_null_fault here, a
+   --debug build does not (it tests the receiver before the call). The
+   message names no method: the handler does not know it. */
+extern void (*sp_sig_null_raise_fn)(void);
+#define SP_NULL_FAULT_MSG "undefined method for nil (a release build does not name the method; --debug does)"
+/* The runtime's own regions a fault must not be raised out of (a collection,
+   a held runtime lock): a jump out of them leaves
+   the heap or the lock half done, so such a fault stays a crash. */
+extern SP_TLS int sp_sig_fault_unsafe;
+/* the link's marker addresses, sp_fiber_null_bounds (lib/textmark/) */
+extern uintptr_t sp_fiber_text_marks[3];
 void sp_sig_unblock(int a, int b);
 void sp_stack_guard_init(void);
 /* Run the program body on a stack this library maps (see sp_main_stack_run);

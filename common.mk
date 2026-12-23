@@ -52,6 +52,11 @@ endif
 ifeq ($(shell uname -s),OpenBSD)
 LDFLAGS += -lexecinfo
 endif
+# Android's libc has backtrace(3) from API 33 and posix_spawn(3), which the
+# compiler calls, from API 28; Termux's libandroid-* have them for older ones
+ifeq ($(shell uname -o 2>/dev/null),Android)
+LDFLAGS += -landroid-execinfo -landroid-spawn
+endif
 # A Float `a * b - c` is two IEEE operations in Ruby, each rounded to
 # double; clang (-ffp-contract=on) and gcc (=fast) fuse the pair written in
 # one C expression into a single fused multiply-add that rounds once, and
@@ -65,8 +70,21 @@ CFLAGS   = $(OPT) -Wno-all -Wno-unknown-warning-option -Wno-alloc-size-larger-th
 # The product build -- bin/spinel, libspinel_rt.a, and the generated
 # programs -- uses CFLAGS and never used LTO, so there is no LTO toggle.
 
+# What src/main.c gives the generated program's own command line beyond
+# the flags above, for the test harness's compile of it: every NULL test
+# kept, so a read the C compiler drops does not make it take nil for set.
+GEN_FLAGS = -fno-delete-null-pointer-checks
+
+# gcc 11 and 12 drop the condition of a call that has to run in some functions
+# with a setjmp (a wrong answer, no warning): -ftree-dce does it, on code that
+# -ftree-sra has shaped. gcc 9 and 13 and clang do not. src/main.c gives the
+# generated program the same.
+ifeq ($(origin CC_DCE_FLAGS),undefined)
+  CC_DCE_FLAGS := $(shell echo | $(CC) -dM -E - 2>/dev/null | awk '/__clang__/{c=1} $$2=="__GNUC__"{g=$$3} END{if(!c && (g==11 || g==12)) print "-fno-tree-sra -fno-tree-dce"}')
+endif
+
 # Per-function sections let the linker strip unused bigint/regexp code.
-SEC_FLAGS = -ffunction-sections -fdata-sections $(FP_FLAGS) $(PLATFORM_FLAGS)
+SEC_FLAGS = -ffunction-sections -fdata-sections $(FP_FLAGS) $(CC_DCE_FLAGS) $(PLATFORM_FLAGS)
 # The target's word width, asked of the C compiler: 32 or 64. A 32-bit
 # target (`make CC='cc -m32'` on a 64-bit host, or a 32-bit host) gets a
 # 32-bit sp_int (lib/sp_types.h) and two things a Ruby needs there: 64-bit
@@ -74,7 +92,9 @@ SEC_FLAGS = -ffunction-sections -fdata-sections $(FP_FLAGS) $(PLATFORM_FLAGS)
 # x87 unit rounds every intermediate at 80 bits otherwise (3.7.round(1) came
 # out 3.8). Tests that assume a 64-bit Integer are filtered by the width
 # (see TESTS in the Makefile).
-SPINEL_INT_BITS ?= $(shell echo | $(CC) -dM -E - 2>/dev/null | awk '/__SIZEOF_POINTER__/{print $$3*8}')
+ifeq ($(origin SPINEL_INT_BITS),undefined)
+  SPINEL_INT_BITS := $(shell echo | $(CC) -dM -E - 2>/dev/null | awk '/__SIZEOF_POINTER__/{print $$3*8}')
+endif
 ifeq ($(SPINEL_INT_BITS),32)
   SEC_FLAGS += -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64
   ifneq (,$(shell echo | $(CC) -dM -E - 2>/dev/null | grep __i386__))

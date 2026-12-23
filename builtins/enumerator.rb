@@ -10,9 +10,11 @@
 # caller's block leaves the helper with the break value, as it leaves the
 # method in Ruby. Spliced only into a program that can make an Enumerator.
 
+# (map's block and filter_map's take the values of a step as each yields
+# them, where the others take one value, a step of several packed)
 def __enumw_map(recv)
   acc = []
-  recv.each { |x| acc << yield(x) }
+  recv.each { |*x| acc << yield(*x) }
   acc
 end
 
@@ -30,11 +32,53 @@ end
 
 def __enumw_filter_map(recv)
   acc = []
-  recv.each do |x|
-    v = yield(x)
+  recv.each do |*x|
+    v = yield(*x)
     acc << v if v
   end
   acc
+end
+
+def __enumw_sum0(recv)
+  acc = 0
+  recv.each { |x| acc += yield(x) }
+  acc
+end
+
+def __enumw_sum1(recv, init)
+  acc = init
+  recv.each { |x| acc += yield(x) }
+  acc
+end
+
+# (uniq's and sort_by's block take each value as it is made, ahead of the next)
+def __enumw_uniq(recv)
+  seen = {}
+  acc = []
+  recv.each do |x|
+    k = yield(x)
+    unless seen.key?(k)
+      seen[k] = true
+      acc << x
+    end
+  end
+  acc
+end
+
+def __enumw_sort_by(recv)
+  pairs = []
+  recv.each { |x| pairs << [yield(x), x] }
+  pairs.sort_by { |pr| pr[0] }.map { |pr| pr[1] }
+end
+
+# (zip's block takes each tuple as the receiver makes its value; the other side is read by index)
+def __enumw_zip1(recv, other)
+  i = 0
+  recv.each do |x|
+    yield([x, other[i]])
+    i += 1
+  end
+  nil
 end
 
 def __enumw_each_with_object(recv, memo)
@@ -62,13 +106,15 @@ def __enumw_inject1(recv, init)
   acc
 end
 
+# (the answer is the walk's own, as the Enumerator's each with a block gives
+# it: collect's Array of the block's values, select's chosen elements)
 def __enumw_with_index(recv, off = 0)
   i = off
   recv.each do |x|
-    yield x, i
+    r = yield x, i
     i += 1
+    r
   end
-  recv
 end
 
 # str.each_char.with_index { } (and each_line / each_byte / each_codepoint)
@@ -232,6 +278,7 @@ def __strw_chars_first(str)
 end
 
 def __strw_chars_first_n(str, n)
+  n = __enum_count_int(n)
   raise ArgumentError, "attempt to take negative size" if n < 0
   acc = []
   return acc if n == 0
@@ -467,4 +514,48 @@ def __strw_chain_take_while(str, kind, k)
     acc << x
   end
   acc
+end
+
+# any?, all?, none? and one? with a Proc or a Method for the pattern
+# (desugar_quant_callable_pattern): `pattern === element` calls it.
+def __quantc_any(recv, pattern)
+  found = false
+  recv.each do |x|
+    if pattern === x
+      found = true
+      break
+    end
+  end
+  found
+end
+
+def __quantc_all(recv, pattern)
+  result = true
+  recv.each do |x|
+    unless pattern === x
+      result = false
+      break
+    end
+  end
+  result
+end
+
+def __quantc_none(recv, pattern)
+  result = true
+  recv.each do |x|
+    if pattern === x
+      result = false
+      break
+    end
+  end
+  result
+end
+
+def __quantc_one(recv, pattern)
+  n = 0
+  recv.each do |x|
+    n += 1 if pattern === x
+    break if n > 1
+  end
+  n == 1
 end

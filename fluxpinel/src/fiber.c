@@ -24,13 +24,18 @@ typedef struct {
   sp_RbVal recv;         /* to_enum: the receiver and the method it calls */
   const char *meth;
   int kw;                /* to_enum: the last of args is the keywords of the call */
+  FxProc *size;          /* to_enum: the block of the call, which Enumerator#size calls */
+  sp_RbVal self;         /* a Fiber: the instance of a subclass of Fiber that holds it, else nil */
+  unsigned char is_waiter; /* Process.detach waiter thread: exposes #pid from [:pid] */
 } FxFiberData;
 
 static void fx_fiber_data_scan(void *p) {
   FxFiberData *d = (FxFiberData *)p;
   if (d->proc) sp_gc_mark(d->proc);
   if (d->args) sp_gc_mark(d->args);
+  if (d->size) sp_gc_mark(d->size);
   sp_mark_rbval(d->recv);
+  sp_mark_rbval(d->self);
   if (d->meth) sp_mark_string(d->meth);
 }
 
@@ -53,7 +58,21 @@ static FxFiberData *fx_fiber_data(const FxBlock *blk, int kind) {
   d->kind = kind;
   d->recv = sp_box_nil();
   d->meth = NULL;
+  d->self = sp_box_nil();
+  d->is_waiter = 0;
   return d;
+}
+
+static void fx_thread_set_waiter(sp_RbVal thr, sp_int pid) {
+  sp_thread *t = (sp_thread *)thr.v.p;
+  if (t->fiber && t->fiber->user_data) ((FxFiberData *)t->fiber->user_data)->is_waiter = 1;
+  sp_Thread_tls_set(t, sp_sym_intern("pid"), sp_box_int(pid));
+}
+
+static int fx_is_waiter_thread(sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_THREAD || !r.v.p) return 0;
+  sp_thread *t = (sp_thread *)r.v.p;
+  return t->fiber && t->fiber->user_data && ((FxFiberData *)t->fiber->user_data)->is_waiter;
 }
 
 /* The value that resume, Fiber.yield and the like pass: nil, the one
@@ -148,13 +167,38 @@ static void fx_sched_start(void) {
 
 /* At the end of the program: the threads that still run finish first. */
 static void fx_sched_end(void) {
+#if defined(FX_KERNEL) && defined(SP_THREADS)
+  fx_sig_end_begin();
+#endif
   if (fx_sched_started) sp_sched_drain();
 }
 
 /* The exception object that Fiber#raise and Thread#raise inject: no
-   argument, a message, a class with an optional message, or an object. */
+   argument, a message, a class with an optional message, or an object,
+   plus an optional cause: keyword argument. */
 static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
+  int has_cause = 0;
+  sp_RbVal cause = sp_box_nil();
+  SP_GC_ROOT_RBVAL(cause);
+  sp_RbVal rest = sp_box_nil();
+  SP_GC_ROOT_RBVAL(rest);
+  if (argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == L.kwhash) {
+    sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[argc - 1]);
+    sp_RbVal key = sp_box_sym(sp_sym_intern("cause"));
+    if (kw && sp_PolyPolyHash_has_key(kw, key)) {
+      cause = sp_PolyPolyHash_get(kw, key);
+      has_cause = 1;
+      /* the other keywords are one Hash argument, as CRuby passes them */
+      sp_PolyPolyHash *others = sp_PolyPolyHash_dup(kw);
+      rest = sp_box_obj(others, SP_BUILTIN_POLY_POLY_HASH);
+      sp_PolyPolyHash_delete(others, key);
+      if (others->len == 0) argc--;
+      else argv[argc - 1] = rest;
+    }
+    if (has_cause && argc == 0) sp_raise_cls("ArgumentError", "only cause is given with no arguments");
+  }
   sp_RbVal e;
+  if (argc > 3) fx_arity_error(argc, 0, 3, 0);
   if (argc == 0) {
     sp_RbVal m = fx_new_string((const uint8_t *)"unhandled exception", 19);
     SP_GC_ROOT_RBVAL(m);
@@ -162,19 +206,45 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
   } else if (fx_is_string(argv[0])) {
     e = fx_send(fx_class_box(fx_builtin("RuntimeError")), "new", 1, argv);
   } else if (argv[0].tag == SP_TAG_CLASS) {
-    e = fx_send(argv[0], "new", argc > 1 ? 1 : 0, argv + 1);
+    e = fx_exc_of_class(argv[0], argc, argv);
   } else {
     e = argv[0];
+    if (argc > 1 && fx_is_exc(e)) e = fx_send(e, "exception", 1, argv + 1);
   }
+  /* NULL: a return or break out of new or exception goes on, with no raise */
+  if (L.ctl != FX_CTL_NONE) return NULL;
   if (!fx_is_exc(e)) sp_raise_cls("TypeError", "exception class/object expected");
-  return (sp_Exception *)e.v.p;
+  SP_GC_ROOT_RBVAL(e);
+  fx_exc_given_bt(e, argc, argv);
+  if (L.ctl != FX_CTL_NONE) return NULL;
+  void *cz = NULL;
+  if (has_cause) {
+    if (cause.tag != SP_TAG_NIL && !fx_is_exc(cause)) sp_raise_cls("TypeError", "exception object expected");
+    cz = cause.tag == SP_TAG_NIL ? NULL : cause.v.p;
+  }
+  SP_GC_ROOT(cz);
+  sp_Exception *ex = (sp_Exception *)e.v.p;
+  SP_GC_ROOT(ex);
+  return sp_exc_prepare_cause(ex->cls_name, sp_exc_message(ex), ex, has_cause, cz);
 }
 
 /* The block of C that to_enum's method yields to: each value goes to the
    Enumerator, as `y << v` does */
+/* (several values are marked as one step's, for next_values) */
 static sp_RbVal fx_toenum_step(void *ctx, int argc, sp_RbVal *argv) {
   (void)ctx;
-  return sp_Fiber_yield(fx_fiber_pack(argc, argv));
+  sp_RbVal v;
+  if (argc < 2) v = fx_fiber_pack(argc, argv);
+  else {
+    sp_PolyArray *a = sp_PolyArray_new_pack();
+    SP_GC_ROOT(a);
+    for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+    v = sp_box_poly_array(a);
+  }
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal got;
+  FX_YIELD(got = sp_Fiber_yield(v));
+  return got;
 }
 
 /* Kernel#to_enum(meth = :each, *args, **kw) and enum_for: an Enumerator
@@ -185,15 +255,21 @@ static sp_RbVal fx_toenum_step(void *ctx, int argc, sp_RbVal *argv) {
    (#<Enumerator: io:each_line(chomp: true)>); an empty set is no
    argument, as `**{}` passes none. Also the Enumerator of a builtin
    iterator with no block (IO#each_line, global.c). */
+/* The method and receiver of r where it is an Enumerator of to_enum, else NULL */
+static FxFiberData *fx_toenum_data(sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return NULL;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (e->gen != fx_fiber_body || !e->gen_cap) return NULL;
+  FxFiberData *d = (FxFiberData *)e->gen_cap;
+  return d->kind == FX_FIB_TOENUM ? d : NULL;
+}
+
 /* each with a block on an Enumerator of to_enum: the method of the
    receiver with that block, as Enumerator#each calls it. The answer of
    the method is the answer of the call (`a.to_enum.each { }` is a). */
 static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
-  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
-  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
-  if (e->gen != fx_fiber_body || !e->gen_cap) return 0;
-  FxFiberData *d = (FxFiberData *)e->gen_cap;
-  if (d->kind != FX_FIB_TOENUM) return 0;
+  FxFiberData *d = fx_toenum_data(r);
+  if (!d) return 0;
   SP_GC_ROOT(d);
   sp_PolyArray *args = sp_PolyArray_new();
   SP_GC_ROOT(args);
@@ -204,7 +280,172 @@ static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
   return 1;
 }
 
-static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
+/* (on the heap: a method that binds &b keeps a Proc of this block, which may be called after the call has
+   returned) */
+typedef struct {
+  FxProc *blk;   /* the block of with_index or with_object */
+  sp_int idx;
+  sp_RbVal memo;
+  int with_memo;
+} FxWithIndexCtx;
+
+static void fx_with_index_scan(void *p) {
+  sp_gc_mark(((FxWithIndexCtx *)p)->blk);
+  sp_mark_rbval(((FxWithIndexCtx *)p)->memo);
+}
+
+static sp_RbVal fx_with_index_step(void *ctx, int argc, sp_RbVal *argv) {
+  FxWithIndexCtx *wi = (FxWithIndexCtx *)ctx;
+  SP_GC_ROOT(wi);
+  sp_RbVal v = fx_fiber_pack(argc, argv);
+  SP_GC_ROOT_RBVAL(v);
+  return fx_y2(&wi->blk->b, v, wi->with_memo ? wi->memo : sp_box_int(wi->idx++));
+}
+
+static int fx_toenum_with(sp_RbVal r, sp_int from, const sp_RbVal *memo, const FxBlock *blk, sp_RbVal *out) {
+  if (!fx_toenum_data(r)) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal pv = fx_block_proc(blk);
+  SP_GC_ROOT_RBVAL(pv);
+  FxWithIndexCtx *wi = (FxWithIndexCtx *)sp_gc_alloc(sizeof *wi, NULL, fx_with_index_scan);
+  SP_GC_ROOT(wi);
+  wi->blk = (FxProc *)pv.v.p;
+  wi->idx = from;
+  wi->memo = memo ? *memo : sp_box_nil();
+  wi->with_memo = memo != NULL;
+  FxBlock wblk = { .cfn = fx_with_index_step, .ctx = wi };
+  return fx_toenum_each(r, &wblk, out);
+}
+
+static int fx_toenum_with_index(sp_RbVal r, sp_int from, const FxBlock *blk, sp_RbVal *out) {
+  return fx_toenum_with(r, from, NULL, blk, out);
+}
+
+/* Whether d calls a method of fx_blockless_name, directly or through a chain, on a receiver which
+   fx_blockless takes: an each of the program is not passed by */
+static int fx_toenum_blockless(const FxFiberData *d) {
+  while (d && (!strcmp(d->meth, "with_index") || !strcmp(d->meth, "each_with_index") || !strcmp(d->meth, "with_object")))
+    d = fx_toenum_data(d->recv);
+  if (!d || !fx_blockless_name(d->meth) || fx_find_hook(d->recv, d->meth)) return 0;
+  if (!strncmp(d->meth, "transform_", 10)) return fx_is_hash(d->recv);
+  return (fx_is_array(d->recv) || fx_is_hash(d->recv) || fx_is_range(d->recv)) && !fx_find_hook(d->recv, "each");
+}
+
+/* with_object answers the object, and the method still reads what the block answers */
+static int fx_toenum_with_object(sp_RbVal r, sp_RbVal memo, const FxBlock *blk, sp_RbVal *out) {
+  SP_GC_ROOT_RBVAL(memo);
+  if (!fx_toenum_blockless(fx_toenum_data(r)) || !fx_toenum_with(r, 0, &memo, blk, out)) return 0;
+  *out = memo;
+  return 1;
+}
+
+typedef struct {
+  sp_Enumerator *src;
+  sp_int n;
+  int cons;
+} FxRegroupSize;
+
+static void fx_regroup_size_scan(void *p) {
+  FxRegroupSize *s = (FxRegroupSize *)p;
+  if (s->src) sp_gc_mark(s->src);
+}
+
+static sp_int fx_recv_size_fn(void *cap, sp_int argc, sp_int *argv);
+static sp_int fx_toenum_size_fn(void *cap, sp_int argc, sp_int *args) {
+  (void)argc;
+  (void)args;
+  FxFiberData *d = (FxFiberData *)cap;
+  SP_GC_ROOT(d);
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  for (sp_int i = 0; d->args && i < d->args->len; i++) sp_PolyArray_push(a, d->args->data[i]);
+  if (d->kw) L.kwhash = a->data[a->len - 1].v.p;
+  sp_RbVal r = fx_yield_x(&d->size->b, (int)a->len, a->data, 1);
+  L.kwhash = NULL;
+  sp_proc_ret_set(r);
+  return 0;
+}
+
+static sp_int fx_regroup_size_fn(void *cap, sp_int argc, sp_int *args) {
+  (void)argc;
+  (void)args;
+  FxRegroupSize *s = (FxRegroupSize *)cap;
+  SP_GC_ROOT(s);
+  sp_RbVal z = sp_box_nil();
+  if (!fx_toenum_size(sp_box_obj(s->src, SP_BUILTIN_ENUMERATOR), &z)) z = sp_Enumerator_size(s->src);
+  if (L.ctl != FX_CTL_NONE) {
+    sp_proc_ret_set(sp_box_nil());
+    return 0;
+  }
+  SP_GC_ROOT_RBVAL(z);
+  sp_RbVal r = sp_box_nil();
+  if (z.tag == SP_TAG_INT) {
+    sp_int v = z.v.i;
+    if (v <= 0) r = sp_box_int(0);
+    else if (s->cons) r = sp_box_int(v >= s->n ? v - s->n + 1 : 0);
+    else r = sp_box_int(v / s->n + (v % s->n != 0));
+  } else if (z.tag == SP_TAG_BIGINT) {
+    sp_RbVal zero = sp_box_int(0), bn = sp_box_int(s->n);
+    if (sp_poly_truthy(fx_send(z, "<=", 1, &zero))) {
+      r = zero;
+    } else if (s->cons) {
+      if (sp_poly_truthy(fx_send(z, ">=", 1, &bn))) {
+        sp_RbVal diff = fx_send(z, "-", 1, &bn);
+        SP_GC_ROOT_RBVAL(diff);
+        sp_RbVal one = sp_box_int(1);
+        r = fx_send(diff, "+", 1, &one);
+      } else {
+        r = zero;
+      }
+    } else {
+      sp_RbVal one = sp_box_int(1);
+      sp_RbVal q = fx_send(z, "-", 1, &one);
+      SP_GC_ROOT_RBVAL(q);
+      q = fx_send(q, "/", 1, &bn);
+      SP_GC_ROOT_RBVAL(q);
+      r = fx_send(q, "+", 1, &one);
+    }
+  } else if (z.tag == SP_TAG_FLT && isinf(z.v.f) && z.v.f > 0) {
+    r = z;
+  }
+  sp_proc_ret_set(r);
+  return 0;
+}
+
+static int fx_is_size_proc(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_PROC || !v.v.p) return 0;
+  const sp_Proc *p = (const sp_Proc *)v.v.p;
+  return p->fn == (void *)fx_toenum_size_fn || p->fn == (void *)fx_regroup_size_fn || p->fn == (void *)fx_recv_size_fn;
+}
+
+/* Enumerator#size of an Enumerator carrying a Fluxpinel size proc (from
+   to_enum with a size block, or derived via with_index / each_slice /
+   each_cons). */
+static int fx_toenum_size(sp_RbVal r, sp_RbVal *out) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (!fx_is_size_proc(e->size)) return 0;
+  (void)sp_proc_call((sp_Proc *)e->size.v.p, 0, NULL);
+  *out = _sp_proc_poly_ret;
+  return 1;
+}
+
+static void fx_regroup_size_attach(sp_Enumerator *res, sp_Enumerator *src, sp_int n, int cons) {
+  if (!res || !src || !res->gen || !src->gen || res->size.tag != SP_TAG_NIL || src->size.tag == SP_TAG_NIL) return;
+  if (src->size_nil && !fx_is_size_proc(src->size)) return;
+  SP_GC_ROOT(res);
+  SP_GC_ROOT(src);
+  FxRegroupSize *s = (FxRegroupSize *)sp_gc_alloc(sizeof *s, NULL, fx_regroup_size_scan);
+  s->src = src;
+  s->n = n;
+  s->cons = cons;
+  SP_GC_ROOT(s);
+  sp_RbVal sz = sp_box_proc(sp_proc_new((void *)fx_regroup_size_fn, s, sp_bm_cap_scan));
+  sp_gc_wb(res);
+  res->size = sz;
+}
+
+static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk) {
   SP_GC_ROOT_RBVAL(recv);
   /* a String of the heap: the scan of d marks it */
   const char *meth = sp_sprintf("%s", argc ? fx_name_arg(argv[0]) : "each");
@@ -219,11 +460,15 @@ static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
   d->recv = recv;
   d->meth = meth;
   d->kw = kw;
+  d->size = NULL;
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   for (int i = 1; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+  FxProc *sz = blk ? fx_fiber_proc(blk) : NULL;
+  SP_GC_ROOT(sz);
   sp_gc_wb(d);
   d->args = a;
+  d->size = sz;
   const char *label = meth;
   SP_GC_ROOT_STR(label);
   if (argc > 1) {
@@ -237,13 +482,136 @@ static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
     }
     label = sp_sprintf("%s(%s)", meth, in);
   }
-  sp_Enumerator *e = sp_Enumerator_new_gen(fx_fiber_body, d, sp_box_nil());
+  sp_RbVal size = sp_box_nil();
+  SP_GC_ROOT_RBVAL(size);
+  if (sz) size = sp_box_proc(sp_proc_new((void *)fx_toenum_size_fn, d, sp_bm_cap_scan));
+  sp_Enumerator *e = sp_Enumerator_new_gen(fx_fiber_body, d, size);
   SP_GC_ROOT(e);
   sp_enum_with_src(e, recv, label);
+  e->yields_pair = SP_PAIR_PACKED;
   return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
 }
 
+static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
+  return fx_to_enum_b(recv, argc, argv, NULL);
+}
+
+/* Enumerator#size of a blockless call: the size of the receiver, or of the Enumerator under a with_index */
+static sp_int fx_recv_size_fn(void *cap, sp_int argc, sp_int *argv) {
+  (void)argc; (void)argv;
+  const FxFiberData *d = (const FxFiberData *)cap;
+  sp_RbVal r = d->recv, n;
+  if (fx_is_range(r)) {
+    const sp_Range *g = (const sp_Range *)r.v.p;
+    if (g->nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    if (g->noend || (g->fe && g->fend == HUGE_VAL)) n = sp_box_float(HUGE_VAL);
+    else {
+      sp_int c = g->last - g->first + (g->excl ? 0 : 1);
+      n = sp_box_int(c > 0 ? c : 0);
+    }
+  } else if (fx_is_hash(r) && !strncmp(d->meth, "transform_", 10)) n = sp_box_int(sp_poly_length(r));
+  else n = fx_send(r, "size", 0, NULL);
+  sp_proc_ret_set(n);
+  return 0;
+}
+
+static void fx_recv_size_attach(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_RbVal size = sp_box_proc(sp_proc_new((void *)fx_recv_size_fn, e->gen_cap, sp_bm_cap_scan));
+  sp_gc_wb(e);
+  e->size = size;
+}
+
+static sp_int fx_loop_size_fn(void *cap, sp_int argc, sp_int *argv) {
+  (void)cap; (void)argc; (void)argv;
+  sp_proc_ret_set(sp_box_float(HUGE_VAL));
+  return 0;
+}
+
+/* loop with no block: the Enumerator of enum_for(:loop), of size Infinity */
+static sp_RbVal fx_loop_enum(sp_RbVal recv) {
+  SP_GC_ROOT_RBVAL(recv);
+  sp_RbVal sym = sp_box_sym(sp_sym_intern("loop"));
+  sp_RbVal e = fx_to_enum(recv, 1, &sym);
+  SP_GC_ROOT_RBVAL(e);
+  sp_Enumerator *en = (sp_Enumerator *)e.v.p;
+  sp_RbVal size = sp_box_proc(sp_proc_new((void *)fx_loop_size_fn, en->gen_cap, sp_bm_cap_scan));
+  sp_gc_wb(en);
+  en->size = size;
+  return e;
+}
+
+/* recv.enum_for(:each_with_object, memo), which inspects memo when it is inspected and not before */
+static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized) {
+  SP_GC_ROOT_RBVAL(recv);
+  SP_GC_ROOT_RBVAL(memo);
+  sp_RbVal meth = sp_box_sym(sp_sym_intern("each_with_object"));
+  sp_RbVal e = fx_to_enum(recv, 1, &meth);
+  SP_GC_ROOT_RBVAL(e);
+  sp_Enumerator *en = (sp_Enumerator *)e.v.p;
+  sp_PolyArray_push(((FxFiberData *)en->gen_cap)->args, memo);
+  sp_enum_set_insp(en, recv, SPL("each_with_object"), 1, memo);
+  if (sized) fx_recv_size_attach(en);
+  return e;
+}
+
+/* Whether d calls each_with_object or a method of fx_blockless_name, directly or through a chain */
+static int fx_toenum_chained(const FxFiberData *d) {
+  if (fx_toenum_blockless(d)) return 1;
+  while (d && (!strcmp(d->meth, "with_index") || !strcmp(d->meth, "each_with_index"))) d = fx_toenum_data(d->recv);
+  return d && !strcmp(d->meth, "each_with_object");
+}
+
+/* with_index, each_with_index and with_object with no block on such an Enumerator: an Enumerator of that
+   call, so that a block given to it later reaches the method as CRuby's does. with_object is taken only
+   over a method which reads what the block answers */
+static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (!strcmp(name, "with_index") ? argc > 1 || (argc == 1 && argv[0].tag != SP_TAG_INT)
+      : !strcmp(name, "with_object") ? argc != 1
+      : strcmp(name, "each_with_index") || argc)
+    return 0;
+  const FxFiberData *d = fx_toenum_data(r);
+  if (!fx_toenum_chained(d)) return 0;
+  if (argc && !strcmp(name, "with_object")) {
+    while (d && strcmp(d->meth, "each_with_object")) d = fx_toenum_data(d->recv);
+    if (d) return 0;
+  }
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(name)), argc ? argv[0] : sp_box_nil() };
+  SP_GC_ROOT_RBVAL(args[1]);
+  *out = fx_to_enum(r, argc + 1, args);
+  fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  return 1;
+}
+
 /* ---- the class methods ---- */
+
+static sp_RbVal fx_interrupt_body(void *ctx) {
+  sp_RbVal arg = sp_box_nil();
+  return fx_yield((const FxBlock *)ctx, 1, &arg);
+}
+
+static sp_RbVal fx_handle_interrupt(sp_RbVal mask, const FxBlock *blk) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(mask);
+  if (!(mask.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(mask.cls_id))) {
+    sp_PolyPolyHash *h = fx_hash_arg(mask);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    if (h) mask = fx_hash_box(h);
+  }
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    sp_RbVal result = sp_Thread_handle_interrupt(mask, fx_interrupt_body, (void *)blk);
+    sp_exc_top--;
+    return result;
+  }
+  FX_TRY_LANDED(depth);
+  /* An interrupt at the end of the block can replace a break or return. */
+  L.ctl = FX_CTL_NONE;
+  if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+  fx_reraise(fx_caught());
+}
 
 static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
@@ -260,8 +628,12 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
       *out = sp_box_obj(f, SP_BUILTIN_FIBER);
       return 1;
     }
-    if (FX_IS("yield")) { *out = sp_Fiber_yield(fx_fiber_pack(argc, argv)); return 1; }
-    if (FX_IS("current") && argc == 0) { *out = sp_box_obj(sp_fiber_current, SP_BUILTIN_FIBER); return 1; }
+    if (FX_IS("yield")) { FX_YIELD(*out = sp_Fiber_yield(fx_fiber_pack(argc, argv))); return 1; }
+    if (FX_IS("current") && argc == 0) {
+      const FxFiberData *d = sp_fiber_current->body == fx_fiber_body ? (const FxFiberData *)sp_fiber_current->user_data : NULL;
+      *out = d && d->self.tag != SP_TAG_NIL ? d->self : sp_box_obj(sp_fiber_current, SP_BUILTIN_FIBER);
+      return 1;
+    }
     if (FX_IS("[]") && argc == 1 && argv[0].tag == SP_TAG_SYM) {
       *out = sp_Fiber_storage_get(sp_fiber_current, (sp_sym)argv[0].v.i);
       return 1;
@@ -273,9 +645,26 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     }
     return 0;
   }
+  if (!strcmp(cn, "Thread") && FX_IS("each_caller_location"))
+    return fx_each_caller_location(argc, argv, blk, out);
   /* the main thread exists once the scheduler runs */
   if (!strncmp(cn, "Thread", 6)) fx_sched_start();
   if (!strcmp(cn, "Thread")) {
+    if (FX_IS("handle_interrupt")) {
+      if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+      if (!blk) sp_raise_cls("ArgumentError", "block is needed.");
+      *out = fx_handle_interrupt(argv[0], blk);
+      return 1;
+    }
+    if (FX_IS("pending_interrupt?")) {
+      if (argc > 1) {
+        if (sp_Thread_pending_interrupt_p(0, sp_box_nil())) fx_arity_error(argc, 0, 1, 0);
+        *out = sp_box_bool(0);
+      } else {
+        *out = sp_box_bool(sp_Thread_pending_interrupt_p(argc, argc ? argv[0] : sp_box_nil()));
+      }
+      return 1;
+    }
     if (FX_IS("new") || FX_IS("start") || FX_IS("fork")) {
       if (!blk) sp_raise_cls("ThreadError", "must be called with a block");
       FxFiberData *d = fx_fiber_data(blk, FX_FIB_THREAD);
@@ -306,6 +695,7 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     }
     if (FX_IS("current") && argc == 0) { *out = sp_box_obj(sp_Thread_current(), SP_BUILTIN_THREAD); return 1; }
     if (FX_IS("main") && argc == 0) { *out = sp_box_obj(sp_Thread_main(), SP_BUILTIN_THREAD); return 1; }
+    if (FX_IS("stop") && argc == 0) { FX_UNLOCKED(sp_Thread_stop()); *out = sp_box_nil(); return 1; }
     if (FX_IS("pass") && argc == 0) { FX_UNLOCKED(sp_Thread_pass()); *out = sp_box_nil(); return 1; }
     if (FX_IS("list") && argc == 0) {
       sp_PolyArray *a = sp_PolyArray_new();
@@ -369,6 +759,200 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
   return 0;
 }
 
+/* a thread made as the runtime makes it, for the waiter of Process.detach:
+   a Thread.new that the program redefines is not called */
+static sp_RbVal fx_thread_spawn(const FxBlock *blk) {
+  sp_RbVal out = sp_box_nil();
+  fx_fiber_class(fx_builtin("Thread"), "new", 0, NULL, blk, &out);
+  return out;
+}
+
+/* ---- an instance of a subclass of a class of the runtime ---- */
+
+/* The kind of the class: 2 for a subclass of Thread::Queue, 3 for one of
+   Thread::SizedQueue, 4 for Fiber, 5 for Monitor, 6 for OpenStruct, 7 for
+   Enumerator, else 1. The instance is an object of the program that holds an
+   instance of the runtime class in a slot named "queue" (no @, so
+   instance_variables and inspect skip it), and the methods of that class run
+   on it. */
+static int fx_queue_kind(FxClass *k) {
+  if (k->qkind) return k->qkind;
+  int kind = 1, ruby = 0;
+  for (const FxClass *s = k; s; s = s->super) {
+    /* Lazy and Chain are Enumerator subclasses that Fluxpinel writes in Ruby */
+    if (!strcmp(s->name, "Enumerator::Lazy") || !strcmp(s->name, "Enumerator::Chain")) ruby = 1;
+    if (s == k || kind != 1 || s->cls_id >= FX_CLS_BASE) continue;
+    if (!strcmp(s->name, "Thread::Queue")) kind = 2;
+    else if (!strcmp(s->name, "Thread::SizedQueue")) kind = 3;
+    else if (!strcmp(s->name, "Fiber")) kind = 4;
+    else if (!strcmp(s->name, "Monitor")) kind = 5;
+    else if (!strcmp(s->name, "OpenStruct")) kind = 6;
+    else if (!strcmp(s->name, "Enumerator")) kind = 7;
+  }
+  return k->qkind = ruby ? 1 : kind;
+}
+
+static sp_RbVal fx_queue_inner(sp_RbVal self) {
+  sp_sym slot = sp_sym_intern("queue");
+  if (!fx_ivar_defined(self, slot)) {
+    if (fx_queue_kind(fx_class_of(self)) == 4) sp_raise_cls("FiberError", "uninitialized fiber");
+    fx_queue_init(self, 0, NULL, NULL);
+  }
+  return fx_ivar_get(self, slot);
+}
+
+/* The instance an OpenStruct or an Enumerator subclass's object holds, else nil */
+static sp_RbVal fx_native_held(sp_RbVal v) {
+  if (!fx_is_fx_object(v) || fx_queue_kind(fx_class_of(v)) < 6) return sp_box_nil();
+  return fx_queue_inner(v);
+}
+/* a dup or clone has its own held instance, frozen where the clone is */
+static void fx_native_copy(sp_RbVal cp) {
+  SP_GC_ROOT_RBVAL(cp);
+  sp_RbVal in = fx_native_held(cp);
+  if (in.tag == SP_TAG_NIL) return;
+  SP_GC_ROOT_RBVAL(in);
+  fx_ivar_set(cp, sp_sym_intern("queue"), fx_send(in, "dup", 0, NULL));
+}
+static void fx_native_freeze(sp_RbVal v) {
+  sp_RbVal in = fx_native_held(v), tmp = sp_box_nil();
+  if (in.tag != SP_TAG_NIL) fx_builtin_call_0(in, "freeze", 0, NULL, NULL, &tmp);
+}
+/* Enumerable's methods, which run the object's own each where its class has one */
+static int fx_enum_name(const char *name) {
+  static const char *const names[] = {
+    "all?", "any?", "chain", "chunk", "chunk_while", "collect", "collect_concat", "compact", "count", "cycle",
+    "detect", "drop", "drop_while", "each_cons", "each_entry", "each_slice", "each_with_index", "each_with_object",
+    "entries", "filter", "filter_map", "find", "find_all", "find_index", "first", "flat_map", "grep", "grep_v",
+    "group_by", "include?", "inject", "lazy", "map", "max", "max_by", "member?", "min", "min_by", "minmax",
+    "minmax_by", "none?", "one?", "partition", "reduce", "reject", "reverse_each", "select", "slice_after",
+    "slice_before", "slice_when", "sort", "sort_by", "sum", "take", "take_while", "tally", "to_a", "to_h",
+    "to_set", "uniq", "zip", NULL };
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
+/* The initialize of the runtime class (Thread::Queue takes an Array of the
+   items, Thread::SizedQueue the limit, Fiber the block): the instance that
+   the object holds. */
+static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  SP_GC_ROOT_RBVAL(self);
+  int kind = fx_queue_kind(fx_class_of(self));
+  if (kind == 4) {
+    sp_RbVal in = sp_box_nil();
+    SP_GC_ROOT_RBVAL(in);
+    fx_fiber_class(fx_builtin("Fiber"), "new", argc, argv, blk, &in);
+    FxFiberData *d = (FxFiberData *)((sp_Fiber *)in.v.p)->user_data;
+    sp_gc_wb(d);
+    d->self = self;
+    fx_ivar_set(self, sp_sym_intern("queue"), in);
+    return;
+  }
+  /* (a program's method_missing comes ahead of OpenStruct's own, which the held instance would not give way to) */
+  if (kind == 6) {
+    FxClass *lk = fx_lookup_class(self);
+    if (fx_find_method(lk, sp_sym_intern("method_missing")) || fx_find_method(lk, sp_sym_intern("respond_to_missing?")))
+      fx_gap("instance of a subclass of OpenStruct with method_missing");
+  }
+  if (kind == 3 && argc == 0) sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1)");
+  static const char *const cls[] = { "", "", "Thread::Queue", "Thread::SizedQueue", "", "Monitor", "OpenStruct", "Enumerator" };
+  sp_RbVal in = fx_send_b(fx_class_box(fx_builtin(cls[kind])), "new", argc, argv, blk);
+  SP_GC_ROOT_RBVAL(in);
+  fx_ivar_set(self, sp_sym_intern("queue"), in);
+}
+
+/* The methods that stay on the object of the program: those of Object and
+   Kernel, which the held instance would answer about itself. */
+static int fx_native_own(const char *name) {
+  static const char *const own[] = {
+    "class", "is_a?", "kind_of?", "instance_of?", "send", "__send__", "public_send", "object_id", "__id__",
+    "instance_variable_get", "instance_variable_set", "instance_variables", "instance_variable_defined?",
+    "remove_instance_variable", "nil?", "frozen?", "freeze", "dup", "clone", "tap", "then", "yield_self", "method",
+    "methods", "public_methods", "singleton_methods", "singleton_class", "extend", "instance_eval", "instance_exec",
+    "equal?", "!", "!=", "itself", "display", "define_singleton_method", "public_method", "singleton_method", "=~",
+    "===", "to_enum", "enum_for", NULL };
+  for (int i = 0; own[i]; i++)
+    if (!strcmp(name, own[i])) return 1;
+  return 0;
+}
+
+/* Whether the class of the kind answers the method with the held instance. */
+static int fx_native_hit(int kind, const char *name) {
+  static const char *const queue[] = { "push", "<<", "enq", "pop", "shift", "deq", "close", "closed?", "empty?",
+                                       "size", "length", "num_waiting", "clear", "max", "max=", NULL };
+  static const char *const monitor[] = { "enter", "exit", "try_enter", "mon_enter", "mon_exit", "mon_try_enter",
+                                         "try_mon_enter", "synchronize", "mon_synchronize", "new_cond",
+                                         "mon_locked?", "mon_owned?", "mon_check_owner", "wait_for_cond", NULL };
+  const char *const *names = kind == 4 ? fx_fibersub_names : kind == 5 ? monitor : queue;
+  if (kind >= 6) return !fx_native_own(name) && strcmp(name, "initialize");
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
+/* A method of the runtime class on an instance of such a subclass: the held
+   instance answers it, and an answer that is that instance is the object. */
+static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                             sp_RbVal *out) {
+  /* the cached kind of the class of the object, ahead of the name tests */
+  const FxClass *ck = fx_class_by_id(self.cls_id);
+  int kind = ck->qkind ? ck->qkind : fx_queue_kind(fx_class_by_id(self.cls_id));
+  if (kind == 1) return 0;
+  int fib = kind == 4;
+  /* a copy of a held instance has no initialize_copy: CRuby's NoMethodError
+     for a Queue or a Fiber, a Monitor copies */
+  if (kind <= 4 && (!strcmp(name, "dup") || !strcmp(name, "clone"))) {
+    sp_RbVal st = self;
+    fx_no_method_args(st, "initialize_copy", 0, NULL, FX_MISS_METHOD);
+  }
+  /* (an OpenStruct's != is the negation of its ==; an Enumerator's == is the object's identity) */
+  int ne = kind == 6 && argc == 1 && !strcmp(name, "!=");
+  if (ne) name = "==";
+  if (kind == 7 && (!strcmp(name, "==") || !strcmp(name, "eql?") || !strcmp(name, "hash"))) return 0;
+  if (!ne && !fx_native_hit(kind, name)) return 0;
+  SP_GC_ROOT_RBVAL(self);
+  sp_RbVal in = kind == 7 && fx_enum_name(name) && fx_find_method(fx_lookup_class(self), sp_sym_intern("each"))
+                  ? fx_send(self, "to_enum", 0, NULL) : fx_queue_inner(self);
+  SP_GC_ROOT_RBVAL(in);
+  /* an argument that is itself such an object compares by what it holds */
+  sp_RbVal other = argc == 1 ? argv[0] : sp_box_nil();
+  if (kind == 6 && argc == 1 && (!strcmp(name, "==") || !strcmp(name, "eql?")) && fx_is_fx_object(other) &&
+      fx_class_by_id(other.cls_id)->qkind == 6) {
+    SP_GC_ROOT_RBVAL(other);
+    other = fx_queue_inner(other);
+    SP_GC_ROOT_RBVAL(other);
+    argv = &other;
+  }
+  if (!fx_builtin_call(in, name, argc, argv, blk, out)) return 0;
+  if (ne) { *out = sp_box_bool(!sp_poly_truthy(*out)); return 1; }
+  /* (each with a block of a generator returns what the generator's block did) */
+  if (kind == 7 && blk && !argc && !strcmp(name, "each") && ((sp_Enumerator *)in.v.p)->gen) {
+    *out = ((sp_Enumerator *)in.v.p)->gen_result;
+    return 1;
+  }
+  /* "#<Fiber:0x..." under the name of the class of the instance */
+  if (fib && (!strcmp(name, "inspect") || !strcmp(name, "to_s"))) {
+    const char *s = sp_poly_recv_s(*out, name);
+    if (!strncmp(s, "#<Fiber:", 8)) *out = sp_box_str_new(sp_sprintf("#<%s:%s", ck->name, s + 8));
+    return 1;
+  }
+  if (out->tag == SP_TAG_OBJ && out->v.p == in.v.p) *out = self;
+  /* (and so does an Enumerator's) */
+  if (kind == 7 && (!strcmp(name, "inspect") || !strcmp(name, "to_s")) && fx_is_string(*out)) {
+    const char *t = sp_poly_recv_s(*out, name);
+    if (!strncmp(t, "#<Enumerator: ", 14))
+      *out = sp_box_str_new(sp_sprintf("#<%s: %s", fx_class_of(self)->name, t + 14));
+  }
+  /* the text of an OpenStruct names the class of the object */
+  if (kind == 6 && (!strcmp(name, "inspect") || !strcmp(name, "to_s")) && fx_is_string(*out)) {
+    const char *t = sp_poly_recv_s(*out, name);
+    if (!strncmp(t, "#<OpenStruct", 12))
+      *out = sp_box_str_new(sp_sprintf("#<%s%s", fx_class_of(self)->name, t + 12));
+  }
+  return 1;
+}
+
 /* ---- the instance methods ---- */
 
 static int fx_fiber_is(sp_RbVal v, sp_int cls) {
@@ -399,6 +983,15 @@ static sp_RbVal fx_synchronize(sp_mutex *m, const FxBlock *blk) {
   return v;
 }
 
+static sp_sym fx_thread_key(sp_RbVal v, const char *name) {
+  if (v.tag == SP_TAG_SYM) return (sp_sym)v.v.i;
+  if (fx_is_string(v)) {
+    const char *s = sp_poly_recv_s(v, name);
+    return sp_sym_intern_n(s, sp_str_byte_len(s));
+  }
+  return sp_thread_local_key(v);
+}
+
 static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) {
@@ -409,10 +1002,11 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   switch (r.cls_id) {
   case SP_BUILTIN_FIBER: {
     sp_Fiber *f = (sp_Fiber *)r.v.p;
-    if (FX_IS("resume")) { *out = sp_Fiber_resume_n(f, fx_fiber_pack(argc, argv), argc); return 1; }
-    if (FX_IS("transfer")) { *out = sp_Fiber_transfer_n(f, fx_fiber_pack(argc, argv), argc); return 1; }
+    if (FX_IS("resume")) { FX_SWITCH(*out = sp_Fiber_resume_n(f, fx_fiber_pack(argc, argv), argc)); return 1; }
+    if (FX_IS("transfer")) { FX_SWITCH(*out = sp_Fiber_transfer_n(f, fx_fiber_pack(argc, argv), argc)); return 1; }
     if (FX_IS("raise")) {
       sp_Exception *e = fx_fiber_exc(argc, argv);
+      if (!e) { *out = sp_box_nil(); return 1; }
       SP_GC_ROOT(e);
       *out = sp_Fiber_raise(f, e->cls_name, sp_exc_message(e), e);
       return 1;
@@ -421,22 +1015,60 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   }
   case SP_BUILTIN_THREAD: {
     sp_thread *t = (sp_thread *)r.v.p;
+    if (FX_IS("pid") && fx_is_waiter_thread(r)) {
+      if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+      *out = sp_Thread_tls_get(t, sp_sym_intern("pid"));
+      return 1;
+    }
     if (FX_IS("raise")) {
       sp_Exception *e = fx_fiber_exc(argc, argv);
+      if (!e) { *out = sp_box_nil(); return 1; }
       SP_GC_ROOT(e);
       sp_Thread_raise(t, e->cls_name, sp_exc_message(e), e);
       *out = sp_box_nil();
       return 1;
     }
-    /* the fiber-local slots, by a Symbol or a String */
-    if ((FX_IS("[]") || FX_IS("key?")) && argc == 1 && fx_is_string(argv[0])) {
-      sp_sym k = sp_sym_intern(sp_poly_recv_s(argv[0], name));
+    /* fiber-local slots (t->tls) and thread-local variables (t->tvars). The generated wrapper answers a slot
+       with a Symbol as its key. */
+    int sym_key = argc >= 1 && argv[0].tag == SP_TAG_SYM;
+    if ((FX_IS("[]") || FX_IS("key?")) && !(argc == 1 && sym_key)) {
+      if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+      sp_sym k = fx_thread_key(argv[0], name);
       *out = name[0] == 'k' ? sp_box_bool(sp_Thread_tls_key(t, k)) : sp_Thread_tls_get(t, k);
       return 1;
     }
-    if (FX_IS("[]=") && argc == 2 && fx_is_string(argv[0])) {
-      *out = sp_Thread_tls_set(t, sp_sym_intern(sp_poly_recv_s(argv[0], name)), argv[1]);
+    if (FX_IS("[]=") && !(argc == 2 && sym_key)) {
+      if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+      sp_sym k = fx_thread_key(argv[0], name);
+      *out = sp_Thread_tls_set(t, k, argv[1]);
       return 1;
+    }
+    if (FX_IS("thread_variable_get") || FX_IS("thread_variable?")) {
+      if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+      sp_sym k = fx_thread_key(argv[0], name);
+      int is_q = name[strlen(name) - 1] == '?';
+      *out = is_q ? sp_box_bool(sp_Thread_tvar_key(t, k)) : sp_Thread_tvar_get(t, k);
+      return 1;
+    }
+    if (FX_IS("thread_variable_set")) {
+      if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+      sp_sym k = fx_thread_key(argv[0], name);
+      *out = sp_Thread_tvar_set(t, k, argv[1]);
+      return 1;
+    }
+    if (FX_IS("thread_variables")) {
+      if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+      *out = sp_box_poly_array(sp_Thread_tvar_keys(t));
+      return 1;
+    }
+    if (FX_IS("fetch")) {
+      if (argc < 1 || argc > 2) fx_arity_error(argc, 1, 1, 0);
+      sp_sym k = fx_thread_key(argv[0], name);
+      if (sp_Thread_tls_key(t, k)) { *out = sp_Thread_tls_get(t, k); return 1; }
+      if (blk) { *out = fx_yield(blk, 1, &argv[0]); return 1; }
+      if (argc == 2) { *out = argv[1]; return 1; }
+      sp_exc_stage_recv(r);
+      sp_raise_key_not_found(argv[0]);
     }
     return 0;
   }
@@ -508,7 +1140,7 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     return 0;
   case SP_BUILTIN_YIELDER:
     /* y << v answers y; y.yield(v) answers what the next #feed gives */
-    if (FX_IS("<<") && argc == 1) { sp_Fiber_yield(argv[0]); *out = r; return 1; }
+    if (FX_IS("<<") && argc == 1) { FX_YIELD(sp_Fiber_yield(argv[0])); *out = r; return 1; }
     if (FX_IS("yield") || FX_IS("call")) {
       sp_RbVal v = argc == 1 ? argv[0] : sp_box_nil();
       if (argc > 1) {
@@ -517,7 +1149,7 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
         for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
         v = sp_box_poly_array(a);
       }
-      *out = sp_Fiber_yield(v);
+      FX_YIELD(*out = sp_Fiber_yield(v));
       return 1;
     }
     return 0;
@@ -535,6 +1167,8 @@ static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal 
     *out = sp_box_int(0);
     return 1;
   }
+  if (fx_timesub_of(argv[0]))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into time interval", fx_class_of(argv[0])->name));
   sp_float s = sp_poly_to_f(argv[0]);
   if (s < 0) sp_raise_cls("ArgumentError", "time interval must not be negative");
   FX_UNLOCKED(sp_sleep(s));

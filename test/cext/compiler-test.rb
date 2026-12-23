@@ -89,7 +89,7 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
 end
 # An extension and its program, compiled plain, with shared Strings and under GC
 # stress, each printing what CRuby prints with the same C built by mkmf.
-def cruby_oracle(name, assembly: [])
+def cruby_oracle(name, assembly: [], cc: nil)
   Dir.mktmpdir("spinel-cext-#{name}-") do |tmp|
     source = File.join(ROOT, "test/cext/compiler/#{name}.c")
     program = File.join(ROOT, "test/cext/compiler/#{name}.rb")
@@ -100,7 +100,7 @@ def cruby_oracle(name, assembly: [])
       object_archive: archive)
     FileUtils.cp(program, File.join(tmp, 'program.rb'))
     exe = File.join(tmp, 'program')
-    command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, '-o', exe)
+    command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, *("--cc=#{cc}" if cc), '-o', exe)
     actual = command(exe)
     stressed = command(exe, env: {'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'})
     raise "GC stress changed the #{name} output" unless stressed == actual
@@ -127,26 +127,39 @@ cruby_oracle('types')
 cruby_oracle('arrays')
 cruby_oracle('catch_throw')
 cruby_oracle('sealed')
+cruby_oracle('struct_values')
 cruby_oracle('made')
 cruby_oracle('const_defined')
 cruby_oracle('symbol_ids')
+cruby_oracle('encoding_indexes')
 cruby_oracle('symbol_names')
 cruby_oracle('feed')
 cruby_oracle('formats')
 cruby_oracle('hidden_ivars')
 cruby_oracle('raise_program_class')
 cruby_oracle('conversions')
+# A builtin class is keyed by its name's characters, so a program built by the other compiler family than the runtime keeps CLASS_OF(v) == rb_cString
+def compiler_family(cc)
+  `#{cc} --version 2>&1`.include?('clang') ? :clang : :gcc
+end
+runtime_cc = ENV.fetch('CC', 'cc')
+other_cc = %w[gcc clang].find { |cc| system("command -v #{cc} >/dev/null 2>&1") && compiler_family(cc) != compiler_family(runtime_cc) }
+cruby_oracle('conversions', cc: other_cc) if other_cc
 cruby_oracle('spread_sends')
 cruby_oracle('callback_versions')
 cruby_oracle('string_returns')
 cruby_oracle('yield_next_result')
 cruby_oracle('string_buffers')
+cruby_oracle('string_copies')
+cruby_oracle('object_queries')
 cruby_oracle('text_scan')
 cruby_oracle('private_sends')
 cruby_oracle('st_hashes')
+cruby_oracle('hash_queries')
 cruby_oracle('unsigned_longs')
 cruby_oracle('assembly_sources', assembly: ['assembly_answer.S'])
 cruby_oracle('util_strdup')
+cruby_oracle('integer_queries')
 cruby_oracle('string_constants')
 cruby_oracle('opened_consts')
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'

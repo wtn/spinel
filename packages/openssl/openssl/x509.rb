@@ -6,9 +6,9 @@
 # no argument, the setters (version, serial, subject, issuer, not_before,
 # not_after, public_key), then #sign with an EC or RSA key; and its fields
 # are read back with the same names, from the DER, so a certificate that was
-# loaded and one that was built answer alike. Extensions are not here, to
-# add or to read; neither is the rest of X509 this package does not define,
-# which is CRuby's NoMethodError.
+# loaded and one that was built answer alike. Its extensions are made by an
+# ExtensionFactory; the rest of X509 this package does not define is CRuby's
+# NoMethodError.
 #
 # The PEM is parsed once, in C, where it crosses the boundary, and nothing on
 # the C side outlives the call: there is no X509 * to free and no handle to
@@ -21,11 +21,133 @@ module OpenSSL
     class CertificateError < OpenSSLError
     end
 
-    # What X509::Store#add_cert raises (openssl.rb).
+    # What X509::Store#add_cert and #verify raise (openssl.rb).
     class StoreError < OpenSSLError
     end
 
     class NameError < OpenSSLError
+    end
+
+    class ExtensionError < OpenSSLError
+    end
+
+    # An extension is its DER, as a certificate is, and its readers ask
+    # libcrypto for the name and the printed value, as CRuby's do. One is read
+    # from a certificate, made from a DER or by an ExtensionFactory; the
+    # setters and the form of new that takes a name and a value are not here.
+    class Extension
+      # The DER kept is the extension encoded again, as CRuby's to_der gives
+      # it, so bytes after the extension are not in it.
+      def initialize(der)
+        der = der.__send__(:to_der) if der.respond_to?(:to_der)
+        @der = String.new(OpenSSL.send(:comparison_string, der)).b
+        @der = read("e")
+      end
+
+      def oid = read("o")
+      def value = read("v")
+      def value_der = read("d")
+      def critical? = read("c") == "1"
+      def to_der = @der.dup
+
+      def to_a = [oid, value, critical?]
+      def to_h = { "oid" => oid, "value" => value, "critical" => critical? }
+
+      def to_s
+        str = oid + " = "
+        str << "critical, " if critical?
+        str << value.gsub("\n", ", ")
+      end
+
+      def ==(other)
+        return false unless other.is_a?(Extension)
+        to_der == other.to_der
+      end
+
+      private
+
+      def read(code)
+        out = Native.x509_ext_field(@der, code.ord)
+        raise ExtensionError, Native.last_error if out.empty?
+        out.byteslice(1, out.bytesize - 1)
+      end
+    end
+
+    # Makes extensions from OpenSSL's configuration syntax, with a subject and
+    # an issuer certificate for the values that are computed from them. The
+    # certificates are read when an extension is made, so one not signed yet
+    # serves, with the fields it has by then. CRuby's subject_request, crl and
+    # config are not here.
+    class ExtensionFactory
+      attr_reader :issuer_certificate, :subject_certificate
+
+      def initialize(issuer_cert = nil, subject_cert = nil)
+        @issuer_certificate = nil
+        @subject_certificate = nil
+        self.issuer_certificate = issuer_cert unless issuer_cert.nil?
+        self.subject_certificate = subject_cert unless subject_cert.nil?
+      end
+
+      def issuer_certificate=(cert)
+        @issuer_certificate = Certificate.__check(cert)
+      end
+
+      def subject_certificate=(cert)
+        @subject_certificate = Certificate.__check(cert)
+      end
+
+      def create_ext(oid, value, critical = false)
+        oid = c_string(oid)
+        value = c_string(value)
+        value = "critical," + value if critical
+        subject = @subject_certificate
+        issuer = @issuer_certificate
+        have = (subject ? 1 : 0) | (issuer ? 2 : 0)
+        have |= 4 if subject && subject.equal?(issuer)
+        der = Native.x509_ext_new(subject ? subject.__der : "", subject ? subject.__fields : "",
+                                  issuer ? issuer.__der : "", issuer ? issuer.__fields : "",
+                                  have, oid, value)
+        raise ExtensionError, "#{oid} = #{value}#{Native.last_error}" if der.empty?
+        Extension.new(der)
+      end
+
+      # The name, the value and whether it is critical; or one Array or Hash
+      # of them, or one String, "name = critical, value".
+      def create_extension(*args)
+        if args.size > 1
+          raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 2..3)" if args.size > 3
+          return create_ext(args[0], args[1], args[2])
+        end
+        arg = args[0]
+        case arg
+        when Array then create_ext_from_array(arg)
+        when Hash then create_ext_from_hash(arg)
+        when String then create_ext_from_string(arg)
+        else raise TypeError, "wrong argument type #{arg.class} (expected String, Array or Hash)"
+        end
+      end
+
+      def create_ext_from_array(ary)
+        raise ExtensionError, "unexpected array form" if ary.size > 3
+        create_ext(ary[0], ary[1], ary[2])
+      end
+
+      def create_ext_from_string(str)
+        oid, value = str.split("=", 2)
+        create_ext(oid.to_s.strip, value.to_s.strip)
+      end
+
+      def create_ext_from_hash(hash)
+        create_ext(hash["oid"], hash["value"], hash["critical"])
+      end
+
+      private
+
+      def c_string(value)
+        str = OpenSSL.send(:comparison_string, value)
+        raise ArgumentError, "string contains null byte" if str.include?("\0")
+        "#{str}"
+      end
     end
 
     # A distinguished name, which is its DER, as a certificate is: each entry
@@ -123,6 +245,77 @@ module OpenSSL
         return false unless other.is_a?(Name)
         cmp(other) == 0
       end
+
+      def eql?(other) = other.is_a?(Name) && cmp(other) == 0
+
+      # X509_NAME_hash, 32 bits: format("%08x.0", name.hash) is the file name
+      # c_rehash gives a certificate by its subject.
+      def hash = Native.x509_name_hash(@der, 0)
+
+      def hash_old = Native.x509_name_hash(@der, 1)
+    end
+
+    # The store context a verify_callback is given, as CRuby's
+    # X509::StoreContext has it during that call: the certificate being
+    # verified, its error and depth, and the chain built so far. It reads the
+    # verification record its callback is in, so it is good only until the
+    # callback returns: after that every reader and error= raise, as CRuby's
+    # do ("STORE_CTX is out of scope!").
+    class StoreContext
+      # The record address lives in a one-element array, which copies of this
+      # object share, so expiry reaches every copy and does not depend on
+      # whether the wrapper is frozen.
+      def initialize(slot = 0)
+        @life = [slot]
+      end
+
+      def initialize_copy(_other)
+        raise NoMethodError, "undefined method 'initialize_copy' for an instance of OpenSSL::X509::StoreContext"
+      end
+
+      def __expire
+        @life[0] = 0
+        nil
+      end
+
+      def __slot
+        raise RuntimeError, "STORE_CTX is out of scope!" if @life[0] == 0
+        @life[0]
+      end
+
+      def error
+        Native.vstore_error(__slot)
+      end
+
+      def error=(code)
+        Native.vstore_set_error(__slot, code)
+      end
+
+      def error_string
+        Native.vstore_error_string(__slot)
+      end
+
+      def error_depth
+        Native.vstore_depth(__slot)
+      end
+
+      def current_cert
+        der = Native.vstore_cert_der(__slot)
+        der.empty? ? nil : Certificate.new(der)
+      end
+
+      def chain
+        slot = __slot
+        n = Native.vstore_chain_len(slot)
+        return nil if n == 0
+        certs = []
+        i = 0
+        while i < n
+          certs << Certificate.new(Native.vstore_chain_der(slot, i))
+          i += 1
+        end
+        certs
+      end
     end
 
     class Certificate
@@ -132,6 +325,12 @@ module OpenSSL
       def self.load(data)
         blob = Native.x509_load(data)
         raise CertificateError, Native.last_error if blob.empty?
+        __unpack(blob)
+      end
+
+      # The certificates of a blob as x509_load lays them out, each a 4-byte
+      # big-endian length and its DER; and such a blob of an Array's.
+      def self.__unpack(blob)
         certs = []
         at = 0
         while at < blob.bytesize
@@ -140,6 +339,23 @@ module OpenSSL
           at += 4 + len
         end
         certs
+      end
+
+      def self.__pack(certs)
+        out = "".b
+        return out if certs.nil?
+        raise TypeError, "wrong argument type #{certs.class} (expected Array)" unless certs.is_a?(Array)
+        certs.each do |cert|
+          raise OpenSSLError, "object in array not of class OpenSSL::X509::Certificate" unless cert.is_a?(Certificate)
+          der = cert.to_der
+          out << [der.bytesize].pack("N") << der
+        end
+        out
+      end
+
+      def self.__check(cert)
+        return cert if cert.is_a?(Certificate)
+        raise TypeError, "wrong argument type #{cert.nil? ? "nil" : cert.class} (expected OpenSSL/X509)"
       end
 
       # PEM or DER, as in CRuby, and the DER is what is kept; or nothing, for
@@ -230,6 +446,42 @@ module OpenSSL
         key
       end
 
+      # The certificate's extensions, in its order, each a new Extension.
+      def extensions
+        blob = extension_records
+        exts = []
+        at = 0
+        while at < blob.bytesize
+          len = blob.byteslice(at, 4).unpack1("N")
+          exts << Extension.new(blob.byteslice(at + 4, len))
+          at += 4 + len
+        end
+        exts
+      end
+
+      def add_extension(ext)
+        raise TypeError, "wrong argument type #{ext.nil? ? "nil" : ext.class} (expected OpenSSL/X509/EXTENSION)" unless ext.is_a?(Extension)
+        change("x", extension_records + extension_record(ext))
+        ext
+      end
+
+      # Every one is checked before the certificate changes, as in CRuby.
+      def extensions=(exts)
+        raise TypeError, "wrong argument type #{exts.nil? ? "nil" : exts.class} (expected Array)" unless exts.is_a?(Array)
+        records = "".b
+        exts.each do |ext|
+          raise TypeError, "wrong argument (#{ext.class})! (Expected kind of OpenSSL::X509::Extension)" unless ext.is_a?(Extension)
+          records << extension_record(ext)
+        end
+        change("x", records)
+        exts
+      end
+
+      # The certificate as the C builds one from it: its DER, or its fields
+      # while it has none.
+      def __der = @der || ""
+      def __fields = @der ? "" : field_records
+
       # The certificate's signature algorithm as OpenSSL names it
       # ("sha256WithRSAEncryption", "ecdsa-with-SHA384", "ED25519", ...).
       # An unsigned certificate has none, and raises OpenSSLError as CRuby does.
@@ -272,6 +524,19 @@ module OpenSSL
         else
           @fields[code] = bytes
         end
+      end
+
+      # The extensions as the C reads them, each a 4-byte length and its DER.
+      def extension_records
+        return @fields["x"] || "".b unless @der
+        blob = Native.x509_extensions(@der)
+        raise CertificateError, Native.last_error if blob.empty?
+        blob.byteslice(4, blob.bytesize - 4)
+      end
+
+      def extension_record(ext)
+        der = ext.to_der
+        [der.bytesize].pack("N") + der
       end
 
       def record(code, bytes) = "#{code}#{[bytes.bytesize].pack("N")}".b + bytes.b

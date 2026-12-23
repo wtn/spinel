@@ -134,6 +134,10 @@ static void add_host_libs(Str *cmd, Str *bi, int uses_crypt) {
 #if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
   s_add(cmd, "-lexecinfo ");
   bi_put(bi, "lib", "-lexecinfo");
+#elif defined(__ANDROID__) && __ANDROID_API__ < 33
+  /* bionic has backtrace(3) from API 33: before it, Termux's library */
+  s_add(cmd, "-landroid-execinfo ");
+  bi_put(bi, "lib", "-landroid-execinfo");
 #endif
 #if !defined(__APPLE__) && !defined(__OpenBSD__)
   if (uses_crypt) {
@@ -183,6 +187,12 @@ static int proc_id(void) {
 }
 
 /* Build "<tmpdir>/spinel_<tag>_<pid>_<n><ext>" into `out`. */
+/* The directory the generated C is written in under --file-prefix-map (empty for none), removed at exit once the
+   C in it is */
+static char g_c_tmp_dir[4096];
+static void c_tmp_dir_remove(void) {
+  if (g_c_tmp_dir[0]) rmdir(g_c_tmp_dir);
+}
 static void make_temp_path(char *out, size_t sz, const char *tag, int n, const char *ext) {
   snprintf(out, sz, "%s%cspinel_%s_%d_%d%s", sp_driver_temp_dir(), PATH_SEP, tag, proc_id(), n, ext);
 }
@@ -484,6 +494,30 @@ static int cc_is_clang(const char *cc_cmd) {
   return answer;
 }
 
+/* gcc 11 or 12, whose control-dependent dead code elimination (part of -ftree-dce) drops the condition of a
+   call that has to run, in a function with a setjmp: `[*x]` answered [] for [1], with no warning. Scalar
+   replacement of aggregates (-ftree-sra) gives the code the shape it trips on. gcc 9 and 13 and clang answer
+   right. Both passes are turned off.
+   cc_gnuc: __GNUC__ as probe_target_platform read it, 0 for a compiler that is not gcc, -1 where it did not
+   ask (the plain `cc`): then -dumpversion, which runs no compiler proper ("11", "12.4.0"; clang answers a
+   number of its own). */
+static int cc_gnuc = -1;
+static int cc_dce_loses_calls(const char *cc_cmd) {
+  if (cc_gnuc < 0) {
+    cc_gnuc = 0;
+    char q[1024];
+    snprintf(q, sizeof q, "%s -dumpversion 2>/dev/null", cc_cmd);
+    FILE *fp = popen(q, "r");
+    if (fp) {
+      char line[64] = {0};
+      if (fgets(line, sizeof line, fp)) cc_gnuc = atoi(line);
+      pclose(fp);
+    }
+    if ((cc_gnuc == 11 || cc_gnuc == 12) && cc_is_clang(cc_cmd)) cc_gnuc = 0;
+  }
+  return cc_gnuc == 11 || cc_gnuc == 12;
+}
+
 static void usage(void) {
   fprintf(stderr,
     "Spinel AOT Compiler\n\n"
@@ -507,6 +541,11 @@ static void usage(void) {
     "  -I DIR      Add a feature search root for `require \"name\"` (like ruby -I)\n"
     "  -D NAME[=VALUE]  Define a compile-time constant (NAME=true without =VALUE)\n"
     "              for constant-branch pruning before require resolution and inference\n"
+    "  --embed-file=PATH  Compile a library's whole-file reads of an absolute path into the\n"
+    "              binary (may be given more than once)\n"
+    "  --file-prefix-map OLD=NEW  Write a source path that begins with OLD into the C\n"
+    "              as NEW instead (raise frames, Proc and Method locations, __FILE__,\n"
+    "              __dir__, #line); may be given more than once, the last match wins\n"
     "  --strict-require  Refuse an unresolvable require instead of warning\n"
     "  --emit-rbs  Dump inferred type signatures as RBS (-> app.rbs), no binary\n"
     "  --emit-types Dump per-position inferred types + diagnostics as JSON\n"
@@ -688,6 +727,20 @@ static const char *runtime_archive(const char *csrc, int threads, int wasi, int 
   }
   if (*gc_none) return threads ? "libspinel_rt_mt_nogc.a" : "libspinel_rt_nogc.a";
   return threads ? "libspinel_rt_mt.a" : "libspinel_rt.a";
+}
+
+/* One of the markers that bound spinel's own code in the link (the order
+   is in lib/textmark/sp_fiber_text_end.c): lib/<name>.o as a link input,
+   when the install has it. The fault handler converts nothing in a
+   program linked without all three. Not in the build report: a pack
+   travels sources, and these have none of a package's. */
+static void link_text_mark(Str *cmd, const char *lib_dir, const char *name, int on) {
+  if (!on) return;
+  char p[4096], q[4200];
+  snprintf(p, sizeof p, "%s%c%s.o", lib_dir, PATH_SEP, name);
+  if (access(p, F_OK) != 0) return;
+  snprintf(q, sizeof q, "\"%s\" ", p);
+  s_add(cmd, q);
 }
 
 static void runtime_includes(Str *cmd, Str *bi, const char *lib_dir, int uses_cext) {
@@ -882,12 +935,158 @@ static int incremental_write_dir(const char *cmd, size_t src_at, size_t src_end,
   return rc;
 }
 
+/* The precompiled runtime header. Parsing spinel_rt.h is most of what cc
+   does for a small program (hello world: 75 of clang's 150 ms), so `make`
+   precompiles it (--write-pch) for the flags a default build passes in
+   front of the source (not for --debug, and not in an installation), into <lib>/pch/<hash of those flags>/,
+   with the flags themselves beside it in `flags`. The generated C opens
+   with at most one of the defines below before `#include "spinel_rt.h"`
+   (codegen.c), and each is a header of its own. */
+static const char *const pch_variants[][2] = {
+  { "plain", NULL },
+  { "nopoly", "SP_TU_NO_POLY_RENDER" },
+  { "novalues", "SP_TU_NO_POLY_VALUES" },
+  { "reopen", "SP_TU_REOPENS_BUILTIN_CLASS" },
+};
+#define PCH_VARIANTS ((int)(sizeof pch_variants / sizeof pch_variants[0]))
+
+/* Which of pch_variants the C's preamble is, or -1: it defines more. */
+static int pch_variant_of(const char *csrc) {
+  static const char inc[] = "#include \"spinel_rt.h\"\n";
+  int v = 0;
+  for (const char *p = strchr(csrc, '\n'); p; p = strchr(p, '\n')) {
+    p++;
+    if (!strncmp(p, inc, sizeof inc - 1)) return v;
+    int k = 1;
+    for (; !v && k < PCH_VARIANTS; k++) {
+      char def[64];
+      snprintf(def, sizeof def, "#define %s 1\n", pch_variants[k][1]);
+      if (!strncmp(p, def, strlen(def))) break;
+    }
+    if (v || k == PCH_VARIANTS) return -1;
+    v = k;
+  }
+  return -1;
+}
+
+static void pch_dir(const char *lib_dir, const char *flags, size_t n, char *out, size_t outsz) {
+  uint64_t h = 1469598103934665603ULL;
+  for (size_t i = 0; i < n; i++) { h ^= (unsigned char)flags[i]; h *= 1099511628211ULL; }
+  snprintf(out, outsz, "%s%cpch%c%016llx", lib_dir, PATH_SEP, PATH_SEP, (unsigned long long)h);
+}
+
+/* --write-pch: each variant's header, precompiled with the flags in front of
+   the source (cmd up to src_at), then the flags. */
+static int pch_write(const char *cmd, size_t src_at, const char *lib_dir) {
+  char dir[4096], path[4300], tmp[4300];
+  pch_dir(lib_dir, cmd, src_at, dir, sizeof dir);
+  snprintf(path, sizeof path, "%s%cpch", lib_dir, PATH_SEP);
+  mkdir(path, 0777);
+  mkdir(dir, 0777);
+  for (int v = 0; v < PCH_VARIANTS; v++) {
+    snprintf(path, sizeof path, "%s%c%s", dir, PATH_SEP, pch_variants[v][0]);
+    mkdir(path, 0777);
+    snprintf(path, sizeof path, "%s%c%s%cspinel_rt.h.gch", dir, PATH_SEP, pch_variants[v][0], PATH_SEP);
+    snprintf(tmp, sizeof tmp, "%s.%d", path, proc_id());
+    Str c = {0};
+    s_reserve(&c, src_at);
+    memcpy(c.p, cmd, src_at); c.len = src_at; c.p[c.len] = '\0';
+    if (pch_variants[v][1]) { s_add(&c, "-D"); s_add(&c, pch_variants[v][1]); s_add(&c, "=1 "); }
+    s_add(&c, "-x c-header ");
+    char hdr[4300];
+    snprintf(hdr, sizeof hdr, "%s%cspinel_rt.h", lib_dir, PATH_SEP);
+    s_add_arg(&c, hdr);
+    s_add(&c, "-o ");
+    s_add_arg(&c, tmp);
+    int rc = system(c.p);
+    free(c.p);
+    if (rc != 0 || rename(tmp, path) != 0) { remove(tmp); return 1; }
+  }
+  snprintf(path, sizeof path, "%s%cflags", dir, PATH_SEP);
+  snprintf(tmp, sizeof tmp, "%s.%d", path, proc_id());
+  FILE *f = fopen(tmp, "wb");
+  if (!f) return 1;
+  int ok = fwrite(cmd, 1, src_at, f) == src_at;
+  if (fclose(f) != 0 || !ok || rename(tmp, path) != 0) { remove(tmp); return 1; }
+  return 0;
+}
+
+/* cmd with the precompiled header of `variant` in front of the source, or
+   NULL: none was written for exactly these flags. gcc takes it from a
+   directory searched before lib/ and passes over one it cannot use; clang
+   is handed the file. */
+static char *pch_command(const char *cmd, size_t src_at, const char *lib_dir, int variant, const char *cc_cmd) {
+#if defined(_WIN32)
+  (void)cmd; (void)src_at; (void)lib_dir; (void)variant; (void)cc_cmd;
+  return NULL;
+#else
+  if (variant < 0) return NULL;
+  char dir[4096], path[4300];
+  pch_dir(lib_dir, cmd, src_at, dir, sizeof dir);
+  snprintf(path, sizeof path, "%s%cflags", dir, PATH_SEP);
+  struct stat st;
+  if (stat(path, &st) != 0 || (size_t)st.st_size != src_at) return NULL;
+  FILE *f = fopen(path, "rb");
+  if (!f) return NULL;
+  char *flags = sp_xmalloc(src_at + 1);
+  int same = fread(flags, 1, src_at, f) == src_at && !memcmp(flags, cmd, src_at);
+  fclose(f);
+  free(flags);
+  snprintf(path, sizeof path, "%s%c%s%cspinel_rt.h.gch", dir, PATH_SEP, pch_variants[variant][0], PATH_SEP);
+  if (!same || !file_exists(path)) return NULL;
+  size_t cl = strlen(cc_cmd) + 1;   /* cmd opens with "<cc_cmd> " */
+  Str c = {0};
+  s_reserve(&c, cl);
+  memcpy(c.p, cmd, cl); c.len = cl; c.p[c.len] = '\0';
+  if (cc_is_clang(cc_cmd)) { s_add(&c, "-include-pch "); s_add_arg(&c, path); }
+  else {
+    char inc[4300];
+    snprintf(inc, sizeof inc, "-I%s%c%s", dir, PATH_SEP, pch_variants[variant][0]);
+    s_add_arg(&c, inc);
+  }
+  s_add(&c, cmd + cl);
+  return c.p;
+#endif
+}
+
+/* The single unit, with the precompiled header when there is one. clang
+   fails the compile on a header it cannot use (one changed since it was
+   precompiled, or a compiler update); the compile without it is then the
+   answer, and only a successful attempt's diagnostics are shown. */
+static int cc_single_unit(const char *cmd, const char *pch_cmd) {
+#if !defined(_WIN32)
+  if (pch_cmd) {
+    char errp[4096];
+    make_temp_path(errp, sizeof errp, "pch", 0, ".err");
+    Str c = {0};
+    s_add(&c, pch_cmd);
+    s_add(&c, "2>");
+    s_add_arg(&c, errp);
+    int rc = system(c.p);
+    free(c.p);
+    if (rc == 0) {
+      FILE *f = fopen(errp, "rb");
+      if (f) {
+        char buf[4096]; size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0) fwrite(buf, 1, n, stderr);
+        fclose(f);
+      }
+    }
+    remove(errp);
+    if (rc == 0) return 0;
+  }
+#else
+  (void)pch_cmd;
+#endif
+  return system(cmd);
+}
+
 /* The native step: the single unit, the --jobs split of a large one, or
    with --incremental the unit cache (unit_cache.c). A split or an
    incremental build that fails leaves the single unit to run, unless its
    STRICT variable says the failure is the answer (for tests of the split
    itself). main's cc status. */
-static int cc_native_build(const char *cmd, size_t src_at, size_t src_end, const char *c_path,
+static int cc_native_build(const char *cmd, const char *pch_cmd, size_t src_at, size_t src_end, const char *c_path,
                            int cc_jobs, int target_wasi, int want_g, const char *cc_cmd) {
   int cc_rc = -1;
   if (inc_flags.on) {
@@ -913,7 +1112,7 @@ static int cc_native_build(const char *cmd, size_t src_at, size_t src_end, const
   if (cc_jobs > 1)
     cc_rc = cc_split_build(cmd, src_at, src_end, c_path, cc_jobs);
   if (cc_rc != 0 && !(cc_jobs > 1 && getenv("SPINEL_SPLIT_STRICT")))
-    cc_rc = system(cmd);   /* the single unit, or the fallback */
+    cc_rc = cc_single_unit(cmd, pch_cmd);   /* the single unit, or the fallback */
   return cc_rc;
 }
 
@@ -976,10 +1175,16 @@ static int define_opt(int argc, char **argv, int *i) {
   return 1;
 }
 
+static int cc_os_predefine(const char *line) {
+  return !strncmp(line, "#define __unix__ ", 17) || !strncmp(line, "#define __APPLE__ ", 18) ||
+         !strncmp(line, "#define _WIN32 ", 15) || !strncmp(line, "#define __wasi__ ", 17);
+}
+
 /* Probe target pointer width, i386 flag, and RUBY_PLATFORM (matching
    lib/spinel_rt.h's SP_RUBY_ARCH "-" SP_RUBY_OS) before sp_parse_file runs. */
 static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
-                                         int *target_int_bits, int *target_i386, int *target_apple) {
+                                         int *target_int_bits, int *target_i386, int *target_apple,
+                                         int *cc_excludes_newlib) {
   if (target_wasi) {
     *target_int_bits = 32;
     *target_apple = 0;
@@ -1002,8 +1207,13 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     int probed = 0;
     if (fp) {
       char line[512];
+      int hosted = 0, newlib = 0, gnuc = 0, clang = 0;
       while (fgets(line, sizeof line, fp)) {
         probed = 1;
+        if (!hosted && cc_os_predefine(line)) hosted = 1;
+        if (!strncmp(line, "#define __NEWLIB__ ", 19)) newlib = 1;
+        if (!strncmp(line, "#define __GNUC__ ", 17)) gnuc = atoi(line + 17);
+        else if (!strncmp(line, "#define __clang__ ", 18)) clang = 1;
         static const char k[] = "#define __SIZEOF_POINTER__ ";
         if (!strncmp(line, k, sizeof k - 1)) { int b = atoi(line + sizeof k - 1) * 8; if (b == 32 || b == 64) *target_int_bits = b; }
         else if (!strncmp(line, "#define __x86_64__ ", 19) || !strncmp(line, "#define _M_X64 ", 15)) x64 = 1;
@@ -1019,7 +1229,9 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
         else if (!strncmp(line, "#define __NetBSD__ ", 19)) nbsd = 1;
         else if (!strncmp(line, "#define _WIN32 ", 15)) win32 = 1;
       }
-      pclose(fp);
+      if (probed) cc_gnuc = clang ? 0 : gnuc;
+      int status = pclose(fp);
+      *cc_excludes_newlib = status == 0 && hosted && !newlib;
     }
     if (!probed) {
 #if defined(__APPLE__)
@@ -1119,9 +1331,10 @@ typedef struct {
   int n_rbs_dirs;
   int c_only, stdout_mode, run_mode, dump_ast;
   int print_build;   /* --print-build: emit the build ingredients, run nothing */
+  int write_pch;     /* --write-pch: precompile the runtime header for this build's flags (make) */
   int cc_jobs;       /* --jobs=N: compile the C as N units in parallel (#4847); 0 = auto */
   int emit_rbs, emit_types, emit_symbol_map;
-  int debug, line_map, want_g, profile, warn_widen, check_stores;
+  int debug, line_map, want_g, profile, warn_widen, warn_boxed_builtin, check_stores;
   /* Accumulated -e source and the program ARGV after the -E boundary. */
   Str eval_src;
   int eval_used;
@@ -1238,6 +1451,7 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     else if (sp_streq(a, "--no-line-map")) { o->line_map = 0; i++; }
     else if (sp_streq(a, "--defer-refusals")) { g_opt_defer_refusals = 1; i++; }
     else if (sp_streq(a, "--warn-widen"))  { o->warn_widen = 1; i++; }
+    else if (sp_streq(a, "--warn-boxed-builtin")) { o->warn_boxed_builtin = 1; i++; }
     else if (sp_streq(a, "-w"))            { g_opt_warn_verbose = 1; i++; }
     else if (sp_streq(a, "--check-stores")) { o->check_stores = 1; i++; }
     /* keep every GC root, so a suspected miscompile can be bisected against
@@ -1272,6 +1486,21 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     else if (sp_streq(a, "--ext-entry")) { g_ext_entries = ext_option_value(argc, argv, &i, a); }
     else if (sp_streq(a, "--ext-class")) { g_ext_classes = ext_option_value(argc, argv, &i, a); }
     else if (sp_streq(a, "--ext") && i + 1 < argc) { g_ext_target = argv[i + 1]; i += 2; }
+    else if (!strncmp(a, "--file-prefix-map=", 18) || (sp_streq(a, "--file-prefix-map") && i + 1 < argc)) {
+      const char *spec = a[17] == '=' ? a + 18 : argv[i + 1];
+      if (!codegen_file_prefix_map(spec)) {
+        fprintf(stderr, "spinel: --file-prefix-map %s: needs OLD=NEW\n", spec);
+        *exit_code = 1; return 1;
+      }
+      i += a[17] == '=' ? 1 : 2;
+    }
+    else if (!strncmp(a, "--embed-file=", 13)) {
+      if (!codegen_embed_file(a + 13)) {
+        fprintf(stderr, "spinel: --embed-file=%s: needs a readable regular file (absolute path, at most 1 MiB)\n", a + 13);
+        *exit_code = 1; return 1;
+      }
+      i++;
+    }
     else if (parse_flag(a))                { i++; }
     else if (sp_streq(a, "-c"))            { o->c_only = 1; i++; }
     else if (sp_streq(a, "--timing"))      { set_env("SP_TIMING", "1"); i++; }
@@ -1283,6 +1512,7 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
        option that chose it is accepted and ignored */
     else if (sp_streq(a, "--string-repr=handle")) { i++; }
     else if (sp_streq(a, "--print-build")) { o->print_build = 1; i++; }
+    else if (sp_streq(a, "--write-pch"))   { o->write_pch = 1; i++; }
     else if (sp_streq(a, "-E"))            { o->run_mode = 1; i++; }
     else if (sp_streq(a, "--emit-rbs"))    { o->emit_rbs = 1; i++; }
     else if (sp_streq(a, "--emit-types"))  { o->emit_types = 1; i++; }
@@ -1353,8 +1583,10 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
    explicitly and the seeds would otherwise vanish without a trace (#1792), and
    a file the extractor cannot parse stops the build (#11323). Every --rbs
    goes to one extractor run, which is how spin names a project's sidecars
-   one by one when the tree also holds an --emit-rbs dump. */
-static int extract_rbs_seeds(const char *argv0, const char **rbs_dirs, int n_rbs_dirs) {
+   one by one when the tree also holds an --emit-rbs dump. Under --emit-rbs
+   the extractor also lists every member the files declare (--decls), which
+   the emitted file leaves out. */
+static int extract_rbs_seeds(const char *argv0, const char **rbs_dirs, int n_rbs_dirs, int emit_rbs) {
   if (n_rbs_dirs == 0) return 0;
   Str names; memset(&names, 0, sizeof names);
   for (int ri = 0; ri < n_rbs_dirs; ri++) { if (ri) s_add(&names, " "); s_add(&names, rbs_dirs[ri]); }
@@ -1373,9 +1605,10 @@ static int extract_rbs_seeds(const char *argv0, const char **rbs_dirs, int n_rbs
   /* DIR goes to the extractor as an argument, so a `$`, backtick or
      `"` in it is part of the path */
   extern char **environ;
-  char **args = sp_xmalloc(sizeof(char *) * (size_t)(n_rbs_dirs + 3));
+  char **args = sp_xmalloc(sizeof(char *) * (size_t)(n_rbs_dirs + 4));
   int na = 0;
   args[na++] = extractor;
+  if (emit_rbs) args[na++] = "--decls";
   /* each seed preceded by its .rbs position, which a disagreement with
      an inline RBS annotation names */
   if (sp_inline_rbs_enabled) args[na++] = "--positions";
@@ -1429,6 +1662,8 @@ static int configure_emit_opts(const CliOpts *o, const char *basename, char *emi
   /* --warn-widen places each warning at its slot, which needs the parser's
      positions: forced past --no-line-map, as --emit-types forces them. */
   if (o->warn_widen) { g_opt_line_map = 1; g_opt_warn_widen = 1; }
+  /* --warn-boxed-builtin places each warning at its call, the same way */
+  if (o->warn_boxed_builtin) { g_opt_line_map = 1; g_opt_warn_boxed_builtin = 1; }
   /* --check-stores reports each store at its Ruby line, so it needs them too */
   if (o->check_stores) { g_opt_line_map = 1; g_opt_check_stores = 1; }
   /* A decision key names its site by position: forced the same way. */
@@ -1509,8 +1744,7 @@ static int probe_newlib(const char *cc_cmd) {
   int newlib = 0, os = 0;
   while (fgets(line, sizeof line, fp)) {
     if (!strncmp(line, "#define __NEWLIB__ ", 19)) newlib = 1;
-    else if (!strncmp(line, "#define __unix__ ", 17) || !strncmp(line, "#define __APPLE__ ", 18) ||
-             !strncmp(line, "#define _WIN32 ", 15) || !strncmp(line, "#define __wasi__ ", 17)) os = 1;
+    else if (cc_os_predefine(line)) os = 1;
   }
   pclose(fp);
   if (!newlib || os) return 0;
@@ -1589,6 +1823,20 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      flag for the runtime and the test harness. */
   s_add(cmd, "-ffp-contract=off ");
   bi_put(bi, "cflag", "-ffp-contract=off");
+  /* A read through an @ivar whose value nothing uses is dropped by the C
+     compiler, so a nil there does not fault and the program goes on; gcc
+     then took the pointer as not NULL from the dropped read on, and a
+     later `@o.nil?` or `@o ? 1 : 2` after an inlined `@o.v` answered as if
+     @o were set. Keep every NULL test: the generated program only (the
+     runtime has no such reads), about 0.6% more instructions on optcarrot.
+     Both gcc and clang take the spelling. common.mk's GEN_FLAGS gives the
+     test harness the same, and --print-build reports it as a cflag. */
+  s_add(cmd, "-fno-delete-null-pointer-checks ");
+  bi_put(bi, "cflag", "-fno-delete-null-pointer-checks");
+  if (cc_dce_loses_calls(o->cc_cmd)) {
+    s_add(cmd, "-fno-tree-sra -fno-tree-dce ");
+    bi_put(bi, "cflag", "-fno-tree-sra"); bi_put(bi, "cflag", "-fno-tree-dce");
+  }
   /* Functions and loop heads on a cache line. A hot loop's speed otherwise
      depends on where the linker happened to put it, which moves with any
      unrelated change to the program: optcarrot swung ~5% between builds of
@@ -1617,7 +1865,8 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      build's remaining work read 30-40% smaller than it was. Lift the cap --
      0 means unlimited in both -- in each compiler's own spelling; an unknown
      -f flag is an error, not a warning (#4152). */
-  s_add(cmd, cc_is_clang(o->cc_cmd) ? "-ferror-limit=0 " : "-fmax-errors=0 ");
+  int cc_clang = !o->print_build && cc_is_clang(o->cc_cmd);
+  if (!o->print_build) s_add(cmd, cc_clang ? "-ferror-limit=0 " : "-fmax-errors=0 ");
   /* gcc's preprocessor keeps where each piece of a system header macro's
      expansion came from, and -E writes that down: every NULL (or stdout, or
      INT64_MAX) a line of the generated C expands gets a line marker into
@@ -1630,7 +1879,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      diagnostic adds about the macro an expression came from go with it. The
      flag is gcc's alone (clang refuses it), so it is asked for where the -f
      spellings above are. */
-  if (!cc_is_clang(o->cc_cmd)) s_add(cmd, "-ftrack-macro-expansion=0 ");
+  if (!o->print_build && !cc_clang) s_add(cmd, "-ftrack-macro-expansion=0 ");
   /* clang stops parsing at 256 nested brackets ("bracket nesting level
      exceeded maximum of 256"), a guard of its own stack against
      pathological input. The generated C nests a statement expression per
@@ -1639,7 +1888,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      `value.as_json(@options) unless @options.empty?`, a delegator's
      `target.send(method, *arguments, &block)`), each ending the build of
      its unit. Lifted, in clang's own spelling; gcc has no such limit. */
-  if (cc_is_clang(o->cc_cmd)) s_add(cmd, "-fbracket-depth=4096 ");
+  if (cc_clang) s_add(cmd, "-fbracket-depth=4096 ");
   /* With #line on, cc reports against the .rb -- but only the LINE is remapped.
      The column is the C one, and a whole Ruby line is emitted as one C line, so
      it routinely lands hundreds of columns past the end of the source line it
@@ -1662,10 +1911,9 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      so which one to pass is a question, and cc_is_clang() is where it is put
      (#4097 passed gcc's to clang and left the build broken for every clang,
      macOS CI included). */
-  if (o->debug || o->line_map) {
+  if (!o->print_build && (o->debug || o->line_map)) {
     s_add(cmd, "-fno-show-column ");
-    s_add(cmd, cc_is_clang(o->cc_cmd) ? "-fno-caret-diagnostics "
-                                      : "-fno-diagnostics-show-caret ");
+    s_add(cmd, cc_clang ? "-fno-caret-diagnostics " : "-fno-diagnostics-show-caret ");
   }
   if (fiber_frame_guard) s_add(cmd, "-Wframe-larger-than=65536 ");
   runtime_includes(cmd, bi, lib_dir, uses_cext);
@@ -1736,10 +1984,35 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   s_add(cmd, ov_define); s_add(cmd, " ");
   if (o->want_g) s_add(cmd, "-g ");
   if (o->profile) s_add(cmd, "-fno-omit-frame-pointer ");
+  /* --file-prefix-map reaches the C compiler too: the debug info's directories and the headers' __FILE__; and the
+     directory of the generated C, a temporary one (g_c_tmp_dir), is "." there, so two builds of a program are the
+     same bytes */
+  const char *fpm_old, *fpm_new;
+  for (int i = 0; codegen_file_prefix_map_at(i, &fpm_old, &fpm_new); i++) {
+    Str fa = {0};
+    s_add(&fa, "-ffile-prefix-map="); s_add(&fa, fpm_old); s_add(&fa, "="); s_add(&fa, fpm_new);
+    s_add_arg(cmd, fa.p);
+    bi_put(bi, "cflag", fa.p);
+    free(fa.p);
+    if (i == 0 && g_c_tmp_dir[0]) {
+      Str ca = {0};
+      s_add(&ca, "-ffile-prefix-map="); s_add(&ca, g_c_tmp_dir); s_add(&ca, "=.");
+      s_add_arg(cmd, ca.p);
+      free(ca.p);
+    }
+  }
   *cc_src_at = cmd->p ? strlen(cmd->p) : 0;   /* the flags before the source */
   s_add_arg(cmd, c_path);
   *cc_src_end = cmd->p ? strlen(cmd->p) : 0;
   bi_put(bi, "source", c_path);
+  /* the markers around spinel's own code: native ELF and Mach-O hosts. A
+     32-bit spinel's -m32 (cc_width_flag) is its own width, which its
+     runtime archive and the markers beside it were built for. */
+  int text_marks = !o->target_wasi && !o->target_em && !cc_newlib;
+#if defined(_WIN32)
+  text_marks = 0;
+#endif
+  link_text_mark(cmd, lib_dir, "sp_fiber_ext_begin", text_marks);
   /* --link objects/archives sit between the generated TU and the runtime
      archive: they reference sp_ runtime symbols, and ld resolves left to
      right. --link -l flags go after -lm below, where DSOs belong. */
@@ -1834,6 +2107,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
     }
     free(toks);
   }
+  link_text_mark(cmd, lib_dir, "sp_fiber_ext_end", text_marks);
   /* --no-bigint: the bigint entry points, each raising, ahead of the archive,
      so its sp_bigint.o (the arbitrary-precision code the runtime's Bignum
      branches name) stays out of the link (lib/nobigint/sp_bigint_none.c) */
@@ -1844,6 +2118,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   }
   snprintf(tmp, sizeof tmp, "\"%s%c%s\" ", lib_dir, PATH_SEP, rt_lib); s_add(cmd, tmp);
   { char rtp[4096]; snprintf(rtp, sizeof rtp, "%s%c%s", lib_dir, PATH_SEP, rt_lib); bi_put(bi, "runtime", rtp); }
+  link_text_mark(cmd, lib_dir, "sp_fiber_text_end", text_marks);
   /* -lm AFTER the archive: ld processes inputs left to right and (with the
      GNU default --as-needed) drops a DSO no preceding input references.
      sp_format.o pulls in sqrt/sin/cos, so libm must follow libspinel_rt.a. */
@@ -1966,7 +2241,7 @@ static int paths_refer_same_file(const char *a, const char *b) {
 }
 
 static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_define,
-                          const char *cc_width_flag, int target_i386, int target_apple,
+                          const char *cc_width_flag, int target_i386, int target_apple, int cc_excludes_newlib,
                           const char *basename, const char *c_path, int c_is_temp, char *csrc) {
   char lib_dir[4096];
   resolve_lib_dir(argv0, lib_dir, sizeof lib_dir);
@@ -1988,6 +2263,7 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
      large-frame brake -- ask for the warning back (#3913). */
   int fiber_frame_guard = strstr(csrc, "/* SPINEL_FIBER_FRAME_GUARD */") != NULL;
   int uses_crypt = strstr(csrc, "sp_str_crypt(") != NULL;  /* String#crypt: link -lcrypt */
+  int pch_variant = pch_variant_of(csrc);
   int uses_cext, gc_none;
   const char *rt_lib = runtime_archive(csrc, uses_threads, o->target_wasi, o->exc_abort ? (o->want_g ? 2 : 1) : 0, &uses_cext, &gc_none);
   free(csrc);
@@ -2014,7 +2290,7 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
       goto fail_early;
     }
   }
-  int cc_newlib = (!o->target_wasi && !sp_streq(o->cc_cmd, "cc")) ? probe_newlib(o->cc_cmd) : 0;
+  int cc_newlib = (!o->target_wasi && !cc_excludes_newlib && !sp_streq(o->cc_cmd, "cc")) ? probe_newlib(o->cc_cmd) : 0;
   if (cc_newlib && uses_threads) {
     fprintf(stderr, "spinel: Thread, Mutex, Queue and ConditionVariable are not available on newlib\n");
     goto fail_early;
@@ -2039,10 +2315,11 @@ ready_to_link:;
   }
   else {
     snprintf(bin_path, sizeof bin_path, "%s%s", o->output ? o->output : basename, o->output ? "" : o->target_em ? ".js" : o->target_wasi ? ".wasm" : EXE_SUFFIX);
-    if (!o->eval_used && !o->output && !o->print_build && !(o->c_only && inc_flags.on) &&
+    if (!o->eval_used && !o->print_build && !(o->c_only && inc_flags.on) &&
         paths_refer_same_file(o->source, bin_path)) {
-      fprintf(stderr, "spinel: default output '%s' would overwrite source '%s' (use -o to specify an output path)\n",
-              bin_path, o->source);
+      fprintf(stderr, "spinel: %s '%s' would overwrite source '%s' (%s)\n",
+              o->output ? "output" : "default output", bin_path, o->source,
+              o->output ? "choose another -o path" : "use -o to specify an output path");
       goto fail_early;
     }
   }
@@ -2064,14 +2341,15 @@ ready_to_link:;
      (`make wasm-rt`, `make emscripten-rt`): one that is not there is named
      here, rather than left to a link error that does not say how to get it.
      `--incremental -c` writes the unit directory without linking, so it
-     needs neither */
-  if (o->target_wasi && !o->print_build && !(o->c_only && inc_flags.on)) {
+     needs neither. The host's --exceptions=abort runtimes are on demand too
+     (`make noexc-runtimes`; `make install` ships them) */
+  if ((o->target_wasi || o->exc_abort) && !o->print_build && !(o->c_only && inc_flags.on)) {
     char rtp[4096];
     snprintf(rtp, sizeof rtp, "%s%c%s", lib_dir, PATH_SEP, rt_lib);
-    const char *missing = !file_exists(rtp) ? rtp : g_wasm_missing_obj[0] ? g_wasm_missing_obj : NULL;
+    const char *missing = !file_exists(rtp) ? rtp : (o->target_wasi && g_wasm_missing_obj[0]) ? g_wasm_missing_obj : NULL;
     if (missing) {
       fprintf(stderr, "spinel: %s is not built: run `make %s` in the spinel tree\n",
-              missing, o->target_em ? "emscripten-rt" : "wasm-rt");
+              missing, !o->target_wasi ? "noexc-runtimes" : o->target_em ? "emscripten-rt" : "wasm-rt");
       free(cmd.p); free(bi.p);
       if (c_is_temp) remove(c_path);
       return 1;
@@ -2092,6 +2370,12 @@ ready_to_link:;
     return 0;
   }
   free(bi.p);
+  if (o->write_pch) {
+    int rc = pch_write(cmd.p, cc_src_at, lib_dir);
+    free(cmd.p);
+    if (c_is_temp) remove(c_path);
+    return rc;
+  }
   int cc_rc = -1;
   /* -c --incremental: the unit set is the output; nothing is compiled */
   if (o->c_only && inc_flags.on) {
@@ -2103,8 +2387,10 @@ ready_to_link:;
      back to the system before cc runs beside this process. */
   cc_release_freed_memory();
   double tm_ccall = sp_timing_now();
-  cc_rc = cc_native_build(cmd.p, cc_src_at, cc_src_end, c_path, o->cc_jobs, o->target_wasi, o->want_g, o->cc_cmd);
+  char *pch_cmd = o->target_wasi || cc_newlib ? NULL : pch_command(cmd.p, cc_src_at, lib_dir, pch_variant, o->cc_cmd);
+  cc_rc = cc_native_build(cmd.p, pch_cmd, cc_src_at, cc_src_end, c_path, o->cc_jobs, o->target_wasi, o->want_g, o->cc_cmd);
   sp_timing_end(tm_ccall, "cc_total", "");
+  free(pch_cmd);
   free(cmd.p);
   if (cc_rc != 0) {
     /* Keep the generated C and say where: cc's diagnostic points into that
@@ -2232,10 +2518,14 @@ int main(int argc, char **argv) {
     if (bl > 3 && strcmp(basename + bl - 3, ".rb") == 0) basename[bl - 3] = '\0';
   }
 
-  if (extract_rbs_seeds(argv[0], o.rbs_dirs, o.n_rbs_dirs)) return 1;
+  if (extract_rbs_seeds(argv[0], o.rbs_dirs, o.n_rbs_dirs, o.emit_rbs)) return 1;
 
   char emit_out[4096];
   if (configure_emit_opts(&o, basename, emit_out, sizeof emit_out)) return 1;
+  if ((o.emit_rbs || o.emit_types || o.emit_symbol_map) && paths_refer_same_file(o.source, emit_out)) {
+    fprintf(stderr, "spinel: output '%s' would overwrite source '%s' (choose another -o path)\n", emit_out, o.source);
+    return 1;
+  }
 
   /* ---------- pipeline: parse -> AST -> codegen ---------- */
   /* The target's integer width is the pointer width of the C compiler that
@@ -2262,8 +2552,9 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
-  int target_apple = 0;
-  const char *cc_width_flag = probe_target_platform(o.cc_cmd, o.target_wasi, &sp_target_int_bits, &target_i386, &target_apple);
+  int target_apple = 0, cc_excludes_newlib = 0;
+  const char *cc_width_flag = probe_target_platform(o.cc_cmd, o.target_wasi, &sp_target_int_bits,
+                                                   &target_i386, &target_apple, &cc_excludes_newlib);
   double tm_front = sp_timing_now();
   NodeTable *nt = sp_parse_file(o.source, argv[0]);
   cleanup_eval_temp();
@@ -2293,6 +2584,8 @@ int main(int argc, char **argv) {
   double tm_cg = sp_timing_now();
   char *csrc = codegen_program(nt);
   sp_timing_end(tm_cg, "codegen_program", "");
+  /* (an emit mode compiles no read: nothing to tell) */
+  if (csrc && !o.emit_rbs && !o.emit_types && !o.emit_symbol_map) codegen_embed_report_unused();
   nt_free(nt);
   decide_write_log();
   if (!csrc) { fprintf(stderr, "spinel: codegen failed\n"); return 1; }
@@ -2356,6 +2649,17 @@ int main(int argc, char **argv) {
   else {
     make_temp_path(c_path, sizeof c_path, "out", 0, ".c");
     c_is_temp = 1;
+    /* (with --file-prefix-map, a directory of its own and the program's name, which the map then makes ".": the
+       temporary name is no part of what the C compiler records, as a debug build's line table) */
+    const char *fpm_o, *fpm_n;
+    if (codegen_file_prefix_map_at(0, &fpm_o, &fpm_n)) {
+      snprintf(g_c_tmp_dir, sizeof g_c_tmp_dir, "%s%cspinel_c_XXXXXX", sp_driver_temp_dir(), PATH_SEP);
+      if (mkdtemp(g_c_tmp_dir)) {
+        snprintf(c_path, sizeof c_path, "%s%c%s.c", g_c_tmp_dir, PATH_SEP, basename);
+        atexit(c_tmp_dir_remove);
+      }
+      else g_c_tmp_dir[0] = 0;
+    }
   }
   if (o.c_only && !inc_flags.on && refuse_overwrite(c_path)) { free(csrc); return 1; }
   double tm_wr = sp_timing_now();
@@ -2381,6 +2685,6 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  return build_and_link(&o, argv[0], ov_define, cc_width_flag, target_i386, target_apple,
+  return build_and_link(&o, argv[0], ov_define, cc_width_flag, target_i386, target_apple, cc_excludes_newlib,
                         basename, c_path, c_is_temp, csrc);
 }

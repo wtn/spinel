@@ -636,7 +636,13 @@ plain `gem install` work as for any hand-written extension.
 Layer underneath (any host, not just CRuby): `spinel kernel.rb -c
 --ext-init NAME --ext-entry Mod.m,...` emits a library with a host-callable
 init function and an `.h` contract that states each entry's C signature;
-`spinel --help` lists the flags. `spin ext build` drives exactly this, so
+`spinel --help` lists the flags. The host compiles the C with the `cflag`
+lines `--print-build` reports (`-ffp-contract=off`,
+`-fno-delete-null-pointer-checks`, and with gcc 11 and 12
+`-fno-tree-sra -fno-tree-dce`: their dead code elimination drops a call in
+Spinel's C that has to run).
+The `extconf.rb` that `spin ext new` writes and the build of `spin ext test`
+add the same flags. `spin ext build` drives exactly this, so
 the emitted `ext/<name>/<name>.h` of any scaffolded gem is a worked example
 of the contract.
 
@@ -732,3 +738,12 @@ program have one name (`A::Base`, `B::Base`), name the one you export by
 its path: the name alone is refused. A host
 that reads source at run time (a REPL) reaches the program's classes and
 objects through it; `test/ext/methods_host.c` is a worked example.
+
+`sp_ext_record_of(cls_id)` answers the members of an exported class that
+is a `Struct` or a `Data`, or is under one, and NULL for another class. A
+record has `data` (1 for a `Data`), `nmembers`, and for each member its
+`name`, a `get` that reads the member itself, whatever reader the program
+defines, and a `set` that stores `argv[0]` in it (NULL for a `Data`).
+`with(self, 1, &hash)` answers a copy of a `Data` with the members of the
+Hash in place of its own. It is NULL for a `Struct`, and for a `Data` whose
+`initialize` or `with` the program defines (`test/ext/methods_rec_host.c`).

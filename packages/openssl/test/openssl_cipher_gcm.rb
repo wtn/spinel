@@ -129,7 +129,7 @@ rescue OpenSSL::CipherError => ex
 end
 
 begin
-  OpenSSL::Cipher.new("aes-256-cbc")
+  OpenSSL::Cipher.new("aes-256-ecb")
 rescue OpenSSL::CipherError => ex
   puts "CipherError: #{ex.message}"
 end
@@ -153,7 +153,7 @@ end
 begin
   t = OpenSSL::Cipher.new("aes-128-gcm")
   t.decrypt
-  t.auth_tag = hx("0011")
+  t.auth_tag = hx("00" * 17)
 rescue OpenSSL::CipherError => ex
   puts "CipherError: #{ex.message}"
 end

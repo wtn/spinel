@@ -75,6 +75,12 @@ typedef struct sp_Exception_s {
                                  keeps it (packages/backtrace_locations);
                                  valid when has_bt_locs */
   sp_bool has_bt_locs;
+  sp_bool cause_nil;           /* an injected raise said `cause: nil`: a rescue it passes into
+                                 gives it none */
+  void *bt_frames;            /* a debug build's rescued exception: the return
+                                 addresses of its raise (an sp_IntArray), which
+                                 its backtrace is made of when it is first
+                                 read (sp_exc_backtrace); NULL otherwise */
 } sp_Exception;
 /* The message of a class method's super that finds no method
    (sp_raise_super_nomethod): CRuby builds its text from the receiving class
@@ -123,6 +129,8 @@ const char *sp_exc_canonical_name(const char *cls);
 extern SP_TLS sp_RbVal sp_pending_exc_recv, sp_pending_exc_key, sp_pending_exc_val;
 extern SP_TLS unsigned char sp_pending_exc_flags;
 extern SP_TLS const char *sp_pending_exc_name;
+extern sp_RbVal (*sp_missing_name_fn)(sp_int);
+void sp_exc_stage_name_id(sp_int id);
 
 int sp_exc_cls_matches(const char *raised, const char *target);
 /* Does the builtin exception class `cid` descend from the builtin exception
@@ -212,6 +220,7 @@ sp_StrArray *sp_exc_backtrace(sp_Exception *e);
 /* set by sp_exc_backtrace_arg for an Array of Thread::Backtrace::Location,
    taken by the #set_backtrace it is given to */
 extern SP_TLS int sp_exc_bt_arg_locations;
+extern SP_TLS void *sp_exc_bt_arg_locs;
 
 /* --debug: each line of block code, by the C function it was compiled into,
    with how many blocks deep it is, so a backtrace frame there reads
@@ -269,6 +278,10 @@ const char *sp_errno_class_name(int e);   /* "Errno::ENOENT" for ENOENT; the par
 const char *sp_errno_const_name(int i);   /* "E2BIG" ...; NULL past the last (Errno.constants) */
 sp_RbVal sp_exc_errno_acc(sp_Exception *e);   /* SystemCallError#errno */
 sp_RbVal sp_exc_error_code_acc(sp_Exception *e);   /* Socket::ResolutionError#error_code */
+/* The name is a static method name from the generated program. */
+SP_NORETURN void sp_raise_remove_absent(sp_int cls, int sg, const char *name, const char *owner, int string_name);
+SP_NORETURN void sp_raise_lookup_absent(sp_RbVal recv, const char *name, int string_name, const char *kind, const char *owner);
+SP_NORETURN void sp_raise_undef_absent(sp_RbVal recv, const char *name, const char *kind, const char *owner);
 SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
 sp_RbVal sp_exc_parse_line_acc(sp_Exception *e);     /* JSON::ParserError#line */
 sp_RbVal sp_exc_parse_column_acc(sp_Exception *e);   /* JSON::ParserError#column */
@@ -287,7 +300,15 @@ int sp_syserr_kind(const char *cls, sp_int *num);   /* where cls stands in the S
 const char *sp_syserr_text(int has_num, sp_int num, const char *func, const char *msg);
 void sp_exc_syserr_init(sp_Exception *e);   /* #errno from the class's Errno ancestor */
 sp_int sp_errno_num(const char *cls);   /* Errno::ENOENT::Errno; -1 for a name outside Errno:: */
+sp_int sp_class_errno_const(sp_Class k, const char *(*to_s)(sp_Class), const int *plain);   /* klass::Errno on a Class value */
 const char *sp_exc_parent_of_name(const char *cls);
+/* The builtin classes' printed names by id (lib/sp_builtin_classes.h), which
+   the generated sp_class_to_s answers a builtin id with, sp_str_empty for an
+   id that has none; and the id a printed name belongs to, SP_CLASS_NIL_ID for
+   none. Compiled once here rather than in every program. */
+const char *sp_builtin_class_to_s(sp_int id);
+sp_int sp_builtin_id_of_name(const char *n);
+int sp_builtin_class_is_module(sp_Class c);   /* a builtin module, by id or by name */
 /* FNV-1a over a class name, for the name-keyed tables of the exception
    hierarchy. src/codegen.c fills the slots of the generated
    sp_user_exc_parent with the same function: change both together. */
@@ -307,15 +328,13 @@ sp_RbVal sp_exc_path_acc(sp_Exception *e);   /* LoadError#path */
 sp_bool sp_exc_private_call_acc(sp_Exception *e);
 sp_RbVal sp_exc_exit_value_acc(sp_Exception *e);
 sp_RbVal sp_exc_throw_value_acc(sp_Exception *e);
-sp_int sp_exc_status_acc(sp_Exception *e);
+sp_RbVal sp_exc_status_acc(sp_Exception *e);
 sp_bool sp_exc_success_acc(sp_Exception *e);
 sp_int sp_exc_signo_acc(sp_Exception *e);
 const char *sp_exc_signm_acc(sp_Exception *e);
 
-/* ---- Signal/Interrupt exception constructors: relocated from
-   spinel_rt.h (0 optcarrot uses). sp_signal_resolve/sp_signal_signame
-   are already non-static (resolved at the final link). ---- */
-int sp_signal_resolve(sp_RbVal sig);
+/* Signal name lookup (sp_poly_cold.c) and exception constructors (sp_cold.c). */
+SP_COLD int sp_signal_resolve(sp_RbVal sig);
 const char *sp_signal_signame(sp_int no);
 sp_Exception *sp_signal_exc_new_m(sp_RbVal sig, const char *msg);
 sp_Exception *sp_signal_exc_new(sp_RbVal sig);
