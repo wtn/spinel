@@ -10502,7 +10502,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     /* an arm typed boxed (a generic entry's, or the builtin arm of a send
        split, whose call joins the top-level def's answer) is boxed by the C
        type it has (a boxed IO's puts or print already answers nil) */
-    else if ((g_arm.count_arm || g_arm.send_split == id) && ret == TY_POLY && bt == TY_POLY && !is_raise)
+    else if ((g_arm.count_arm || g_arm.send_split == id || g_arm.root_split == id + 1) && ret == TY_POLY && bt == TY_POLY && !is_raise)
       buf_printf(&ib, "SP_BI_BOX(%s)", nb->p);
     else buf_puts(&ib, nb->p);
   }
@@ -10581,8 +10581,16 @@ int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int 
   char v[32];
   snprintf(v, sizeof v, "_t%d", tv);
   buf_puts(b, " ");
+  /* (a method moved from a guard class's reopening is that class's own, though a builtin above the class has the name) */
+  const char *guard[8];
+  int ng = nahead ? root_guard_classes(c, name, guard) : 0;
+  if (nahead) buf_puts(b, "if (");
+  for (int i = 0; i < ng; i++) {
+    emit_poly_isa_test(c, guard[i], -1, v, 0, b);
+    buf_puts(b, " || ");
+  }
   for (int i = 0; i < nahead; i++) {
-    buf_puts(b, i ? " || " : "if (!(");
+    buf_puts(b, i ? " || " : "!(");
     emit_poly_isa_test(c, ahead[i], ahead_ci[i], v, 0, b);
   }
   char asg[32];
@@ -12312,6 +12320,44 @@ int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, const PolyT
   return 1;
 }
 
+/* Where the switch's own `default:` label ends in arms, the text of its cases: -1 when it has none. A label inside
+   an arm (a nested switch) or a literal is not the switch's. */
+static long switch_default_end(const char *arms) {
+  int depth = 0;
+  for (const char *p = arms; p && *p; p++) {
+    if (*p == '"' || *p == '\'') {
+      char q = *p;
+      for (p++; *p && *p != q; p++) if (*p == '\\' && p[1]) p++;
+      if (!*p) return -1;
+    }
+    else if (strchr("({[", *p)) depth++;
+    else if (strchr(")}]", *p)) depth--;
+    else if (!depth && !strncmp(p, " default:", 9)) return (long)(p + 9 - arms);
+  }
+  return -1;
+}
+/* The defaults of a zero-argument dispatch of a name a builtin answers ahead of the program's root method
+   (cplan_root_split0): the root method for the values it is for, then the builtin default. 0 where the plan has no
+   such split or the root method's call does not emit. */
+static int emit_poly_root_split0(Compiler *c, int id, int recv, const char *name, const PolySpecials0 *ps, TyKind ret,
+                                 int tv, int tr, Buf *b) {
+  if (!cplan_root_split0(c, id)) return 0;
+  Buf root = {0}, rest = {0};
+  int ok = emit_poly_root_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, &root) == 1;
+  if (ok) {
+    int sv_split = g_arm.root_split;
+    g_arm.root_split = id + 1;
+    int done = emit_poly_defaults0(c, id, recv, name, ps, ret, tv, tr, 0, &rest);
+    emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, done, &rest);
+    g_arm.root_split = sv_split;
+    long at = switch_default_end(rest.p);
+    if (at < 0) buf_printf(b, "%s default:%s break;", rest.p ? rest.p : "", root.p);
+    else buf_printf(b, "%.*s%s%s", (int)at, rest.p, root.p, rest.p + at);
+  }
+  free(root.p); free(rest.p);
+  return ok;
+}
+
 static int emit_range_literal_cover(Compiler *c, int id, Buf *b);
 int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
   /* Re-entered from this very dispatch's builtin-container arm: decline, so
@@ -12451,11 +12497,13 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
          the next call on it segfaulted (ruby/spec's mspec `should` proxy on
          a case/when result -- 133 of the harness's ERROR examples). */
       if (g_plan_check) pa_resume(pa_frame0);
-      int obj_default_done = emit_poly_obj_default0(c, id, name, argc, ret, tv, tr, &blk_tmp0, b);
-      if (g_plan_check) pa_resume(pa_frame0);
-      obj_default_done = emit_poly_defaults0(c, id, recv, name, &ps, ret, tv, tr, obj_default_done, b);
-      if (g_plan_check) pa_resume(pa_frame0);
-      emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, obj_default_done, b);
+      if (!emit_poly_root_split0(c, id, recv, name, &ps, ret, tv, tr, b)) {
+        int obj_default_done = emit_poly_obj_default0(c, id, name, argc, ret, tv, tr, &blk_tmp0, b);
+        if (g_plan_check) pa_resume(pa_frame0);
+        obj_default_done = emit_poly_defaults0(c, id, recv, name, &ps, ret, tv, tr, obj_default_done, b);
+        if (g_plan_check) pa_resume(pa_frame0);
+        emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, obj_default_done, b);
+      }
       g_cg.fn.cls_tag_skip = sv_csd0;
       if (g_plan_check) pa_end(c, pa_frame0, cplan_poly(c, id));
       { int pid0[2] = { tv, blk_tmp0 };

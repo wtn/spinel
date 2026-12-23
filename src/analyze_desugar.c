@@ -56088,14 +56088,14 @@ static void mo_take_cond_arms(NodeTable *nt, int n0, int n, int **out, int *nout
 
 /* Where the branch of a def under a condition of a name the guard class's builtin has did not run, the builtin's
    method answers (`class Regexp; case x when 1 then def source`): `self.m(a, b)` past Object's method, for a def of
-   required parameters alone; NotImplementedError for any other, -1 when the builtin has no method of the name. */
+   required parameters alone; NotImplementedError for any other, -1 when neither the builtin nor a class above it below Object has the name. */
 /* (A name a program's module among g's ancestors also defines, `module Comparable; def m` beside `class Complex;
    def m`, called on a Complex ahead of the reopening: CRuby answers with the module's method, this raises
    NoMethodError. `Comparable.instance_method(:m).bind_call(self)` here does not reach it, a program module's
    method being compiled for a Complex only where the call names it; an else that calls a Complex copy of the
    module's method would.) */
 static int mo_builtin_else(NodeTable *nt, int d, const char *g, const char *mname) {
-  if (!builtin_owns_instance_method(g, mname)) return -1;
+  if (!builtin_answers_ahead_of(g, mname, "Object")) return -1;
   int pn = nt_ref(nt, d, "parameters"), rn = 0, on = 0, qn = 0, kn = 0;
   const int *rs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
   if (pn >= 0) { nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &qn); nt_arr(nt, pn, "keywords", &kn); }
@@ -56170,7 +56170,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         nt_node_set_ref(nt, wk, "value", fwd_new_node_like(nt, d, "TrueNode"));
         nt_node_set_str(nt, d, "mo_cond_mark", mark);
         keep[nk++] = wk;
-        if (!builtin_owns_instance_method(g, nt_str(nt, d, "name"))) {
+        if (!builtin_answers_ahead_of(g, nt_str(nt, d, "name"), "Object")) {
           SP_VEC_ENSURE(rtq, crtq, nrtq + 1, 8);
           rtq[nrtq].name = nt_str(nt, d, "name"); rtq[nrtq].g = g; rtq[nrtq].mark = nt_str(nt, d, "mo_cond_mark");
           nrtq++;
