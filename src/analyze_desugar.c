@@ -56197,6 +56197,422 @@ static int mo_builtin_else(Compiler *c, NodeTable *nt, int d, const char *g, con
   return call;
 }
 
+/* ---- the other ways a program gives a guard class (mo_guard_class) a method ----
+   desugar_builtin_reopen_methods moves a plain def alone. An alias, a define_method and a mixed-in module's
+   methods become plain defs here, in the place they stood; a form this cannot spell stays as it was. */
+/* Does the subtree at id hold what a def of another name, or in another class, would read otherwise: a super,
+   `__method__`, or (block: a define_method's body) a next, a break, a yield or a redo? */
+static int gf_bound_body(const NodeTable *nt, int id, int block) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
+  if (k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "__method__")) return 1;
+  if (block && (k == NK_NextNode || k == NK_BreakNode || k == NK_RedoNode || k == NK_YieldNode)) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if (gf_bound_body(nt, ch, block)) return 1;
+  return 0;
+}
+/* the def statement st makes among a body's, by name (SpStrIntMap: the last one wins) */
+static void gf_note_def(const NodeTable *nt, SpStrIntMap *defs, int st) {
+  const char *nm = nt_kind(nt, st) == NK_DefNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+  if (nm) sp_strint_put_copy(defs, nm, st, 16);
+}
+/* node m opens the guard class g at the top level, as desugar_builtin_reopen_methods reads it? */
+static int gf_opens(Compiler *c, int m, const char *g) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!class_def_is_class(nt, m)) return 0;
+  int cp = nt_ref(nt, m, "constant_path");
+  const char *cn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? key_name(c, cp) : NULL;
+  return cn && mo_guard_class(cn) && (!g || sp_streq(cn, g)) && mo_def_is_toplevel(nt, m) && class_def_super(nt, m) < 0;
+}
+/* What desugar_guard_class_forms asks of the program, read once: the top-level modules by name (GF_MANY: one written
+   twice or nested), the first and the last opening of a guard class that defines a name ("Rational#to_i"), the names
+   Object, Kernel or BasicObject defines, those a visibility word is given in a guard class ("Rational#to_i"), and
+   those a guard class or one of the roots gets, from a module mixed into it too. */
+enum { GF_NONE = -1, GF_MANY = -2 };
+typedef struct { SpStrIntMap mods, lo, hi, root, vis, any; int owns_date, owns_datetime; } GfIx;
+/* is guard class g the program's own class (mo_program_owns, asked once)? */
+static int gf_owned(const GfIx *ix, const char *g) {
+  return sp_streq(g, "Date") ? ix->owns_date : sp_streq(g, "DateTime") ? ix->owns_datetime : 0;
+}
+static const char *gf_key(const char *g, const char *nm, char *buf, size_t cap) {
+  return snprintf(buf, cap, "%s#%s", g, nm) < (int)cap ? buf : NULL;
+}
+static void gf_ix_def(GfIx *ix, const char *g, const char *nm, int m) {
+  char kb[256]; const char *k = nm ? gf_key(g, nm, kb, sizeof kb) : NULL;
+  if (!k) return;
+  int lo = sp_strint_get(&ix->lo, k, GF_NONE), hi = sp_strint_get(&ix->hi, k, GF_NONE);
+  if (lo < 0 || m < lo) sp_strint_put_copy(&ix->lo, k, m, 64);
+  if (m > hi) sp_strint_put_copy(&ix->hi, k, m, 64);
+}
+static int gf_vis_word(const NodeTable *nt, int st) {
+  static const char *const W[] = { "private", "protected", "public", NULL };
+  return nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && str_in(nt_str(nt, st, "name"), W);
+}
+/* the name statement st of a class body defines by a def, an alias or a define_method, or NULL */
+static const char *gf_defined_name(const NodeTable *nt, int st) {
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode) return nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+  if (k == NK_AliasMethodNode) return yic_literal_name(nt, nt_ref(nt, st, "new_name"));
+  const char *cn = k == NK_CallNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+  if (!cn || (!sp_streq(cn, "alias_method") && !sp_streq(cn, "define_method"))) return NULL;
+  int ac = 0; const int *av = nt_call_args(nt, st, &ac);
+  return ac > 0 ? yic_literal_name(nt, av[0]) : NULL;
+}
+/* does st give a name to itself (`alias inspect inspect`)? */
+static int gf_self_alias(const NodeTable *nt, int st) {
+  const char *nw = nt_kind(nt, st) == NK_DefNode ? NULL : gf_defined_name(nt, st), *old = NULL;
+  if (nt_kind(nt, st) == NK_AliasMethodNode) old = yic_literal_name(nt, nt_ref(nt, st, "old_name"));
+  else if (nw && sp_streq(nt_str(nt, st, "name"), "alias_method")) {
+    int ac = 0; const int *av = nt_call_args(nt, st, &ac);
+    old = ac == 2 ? yic_literal_name(nt, av[1]) : NULL;
+  }
+  return nw && old && sp_streq(nw, old);
+}
+static int gf_is_mixin(const NodeTable *nt, int st) {
+  const char *nm = nt_kind(nt, st) == NK_CallNode ? nt_str(nt, st, "name") : NULL;
+  return nm && nt_ref(nt, st, "block") < 0 && (sp_streq(nm, "include") || sp_streq(nm, "prepend"));
+}
+static void gf_note_mixed(const NodeTable *nt, SpStrIntMap *mixed, int st) {
+  int ac = 0; const int *av = nt_call_args(nt, st, &ac);
+  for (int i = 0; i < ac; i++) {
+    const char *mn = nt_kind(nt, av[i]) == NK_ConstantReadNode ? nt_str(nt, av[i], "name") : NULL;
+    if (mn) sp_strint_put_copy(mixed, mn, 1, 64);
+  }
+}
+static void gf_ix_build(Compiler *c, GfIx *ix, int n0) {
+  static const char *const roots[] = { "Object", "Kernel", "BasicObject", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  memset(ix, 0, sizeof *ix);
+  ix->owns_date = mo_program_owns(c, nt, n0, "Date");
+  ix->owns_datetime = mo_program_owns(c, nt, n0, "DateTime");
+  SpStrIntMap mixed = {0};   /* (the modules mixed into a guard class or a root) */
+  for (int m = 0; m < n0; m++) {
+    if (gf_is_mixin(nt, m)) {
+      int r = nt_ref(nt, m, "receiver");
+      const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+      if (rn && (mo_guard_class(rn) || str_in(rn, roots))) gf_note_mixed(nt, &mixed, m);
+      continue;
+    }
+    if (!class_def_is_class(nt, m) && !class_def_is_module(nt, m)) continue;
+    const char *cn = class_def_key(c, m);
+    if (!cn || (!str_in(cn, roots) && !gf_opens(c, m, NULL))) continue;
+    int b = class_def_body(nt, m), n = 0;
+    const int *bs = b >= 0 ? nt_arr(nt, b, "body", &n) : NULL;
+    for (int i = 0; i < n; i++) if (gf_is_mixin(nt, bs[i]) && nt_ref(nt, bs[i], "receiver") < 0) gf_note_mixed(nt, &mixed, bs[i]);
+  }
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_is_class(nt, m) && !class_def_is_module(nt, m)) continue;
+    if (nt_kind(nt, m) == NK_ModuleNode) {
+      const char *mn = class_def_name(nt, m);
+      if (mn) sp_strint_put_copy(&ix->mods, mn, sp_strint_get(&ix->mods, mn, GF_NONE) == GF_NONE && mo_def_is_toplevel(nt, m) ? m : GF_MANY, 64);
+    }
+    const char *cn = class_def_key(c, m);
+    int root = cn && str_in(cn, roots);
+    if (cn && gf_owned(ix, cn)) continue;
+    int opens = !root && gf_opens(c, m, NULL);
+    if (!root && !opens && (nt_kind(nt, m) != NK_ModuleNode || !cn || !sp_strint_get(&mixed, cn, 0))) continue;
+    int b = class_def_body(nt, m), n = 0;
+    const int *bs = b >= 0 ? nt_arr(nt, b, "body", &n) : NULL;
+    const char *g = opens ? mo_guard_class(key_name(c, nt_ref(nt, m, "constant_path"))) : NULL;
+    for (int i = 0; i < n; i++) {
+      const char *dn = gf_self_alias(nt, bs[i]) ? NULL : gf_defined_name(nt, bs[i]);
+      if (dn) sp_strint_put_copy(&ix->any, dn, 1, 64);
+      if (!root && !opens) continue;
+      if (nt_kind(nt, bs[i]) == NK_DefNode && nt_ref(nt, bs[i], "receiver") < 0) {
+        const char *nm = nt_str(nt, bs[i], "name");
+        if (root) { if (nm) sp_strint_put_copy(&ix->root, nm, 1, 64); }
+        else gf_ix_def(ix, g, nm, m);
+      }
+      else if (!root && gf_vis_word(nt, bs[i])) {
+        int ac = 0; const int *av = nt_call_args(nt, bs[i], &ac);
+        for (int a = 0; a < ac; a++) {
+          char kb[256]; const char *nm = yic_literal_name(nt, av[a]), *k = nm ? gf_key(g, nm, kb, sizeof kb) : NULL;
+          if (k) sp_strint_put_copy(&ix->vis, k, 1, 64);
+        }
+      }
+    }
+  }
+  sp_strint_free_owned(&mixed);
+}
+static void gf_ix_free(GfIx *ix) {
+  sp_strint_free_owned(&ix->mods); sp_strint_free_owned(&ix->lo); sp_strint_free_owned(&ix->hi);
+  sp_strint_free_owned(&ix->root); sp_strint_free_owned(&ix->vis); sp_strint_free_owned(&ix->any);
+}
+/* does some opening of g other than node but define nm itself? */
+static int gf_class_defines(const GfIx *ix, const char *g, const char *nm, int but) {
+  char kb[256]; const char *k = gf_key(g, nm, kb, sizeof kb);
+  int lo = k ? sp_strint_get(&ix->lo, k, GF_NONE) : GF_NONE;
+  return lo >= 0 && (lo != but || sp_strint_get(&ix->hi, k, GF_NONE) != but);
+}
+/* may a def of nm be made in g? Not where Object or Kernel defines the name too, whose order with it is the plain
+   dispatch's, nor where a visibility word of g is given it. */
+static int gf_may_make(const NodeTable *nt, const GfIx *ix, const char *g, const char *nm, int st) {
+  char kb[256]; const char *k = gf_key(g, nm, kb, sizeof kb);
+  /* (nor for a method of Proc's own once code has run: the builtin's call beside it is typed as the def) */
+  if (sp_streq(g, "Proc") && builtin_owns_instance_method(g, nm) && prog_code_runs_before(nt, st)) return 0;
+  return k && sp_strint_get(&ix->root, nm, 0) == 0 && sp_strint_get(&ix->vis, k, 0) == 0;
+}
+/* a def of nm with parameters, where each Object has the name (`def inspect(a)`: Object's own takes none)? */
+static int gf_root_params(const NodeTable *nt, const char *nm, int params) {
+  return params >= 0 && is_object_method_name(nm) && nt_kind(nt, params) == NK_ParametersNode;
+}
+static int gf_named_copy(NodeTable *nt, int def, const char *nm) {
+  int d = nt_clone_subtree(nt, def);
+  if (d >= 0) nt_node_set_str(nt, d, "name", nm);
+  return d;
+}
+/* `alias nw old` in g's opening, after the defs made so far: a copy of the program's def of old, or a def that calls
+   the builtin's. -1 where neither is sure: a new name that the builtin or each Object has, or an operator, given a
+   builtin's method, and an old name that the program gives a class or a module too. */
+static int gf_alias(NodeTable *nt, const GfIx *ix, int st, const SpStrIntMap *defs, const char *g, const char *nw, const char *old) {
+  if (!gf_may_make(nt, ix, g, nw, st)) return -1;
+  int od = sp_strint_get(defs, old, -1), own_new = builtin_owns_instance_method(g, nw);
+  if (od >= 0 && own_new && nt_int(nt, od, "gf_fwd", 0)) return -1;
+  if (od >= 0)
+    return gf_bound_body(nt, nt_ref(nt, od, "body"), 0) || gf_root_params(nt, nw, nt_ref(nt, od, "parameters")) ? -1 : gf_named_copy(nt, od, nw);
+  if (own_new || is_object_method_name(nw) || sp_strint_get(&ix->any, old, 0) || !((nw[0] | 32) >= 'a' && (nw[0] | 32) <= 'z'))
+    return -1;
+  int ar = -1, most = -1;
+  const char *lo, *hi;
+  if (!builtin_owns_instance_method(g, old) || iter_row_named(old)) return -1;
+  if (!builtin_class_arity_spec(g, old, &ar, &most, &lo, &hi)) ar = most = -1;
+  static const char *const binary[] = { "+", "-", "*", "/", "%", "**", "==", "===", "=~", "<=>", "<", "<=", ">", ">=", "<<", ">>", NULL };
+  if (str_in(old, binary)) ar = most = 1;
+  if (ar > 4 || (ar < 0 && !((old[0] | 32) >= 'a' && (old[0] | 32) <= 'z'))) return -1;
+  int rest = ar < 0 || ar != most;   /* (a count that varies: `def nw(*a) = old(*a)`) */
+  if (rest) ar = 0;
+  int d = fwd_new_node_like(nt, st, "DefNode"), call = fwd_new_node_like(nt, st, "CallNode"), body = fwd_new_node_like(nt, st, "StatementsNode");
+  int ps[4], av[4];
+  for (int i = 0; i < ar; i++) {
+    char pn[16]; snprintf(pn, sizeof pn, "al%d", i);   /* (a `__` name goes without the count check) */
+    ps[i] = fwd_new_node_like(nt, st, "RequiredParameterNode");
+    nt_node_set_str(nt, ps[i], "name", pn);
+    av[i] = fwd_new_node_like(nt, st, "LocalVariableReadNode");
+    nt_node_set_str(nt, av[i], "name", pn);
+  }
+  nt_node_set_ref(nt, call, "receiver", fwd_new_node_like(nt, st, "SelfNode"));
+  nt_node_set_str(nt, call, "name", old);
+  if (ar) {
+    int pn = fwd_new_node_like(nt, st, "ParametersNode"), an = fwd_new_node_like(nt, st, "ArgumentsNode");
+    nt_node_set_arr(nt, pn, "requireds", ps, ar);
+    nt_node_set_ref(nt, d, "parameters", pn);
+    nt_node_set_arr(nt, an, "arguments", av, ar);
+    nt_node_set_ref(nt, call, "arguments", an);
+  }
+  if (rest) {
+    int pn = fwd_new_node_like(nt, st, "ParametersNode"), rp = fwd_new_node_like(nt, st, "RestParameterNode"),
+        an = fwd_new_node_like(nt, st, "ArgumentsNode"), sp = fwd_new_node_like(nt, st, "SplatNode"),
+        rd = fwd_new_node_like(nt, st, "LocalVariableReadNode");
+    nt_node_set_str(nt, rp, "name", "__alr");
+    nt_node_set_ref(nt, pn, "rest", rp);
+    nt_node_set_ref(nt, d, "parameters", pn);
+    nt_node_set_str(nt, rd, "name", "__alr");
+    nt_node_set_ref(nt, sp, "expression", rd);
+    nt_node_set_arr(nt, an, "arguments", &sp, 1);
+    nt_node_set_ref(nt, call, "arguments", an);
+  }
+  nt_mark_builtin_call(nt, call);
+  nt_node_set_arr(nt, body, "body", &call, 1);
+  nt_node_set_str(nt, d, "name", nw);
+  nt_node_set_ref(nt, d, "body", body);
+  nt_node_set_int(nt, d, "gf_fwd", 1);
+  return d;
+}
+/* `define_method(:nw) { |a| .. }` as `def nw(a) .. end`. A class body sees no local but its own: with none
+   written in it, the block closes over nothing. */
+static int gf_define_method(NodeTable *nt, int st, const char *nw) {
+  int blk = nt_ref(nt, st, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
+  int bp = nt_ref(nt, blk, "parameters"), pn = -1, ln = 0;
+  if (bp >= 0) {
+    if (nt_kind(nt, bp) != NK_BlockParametersNode) return -1;
+    nt_arr(nt, bp, "locals", &ln);
+    pn = nt_ref(nt, bp, "parameters");
+    if (ln || (pn >= 0 && nt_ref(nt, pn, "rest") >= 0 && nt_kind(nt, nt_ref(nt, pn, "rest")) != NK_RestParameterNode)) return -1;
+    int rn = 0; const int *rs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+    for (int i = 0; i < rn; i++) if (nt_kind(nt, rs[i]) != NK_RequiredParameterNode) return -1;
+  }
+  if (gf_bound_body(nt, nt_ref(nt, blk, "body"), 1) || gf_root_params(nt, nw, pn)) return -1;
+  int d = fwd_new_node_like(nt, st, "DefNode");
+  nt_node_set_str(nt, d, "name", nw);
+  if (pn >= 0) nt_node_set_ref(nt, d, "parameters", nt_clone_subtree(nt, pn));
+  if (nt_ref(nt, blk, "body") >= 0) nt_node_set_ref(nt, d, "body", nt_clone_subtree(nt, nt_ref(nt, blk, "body")));
+  return d;
+}
+/* the body statements of the program's one top-level module named by the constant read cr, all of them plain
+   defs with no super; NULL otherwise */
+static const int *gf_module_defs(Compiler *c, const GfIx *ix, int cr, int *n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  *n = 0;
+  if (nt_kind(nt, cr) != NK_ConstantReadNode) return NULL;
+  const char *mn = nt_str(nt, cr, "name");
+  int found = mn ? sp_strint_get(&ix->mods, mn, GF_NONE) : GF_NONE;
+  if (found < 0 || is_builtin_module_name(mn)) return NULL;
+  int b = nt_ref(nt, found, "body");
+  if (b < 0 || nt_kind(nt, b) != NK_StatementsNode) return NULL;
+  const int *bs = nt_arr(nt, b, "body", n);
+  for (int i = 0; i < *n; i++)
+    if (nt_kind(nt, bs[i]) != NK_DefNode || nt_ref(nt, bs[i], "receiver") >= 0 || gf_bound_body(nt, bs[i], 0)) return NULL;
+  return bs;
+}
+/* Copies of the methods `include M` (or prepend) gives g in its opening m (-1: `g.include(M)`), appended to out.
+   An included one yields to the class's own, the program's or the builtin's. A prepended one goes ahead of a def in
+   m, and is left out where another opening defines the name, whose def would take its place. */
+static void gf_mixin(Compiler *c, const GfIx *ix, int st, const char *g, int m, int prep, int **out, int *nout, int *cap,
+                     const SpStrIntMap *own) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ac = 0; const int *av = nt_call_args(nt, st, &ac);
+  if (ac != 1) return;
+  int n = 0; const int *ms = gf_module_defs(c, ix, av[0], &n);
+  if (!ms) return;
+  int *defs = sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1));
+  memcpy(defs, ms, sizeof(int) * (size_t)n);
+  for (int i = 0; i < n; i++) {
+    const char *nm = nt_str(nt, defs[i], "name");
+    if (!nm || !gf_may_make(nt, ix, g, nm, st) || gf_class_defines(ix, g, nm, prep ? m : -1)) continue;
+    if (!prep && (builtin_owns_instance_method(g, nm) || (own && sp_strint_get(own, nm, -1) >= 0))) continue;
+    if (gf_root_params(nt, nm, nt_ref(nt, defs[i], "parameters"))) continue;
+    int d = gf_named_copy(nt, defs[i], nm);
+    if (d < 0) continue;
+    nt_node_set_int(nt, d, "gf_made", 1);
+    SP_VEC_ENSURE(*out, *cap, *nout + 1, 8);
+    (*out)[(*nout)++] = d;
+  }
+  free(defs);
+}
+int desugar_guard_class_forms(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0, any = 0;
+  for (int m = 0; m < n0 && !any; m++) {
+    any = gf_opens(c, m, NULL);
+    if (!any && gf_is_mixin(nt, m)) {
+      int r = nt_ref(nt, m, "receiver");
+      any = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && mo_guard_class(nt_str(nt, r, "name"));
+    }
+  }
+  if (!any) return 0;
+  GfIx ix;
+  gf_ix_build(c, &ix, n0);
+  for (int m = 0; m < n0; m++) {
+    if (!gf_opens(c, m, NULL)) continue;
+    const char *g = mo_guard_class(key_name(c, nt_ref(nt, m, "constant_path")));
+    if (gf_owned(&ix, g)) continue;
+    int b = class_def_body(nt, m), bn = 0;
+    const int *bs0 = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
+    int *out = NULL, no = 0, cap = 0, hit = 0;
+    int *tail = NULL, ntail = 0, tcap = 0;   /* (the prepended methods, after the body's own defs) */
+    int *bs = sp_xmalloc(sizeof(int) * (size_t)(bn ? bn : 1));
+    if (bn) memcpy(bs, bs0, sizeof(int) * (size_t)bn);
+    /* (a local written in the body; a visibility word so far; a form that cannot be spelled, whose body stays as it
+       was: the forms left in it would miss the names of those made) */
+    int local = 0, vis = 0, left = 0;
+    for (int k = 0; k < bn; k++) local |= nt_is_lvar_kind(nt_kind(nt, bs[k])) || nt_kind(nt, bs[k]) == NK_MultiWriteNode;
+    SpStrIntMap defs = {0};
+    for (int k = 0; k < bn; k++) {
+      int st = bs[k], d = -1;
+      vis |= gf_vis_word(nt, st) && nt_ref(nt, st, "arguments") < 0;
+      if (vis) {
+        left |= nt_kind(nt, st) != NK_DefNode && gf_defined_name(nt, st) && !gf_self_alias(nt, st);
+        SP_VEC_ENSURE(out, cap, no + 1, 8);
+        out[no++] = st;
+        gf_note_def(nt, &defs, st);
+        continue;
+      }
+      if (gf_self_alias(nt, st)) continue;
+      NodeKind sk = nt_kind(nt, st);
+      const char *cn = sk == NK_CallNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+      int ac = 0; const int *av = cn ? nt_call_args(nt, st, &ac) : NULL;
+      if (sk == NK_AliasMethodNode) {
+        const char *nw = yic_literal_name(nt, nt_ref(nt, st, "new_name")), *old = yic_literal_name(nt, nt_ref(nt, st, "old_name"));
+        if (nw && old) d = gf_alias(nt, &ix, st, &defs, g, nw, old);
+      }
+      else if (cn && sp_streq(cn, "alias_method") && ac == 2) {
+        const char *nw = yic_literal_name(nt, av[0]), *old = yic_literal_name(nt, av[1]);
+        if (nw && old) d = gf_alias(nt, &ix, st, &defs, g, nw, old);
+      }
+      else if (cn && sp_streq(cn, "define_method") && ac == 1) {
+        const char *nw = yic_literal_name(nt, av[0]);
+        if (nw && !local && gf_may_make(nt, &ix, g, nw, st)) d = gf_define_method(nt, st, nw);
+      }
+      if (d >= 0) { hit = 1; nt_node_set_int(nt, d, "gf_made", 1); }
+      else if (sk != NK_DefNode && gf_defined_name(nt, st)) left = 1;
+      SP_VEC_ENSURE(out, cap, no + 1, 8);
+      out[no++] = d >= 0 ? d : st;
+      gf_note_def(nt, &defs, out[no - 1]);
+      if (cn && d < 0 && gf_is_mixin(nt, st)) {
+        int was = no, prep = sp_streq(cn, "prepend");
+        if (prep) gf_mixin(c, &ix, st, g, m, 1, &tail, &ntail, &tcap, NULL);
+        else gf_mixin(c, &ix, st, g, m, 0, &out, &no, &cap, &defs);
+        for (int q = was; q < no; q++) gf_note_def(nt, &defs, out[q]);
+        hit |= no > was || ntail > 0;
+      }
+    }
+    for (int k = 0; k < ntail; k++) {
+      SP_VEC_ENSURE(out, cap, no + 1, 8);
+      out[no++] = tail[k];
+      gf_note_def(nt, &defs, tail[k]);
+    }
+    free(tail);
+    /* (Numeric#to_int is `to_i`, which finds the program's) */
+    int td = sp_streq(g, "Rational") || sp_streq(g, "Complex") ? sp_strint_get(&defs, "to_i", -1) : -1;
+    if (td >= 0 && !vis && gf_may_make(nt, &ix, g, "to_int", td) && !gf_class_defines(&ix, g, "to_int", -1)) {
+      int d = fwd_new_node_like(nt, td, "DefNode"), call = fwd_new_node_like(nt, td, "CallNode"), body = fwd_new_node_like(nt, td, "StatementsNode");
+      nt_node_set_ref(nt, call, "receiver", fwd_new_node_like(nt, td, "SelfNode"));
+      nt_node_set_str(nt, call, "name", "to_i");
+      nt_node_set_arr(nt, body, "body", &call, 1);
+      nt_node_set_str(nt, d, "name", "to_int");
+      nt_node_set_ref(nt, d, "body", body);
+      SP_VEC_ENSURE(out, cap, no + 1, 8);
+      out[no++] = d;
+      hit = 1;
+    }
+    if (hit && !left) {
+      nt_node_set_arr(nt, b, "body", out, no);
+      changed = 1;
+      for (int k = 0; k < no; k++) if (nt_kind(nt, out[k]) == NK_DefNode && nt_ref(nt, out[k], "receiver") < 0) gf_ix_def(&ix, g, nt_str(nt, out[k], "name"), m);
+    }
+    sp_strint_free_owned(&defs);
+    free(bs);
+    free(out);
+  }
+  /* `Rational.prepend(M)` at the top level: a reopening of its own right ahead of it */
+  int rst = nt->root_id >= 0 ? nt_ref(nt, nt->root_id, "statements") : -1, rn = 0;
+  const int *rs = rst >= 0 ? nt_arr(nt, rst, "body", &rn) : NULL;
+  int *nr = NULL, nn = 0, ncap = 0, added = 0;
+  int *top = sp_xmalloc(sizeof(int) * (size_t)(rn ? rn : 1));
+  if (rn) memcpy(top, rs, sizeof(int) * (size_t)rn);
+  for (int i = 0; i < rn; i++) {
+    int at = nn;
+    SP_VEC_ENSURE(nr, ncap, nn + 1, 8);
+    nr[nn++] = top[i];
+    int r = gf_is_mixin(nt, top[i]) ? nt_ref(nt, top[i], "receiver") : -1;
+    const char *g = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? mo_guard_class(nt_str(nt, r, "name")) : NULL;
+    if (!g || gf_owned(&ix, g)) continue;
+    int *defs = NULL, nd = 0, dcap = 0;
+    gf_mixin(c, &ix, top[i], g, -1, sp_streq(nt_str(nt, top[i], "name"), "prepend"), &defs, &nd, &dcap, NULL);
+    if (nd) {
+      int cl = fwd_new_node_like(nt, top[i], "ClassNode"), cp = fwd_new_node_like(nt, top[i], "ConstantReadNode"),
+          st = fwd_new_node_like(nt, top[i], "StatementsNode");
+      nt_node_set_str(nt, cp, "name", g);
+      nt_node_set_ref(nt, cl, "constant_path", cp);
+      nt_node_set_arr(nt, st, "body", defs, nd);
+      nt_node_set_ref(nt, cl, "body", st);
+      SP_VEC_ENSURE(nr, ncap, nn + 1, 8);
+      nr[at] = cl;
+      nr[nn++] = top[i];
+      added = 1;
+    }
+    free(defs);
+  }
+  if (added) { nt_node_set_arr(nt, rst, "body", nr, nn); changed = 1; }
+  free(nr);
+  free(top);
+  gf_ix_free(&ix);
+  return changed;
+}
+
 static int mo_params_sig(const NodeTable *nt, int def, char *out, size_t cap);
 int desugar_builtin_reopen_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -56292,6 +56708,12 @@ int desugar_builtin_reopen_methods(Compiler *c) {
           if (!strstr(hay, pin)) nt_node_set_str(nt, md, "mo_guard", joined);
           free(hay); free(pin);
           free(joined);
+        }
+        /* (method_defined? finds a method the class got from an alias or a module: cplan_method_defined) */
+        if (nt_int(nt, d, "gf_made", 0)) {
+          const char *made = nt_str(nt, md, "gf_made_in");
+          char to[128]; snprintf(to, sizeof to, "%s,%s,", made ? made : "", g);
+          nt_node_set_str(nt, md, "gf_made_in", to);
         } }
       int body = nt_ref(nt, d, "body");
       int st = body;

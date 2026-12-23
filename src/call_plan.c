@@ -10132,6 +10132,15 @@ int root_guard_marked(Compiler *c, const char *qm) {
   int d = mi >= 0 ? c->scopes[mi].def_node : -1;
   return d >= 0 && nt_str(c->nt, d, "mo_guard") != NULL;
 }
+/* did desugar_guard_class_forms give guard class g the method qm, from an alias, a define_method or a module? */
+static int root_guard_made(Compiler *c, const char *g, const char *qm) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  int mi = g && oc >= 0 ? call_target(c, -1, oc, qm, CT_OWN, NULL) : -1;
+  int d = mi >= 0 ? c->scopes[mi].def_node : -1;
+  const char *in = d >= 0 ? nt_str(c->nt, d, "gf_made_in") : NULL;
+  char pin[40]; snprintf(pin, sizeof pin, ",%s,", g ? g : "");
+  return in && strstr(in, pin) != NULL;
+}
 int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls) {
   int mi = call_target(c, -1, k, qm, CT_METHODS, NULL);
   int d = mi >= 0 ? c->scopes[mi].def_node : -1;
@@ -16577,7 +16586,8 @@ int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inhe
   int ci = out->cls = const_node_class_index(c, recv);
   unsigned side = inherit ? CT_REACH : CT_OWN;
   int bits;
-  if (ci < 0) {
+  if (root_guard_made(c, nt_kind(c->nt, recv) == NK_ConstantReadNode ? nt_str(c->nt, recv, "name") : NULL, qm)) bits = 1;
+  else if (ci < 0) {
     bits = cplan_builtin_method_vis(c, id, -1, nt_str(c->nt, recv, "name"), qm, inherit, 1);
     if (!bits && inherit) bits = builtin_ancestor_added_bits(c, id, nt_str(c->nt, recv, "name"), qm);
   } else if (cplan_guarded_presence(c, ci, qm, !inherit, &out->cells)) {

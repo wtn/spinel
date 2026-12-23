@@ -2494,6 +2494,12 @@ void compute_reachable(Compiler *c, int typed) {
     #define MARK_CONV(NM) do { MARK_NAME(NM); \
       for (int _k = 0; _k < c->nclasses; _k++) { int _e = cplan_hook_entry(c, _k, (NM), 0); \
         if (_e >= 0 && !c->scopes[_e].replaced && !cr_reach_settled(c, _e)) cr_live_reach(&lv, _e); } } while (0)
+    /* (sp_root_conv_fn's rows, which the codegen writes wherever Object has the method) */
+    static const char *const root_conv[] = { "to_int", "to_str", "to_path" };
+    for (int w = 0; w < 3; w++) {
+      int rm = cplan_conv_root_method(c, -1, -1, root_conv[w]);
+      if (rm >= 0 && !c->scopes[rm].reachable && !c->scopes[rm].replaced) cr_live_reach(&lv, rm);
+    }
     if (has_kint) { MARK_CONV("to_int"); MARK_CONV("to_str"); MARK_CONV("to_i"); }
     if (has_dkey || has_kenc) MARK_CONV("to_str");
     if (has_kcap) MARK_CONV("to_int");
@@ -53596,6 +53602,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_holder_block_self_const", desugar_holder_block_self_const(c));  /* self.class::X in a Data.define block -> Holder::X */
   AN_STEP_V("desugar_user_send_others", desugar_user_send_others(c));          /* o.send(n, a) beside a class's own send -> (WS === o) ? o.send(n, a) : o.__send__(n, a) */
   AN_STEP_V("desugar_dynamic_const_get", desugar_dynamic_const_get(c));          /* M.const_get(expr) -> a table of M's constants */
+  AN_STEP_V("desugar_guard_class_forms", desugar_guard_class_forms(c));   /* class Rational; alias a b -> def a = <b's body> */
   AN_STEP_V("desugar_builtin_reopen_const_reads", desugar_builtin_reopen_const_reads(c));  /* class Integer; X = 3; def m = X -> Integer::X */
   AN_STEP_V("desugar_json_parse_core", desugar_json_parse_core(c));   /* JSON.parse(s[, core opts]) -> JSON.__parse_core(...) */
   AN_STEP_V("desugar_builtin_qualified_const_reads", desugar_builtin_qualified_const_reads(c));  /* include JSON; rescue ParserError -> JSON::ParserError */
