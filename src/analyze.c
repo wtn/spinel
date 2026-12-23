@@ -33069,6 +33069,10 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
     if (!nm || !sp_streq(nm, name)) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv >= 0 && infer_type(c, recv) == TY_POLY) return 1;
+    /* NilClass's method on a receiver of another type is called where the
+       receiver is nil, which is not settled yet; `&.` skips nil */
+    if (recv >= 0 && asker && !asker->is_cmethod && asker->class_id >= 0 &&
+        asker->class_id == comp_core_class(c, CORE_NILCLASS) && !nt_safe_nav(nt, id)) return 1;
     /* a program exception class's method on a receiver typed as a generic
        exception (`rescue => e`) is reached through the boxed dispatch
        exc_user_method_name re-enters, which calls the clone; an unused one

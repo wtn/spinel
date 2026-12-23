@@ -701,6 +701,14 @@ int a_call_lifts_block(Compiler *c, int id) {
     int om = oc >= 0 && on_obj ? call_target(c, id, oc, name, 0, NULL) : -1;
     if (om >= 0 && c->scopes[om].yields && c->scopes[om].class_id == oc && (mi < 0 || mi == om)) return 1;
   }
+  /* ...and so is a yielding method of NilClass's, where a receiver of another
+     type is nil (pf_wanted): whether it may be is not settled yet */
+  {
+    int nc = comp_core_class(c, CORE_NILCLASS);
+    int nm = nc >= 0 && recv >= 0 && !class_recv && !nt_safe_nav(nt, id) && nt_kind(nt, recv) != NK_SelfNode
+                 ? call_target(c, id, nc, name, 0, NULL) : -1;
+    if (nm >= 0 && c->scopes[nm].yields && c->scopes[nm].class_id == nc) return 1;
+  }
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
   /* `Y.new { }` on a cycle of constructors (`Y.new` in Y's own yielding

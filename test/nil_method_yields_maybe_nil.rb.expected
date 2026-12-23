@@ -1,0 +1,48 @@
+string: 4
+integer: 4
+float: 6
+array: [3]
+hash: 3
+symbol: 3
+object: 3
+own: nil
+two: 3
+send: 8
+public_send: 9
+no block: none
+given: yes
+text: nn!
+safe: 
+block arg: 10
+pass: 11
+each_up: nil
+[0, 1, 2]
+break: 2
+string: undefined method 'one' for an instance of String
+integer: undefined method 'one' for an instance of Integer
+float: undefined method 'one' for an instance of Float
+array: undefined method 'one' for an instance of Array
+hash: undefined method 'one' for an instance of Hash
+symbol: undefined method 'one' for an instance of Symbol
+object: undefined method 'one' for an instance of Thing
+own: 4
+two: undefined method 'two' for an instance of String
+send: undefined method 'one' for an instance of String
+public_send: undefined method 'one' for an instance of Integer
+no block: undefined method 'given' for an instance of String
+given: undefined method 'given' for an instance of String
+text: undefined method 'text' for an instance of String
+safe: undefined method 'one' for an instance of String
+block arg: undefined method 'one' for an instance of String
+pass: undefined method 'pass' for an instance of Integer
+each_up: undefined method 'each_up' for an instance of Float
+[]
+break: undefined method 'each_up' for an instance of String
+[:returned, 3]
+[:returned, 3]
+[[0, 1], [1, 1]]
+"at 3"
+4
+param: undefined method 'one' for an instance of String
+4
+ivar: undefined method 'one' for an instance of String
