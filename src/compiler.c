@@ -3218,6 +3218,13 @@ static void cmc_def_populate(Compiler *c) {
    the reader and writer chains of accessor_chain, 5 comp_method_vis_declared,
    and 6 comp_member_in_chain's ranked method-vs-reader answer; a reader,
    writer or visibility added drops the answers too.) */
+int comp_lookup_stamp(const Compiler *c, unsigned out[COMP_LOOKUP_STAMP]) {
+  if (!sm_frozen || mv_n) return 0;
+  unsigned v[COMP_LOOKUP_STAMP] = { sm_gen, cmc_shape, comp_table_gen, comp_vis_gen, c->mixin_gen, (unsigned)c->nscopes,
+    (unsigned)c->nclasses, c->nscope_rewrites, (unsigned)c->ver_built, (unsigned)c->nver_entries };
+  memcpy(out, v, sizeof v);
+  return 1;
+}
 /* The slot of name in the pre-populated table, -1 when the memo cannot be
    trusted now, or -2 when no class defines/aliases `name` at all. */
 static int cmc_slot_idx(Compiler *c, const char *name) {

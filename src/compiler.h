@@ -3248,6 +3248,9 @@ unsigned   comp_scope_index_gen(void);
 void       comp_class_shape_changed(void);
 /* ... and how many times it has: a memo over the chain's answers stamps it. */
 unsigned   comp_class_shape_gen(void);
+/* What a method lookup's answer rests on, as the lookup memo checks it: 0 while no answer can be kept */
+#define COMP_LOOKUP_STAMP 10
+int        comp_lookup_stamp(const Compiler *c, unsigned out[COMP_LOOKUP_STAMP]);
 unsigned   comp_locals_gen(void);
 int        comp_scope_moving(void);   /* a scope is moved for an instance_exec block right now */
 /* Find the class (singleton) method scope for class_id + name, or -1 (no chain). */
