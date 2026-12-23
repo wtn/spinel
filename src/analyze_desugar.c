@@ -48323,8 +48323,19 @@ static int cvce_cmp_int(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
   return (x > y) - (x < y);
 }
+/* program_defines_name of an eval family's block form, kept in memo[] (one pass's: it adds no def) */
+static int cvce_defines(const NodeTable *nt, int n0, const char *name, signed char memo[6]) {
+  static const char *const names[6] = { "class_eval", "module_eval", "class_exec", "module_exec", "instance_eval", "instance_exec" };
+  for (int i = 0; i < 6; i++) {
+    if (!sp_streq(name, names[i])) continue;
+    if (memo[i] < 0) memo[i] = (signed char)program_defines_name(nt, n0, name);
+    return memo[i];
+  }
+  return program_defines_name(nt, n0, name);
+}
 int desugar_class_value_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  signed char defs[6] = { -1, -1, -1, -1, -1, -1 };
   int n0 = nt->count, changed = 0, proc_defs[2] = { -1, -1 };
   static const char *const ce_names[4] = { "class_eval", "module_eval", "class_exec", "module_exec" };
   int small[16], *cands = small, nc = 0, cap = 16;
@@ -48360,7 +48371,7 @@ int desugar_class_value_class_eval(Compiler *c) {
     if (!exec && an > 0) continue;
     if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
       const char *to = exec ? "instance_exec" : "instance_eval";
-      if (program_defines_name(nt, n0, nm) || program_defines_name(nt, n0, to)) continue;
+      if (cvce_defines(nt, n0, nm, defs) || cvce_defines(nt, n0, to, defs)) continue;
       TyKind rt = infer_type(c, r);
       if ((rt != TY_CLASS && rt != TY_POLY) || cvce_program_makes_classes(c)) continue;
       int pp = cvce_param_procs_define(c, nt, id, nt_ref(nt, blk, "expression"));
@@ -48378,7 +48389,7 @@ int desugar_class_value_class_eval(Compiler *c) {
     int body = nt_ref(nt, blk, "body");
     if (sce_defines(nt, body)) continue;
     const char *to = exec ? "instance_exec" : "instance_eval";
-    if (program_defines_name(nt, n0, nm) || program_defines_name(nt, n0, to)) continue;
+    if (cvce_defines(nt, n0, nm, defs) || cvce_defines(nt, n0, to, defs)) continue;
     TyKind rt = infer_type(c, r);
     if (rt != TY_CLASS && rt != TY_POLY) continue;
     if (cvce_program_makes_classes(c)) continue;

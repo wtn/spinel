@@ -3775,6 +3775,14 @@ STRUCT_BLOCKS_LIMIT ?= 2.3
 # the program, and read 2.09x; asked of an index kept for the step
 # (SceConsts), 2.03x. A whole-program rebuild per splice reads as K^2 here.
 SPLICES_LIMIT ?= 2.2
+# K modules that extend one Concern, each with a def in its included block, a
+# class for each and one that includes them all (test/scale/concern_hooks.sh),
+# compiled to C at K=100 and K=200. Each kept block asked whether the program
+# defines class_eval by a scan of every node, each hook's edits rebuilt the
+# call-name index, and each spliced send was resolved before its name was
+# read: 3.24x, and 2.42x with the names kept for the pass, the index mended
+# and the name read first.
+CONCERN_HOOKS_LIMIT ?= 2.7
 # Class-body macros (test/scale/class_macros.sh), compiled to C at N=100
 # and N=200 classes of ten calls each to a
 # superclass's define_method macro: the walk runs each call at its point and
@@ -4252,6 +4260,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen splices 200 x2.rb; gen splices 400 x4.rb; \
 	xa=$$(sw -c -o "$$tmp/x2.c" "$$tmp/x2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	xb=$$(sw -c -o "$$tmp/x4.c" "$$tmp/x4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen concern_hooks 100 cnh1.rb; gen concern_hooks 200 cnh2.rb; \
+	cnha=$$(sw -c -o "$$tmp/cnh1.c" "$$tmp/cnh1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	cnhb=$$(sw -c -o "$$tmp/cnh2.c" "$$tmp/cnh2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen class_macros 100 m1.rb; gen class_macros 200 m2.rb; \
 	ma=$$(sw -c -o "$$tmp/m1.c" "$$tmp/m1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	mb=$$(sw -c -o "$$tmp/m2.c" "$$tmp/m2.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4523,6 +4534,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$xa" -v b="$$xb" -v lim="$(SPLICES_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: splice work at 2x the splices is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a splice or a class_eval graft rescanned the program: see host_splice, lower_span and SceConsts)"; exit 1; }; \
+	awk -v a="$$cnha" -v b="$$cnhb" -v lim="$(CONCERN_HOOKS_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: Concern hook work at 2x the modules is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (an expanded hook read the program again: see desugar_class_value_class_eval, an_calls_named_first and lr_feat_name_called)"; exit 1; }; \
 	awk -v a="$$ma" -v b="$$mb" -v lim="$(CLASS_MACROS_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: class-body macro work at 2x the calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a class-body macro's splice rebuilt a whole-program fact: see ct_macro_form and host_splice)"; exit 1; }; \
