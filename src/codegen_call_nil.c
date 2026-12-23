@@ -1287,7 +1287,22 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
   /* the two are the arms of a choice on the receiver, as a dispatch
      switch's are: --plan-check stamps each as an arm (ucall_arm_push) */
   ucall_arm_push();
-  emit_call_held(c, id, &cb);
+  /* (a user's == beside a NilClass#== of another type gives its own type: cplan_nil_object_eq_boxed) */
+  TyKind ort = repr_as_ty(c, r);
+  int umi = ty_is_object(ort) ? call_target(c, id, ty_object_class(ort), nt_str(nt, id, "name"), 0, NULL) : -1;
+  if (!stmt && repr_of(c, id).kind == RK_BOXED &&
+      cplan_nil_object_eq_boxed(c, id, nt_str(nt, id, "name"), ort)) {
+    Buf ub = {0};
+    /* (in the method's own type, which an argument that is boxed left boxed; Object's gives a bool) */
+    TyKind ut = umi < 0 ? TY_BOOL : (TyKind)c->scopes[umi].ret;
+    int bt = !ty_is_unknown_or_void(ut) && ut != TY_NIL ? view_push(c, id, ut) : -1;
+    emit_call_held(c, id, &ub);
+    if (bt >= 0) view_pop(c, bt);
+    if (umi < 0) buf_printf(&cb, "sp_box_bool(%s)", ub.p ? ub.p : "0");
+    else emit_boxed_ret_call(c, &c->scopes[umi], ub.p ? ub.p : "0", &cb);
+    free(ub.p);
+  }
+  else emit_call_held(c, id, &cb);
   /* (nil's: as on a receiver that is nil) */
   if (!nil_private) emit_call_reopen_arms(c, id, &nb, nt, nt_str(nt, id, "name"), r, TY_NIL);
   ucall_arm_pop();
