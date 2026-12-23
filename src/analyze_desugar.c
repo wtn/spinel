@@ -46147,21 +46147,34 @@ static void sc_refuse(NodeTable *nt, int id) {
 
 /* A method's name is declared protected somewhere (`protected :m`,
    `protected def m`): its method_defined? differs from respond_to?'s */
+static struct {
+  ANameHash prot;            /* the names declared so */
+  signed char any, own;      /* any: some word may name each method; own: sc_answers_itself; -1 not asked yet */
+} sc_facts = { .any = -1, .own = -1 };   /* (of one pass, whose edits write no such word and no def: sc_facts_reset) */
+static void sc_facts_reset(void) {
+  anh_free(&sc_facts.prot);
+  memset(&sc_facts.prot, 0, sizeof sc_facts.prot);
+  sc_facts.any = sc_facts.own = -1;
+}
 static int sc_protected_anywhere(const NodeTable *nt, const char *m) {
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || !sp_streq(nm, "protected")) continue;
-    int ac; const int *av = nt_call_args(nt, id, &ac);
-    if (ac == 0) return 1;
-    for (int i = 0; i < ac; i++) {
-      NodeKind ak = nt_kind(nt, av[i]);
-      const char *v = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") :
-                      ak == NK_StringNode ? nt_str(nt, av[i], "content") :
-                      ak == NK_DefNode ? nt_str(nt, av[i], "name") : NULL;
-      if (!v || sp_streq(v, m)) return 1;
+  if (sc_facts.any < 0) {
+    sc_facts.any = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm || !sp_streq(nm, "protected")) continue;
+      int ac; const int *av = nt_call_args(nt, id, &ac);
+      if (ac == 0) sc_facts.any = 1;
+      for (int i = 0; i < ac; i++) {
+        NodeKind ak = nt_kind(nt, av[i]);
+        const char *v = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") :
+                        ak == NK_StringNode ? nt_str(nt, av[i], "content") :
+                        ak == NK_DefNode ? nt_str(nt, av[i], "name") : NULL;
+        if (!v) sc_facts.any = 1;
+        else if (!anh_has(&sc_facts.prot, v)) anh_add(&sc_facts.prot, v);
+      }
     }
   }
-  return 0;
+  return sc_facts.any || anh_has(&sc_facts.prot, m);
 }
 
 /* `instance_methods(false)` and `method_defined?(:m)` asked of class
@@ -46187,6 +46200,102 @@ static int sc_reflect_on_class(NodeTable *nt, int call, const char *cls) {
   nt_node_set_str(nt, recv, "name", cls);
   nt_node_set_str(nt, call, "name", to);
   nt_node_set_ref(nt, call, "receiver", recv);
+  return 1;
+}
+
+/* Does the program define a method that a question rewritten to respond_to?
+   would run: its own respond_to?, respond_to_missing? or singleton_class? */
+static int sc_answers_itself(const NodeTable *nt) {
+  if (sc_facts.own >= 0) return sc_facts.own;
+  sc_facts.own = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *n = nt_str(nt, d, "name");
+    if (n && (is_respond_to_name(n) || sp_streq(n, "respond_to_missing?") || sp_streq(n, "singleton_class"))) sc_facts.own = 1;
+  }
+  return sc_facts.own;
+}
+
+/* Is self at node `id` the class a class method or a class body runs on
+   (or an instance, which feature_limit tells by its type): no block, whose
+   self may be another, and no `class << self` body, up to the def or body? */
+static int sc_self_plain(const NodeTable *nt, const int *parent, int id) {
+  for (int p = parent[id]; p >= 0; p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) return 1;
+    if (nt_is_block_kind(k) || k == NK_SingletonClassNode) return 0;
+    if (class_def_opens_frame(nt, p)) return 1;
+  }
+  return 0;
+}
+
+/* The call x.nm(args) of a question about `x.singleton_class`, which
+   cplan_sclass_ask_why refuses where x does not answer name m */
+static int sc_ask(NodeTable *nt, int like, int x, const char *nm, const int *args, int n, const char *m) {
+  int call = ast_call_args(nt, x, nm, args, n);
+  long long line = nt_int(nt, like, "node_line", 0), file = nt_int(nt, like, "node_file", 0);
+  nt_node_set_int(nt, call, "node_line", line);
+  nt_node_set_int(nt, call, "node_file", file);
+  nt_node_set_str(nt, call, "sclass_ask", m);
+  nt_node_set_int(nt, call, "sclass_checked", nt_kind(nt, x) == NK_LocalVariableReadNode);
+  return call;
+}
+
+/* sc_reflect_on_class for a class that a value holds, `k.singleton_class`
+   with x the node of k (-1: self), and for the questions a constant's does
+   not take: `k.respond_to?(:m)`, for private_method_defined?
+   `!k.respond_to?(:m) && k.respond_to?(:m, true)`, and with `false` for the
+   ancestors `k.singleton_methods(false).include?(:m)`. A local may hold more
+   than classes: `raise unless Module === k` runs ahead of its question. */
+static int sc_reflect_on_value(NodeTable *nt, const int *parent, int call, int x) {
+  const char *nm = nt_str(nt, call, "name");
+  int ac; const int *av = nt_call_args(nt, call, &ac);
+  if (!nm || nt_ref(nt, call, "block") >= 0 || ac < 1 || ac > 2) return 0;
+  NodeKind xk = x >= 0 ? nt_kind(nt, x) : NK_SelfNode;
+  if (xk == NK_SelfNode && ((x >= 0 && nt_pass_flag(nt, x, NT_PF_SCLASS_VALUE)) || !sc_self_plain(nt, parent, call))) return 0;
+  int own = ac == 2 && nt_kind(nt, av[1]) == NK_FalseNode;
+  if (ac == 2 && !own && nt_kind(nt, av[1]) != NK_TrueNode) return 0;
+  const char *m = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                  nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  int priv = sp_streq(nm, "private_method_defined?"), pub = sp_streq(nm, "public_method_defined?");
+  if (!m || !(priv || pub || sp_streq(nm, "method_defined?")) || ((!pub || own) && sc_protected_anywhere(nt, m))) return 0;
+  /* (a private one is asked twice of k, and Object's own are not modeled) */
+  if (priv && (own || !(xk == NK_SelfNode || xk == NK_LocalVariableReadNode || nt_is_const_ref_kind(xk)) ||
+               kernel_private_method(m) || class_object_private_method(m, 0) || class_object_private_method(m, 1))) return 0;
+  if (sc_answers_itself(nt)) return 0;
+  /* (the question's own nodes go: a reader of the table's calls would still count them) */
+  x = x < 0 ? fwd_new_node_like(nt, call, "SelfNode") : nt_clone_subtree(nt, x);
+  int st[2], n = 0, asked, sym = ast_sym(nt, m);
+  if (xk == NK_LocalVariableReadNode) {
+    int mod = fwd_new_node_like(nt, call, "ConstantReadNode"), no = fwd_new_node_like(nt, call, "CallNode");
+    nt_node_set_str(nt, mod, "name", "Module");
+    sc_refuse(nt, no);
+    nt_node_set_int(nt, no, "sclass_self", 0);
+    st[n++] = fwd_if(nt, fwd_new_call(nt, mod, "===", nt_clone_subtree(nt, x)), fwd_new_node_like(nt, call, "NilNode"), no);
+  }
+  if (own) {
+    int no = fwd_new_node_like(nt, call, "FalseNode");
+    asked = fwd_new_call(nt, sc_ask(nt, call, x, "singleton_methods", &no, 1, m), "include?", sym);
+  }
+  else {
+    int all[2] = { ast_sym(nt, m), fwd_new_node_like(nt, call, "TrueNode") }, again = nt_clone_subtree(nt, x);
+    asked = sc_ask(nt, call, x, "respond_to?", &sym, 1, m);
+    if (priv) {
+      int closed = fwd_new_call(nt, asked, "!", -1);
+      asked = fwd_new_node_like(nt, call, "AndNode");
+      nt_node_set_ref(nt, asked, "left", closed);
+      nt_node_set_ref(nt, asked, "right", sc_ask(nt, call, again, "respond_to?", all, 2, m));
+    }
+  }
+  st[n++] = asked;
+  int body = fwd_new_node_like(nt, call, "StatementsNode");
+  nt_node_set_arr(nt, body, "body", st, n);
+  long long line = nt_int(nt, call, "node_line", 0), file = nt_int(nt, call, "node_file", 0), col = nt_int(nt, call, "node_col", 0);
+  cn_neutralize(nt, call);
+  nt_node_reset(nt, call, "ParenthesesNode");
+  nt_node_set_int(nt, call, "node_line", line);
+  nt_node_set_int(nt, call, "node_file", file);
+  nt_node_set_int(nt, call, "node_col", col);
+  nt_node_set_ref(nt, call, "body", body);
   return 1;
 }
 
@@ -46628,6 +46737,7 @@ int desugar_singleton_body_self(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   int *parent = NULL;
+  sc_facts_reset();
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_SingletonClassNode) continue;
     /* the class whose singleton class this is: `class << Foo`, or
@@ -46651,10 +46761,12 @@ int desugar_singleton_body_self(Compiler *c) {
     int x = nt_ref(nt, r, "receiver");
     if (x >= 0 && nt_kind(nt, x) == NK_ConstantReadNode && sc_reflect_on_class(nt, id, nt_str(nt, x, "name")))
       changed = 1;
+    else if ((parent || (parent = an_parent_map(nt))) && sc_reflect_on_value(nt, parent, id, x)) changed = 1;
     /* what would be answered for some other class (raised at run time for
        a singleton class in a variable) is refused where it is seen */
     else if (sc_unmodeled_question(nt_str(nt, id, "name"))) { sc_refuse(nt, id); changed = 1; }
   }
+  sc_facts_reset();
   free(parent);
   if (changed) comp_grow_node_arrays(c);
   return changed;

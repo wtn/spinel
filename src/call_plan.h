@@ -3574,6 +3574,14 @@ int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inhe
    the caller's builtin answers. Freed with cplan_presence_list_free. */
 int cplan_class_value_presence(Compiler *c, int id, const char *qm, CplanPresList *out);
 int cplan_class_value_presence_mask(Compiler *c, int id, const char *qm, int mask, CplanPresList *out);
+/* The arms a respond_to? of qm on self in a class method takes: the class's own and its subclasses', where a subclass
+   that inherits the method answers otherwise than the class. 0, with no list, where one answer serves them all, or the
+   include_all is known only at run time. */
+int cplan_self_class_presence(Compiler *c, int id, const char *qm, CplanPresList *out);
+/* Why call id, made of a question about `k.singleton_class` (sc_reflect_on_value), is refused: its receiver may be no
+   class, or a class for which the record does not tell the name's method or visibility there. NULL for any other call.
+   Asked as the call is emitted, when the version cells are settled. */
+const char *cplan_sclass_ask_why(Compiler *c, int id);
 /* Does class object ci answer `qm` to respond_to?, asked at call id: its
    own class methods and singleton attrs only once one is defined where id
    runs (cplan_cmethod_later), from the table, and every builtin one

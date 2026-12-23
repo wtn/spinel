@@ -26594,6 +26594,7 @@ static int emit_const_removal(Compiler *c, int id, Buf *b) {
 static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_chain_held(c, id, b)) return;
   if (emit_const_removal(c, id, b)) return;
+  { const char *why = cplan_sclass_ask_why(c, id); if (why) unsupported_feature(c, id, why); }
   emit_plain_obj_miss_args(c, id, NULL, 0);
   if (g_opt_warn_boxed_builtin) bb_note_call(c, id);
   if (emit_late_mixin_limit(c, id, b)) return;

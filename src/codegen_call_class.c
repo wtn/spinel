@@ -1450,6 +1450,20 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
       if (boxed) buf_puts(b, ")");
       return 1;
     }
+    /* self in a class method a subclass runs too: the class it runs on answers */
+    const Scope *cms = qm && argc <= 2 && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? comp_scope_of(c, id) : NULL;
+    CplanPresList scl;
+    if (cms && cms->is_cmethod && cmethod_takes_self_cls(c, cms) && cplan_self_class_presence(c, id, qm, &scl)) {
+      int tv = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
+      buf_printf(b, "%s({ sp_RbVal _t%d = sp_box_class(%s); sp_poly_responds_builtin(_t%d, \"", boxed ? "sp_box_bool(" : "", tv,
+                 cmethod_self_cls(c, (Scope *)cms), tv);
+      emit_c_escaped(b, qm);
+      buf_puts(b, "\")");
+      class_value_responds(c, &scl, tv, b);
+      buf_puts(b, boxed ? "; }))" : "; })");
+      cplan_presence_list_free(&scl);
+      return 1;
+    }
     if (qm && emit_respond_to_object_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
     if (qm) {
       CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);

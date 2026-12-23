@@ -8006,6 +8006,22 @@ static int ver_mm_at(Compiler *c, int rcls, int sg, LoadPoint p, int at, const E
   return om == 1 || cm == 1 ? 1 : (mm | om | cm) == 2 ? 2 : 3;
 }
 
+/* A class-side respond_to? id that the entry of its class's chain answers, where id may run ahead of every version:
+   the entry is made again with an else arm that finds none (ver_late_make), as for a call there */
+static void ver_reader_absent_note(Compiler *c, int id, int rcls, const char *name, int mi, int ar) {
+  int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, rcls, 1, name, ar, VF_NONE);
+  const char *rn = id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+  const Scope *in = comp_scope_of(c, id);
+  if (ix < 0 || c->ver_entries[ix].absent || !c->ver_built || !is_respond_to_name(rn) || !in ||
+      !comp_scope_may_run(c, (int)(in - c->scopes))) return;
+  const LrDef *ds[VER_MAX_ARMS];
+  ElabWindow w;
+  int n = elab_call_span(c, id, rcls, name, 1, ct_after_point(c, id), &w, ds, VER_MAX_ARMS), none = 0;
+  for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= !ds[k];
+  if (none && elab_chain_settled(c, rcls, 1, name, w.from))
+    ver_absent_note(c, rcls, 1, name, mi, ar, ver_mm_at(c, rcls, 1, elab_point_of(c, id), ELAB_UNKNOWN, &w), 0, VF_NONE);
+}
+
 static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char *name, int entry);
 static int ct_is_capture_call(Compiler *c, int id, unsigned flags) {
   return (flags & CT_CAPTURE) && id >= 0 && is_method_obj_call(c, id);
@@ -8444,6 +8460,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
   }
   if ((flags & CT_CAPTURE) && p.region < 0 &&
       (vi = ct_entry_of(c, VER_ENTRY_CHAIN, rcls, sg, name, ver_call_arity(c, id, rcls, sg, name, mi))) >= 0) {
+    if (sg && !ml->survey) ver_reader_absent_note(c, id, rcls, name, mi, ver_call_arity(c, id, rcls, sg, name, mi));
     if (!(flags & CT_TOP)) ml->def_class = rcls;
     ml->kind = ML_ENTRY;
     ml->n = 2;
@@ -10671,21 +10688,31 @@ int cplan_class_value_root_vis(Compiler *c, int id, int ci, const char *cls, con
    does not vary over the load (elab_method_vis_varies), or the one every
    version of it on k's class-side chain takes (elab_version_vis); where
    none tells (a version's that only the run knows), as the table holds it */
-static int class_value_vis_counts(Compiler *c, int id, int k, const char *qm, const CplanPresence *pr, int mask) {
+static int class_value_vis_over(Compiler *c, int id, int k, const char *qm) {
+  ElabWindow w;
+  if (elab_method_vis_unplaced(c, qm) || elab_method_body_word(c, qm, 1) || elab_call_window(c, id, &w) != ELAB_YES) return -1;
+  return elab_cmethod_vis_over(c, k, qm, &w);
+}
+static int class_value_vis(Compiler *c, int id, int k, const char *qm, const CplanPresence *pr) {
   ElabVersion vs[VER_MAX_ARMS];
   LoadPoint p = elab_point_of(c, id);
   int vis = p.region >= 0 ? elab_method_vis_at(c, k, qm, 1, p) : -1;
+  if (p.region < 0 && elab_method_vis_varies(c, qm) && (vis = class_value_vis_over(c, id, k, qm)) >= 0) return vis;
   if (vis < 0 && !elab_method_vis_varies(c, qm)) vis = pr->vis;
   for (int i = 0, nv = vis < 0 ? elab_chain_versions(c, k, 1, qm, vs, VER_MAX_ARMS) : 0, v; i < nv; i++) {
     v = vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE ? -1 : elab_version_vis(c, &vs[i]);
     if (v < 0 || (i && v != vis)) { vis = -1; break; }
     vis = v;
   }
+  return vis;
+}
+static int class_value_vis_counts(Compiler *c, int id, int k, const char *qm, const CplanPresence *pr, int mask) {
+  int vis = class_value_vis(c, id, k, qm, pr);
   return vis < 0 || (core_bit_of_vis(vis) & mask);
 }
 static int class_value_arm_reaches(Compiler *c, int id, int k);
-/* See call_plan.h. */
-int cplan_class_value_presence_mask(Compiler *c, int id, const char *qm, int mask, CplanPresList *out) {
+/* cplan_class_value_presence_mask over the n classes ks, NULL for the program's */
+static int class_value_presence_of(Compiler *c, int id, const char *qm, int mask, const int *ks, int n, CplanPresList *out) {
   /* (a core class or module's value answers Class's and Module's surface by
      the run time's table, sp_poly_responds_builtin: other is the
      reopening's answer) */
@@ -10694,9 +10721,9 @@ int cplan_class_value_presence_mask(Compiler *c, int id, const char *qm, int mas
   *out = (CplanPresList){ PRL_CLASS_VALUE, -1, 0, NULL, any };
   CplanCells cs;
   CplanPresence pr;
-  for (int k = 0; k < c->nclasses; k++) {
+  for (int i = 0; i < (ks ? n : c->nclasses); i++) {
     PresenceKind pk;
-    int nb = out->n;
+    int nb = out->n, k = ks ? ks[i] : i;
     if (!class_value_arm_reaches(c, id, k)) continue;
     int priv_bi = all_vis && class_object_private_method(qm, comp_class_is_module(c, &c->classes[k]));
     /* (its version cells, where they answer; their els the builtin's answer where none is live) */
@@ -10729,6 +10756,31 @@ int cplan_class_value_presence_mask(Compiler *c, int id, const char *qm, int mas
   }
   if (!any) cplan_presence_list_free(out);
   return any;
+}
+/* See call_plan.h. */
+int cplan_class_value_presence_mask(Compiler *c, int id, const char *qm, int mask, CplanPresList *out) {
+  return class_value_presence_of(c, id, qm, mask, NULL, 0, out);
+}
+/* See call_plan.h. */
+int cplan_self_class_presence(Compiler *c, int id, const char *qm, CplanPresList *out) {
+  const Scope *cm = NULL;
+  int ci = cplan_site_self_class(c, id, &cm), nd = 0, mask = respond_to_vis_mask(c->nt, id), n = 1;
+  if (ci < 0 || !cm || !mask || comp_class_is_module(c, &c->classes[ci])) return 0;
+  const int *ds = comp_descendants(c, ci, &nd);
+  int *ks = malloc(sizeof *ks * (size_t)(nd + 1));
+  if (!ks) return 0;
+  ks[0] = ci;
+  for (int i = 0; i < nd; i++) if (ds[i] != ci) ks[n++] = ds[i];
+  int differ = n > 1 && class_value_presence_of(c, id, qm, mask, ks, n, out);
+  free(ks);
+  if (!differ) return 0;
+  /* (a class with no arm answers as the builtin does) */
+  int own = out->n && out->arm[0].cls == ci ? (int)out->arm[0].ans : -1;
+  differ = own >= 0 && out->n < n;
+  for (int i = 0; i < out->n; i++)
+    differ |= out->arm[i].cls != ci && ((int)out->arm[i].ans != own || out->arm[i].ans == PRA_CELLS);
+  if (!differ) cplan_presence_list_free(out);
+  return differ;
 }
 int cplan_class_value_presence(Compiler *c, int id, const char *qm, CplanPresList *out) {
   return cplan_class_value_presence_mask(c, id, qm, respond_to_vis_mask(c->nt, id), out);
@@ -20607,6 +20659,58 @@ static int ver_main_unsure_listed(Compiler *c, int id) {
   }
   return 0;
 }
+/* Does the record leave open what class or module k answers for name qm at call id: whether the program's method is
+   there wherever id runs (its cells tell the run), or its visibility (class_value_vis), also one that a word on
+   another class than the method's own gives it, whose time is not compared where the call has no point? */
+static int class_value_ask_open(Compiler *c, int id, int k, const char *qm) {
+  CplanCells cs;
+  CplanPresence pr;
+  ElabMeet m;
+  ElabVersion vs[VER_MAX_ARMS];
+  const LrDef *ds[VER_MAX_ARMS];
+  int there = 0, gone = 0, o, nv = elab_chain_versions(c, k, 1, qm, vs, VER_MAX_ARMS);
+  int cells = cplan_cmethod_presence(c, id, k, qm, 1, 0, &cs) && cplan_cells_testable(c, &cs) && !cplan_cells_fixed(&cs);
+  if (nv < 0) return 1;
+  for (int i = 0; i < nv; i++) {
+    if (elab_hist_cond_accessor(c, vs[i].hist)) return 1;
+    /* (a module's method has the cell of its def, which does not tell whether the `extend` has run) */
+    if (cells && (o = elab_version_owner(c, &vs[i])) != k && o >= 0 && comp_class_is_module(c, &c->classes[o])) return 1;
+    if (!cells && (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE)) return 1;
+  }
+  if (cells) return 0;
+  int framed = elab_plan_enter(c, id);
+  elab_call_meet(c, id, k, qm, 1, ct_after_point(c, id), &m, ds, VER_MAX_ARMS);
+  if (framed) elab_plan_leave(c);
+  if (m.at != ELAB_UNKNOWN) there = m.at == ELAB_YES, gone = !there;
+  else if (m.n < 0 || m.n > VER_MAX_ARMS) return 1;
+  else for (int i = 0; i < m.n; i++) if (ds[i]) there = 1; else gone = 1;
+  int varies = elab_method_vis_varies(c, qm);
+  if (!cplan_class_responds(c, k, qm, id) || cplan_presence(c, id, k, CT_CMETHOD, qm, &pr) == PR_ABSENT || !pr.table)
+    return (varies && cplan_class_responds(c, k, qm, id)) ||
+           (there && (gone || cplan_class_value_root_vis(c, id, k, c->classes[k].name, qm) < 0));   /* (a top-level def is Object's) */
+  if (gone || !there) return 1;
+  return varies && elab_point_of(c, id).region < 0 ? class_value_vis_over(c, id, k, qm) < 0 : class_value_vis(c, id, k, qm, &pr) < 0;
+}
+static const char SCLASS_LIMIT[] =
+  "the ancestry and the method table of a singleton class are not modeled: its name, "
+  "identity, instance_methods(false) and method_defined? are; see docs/limitations.md";
+/* Is call id, made of a question about `k.singleton_class` (sc_reflect_on_value), one its receiver does not answer:
+   no class value, or one of a class for which the record leaves the name open? */
+static int sclass_ask_open(Compiler *c, int id) {
+  const char *qm = nt_str(c->nt, id, "sclass_ask");
+  int r = nt_ref(c->nt, id, "receiver");
+  if (!qm) return 0;
+  TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+  if (rt != TY_CLASS && !(rt == TY_POLY && nt_int(c->nt, id, "sclass_checked", 0))) return 1;
+  if (!*qm) return 0;
+  const Scope *s = nt_kind(c->nt, r) == NK_SelfNode ? comp_scope_of(c, id) : NULL;   /* (self is its method's class or one below) */
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_value_arm_reaches(c, id, k) && (!s || s->class_id < 0 || k == s->class_id || is_descendant(c, k, s->class_id)) &&
+        class_value_ask_open(c, id, k, qm)) return 1;
+  return 0;
+}
+/* See call_plan.h. */
+const char *cplan_sclass_ask_why(Compiler *c, int id) { return sclass_ask_open(c, id) ? SCLASS_LIMIT : NULL; }
 static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *buf, size_t cap) {
   *stop = 1;
   *lx = LX_NONE;
@@ -20629,9 +20733,7 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
     return "a method defined under a condition only the run time decides is not answered for by "
            "respond_to?, method_defined?, instance_methods and their kin (it would answer as if "
            "the branch had run); see docs/limitations.md";
-  if (is_raise_alias(name) && nt_int(nt, id, "sclass_self", 0) && cplan_reachable(c, id))
-    return "the ancestry and the method table of a singleton class are not modeled: its name, "
-           "identity, instance_methods(false) and method_defined? are; see docs/limitations.md";
+  if (is_raise_alias(name) && nt_int(nt, id, "sclass_self", 0) && cplan_reachable(c, id)) return SCLASS_LIMIT;
   if (elab_builder_kind(c, id) == EB_DYNAMIC_SUPER && cplan_reachable(c, id))
     return "Class.new with a non-constant superclass is not supported; "
            "use a constant superclass (see docs/limitations.md)";

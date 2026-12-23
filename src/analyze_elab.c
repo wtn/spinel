@@ -254,6 +254,9 @@ struct LoadRecord {
   unsigned char refl_inst_value;        /* ...or lists the instance methods of a class the run gives (lr_list_class_value_shape), by the table */
   unsigned char refl_sg_any;            /* ...or lists the singleton methods of a value (`x.singleton_methods`, `x.methods(false)`): a name of the class side, and of a module an extend mixes in (lr_singleton_mixed) */
   unsigned char refl_sg_cells;          /* ...the same, in a form that reads the class side's cells (lr_value_sg_list): those of a module an extend mixes in */
+  int *loose_vis, nloose_vis;           /* the visibility words the record does not place (lr_loose_vis_words), as of... */
+  unsigned long loose_edits; unsigned loose_version; int loose_count, loose_entries;
+  unsigned char loose_made;
   unsigned char refl_method_query;      /* runtime-name method_defined? and its visibility variants */
   unsigned char refl_cell_list;         /* ...a method list the version cells may answer, of any name (list_cells_shape's sides: 1 a class's class-side list, 2 its own instance methods'; 4 a chain's list, list_chain_shape: it answers a body's versions by their cells and the rest by the tables) */
   unsigned char names_any;              /* ...and one it defines by a name the record cannot read */
@@ -13555,14 +13558,36 @@ static int lr_word_may_name(const NodeTable *nt, int id, const char *name) {
 static int lr_method_change(const char *nm) {
   return is_send_family(nm) || lr_nested_form(nm);
 }
+static int lr_vis_word_call_name(const char *n);
+/* The program's visibility words in a method body or a block the record does not place: found once for the nodes as
+   they are, since each question of a name's visibility asks them, and the program's words are many times those. */
+static int lr_loose_vis_words(Compiler *c, const int **out) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (!r->loose_made || r->loose_edits != nt->edits || r->loose_version != nt->version || r->loose_count != nt->count ||
+      r->loose_entries != r->nentries) {
+    int *ids = NULL, n = an_calls_named_if(c, lr_vis_word_call_name, nt->count, &ids), k = 0;
+    for (int i = 0; i < n; i++)
+      if (vis_word_call(nt, ids[i], NULL) &&
+          !(elab_point_of(c, ids[i]).region >= 0 && !elab_in_method_body(c, ids[i]) && !elab_in_unplaced_block(c, ids[i]))) ids[k++] = ids[i];
+    free(r->loose_vis);
+    r->loose_vis = ids; r->nloose_vis = k;
+    r->loose_edits = nt->edits; r->loose_version = nt->version; r->loose_count = nt->count; r->loose_entries = r->nentries;
+    r->loose_made = 1;
+  }
+  *out = r->loose_vis;
+  return r->nloose_vis;
+}
 /* An unrecorded visibility word, or (for a forwarding entry) any other
    edit of the name that the record cannot place. A later pass may have
    expanded a splat since the history was built, so check the node itself. */
 static int lr_unrecorded_change(Compiler *c, const char *name, const LrVers *x, int forwarding) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
-  int *ids = NULL, seen = 0;
-  int n = an_calls_named_if(c, forwarding ? lr_method_change : lr_vis_word_call_name, nt->count, &ids);
+  int *made = NULL, seen = 0;
+  const int *ids = NULL;
+  int n = forwarding ? an_calls_named_if(c, lr_method_change, nt->count, &made) : lr_loose_vis_words(c, &ids);
+  if (forwarding) ids = made;
   for (int k = 0; k < n && !seen; k++) {
     int id = ids[k], held = 0;
     if (forwarding) {
@@ -13570,14 +13595,13 @@ static int lr_unrecorded_change(Compiler *c, const char *name, const LrVers *x, 
       const char *nm = call_sent_name(nt, id, NULL);
       if (!nm) { seen = 1; break; }
       if (!lr_nested_form(nm) || (visibility_of_name(nm) && lr_word_defines(nt, id, name, 0))) continue;
-    } else if (!vis_word_call(nt, id, NULL) ||
-               (elab_point_of(c, id).region >= 0 && !elab_in_method_body(c, id) && !elab_in_unplaced_block(c, id))) continue;
+    }
     if (!lr_word_may_name(nt, id, name)) continue;
     for (int i = x ? x->first : -1; i >= 0 && !held; i = r->hist[i].nlink)
       for (int j = 0; j < r->hist[i].n && !held; j++) held = r->hist[i].v[j].node == id;
     seen = !held;
   }
-  free(ids);
+  free(made);
   return seen;
 }
 /* See analyze.h. */
@@ -29591,13 +29615,17 @@ static int lr_run_vis_above(Compiler *c, int k, int sg, const char *name, const 
 static int lr_run_vis(Compiler *c, int k, int sg, const char *name, const ElabWindow *w, int depth) {
   if (k < 0 || depth > lr_chain_bound(c)) return LR_RV_UNKNOWN;
   LrHist *h = lr_hist(c->lrec, k, sg, name, 0);
-  int own = LR_RV_NONE, later = 0;
+  int own = LR_RV_NONE, later = -1;   /* later: the first entry that may run ahead of w or in it, no certain method after it */
   for (int i = 0; h && i < h->n; i++) {
     LrDef *v = &h->v[i];
     int ahead = lr_rv_ahead(c, v, w);
     if (!ahead) break;
-    if (ahead < 0) { later = 1; break; }
+    if (ahead < 0) { later = later < 0 ? i : later; continue; }
     if (v->kind == LR_UNDEF || v->kind == LR_REMOVE) return LR_RV_UNKNOWN;
+    if (later >= 0) {
+      if (v->kind != LR_VIS) own = v->vis, later = -1;
+      continue;
+    }
     if (v->kind == LR_VIS && own == LR_RV_NONE) {
       /* A word that says what the class inherits there makes no entry: the class goes on with what it inherits */
       if (!v->word_makes) {
@@ -29613,11 +29641,11 @@ static int lr_run_vis(Compiler *c, int k, int sg, const char *name, const ElabWi
     own = v->vis;
   }
   int vis = own != LR_RV_NONE ? own : lr_run_vis_above(c, k, sg, name, w, depth);
-  for (int i = 0; later && vis >= 0 && i < h->n; i++) {
+  for (int i = later; i >= 0 && vis >= 0 && i < h->n; i++) {
     const LrDef *v = &h->v[i];
-    if (lr_rv_ahead(c, v, w) < 0 && (v->kind == LR_UNDEF || v->kind == LR_REMOVE || v->vis != vis)) return LR_RV_UNKNOWN;
+    if (lr_rv_ahead(c, v, w) && (v->kind == LR_UNDEF || v->kind == LR_REMOVE || v->vis != vis)) return LR_RV_UNKNOWN;
   }
-  return later && vis < 0 ? LR_RV_UNKNOWN : vis;
+  return later >= 0 && vis < 0 ? LR_RV_UNKNOWN : vis;
 }
 /* See analyze.h. */
 int elab_cmethod_vis_over(Compiler *c, int cls, const char *name, const ElabWindow *w) {
@@ -31506,7 +31534,7 @@ void elab_free(Compiler *c) {
   for (int i = 0; i < r->cn_name.n; i++) free((char *)r->cn_name.key[i]);
   anh_free(&r->cn_name); anh_free(&r->cn_leaf); free(r->cn_cls);
   for (int i = 0; i < r->cfirst.n; i++) free(r->cfirst_cs[i].st);
-  anh_free(&r->cfirst); free(r->cfirst_cs); free(r->late_refl);
+  anh_free(&r->cfirst); free(r->cfirst_cs); free(r->late_refl); free(r->loose_vis);
   free(r->plan.st); free(r->plan.at); free(r->plan.bits); free(r->plan_par); for (int i = 0; i < r->npar_gone; i++) free(r->par_gone[i]); free(r->par_gone); free(r->up); free(r->kd); free(r->kd_root_ids);
   free(r->plan.rend); free(r->plan.rinst); free(r->plan.ext); free(r->plan.extix); free(r->plan.rentry); free(r->plan.rmade);
   for (int i = 0; i < r->nnames; i++) free(r->names[i]);
