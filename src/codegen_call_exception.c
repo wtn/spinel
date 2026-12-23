@@ -653,13 +653,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      runtime's message dispatchers (sp_user_exc_message / sp_user_exc_to_s). */
   if (mk != EXCM_MESSAGE && mk != EXCM_TO_S) {
     TyKind xrt = repr_as_ty(c, recv);
-    MethodLookup ml = { .def_class = -1 };
     int xob = ty_is_object(xrt) ? ty_object_class(xrt) : -1;
-    int xhit = xob >= 0 && class_is_exc_subclass(c, xob)
-                 ? cplan_method_target(c, id, xob, name, 0, &ml) : -1;
-    if (xrt == TY_EXCEPTION ||
-        (xob >= 0 && class_is_exc_subclass(c, xob) &&
-         (xhit < 0 || (ml.def_class >= 0 && is_builtin_reopen(c->classes[ml.def_class].name))))) {
+    if (xrt == TY_EXCEPTION || (xob >= 0 && cplan_exc_object_reopened(c, id, xob, name))) {
       int xn;
       CplanExcArm *xr = cplan_exc_arms(c, id, name, EXC_CALL, -1, &xn);
       if (xn > 0) {

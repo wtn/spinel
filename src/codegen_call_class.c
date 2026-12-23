@@ -1273,9 +1273,78 @@ static void emit_const_get_own_miss(Compiler *c, int recv, const char *qm, Buf *
   emit_str_literal(b, qb);
   buf_puts(b, "), sp_box_nil())");
 }
-/* A reopened method answers only below its defining class. Check the
-   builtin surface as well when no reopening matches. */
-static int emit_exc_respond_to(Compiler *c, int recv, const char *qm, Buf *b) {
+/* A reopened method answers only below its defining class. A program's own
+   exception class with a public method of the name answers too, matched by
+   its name. Check the builtin surface as well when neither matches. */
+/* Does the class body that writes def node `def` also make it private or protected (a bare word above it,
+   `private def`, or `private :qm` below it), or does the header body of class `cls`, where given? The
+   visibility then holds from the class's first day; one a later body sets holds only from there, which
+   the final table does not tell apart. */
+static int vis_word_names(const NodeTable *nt, int arg, const char *qm, const char *dn) {
+  NodeKind ak = nt_kind(nt, arg);
+  if (ak == NK_ArrayNode) {
+    int n = 0;
+    const int *el = nt_arr(nt, arg, "elements", &n);
+    for (int i = 0; i < n; i++)
+      if (vis_word_names(nt, el[i], qm, dn)) return 1;
+    return 0;
+  }
+  if (ak == NK_SplatNode) {
+    int ex = nt_ref(nt, arg, "expression");
+    return ex >= 0 && nt_kind(nt, ex) == NK_ArrayNode && vis_word_names(nt, ex, qm, dn);
+  }
+  const char *v = ak == NK_SymbolNode ? nt_str(nt, arg, "value") : ak == NK_StringNode ? nt_str(nt, arg, "content") : NULL;
+  return v && (sp_streq(v, qm) || (dn && sp_streq(v, dn)));
+}
+static int def_body_hides(const NodeTable *nt, int def, const char *cls, const char *qm) {
+  /* (the def's own name too: an alias takes the visibility of it) */
+  const char *dn = def >= 0 ? nt_str(nt, def, "name") : NULL;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int body = nt_ref(nt, k, "body"), n = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    int cp = nt_ref(nt, k, "constant_path");
+    const char *kn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    int header = cls && kn && nt_ref(nt, k, "superclass") >= 0 && sp_streq(kn, cls);
+    int section = 0, found = 0;
+    for (int i = 0; i < n; i++) {
+      if (st[i] == def) { found = 1; if (section) return 1; continue; }
+      int rv = nt_kind(nt, st[i]) == NK_CallNode ? nt_ref(nt, st[i], "receiver") : -1;
+      const char *nm = nt_kind(nt, st[i]) == NK_CallNode && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode)
+                       ? nt_str(nt, st[i], "name") : NULL;
+      if (!nm) continue;
+      int an = 0, q0 = 0;
+      const int *av = nt_call_args(nt, st[i], &an);
+      if (is_send_family(nm) && an > 1 && nt_kind(nt, av[0]) == NK_SymbolNode) { nm = nt_str(nt, av[0], "value"); q0 = 1; }
+      if (!nm || (!sp_streq(nm, "private") && !sp_streq(nm, "protected") && !sp_streq(nm, "public"))) continue;
+      int hides = !sp_streq(nm, "public");
+      if (!an) section = hides;
+      for (int q = q0; q < an; q++) {
+        if (av[q] == def) return hides;
+        if ((found || header) && hides && vis_word_names(nt, av[q], qm, dn)) return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+/* Does the program name visibility by a splat? The method tables do not read one. */
+static int vis_by_splat(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (c->vis_splat) return c->vis_splat > 0;   /* (asked once a program) */
+  c->vis_splat = -1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!sp_streq(nm, "private") && !sp_streq(nm, "protected"))) continue;
+    if (nt_int(nt, id, "splat_spread", 0)) return c->vis_splat = 1;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++)
+      if (nt_kind(nt, av[i]) == NK_SplatNode) return c->vis_splat = 1;
+  }
+  return 0;
+}
+
+static int emit_exc_respond_to(Compiler *c, int recv, const char *qm, int all, Buf *b) {
   int xn;
   CplanExcArm *xr = cplan_exc_arms(c, -1, qm, EXC_CALL, -1, &xn);
   if (!xn) return 0;
@@ -1283,10 +1352,76 @@ static int emit_exc_respond_to(Compiler *c, int recv, const char *qm, Buf *b) {
   buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", xt);
   emit_expr(c, recv, b);
   buf_puts(b, "); ");
+  /* (include_all, where given: a private method of the program's answers to it) */
+  if (all >= 0) { buf_printf(b, "int _ia%d = ", xt); emit_cond(c, all, b); buf_puts(b, "; "); }
   char xcls[64]; snprintf(xcls, sizeof xcls, "(_t%d ? _t%d->cls_name : NULL)", xt, xt);
   int pk = emit_exc_reopen_pick_head(c, xr, xn, xcls, b);
+  /* (a reopening that makes the name private or protected shows it to include_all alone, but for a name
+     the builtin class has itself; a query with no second argument only where the visibility is read from
+     the def's own body) */
+  Buf vis; memset(&vis, 0, sizeof vis);
+  int unlisted = 0;
+  int splat = vis_by_splat(c);
+  for (int q = 0; q < xn; q++) {
+    CplanPresence pr;
+    presence_at(c, -1, xr[q].cls, CT_REACH, qm, &pr);
+    int priv = all >= 0 ? splat || (pr.table && pr.vis != SP_VIS_PUBLIC)
+                        : pr.table && pr.vis != SP_VIS_PUBLIC && def_body_hides(c->nt, c->scopes[xr[q].mi].def_node, NULL, qm);
+    unlisted |= priv;
+    buf_printf(&vis, "%s%d", q ? ", " : "", priv);
+  }
+  if (unlisted) buf_printf(b, "static const char _xv%d[] = {%s}; ", pk, vis.p);
+  free(vis.p);
+  Buf shown; memset(&shown, 0, sizeof shown);
+  if (!unlisted) buf_printf(&shown, "_xi%d >= 0", pk);
+  else {
+    buf_printf(&shown, "(_xi%d >= 0 && (", pk);
+    if (all >= 0) buf_printf(&shown, "_ia%d || ", xt);
+    char xv0[32]; snprintf(xv0, sizeof xv0, "_t%d", xt);
+    buf_printf(&shown, "!_xv%d[_xi%d] || (_t%d && sp_poly_responds_builtin(", pk, pk, xt);
+    emit_boxed_text(c, TY_EXCEPTION, xv0, &shown);
+    buf_puts(&shown, ", \"");
+    emit_c_escaped(&shown, qm);
+    buf_puts(&shown, "\"))))");
+  }
   free(xr);
-  buf_printf(b, "(_xi%d >= 0 || (_t%d && sp_poly_responds_builtin(", pk, xt);
+  /* (a class of the program's that makes the name private or undefines it hides the reopening's method) */
+  int hidden = 0;
+  buf_puts(b, "(");
+  for (int k = 0; k < c->nclasses; k++) {
+    CplanPresence pr;
+    if (!class_is_exc_subclass(c, k) || is_builtin_reopen(c->classes[k].name)) continue;
+    presence_at(c, -1, k, CT_REACH, qm, &pr);
+    if (!pr.undef) {
+      int mi = pr.table && pr.vis != SP_VIS_PUBLIC ? cplan_method_target(c, -1, k, qm, 0, NULL) : -1;
+      if (mi < 0 || (all < 0 && !def_body_hides(c->nt, c->scopes[mi].def_node, c->classes[k].name, qm))) continue;
+    }
+    const char *kn = class_ruby_name(c, k);
+    if (!hidden++) buf_printf(b, "(!(_t%d && sp_str_in_list(_t%d->cls_name, (const char *const[]){", xt, xt);
+    buf_printf(b, "\"%s\", ", kn ? kn : c->classes[k].name);
+  }
+  if (hidden) buf_printf(b, "NULL})) && %s) || ", shown.p);
+  else buf_printf(b, "%s || ", shown.p);
+  free(shown.p);
+  /* (the public ones first, then those include_all alone counts) */
+  for (int priv = 0; priv <= (all >= 0); priv++) {
+    int own = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      CplanPresence pr;
+      if (!class_is_exc_subclass(c, k)) continue;
+      presence_at(c, -1, k, CT_REACH, qm, &pr);
+      if (!pr.table || pr.undef || (splat || pr.vis != SP_VIS_PUBLIC) != priv) continue;
+      const char *kn = class_ruby_name(c, k);
+      if (!own++) {
+        buf_puts(b, "(");
+        if (priv) buf_printf(b, "_ia%d && ", xt);
+        buf_printf(b, "_t%d && sp_str_in_list(_t%d->cls_name, (const char *const[]){", xt, xt);
+      }
+      buf_printf(b, "\"%s\", ", kn ? kn : c->classes[k].name);
+    }
+    if (own) buf_puts(b, "NULL})) || ");
+  }
+  buf_printf(b, "(_t%d && sp_poly_responds_builtin(", xt);
   char xv[32]; snprintf(xv, sizeof xv, "_t%d", xt);
   emit_boxed_text(c, TY_EXCEPTION, xv, b);
   buf_puts(b, ", \"");
@@ -1488,7 +1623,8 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
       if (boxed) buf_puts(b, ")");
       return 1;
     }
-    if (qm && recv >= 0 && rt == TY_EXCEPTION && argc == 1 && emit_exc_respond_to(c, recv, qm, b)) return 1;
+    if (qm && recv >= 0 && rt == TY_EXCEPTION && (argc == 1 || argc == 2) &&
+        emit_exc_respond_to(c, recv, qm, argc == 2 ? argv[1] : -1, b)) return 1;
     /* true or false where TrueClass or FalseClass defines the name: the
        value picks its class's answer */
     int bta, bfa, bia = argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode,

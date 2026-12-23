@@ -1749,6 +1749,21 @@ CplanIOResult cplan_io_result(Compiler *c, int id, const char *name) {
   return r;
 }
 
+/* Does a call of name on an object of exception class k pick among the
+   builtin reopenings by the runtime class? Not where the chain has a method
+   or an attr_reader of the program's own below them. */
+int cplan_exc_object_reopened(Compiler *c, int id, int k, const char *name) {
+  if (!class_is_exc_subclass(c, k)) return 0;
+  int dc = -1;
+  mtab_enter(c);
+  int reader = comp_reader_in_chain(c, k, name, &dc) && dc >= 0 && !is_builtin_reopen(c->classes[dc].name);
+  mtab_leave(c);
+  if (reader) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  int hit = cplan_method_target(c, id, k, name, 0, &ml);
+  return hit < 0 || (ml.def_class >= 0 && is_builtin_reopen(c->classes[ml.def_class].name));
+}
+
 CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse use, int skip, int *n) {
   int count;
   const int *ks = comp_exc_reopenings(c, &count);
@@ -35153,6 +35168,8 @@ int cplan_static_respond_to_cond(Compiler *c, int pred) {
   TyKind rt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
   CplanRespondTo rto = cplan_respond_to_static(c, pred, recv, rt, qm, ac, av, -1);
   int nil_prog = 0, nil_too = cplan_nil_responds_static(c, pred, qm, ac, av, &nil_prog);
+  /* (an exception's class is the run's: a method the program gives some exception classes is asked of the value) */
+  if (rto.ans > 0 && rt == TY_EXCEPTION && (cplan_exc_reopened(c, qm, -1) || exc_subclass_defines(c, qm))) return -1;
   if (rto.ans >= 0 && rto.nil_obj && rto.ans != nil_too) return -1;
   if (rto.ans >= 0 && rto.ans != nil_too && recv >= 0 && nil_prog &&
       (((ty_is_string(rt)) && repr_of(c, recv).may_nil) ||

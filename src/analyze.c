@@ -12167,6 +12167,7 @@ static int expand_literal_splat_args(Compiler *c) {
     int m0 = literal_splat_spread(nt, av, an, na, 96);
     if (m0 < 0) continue;
     nt_node_set_arr((NodeTable *)nt, (int)argsn, "arguments", na, m0);
+    nt_node_set_int((NodeTable *)nt, id, "splat_spread", 1);   /* (vis_by_splat: the tables read the splat) */
     changed = 1;
   }
   free(cands);
