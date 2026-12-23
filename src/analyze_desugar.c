@@ -57809,6 +57809,151 @@ static int biv_mix_cmp(const void *a, const void *b) {
   int r = strcmp(x->name, y->name);
   return r ? r : (x->call > y->call) - (x->call < y->call);
 }
+
+/* A top-level `Impl ||= Base` whose name nothing else writes, opens or removes assigns it once, so it is
+   `Impl = Base`: the passes that follow a constant alias (is_a?, instance_of?) read one plain write. Only where
+   Base is a class of the program and no read of Impl stands ahead of the write: a rescue, defined? or `Impl[0]`
+   reads the plain write otherwise. */
+static const char *const_bound_name(NodeTable *nt, int id) {
+  const char *ty = nt_type(nt, id);
+  if (!ty) return NULL;
+  if (sp_streq(ty, "ClassNode") || sp_streq(ty, "ModuleNode")) {
+    int p = nt_ref(nt, id, "constant_path");
+    return p >= 0 ? nt_str(nt, p, "name") : NULL;
+  }
+  if (strncmp(ty, "Constant", 8) != 0 || (!strstr(ty, "Write") && !strstr(ty, "Target"))) return NULL;
+  int t = nt_ref(nt, id, "target");
+  return nt_str(nt, t >= 0 ? t : id, "name");
+}
+/* a call any class written as a constant compiles with */
+static int orc_any_class_call(const char *m) {
+  static const char *const names[] = {
+    "new", "allocate", "name", "to_s", "inspect", "class", "superclass", "ancestors", "instance_methods",
+    "method_defined?", "singleton_methods", "method", "const_get", "call", "then", "hash", "freeze", "frozen?",
+    "is_a?", "kind_of?", "instance_of?", "respond_to?", "===", "==", "!=", "equal?", "eql?", "!",
+    "<", "<=", ">", ">=", "<=>", NULL };
+  for (int i = 0; names[i]; i++)
+    if (sp_streq(m, names[i])) return 1;
+  return 0;
+}
+
+static int orc_const_ref(const NodeTable *nt, int n) {
+  return n >= 0 && (nt_kind(nt, n) == NK_ConstantReadNode || nt_kind(nt, n) == NK_ConstantPathNode) &&
+         nt_str(nt, n, "name");
+}
+
+/* Is each use of nm read alike once it is the class written plainly? A call no class method takes (`X.members`
+   of a plain class) is refused there, and `X::N` finds the top level's N, where the alias raises at run time. */
+static int orc_uses_compile(const NodeTable *nt, const char *nm, const ANameIndex *calls, int is_struct) {
+  ANameIndex own = {0};
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_ref(nt, d, "receiver") >= 0 && nt_str(nt, d, "name")) ani_add(&own, nt_str(nt, d, "name"), d);
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, k) {
+    int body = nt_ref(nt, k, "body"), bn = 0;
+    const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++)
+      if (nt_kind(nt, bs[i]) == NK_DefNode && nt_str(nt, bs[i], "name")) ani_add(&own, nt_str(nt, bs[i], "name"), bs[i]);
+  }
+  ani_sort(&own);
+  int root = nt_ref(nt, nt->root_id, "statements"), tn = 0;
+  const int *top = root >= 0 ? nt_arr(nt, root, "body", &tn) : NULL;
+  ANameIndex tops = {0};
+  for (int i = 0; i < tn; i++) {
+    int p = nt_ref(nt, top[i], nt_kind(nt, top[i]) == NK_ConstantPathWriteNode ? "target" : "constant_path");
+    const char *wn = nt_str(nt, p >= 0 ? p : top[i], "name");
+    NodeKind k = nt_kind(nt, top[i]);
+    if (wn && (k == NK_ClassNode || k == NK_ModuleNode || k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode ||
+               k == NK_ConstantOrWriteNode))
+      ani_add(&tops, wn, i);
+  }
+  ani_sort(&tops);
+  int ok = 1;
+  for (int q = ani_first(calls, nm); q < calls->n && sp_streq(calls->e[q].name, nm) && ok; q++) {
+    int id = calls->e[q].v, ac = 0;
+    if (nt_kind(nt, id) == NK_ConstantPathNode) {
+      const char *pn = nt_str(nt, id, "name");
+      int t = pn ? ani_first(&tops, pn) : tops.n;
+      ok = !(t < tops.n && sp_streq(tops.e[t].name, pn));
+      continue;
+    }
+    const int *av = nt_call_args(nt, id, &ac);
+    const char *m = nt_str(nt, id, "name");
+    if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send")))
+      m = ac > 0 ? an_literal_name(nt, av[0]) : NULL;
+    if (m && (orc_any_class_call(m) || (is_struct && sp_streq(m, "members")))) continue;
+    int o = m ? ani_first(&own, m) : own.n;
+    ok = o < own.n && sp_streq(own.e[o].name, m);
+  }
+  ani_free(&own); ani_free(&tops);
+  return ok;
+}
+
+/* each constant the subtree reads, at the top-level statement holding it; "*" for one named at run time */
+static void orc_note_reads(const NodeTable *nt, int id, int stmt, ANameIndex *reads, ANameIndex *calls) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_PreExecutionNode) stmt = 0;   /* (BEGIN runs first) */
+  if ((k == NK_ConstantReadNode || k == NK_ConstantPathNode) && nt_str(nt, id, "name"))
+    ani_add(reads, nt_str(nt, id, "name"), stmt);
+  const char *cm = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  int rv = k == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+  if (orc_const_ref(nt, rv)) ani_add(calls, nt_str(nt, rv, "name"), id);
+  int pv = k == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
+  if (orc_const_ref(nt, pv)) ani_add(calls, nt_str(nt, pv, "name"), id);
+  if (cm && (sp_streq(cm, "const_get") || sp_streq(cm, "const_defined?") || sp_streq(cm, "constants") ||
+             sp_streq(cm, "const_source_location")))
+    ani_add(reads, "*", stmt);
+  NtChildIter it = nt_children(nt, id);
+  for (int ch; nt_child_next(nt, &it, &ch); ) orc_note_reads(nt, ch, stmt, reads, calls);
+}
+static int orc_read_by(const ANameIndex *reads, const char *nm, int stmt) {
+  for (int r = ani_first(reads, nm); r < reads->n && sp_streq(reads->e[r].name, nm); r++)
+    if (reads->e[r].v <= stmt) return 1;
+  return 0;
+}
+int desugar_once_or_const_writes(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int top = nt_ref(nt, nt->root_id, "statements"), n = 0, m = 0, changed = 0;
+  const int *st = top >= 0 ? nt_arr(nt, top, "body", &n) : NULL;
+  for (int i = 0; i < n && !m; i++) m = nt_kind(nt, st[i]) == NK_ConstantOrWriteNode;
+  if (!m) return 0;
+  /* the names the program binds and the classes it declares */
+  ANameIndex bound = {0}, classes = {0}, reads = {0}, calls = {0};
+  int dyn = 0;
+  for (int id = 0; id < nt->count; id++) {
+    const char *bn = const_bound_name(nt, id);
+    if (bn) {
+      ani_add(&bound, bn, id);
+      if (nt_kind(nt, id) == NK_ClassNode) ani_add(&classes, bn, id);
+    }
+    else if (nt_kind(nt, id) == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (cn && (sp_streq(cn, "const_set") || sp_streq(cn, "remove_const") || sp_streq(cn, "autoload"))) dyn = 1;
+    }
+  }
+  ani_sort(&bound);
+  ani_sort(&classes);
+  for (int i = 0; i < n; i++) orc_note_reads(nt, st[i], i, &reads, &calls);
+  ani_sort(&reads);
+  ani_sort(&calls);
+  for (int i = 0; i < n && !dyn; i++) {
+    if (nt_kind(nt, st[i]) != NK_ConstantOrWriteNode) continue;
+    int v = nt_ref(nt, st[i], "value");
+    const char *nm = nt_str(nt, st[i], "name");
+    const char *vn = v >= 0 && nt_kind(nt, v) == NK_ConstantReadNode ? nt_str(nt, v, "name") : NULL;
+    if (!nm || !vn || is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm) ||
+        is_builtin_class_name(vn)) continue;
+    int vc = ani_first(&classes, vn), f = ani_first(&bound, nm);
+    if (vc >= classes.n || !sp_streq(classes.e[vc].name, vn)) continue;
+    if (f >= bound.n || (f + 1 < bound.n && sp_streq(bound.e[f + 1].name, nm))) continue;
+    if (orc_read_by(&reads, nm, i) || orc_read_by(&reads, "*", i) || !orc_uses_compile(nt, nm, &calls, 0)) continue;
+    nt_node_set_type(nt, st[i], "ConstantWriteNode");
+    changed = 1;
+  }
+  ani_free(&bound); ani_free(&classes); ani_free(&reads); ani_free(&calls);
+  return changed;
+}
+
 static void *biv_grow(void *p, int n, int *cap, size_t sz) {
   if (n < *cap) return p;
   *cap = *cap ? *cap * 2 : 16;
