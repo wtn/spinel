@@ -25,7 +25,21 @@
 
 #if FX_FFI
 #include <dlfcn.h>
-#include <ffi.h>
+/* Prefer <ffi.h> when present (e.g. Linux or a Homebrew/custom prefix),
+   and fall back to the macOS SDK's <ffi/ffi.h> when none is on the path. */
+#if defined(__has_include)
+#  if __has_include(<ffi.h>)
+#    include <ffi.h>
+#  elif defined(__APPLE__) && __has_include(<ffi/ffi.h>)
+#    include <ffi/ffi.h>
+#  else
+#    include <ffi.h>
+#  endif
+#else
+#  include <ffi.h>
+#endif
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef enum {
   FX_FT_INT, FX_FT_UINT32, FX_FT_INT32, FX_FT_UINT16, FX_FT_INT16, FX_FT_UINT8, FX_FT_INT8,
@@ -128,11 +142,14 @@ typedef struct FxFfi {
   int kind;
   int native;             /* declared by native_func, native_new or native_method */
   int rest;               /* a native binding with a trailing :rest */
+  int offload;            /* ffi_func offload: true */
   /* FX_FFI_NATIVE: the bindings of one name of a native class, of which
      a call takes the one that fits its arguments */
   struct FxFfi **overloads;
   int noverloads;
   int ctor;               /* native_new: the first C argument is the class id */
+  int init;               /* in-place native initialize twin (_new -> _init) */
+  sp_sym mname;           /* method name of an FX_FFI_NATIVE set */
   FxClass *cls;
   const char *name;       /* the C symbol of a function */
   void *fn;               /* found at the first call */
@@ -215,6 +232,276 @@ static void fx_ffi_open(const char *lib) {
   sp_raise_cls("LoadError", sp_sprintf("could not open library '%s': %s", lib, dlerror()));
 }
 
+/* ffi_source "C": spinel compiles the fragment into the C of the program,
+   after spinel_rt.h and before the generated bodies (docs/FFI.md of
+   spinel). Fluxpinel keeps each fragment in the order it runs. The first
+   call of a function that dlsym does not find compiles the fragments that
+   wait, as one file, into a shared object with the C compiler and the
+   flags of the kit, and opens it with RTLD_GLOBAL.
+
+   - The object is kept in a cache, named by a hash of the compiler, the
+     flags, the revision of spinel and the text, so a later run opens it
+     with no compile. FLUXPINEL_CACHE names the directory; else it is
+     fluxpinel/ffi_source under XDG_CACHE_HOME or ~/.cache. A directory
+     that another user owns, or that the group or others can write, is
+     refused: the object runs as native code.
+   - The file starts with the headers of the C library that adapters use
+     and sp_ffi_bin_len (of a :binstr return), which is the variable of
+     the binary: it links with -rdynamic. It does not include spinel_rt.h,
+     as the TU of spinel does: the constructors of that header would set
+     the hooks of the runtime again, to the copies in the object. A
+     fragment that needs a type of the runtime does not compile, and the
+     message names the log of the compiler.
+   - The flags of each ffi_cflags join the command, as spinel adds them
+     to the program.
+   - A fragment that comes after the compile goes in the next object. It
+     does not see a static function of an earlier one.
+   - A binary with no kit (an executable of xpin build on another
+     machine) or with no C compiler does not compile: the call raises
+     NotImplementedError, and the message tells why. */
+typedef struct FxFfiSource {
+  char *mod;
+  char *src;
+  struct FxFfiSource *next;
+} FxFfiSource;
+
+static FxFfiSource *fx_ffi_sources;
+static FxFfiSource **fx_ffi_sources_tail = &fx_ffi_sources;
+static char *fx_ffi_cflags;           /* the flags of each ffi_cflags, malloc'ed */
+static char *fx_ffi_source_problem;   /* why the last compile gave nothing */
+
+typedef struct {
+  char *p;
+  size_t n, cap;
+} FxBuf;
+
+static void fx_buf_add(FxBuf *b, const char *s) {
+  size_t len = strlen(s);
+  if (b->n + len + 1 > b->cap) {
+    b->cap = (b->n + len + 1) * 2;
+    b->p = realloc(b->p, b->cap);
+  }
+  memcpy(b->p + b->n, s, len + 1);
+  b->n += len;
+}
+
+/* s in single quotes for /bin/sh */
+static void fx_buf_add_quoted(FxBuf *b, const char *s) {
+  fx_buf_add(b, "'");
+  for (const char *q = s; *q; q++) {
+    if (*q == '\'') fx_buf_add(b, "'\\''");
+    else {
+      char c[2] = { *q, 0 };
+      fx_buf_add(b, c);
+    }
+  }
+  fx_buf_add(b, "'");
+}
+
+static void fx_ffi_source_add(const char *mod, const char *src) {
+  FxFfiSource *s = calloc(1, sizeof *s);
+  s->mod = strdup(mod);
+  s->src = strdup(src);
+  *fx_ffi_sources_tail = s;
+  fx_ffi_sources_tail = &s->next;
+}
+
+static void fx_ffi_cflags_add(const char *flags) {
+  FxBuf b = { fx_ffi_cflags, fx_ffi_cflags ? strlen(fx_ffi_cflags) : 0, fx_ffi_cflags ? strlen(fx_ffi_cflags) + 1 : 0 };
+  if (b.n) fx_buf_add(&b, " ");
+  fx_buf_add(&b, flags);
+  fx_ffi_cflags = b.p;
+}
+
+static void fx_ffi_source_fail(char *why) {
+  free(fx_ffi_source_problem);
+  fx_ffi_source_problem = why;
+}
+
+#ifdef FX_KIT_CONF
+/* the value of KEY= in the kit file, malloc'ed, or NULL */
+static char *fx_kit_value(const char *key) {
+  FILE *f = fopen(FX_KIT_CONF, "r");
+  if (!f) return NULL;
+  char *line = NULL, *r = NULL;
+  size_t cap = 0, klen = strlen(key);
+  ssize_t n;
+  while (!r && (n = getline(&line, &cap, f)) >= 0) {
+    if ((size_t)n > klen && !strncmp(line, key, klen) && line[klen] == '=') {
+      while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+      r = strdup(line + klen + 1);
+    }
+  }
+  free(line);
+  fclose(f);
+  return r;
+}
+#endif
+
+/* the directory of the cache, made when absent; NULL, with the problem
+   set, when it cannot be used */
+static char *fx_ffi_source_dir(void) {
+  const char *env = getenv("FLUXPINEL_CACHE");
+  FxBuf d = { 0 };
+  if (env && *env) fx_buf_add(&d, env);
+  else {
+    const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+    if (xdg && *xdg) fx_buf_add(&d, xdg);
+    else if (home && *home) {
+      fx_buf_add(&d, home);
+      fx_buf_add(&d, "/.cache");
+    } else {
+      fx_ffi_source_fail(strdup("no cache directory: set FLUXPINEL_CACHE or HOME"));
+      return NULL;
+    }
+    fx_buf_add(&d, "/fluxpinel/ffi_source");
+  }
+  /* make each missing level, the last one 0700 */
+  for (char *s = d.p + 1; ; s++) {
+    if (*s == '/' || !*s) {
+      char c = *s;
+      *s = 0;
+      mkdir(d.p, c ? 0755 : 0700);
+      *s = c;
+      if (!c) break;
+    }
+  }
+  struct stat st;
+  if (stat(d.p, &st) || !S_ISDIR(st.st_mode)) {
+    fx_ffi_source_fail(strdup(sp_sprintf("no cache directory %s", d.p)));
+  } else if (st.st_uid != geteuid() || (st.st_mode & 022)) {
+    fx_ffi_source_fail(strdup(sp_sprintf("the cache directory %s is another user's or others can write it", d.p)));
+  } else {
+    return d.p;
+  }
+  free(d.p);
+  return NULL;
+}
+
+/* FNV-1a, 64 bits */
+static uint64_t fx_fnv64(uint64_t h, const char *s) {
+  for (; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211ULL;
+  return (h ^ 0xff) * 1099511628211ULL;   /* the end of each part */
+}
+
+/* Compiles the fragments that wait and opens the object. Answers 1 when
+   an object opened. */
+static int fx_ffi_sources_build(void) {
+  if (!fx_ffi_sources) return 0;
+#ifndef FX_KIT_CONF
+  fx_ffi_source_fail(strdup("this binary has no kit to compile an ffi_source"));
+  return 0;
+#else
+  char *cc = fx_kit_value("cc"), *cflags = fx_kit_value("cflags");
+  if (!cc || !*cc || !cflags) {
+    fx_ffi_source_fail(strdup(sp_sprintf("no C compiler in the kit %s to compile an ffi_source", FX_KIT_CONF)));
+    free(cc), free(cflags);
+    return 0;
+  }
+  FxBuf text = { 0 };
+  fx_buf_add(&text, "/* the ffi_source fragments of a program of Fluxpinel */\n"
+                    "#include <stddef.h>\n#include <stdint.h>\n#include <stdbool.h>\n"
+                    "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <time.h>\n"
+                    "#include \"sp_types.h\"\nextern SP_TLS int sp_ffi_bin_len;\n");
+  for (FxFfiSource *s = fx_ffi_sources; s; s = s->next) {
+    fx_buf_add(&text, "\n/* ffi_source: ");
+    fx_buf_add(&text, s->mod);
+    fx_buf_add(&text, " */\n");
+    fx_buf_add(&text, s->src);
+    fx_buf_add(&text, "\n/* end ffi_source */\n");
+  }
+  FxBuf flags = { 0 };
+  fx_buf_add(&flags, cflags);
+  if (fx_ffi_cflags) {
+    fx_buf_add(&flags, " ");
+    fx_buf_add(&flags, fx_ffi_cflags);
+  }
+  /* as spinel does: with no declaration, C takes a call to return int, and
+     a pointer loses its upper half */
+  fx_buf_add(&flags, " -Werror=implicit-function-declaration");
+  /* PIC and a TLS model that a loaded object may use */
+  fx_buf_add(&flags, " -fPIC -shared -ftls-model=global-dynamic");
+#ifdef __APPLE__
+  fx_buf_add(&flags, " -undefined dynamic_lookup");
+#endif
+  uint64_t h = 14695981039346656037ULL;
+  h = fx_fnv64(h, cc);
+  h = fx_fnv64(h, flags.p);
+#ifdef FX_SPINEL_REV
+  h = fx_fnv64(h, FX_SPINEL_REV);
+#endif
+  h = fx_fnv64(h, text.p);
+  int ok = 0;
+  char *dir = fx_ffi_source_dir();
+  if (dir) {
+    char *base = strdup(sp_sprintf("%s/%016llx", dir, (unsigned long long)h));
+    char *so = strdup(sp_sprintf("%s.so", base));
+    if (access(so, R_OK)) {
+      char *c = strdup(sp_sprintf("%s.%d.c", base, (int)getpid()));
+      char *tmp = strdup(sp_sprintf("%s.%d.so", base, (int)getpid()));
+      char *log = strdup(sp_sprintf("%s.log", base));
+      FILE *f = fopen(c, "w");
+      if (f) {
+        fputs(text.p, f);
+        fclose(f);
+        FxBuf cmd = { 0 };
+        fx_buf_add(&cmd, cc);
+        fx_buf_add(&cmd, " ");
+        fx_buf_add(&cmd, flags.p);
+        fx_buf_add(&cmd, " -o ");
+        fx_buf_add_quoted(&cmd, tmp);
+        fx_buf_add(&cmd, " ");
+        fx_buf_add_quoted(&cmd, c);
+        fx_buf_add(&cmd, " > ");
+        fx_buf_add_quoted(&cmd, log);
+        fx_buf_add(&cmd, " 2>&1");
+        int st = system(cmd.p);
+        free(cmd.p);
+        if (st == 0 && rename(tmp, so) == 0) unlink(log);
+        else {
+          unlink(tmp);
+          fx_ffi_source_fail(strdup(sp_sprintf("an ffi_source did not compile: %s", log)));
+        }
+        unlink(c);
+      } else {
+        fx_ffi_source_fail(strdup(sp_sprintf("cannot write %s", c)));
+      }
+      free(c), free(tmp), free(log);
+    }
+    if (!access(so, R_OK)) {
+      if (dlopen(so, RTLD_NOW | RTLD_GLOBAL)) ok = 1;
+      else fx_ffi_source_fail(strdup(sp_sprintf("could not open %s: %s", so, dlerror())));
+    }
+    free(base), free(so), free(dir);
+  }
+  /* the fragments are done with, opened or not: a second call does not
+     run the compiler again */
+  while (fx_ffi_sources) {
+    FxFfiSource *n = fx_ffi_sources->next;
+    free(fx_ffi_sources->mod), free(fx_ffi_sources->src), free(fx_ffi_sources);
+    fx_ffi_sources = n;
+  }
+  fx_ffi_sources_tail = &fx_ffi_sources;
+  free(text.p), free(flags.p), free(cc), free(cflags);
+  if (ok) fx_ffi_source_fail(NULL);
+  return ok;
+#endif
+}
+
+/* dlsym, after the fragments that wait are compiled when the symbol is
+   not there yet */
+static void *fx_ffi_find(const char *name) {
+  void *fn = dlsym(RTLD_DEFAULT, name);
+  if (!fn && fx_ffi_sources && fx_ffi_sources_build()) fn = dlsym(RTLD_DEFAULT, name);
+  return fn;
+}
+
+/* the message of a function that is not there */
+static const char *fx_ffi_missing(const char *what, const char *name) {
+  if (fx_ffi_source_problem) return sp_sprintf("%s %s not found (%s)", what, name, fx_ffi_source_problem);
+  return sp_sprintf("%s %s not found", what, name);
+}
+
 static FxFfi *fx_ffi_new(int kind) {
   FxFfi *x = calloc(1, sizeof *x);
   x->kind = kind;
@@ -273,31 +560,41 @@ static FxClass *fx_native_class(const char *path) {
   }
 }
 
-/* A binding of native_new [specs], "csym" (ctor) or of native_method
-   :name, [specs], ret, "csym". A trailing :rest takes every further
-   argument: the C function gets their count and an sp_RbVal array. */
-static FxFfi *fx_native_binding(int ctor, sp_RbVal specs, sp_RbVal ret, const char *csym) {
+/* A binding of native_new [specs], "csym" (ctor), its in-place _init twin
+   for subclass super in initialize (init), or native_method :name, [specs],
+   ret, "csym". A trailing :rest takes every further argument: the C
+   function gets their count and an sp_RbVal array. */
+static FxFfi *fx_native_binding(int ctor, int init, sp_RbVal specs, sp_RbVal ret, const char *csym) {
   FxFfi *x = fx_ffi_new(FX_FFI_FUNC);
   x->native = 1;
   x->ctor = ctor;
+  x->init = init;
   x->name = strdup(csym);
   int n = (int)sp_poly_length(specs);
   sp_RbVal last = n ? sp_poly_arr_get(specs, n - 1) : sp_box_nil();
   x->rest = last.tag == SP_TAG_SYM && !strcmp(sp_sym_to_s((sp_sym)last.v.i), "rest");
   x->nargs = n - x->rest;
-  int nc = 1 + x->nargs + 2 * x->rest;   /* the class id or the struct first */
+  int lead = init ? 2 : 1;   /* ctor: cls_id; init: self, cls_id; method: self */
+  int nc = lead + x->nargs + 2 * x->rest;
   x->args = calloc((size_t)x->nargs + 1, sizeof *x->args);
   x->atypes = calloc((size_t)nc + 1, sizeof *x->atypes);
-  x->atypes[0] = ctor ? &ffi_type_sint64 : &ffi_type_pointer;
+  if (ctor) {
+    x->atypes[0] = &ffi_type_sint64;
+  } else if (init) {
+    x->atypes[0] = &ffi_type_pointer;
+    x->atypes[1] = &ffi_type_sint64;
+  } else {
+    x->atypes[0] = &ffi_type_pointer;
+  }
   for (int i = 0; i < x->nargs; i++) {
     x->args[i] = fx_native_type(sp_poly_arr_get(specs, i));
-    x->atypes[1 + i] = fx_ffi_ctype(x->args[i]);
+    x->atypes[lead + i] = fx_ffi_ctype(x->args[i]);
   }
   if (x->rest) {
-    x->atypes[1 + x->nargs] = &ffi_type_sint64;
-    x->atypes[2 + x->nargs] = &ffi_type_pointer;
+    x->atypes[lead + x->nargs] = &ffi_type_sint64;
+    x->atypes[lead + x->nargs + 1] = &ffi_type_pointer;
   }
-  x->ret = ctor ? FX_FT_PTR : fx_native_type(ret);
+  x->ret = ctor ? FX_FT_PTR : init ? FX_FT_VOID : fx_native_type(ret);
   ffi_type *rt = x->ret == FX_FT_SELF ? &ffi_type_pointer : fx_ffi_ctype(x->ret);
   if (ffi_prep_cif(&x->cif, FFI_DEFAULT_ABI, (unsigned)nc, rt, x->atypes) != FFI_OK)
     sp_raise_cls("ArgumentError", sp_sprintf("%s: no call interface for its types", csym));
@@ -313,9 +610,12 @@ static void fx_native_add(FxClass *k, sp_sym name, FxFfi *b) {
   if (!set) {
     set = fx_ffi_new(FX_FFI_NATIVE);
     set->ctor = b->ctor;
+    set->init = b->init;
+    set->mname = name;
     set->cls = k;
     m = fx_method_new(FX_M_FFI, name, NULL, 0, k);
     m->ffi = set;
+    if (b->ctor) k->native_ctor = set;
     fx_define_method(k, m, b->ctor);
   }
   set->overloads = realloc(set->overloads, sizeof *set->overloads * (size_t)(set->noverloads + 1));
@@ -331,19 +631,31 @@ static int fx_native_decl(const char *name, int argc, sp_RbVal *argv) {
     fx_native_cur->native = 1;
     return 1;
   }
-  /* a subclass of a native class is a gap at its first call; the share
-     declarations matter only to the analysis of spinel */
-  if (FX_IS("native_subclass") || FX_IS("native_share")) return 1;
+  if (FX_IS("native_subclass")) {
+    if (fx_native_cur) fx_native_cur->native_sub = 1;
+    return 1;
+  }
+  /* the share declarations matter only to the analysis of spinel */
+  if (FX_IS("native_share")) return 1;
   if (!fx_native_cur) return 0;
   if (FX_IS("native_new") && argc == 2 && fx_is_array(argv[0]) && fx_is_string(argv[1])) {
+    const char *csym = sp_poly_recv_s(argv[1], name);
     fx_native_add(fx_native_cur, sp_sym_intern("new"),
-                    fx_native_binding(1, argv[0], sp_box_nil(), sp_poly_recv_s(argv[1], name)));
+                    fx_native_binding(1, 0, argv[0], sp_box_nil(), csym));
+    if (fx_native_cur->native_sub) {
+      const char *p = strstr(csym, "_new");
+      if (p) {
+        const char *isym = sp_sprintf("%.*s_init%s", (int)(p - csym), csym, p + 4);
+        fx_native_add(fx_native_cur, sp_sym_intern("initialize"),
+                        fx_native_binding(0, 1, argv[0], sp_box_nil(), isym));
+      }
+    }
     return 1;
   }
   if (FX_IS("native_method") && argc == 4 && argv[0].tag == SP_TAG_SYM && fx_is_array(argv[1]) &&
       fx_is_string(argv[3])) {
     fx_native_add(fx_native_cur, (sp_sym)argv[0].v.i,
-                    fx_native_binding(0, argv[1], argv[2], sp_poly_recv_s(argv[3], name)));
+                    fx_native_binding(0, 0, argv[1], argv[2], sp_poly_recv_s(argv[3], name)));
     return 1;
   }
   return 0;
@@ -360,7 +672,11 @@ static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, 
   }
   /* what the build of spinel reads: the flags of the C compiler, and the
      objects of a package, which the Makefile links into Fluxpinel */
-  if (FX_IS("ffi_cflags") || FX_IS("native_lib") || FX_IS("native_obj") || FX_IS("native_obj_reflect"))
+  if (FX_IS("ffi_cflags")) {
+    for (int i = 0; i < argc; i++) fx_ffi_cflags_add(sp_poly_recv_s(argv[i], name));
+    return 1;
+  }
+  if (FX_IS("native_lib") || FX_IS("native_obj") || FX_IS("native_obj_reflect"))
     return 1;
   if (FX_IS("ffi_const") && argc == 2 && argv[0].tag == SP_TAG_SYM) {
     fx_const_set(k, (sp_sym)argv[0].v.i, argv[1]);
@@ -371,9 +687,17 @@ static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, 
   if ((native || FX_IS("ffi_func")) && argc >= 3 && argv[0].tag == SP_TAG_SYM && fx_is_array(argv[1])) {
     if (native ? argc != 4 || !fx_is_string(argv[3]) : argc == 4 && !fx_is_kwhash(argv[3]))
       return 0;   /* the blocking: of ffi_func has no effect on one worker */
+    int offload = 0;
+    if (!native && argc == 4) {
+      sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[3]);
+      sp_RbVal ok = sp_box_sym(sp_sym_intern("offload"));
+      offload = sp_PolyPolyHash_has_key(kw, ok) && sp_PolyPolyHash_get(kw, ok).tag == SP_TAG_BOOL &&
+                sp_PolyPolyHash_get(kw, ok).v.b;
+    }
     FxFfiType (*type)(sp_RbVal) = native ? fx_native_type : fx_ffi_type;
     FxFfi *x = fx_ffi_new(FX_FFI_FUNC);
     x->native = native;
+    x->offload = offload;
     x->name = native ? strdup(sp_poly_recv_s(argv[3], name)) : sp_sym_to_s((sp_sym)argv[0].v.i);
     x->nargs = (int)sp_poly_length(argv[1]);
     x->args = calloc((size_t)x->nargs + 1, sizeof *x->args);
@@ -419,8 +743,10 @@ static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   /* ffi_callback :name, [types], ret: a type for the arguments of the
-     ffi_funcs of this module */
-  if (FX_IS("ffi_callback") && argc == 3 && argv[0].tag == SP_TAG_SYM && fx_is_array(argv[1])) {
+     ffi_funcs of this module. A trailing package_only: has no effect here:
+     it tells spinel which offload: true to refuse at compile time. */
+  if (FX_IS("ffi_callback") && (argc == 3 || (argc == 4 && fx_is_kwhash(argv[3]))) && argv[0].tag == SP_TAG_SYM &&
+      fx_is_array(argv[1])) {
     FxFfiCallback *cb = calloc(1, sizeof *cb);
     cb->k = k;
     cb->name = sp_sym_to_s((sp_sym)argv[0].v.i);
@@ -439,10 +765,11 @@ static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, 
     *out = argv[0];
     return 1;
   }
-  /* ffi_source "C": spinel compiles the fragment into the program;
-     Fluxpinel cannot, so the fragment is not there. A function that only
-     the fragment defines is not found at its first call. */
-  if (FX_IS("ffi_source")) return 1;
+  /* ffi_source "C": kept until a call needs it (fx_ffi_sources_build) */
+  if (FX_IS("ffi_source")) {
+    if (argc == 1 && fx_is_string(argv[0])) fx_ffi_source_add(k->name, sp_poly_recv_s(argv[0], name));
+    return 1;
+  }
   if (fx_native_decl(name, argc, argv)) return 1;
   if (FX_IS("ffi_struct") || FX_IS("native_new") || FX_IS("native_method")) fx_gap(sp_sprintf("%s", name));
   return 0;
@@ -559,9 +886,11 @@ static sp_RbVal fx_ffi_ret(FxFfiType t, const void *r) {
     return s ? fx_new_string((const uint8_t *)s, strlen(s)) : sp_box_nil();
   }
   case FX_FT_BINSTR: {
-    /* the callee set the byte count just before it returned */
+    /* the callee set the byte count just before it returned; the String
+       is binary, as spinel makes it */
     const char *s = *(const char *const *)r;
-    return s ? fx_new_string((const uint8_t *)s, (size_t)sp_ffi_bin_len) : sp_box_nil();
+    return s ? sp_box_str_new(sp_str_as_binary(sp_str_from_bytes(s, (size_t)(sp_ffi_bin_len < 0 ? 0 : sp_ffi_bin_len))))
+             : sp_box_nil();
   }
   case FX_FT_PTR: return fx_ptr_box(*(void *const *)r);
   case FX_FT_ANY: return *(const sp_RbVal *)r;
@@ -676,6 +1005,22 @@ static void *fx_ffi_closure(const FxFfiCallback *cb, sp_RbVal v) {
   return code;
 }
 
+typedef struct FxFfiOffload {
+  FxFfi *x;
+  void *ret;
+  void **values;
+  int bin_len;   /* sp_ffi_bin_len of the offload thread (thread-local) */
+  int err;       /* its errno */
+} FxFfiOffload;
+
+static void fx_ffi_offload_run(void *arg) {
+  FxFfiOffload *j = arg;
+  sp_ffi_bin_len = 0;
+  ffi_call(&j->x->cif, FFI_FN(j->x->fn), j->ret, j->values);
+  j->bin_len = sp_ffi_bin_len;
+  j->err = errno;
+}
+
 static sp_RbVal fx_ffi_call(FxFfi *x, int argc, sp_RbVal *argv) {
   /* AOT code passes the declared arguments of a native_func and drops the
      rest. The options of JSON.parse are no case here: the package reads
@@ -684,8 +1029,8 @@ static sp_RbVal fx_ffi_call(FxFfi *x, int argc, sp_RbVal *argv) {
   if (argc != x->nargs)
     sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected %d)", argc, x->nargs));
   if (!x->fn) {
-    x->fn = dlsym(RTLD_DEFAULT, x->name);
-    if (!x->fn) sp_raise_cls("NotImplementedError", sp_sprintf("FFI function %s not found", x->name));
+    x->fn = fx_ffi_find(x->name);
+    if (!x->fn) sp_raise_cls("NotImplementedError", fx_ffi_missing("FFI function", x->name));
   }
   FxFfiSlot slots[x->nargs ? x->nargs : 1];
   void *values[x->nargs ? x->nargs : 1];
@@ -700,7 +1045,19 @@ static sp_RbVal fx_ffi_call(FxFfi *x, int argc, sp_RbVal *argv) {
   sp_ffi_bin_len = 0;
   /* a C function can wait (a connect, a read of a socket): the walker lock
      is given up for the call */
-  FX_UNLOCKED(ffi_call(&x->cif, FFI_FN(x->fn), &r, values));
+  int callback = 0;
+  for (int i = 0; i < x->nargs; i++) callback |= x->args[i] == FX_FT_CALLBACK;
+  if (x->offload && !callback) {
+    /* offload: true: the call runs on an offload OS thread and this green
+       thread waits as for I/O, so the one worker serves the other threads.
+       A callback cannot run Ruby there, so such a call stays in place. */
+    FxFfiOffload job = { x, &r, values, 0, 0 };
+    FX_UNLOCKED(sp_offload_call(fx_ffi_offload_run, &job));
+    sp_ffi_bin_len = job.bin_len;   /* the callee set the offload thread's copies */
+    errno = job.err;
+  } else {
+    FX_UNLOCKED(ffi_call(&x->cif, FFI_FN(x->fn), &r, values));
+  }
   for (int i = 0; i < x->nargs; i++) free(heap[i]);
   return fx_ffi_ret(x->ret, &r);
 }
@@ -765,15 +1122,95 @@ static FxFfi *fx_native_pick(const FxFfi *set, int argc, const sp_RbVal *argv) {
   return arity ? arity : rest;
 }
 
-/* A call of a native name: Name.new(...) for a constructor, or a method of
-   the instance self. */
-static sp_RbVal fx_native_call(const FxFfi *set, sp_RbVal self, int argc, sp_RbVal *argv) {
-  FxFfi *x = fx_native_pick(set, argc, argv);
+/* Allocates a blank instance of rc (a native_subclass class or its
+   subclass) via the lowest-arity constructor of set, before a Ruby
+   initialize runs or for Class#allocate. */
+static sp_RbVal fx_native_alloc(const FxFfi *set, FxClass *rc) {
+  FxFfi *x = NULL;
+  for (int i = 0; i < set->noverloads; i++) {
+    FxFfi *o = set->overloads[i];
+    if (o->rest) continue;
+    int ok = 1;
+    for (int a = 0; a < o->nargs && ok; a++) {
+      switch (o->args[a]) {
+      case FX_FT_RTSTR: case FX_FT_NRTSTR: case FX_FT_TEXT:
+      case FX_FT_SPINT: case FX_FT_SPBOOL: case FX_FT_DOUBLE:
+      case FX_FT_ANY: case FX_FT_PTR: break;
+      default: ok = 0; break;
+      }
+    }
+    if (ok && (!x || o->nargs < x->nargs)) x = o;
+  }
+  if (!x) fx_gap(sp_sprintf("allocate of the native class %s", rc->name));
+  if (!x->fn) {
+    x->fn = dlsym(RTLD_DEFAULT, x->name);
+    if (!x->fn) sp_raise_cls("NotImplementedError", sp_sprintf("native function %s not found", x->name));
+  }
+  int nc = 1 + x->nargs;
+  FxFfiSlot slots[nc];
+  void *values[nc];
+  memset(slots, 0, sizeof slots);
+  for (int i = 0; i < nc; i++) values[i] = &slots[i];
+  slots[0].i64 = rc->inst_id;
+  for (int i = 0; i < x->nargs; i++) {
+    switch (x->args[i]) {
+    case FX_FT_RTSTR: case FX_FT_TEXT: slots[1 + i].p = (void *)sp_str_empty; break;
+    case FX_FT_NRTSTR: case FX_FT_PTR: slots[1 + i].p = NULL; break;
+    case FX_FT_ANY: slots[1 + i].v = sp_box_nil(); break;
+    default: break;
+    }
+  }
+  union { ffi_arg w; float f; double d; void *p; sp_RbVal v; } r;
+  sp_RbVal obj = sp_box_nil();
+  FX_UNLOCKED_ROOT((ffi_call(&x->cif, FFI_FN(x->fn), &r, values), obj = sp_box_obj(r.p, (int)rc->inst_id)),
+                   SP_GC_ROOT_RBVAL(obj));
+  return obj;
+}
+
+static sp_RbVal fx_native_allocate(FxClass *k) {
+  for (const FxClass *c = k; c; c = c->super)
+    if (c->native_ctor) return fx_native_alloc((const FxFfi *)c->native_ctor, k);
+  fx_gap(sp_sprintf("allocate of the native class %s", k->name));
+}
+
+/* A call of a native name: Name.new(...) for a constructor, Name#initialize
+   for an in-place super from a subclass, or a method of the instance self. */
+static sp_RbVal fx_native_call(const FxFfi *set, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  SP_GC_ROOT_RBVAL(self);
+  FxClass *rc = set->ctor ? fx_class_value(self) : NULL;
+  if (set->ctor) {
+    if (rc != set->cls && !(set->cls->native_sub && rc && fx_class_inherits(rc, set->cls)))
+      fx_gap(sp_sprintf("a subclass of the native class %s", set->cls->name));
+    /* a Ruby initialize (on a subclass, or a reopened/prepended one) runs on
+       a blank allocated struct and can take any arguments */
+    if (fx_undef_hit(rc, sp_sym_intern("initialize")))
+      sp_raise_cls("NoMethodError", sp_sprintf("undefined method 'initialize' for an instance of %s", rc->name));
+    FxMethod *init = fx_find_method(rc, sp_sym_intern("initialize"));
+    if (init && !(init->kind == FX_M_FFI && init->ffi->kind == FX_FFI_NATIVE && init->ffi->init &&
+                  init->ffi->cls == set->cls)) {
+      const void *kwp = L.kwhash;
+      sp_RbVal obj = fx_native_alloc(set, rc);
+      SP_GC_ROOT_RBVAL(obj);
+      L.kwhash = kwp;
+      fx_invoke_b(init, obj, argc, argv, blk);
+      return obj;
+    }
+  } else {
+    int ok = self.tag == SP_TAG_OBJ &&
+             (self.cls_id == set->cls->inst_id ||
+              (set->cls->native_sub && fx_class_inherits(fx_class_of(self), set->cls)));
+    if (!ok) fx_gap(sp_sprintf("a subclass of the native class %s", set->cls->name));
+  }
+  /* clone(freeze: v) on a native class whose clone binds a 0-arg C copier */
+  int is_clone = !set->ctor && !set->init && set->mname == sp_sym_intern("clone");
+  int ckw = is_clone && argc == 1 && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
+  sp_RbVal fz = ckw ? fx_clone_kwargs(argv[0]) : sp_box_nil();
+  SP_GC_ROOT_RBVAL(fz);
+  int pargc = ckw ? 0 : argc;
+  FxFfi *x = fx_native_pick(set, pargc, argv);
   if (!x)
-    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected %d)", argc,
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected %d)", pargc,
                                              set->overloads[0]->nargs));
-  if (set->ctor ? fx_class_value(self) != set->cls : self.tag != SP_TAG_OBJ || self.cls_id != set->cls->inst_id)
-    fx_gap(sp_sprintf("a subclass of the native class %s", set->cls->name));
   if (!x->fn) {
     x->fn = dlsym(RTLD_DEFAULT, x->name);
     if (!x->fn) sp_raise_cls("NotImplementedError", sp_sprintf("native function %s not found", x->name));
@@ -781,7 +1218,8 @@ static sp_RbVal fx_native_call(const FxFfi *set, sp_RbVal self, int argc, sp_RbV
   /* a :text argument that is no String passes its #to_s, kept here */
   sp_PolyArray *keep = sp_PolyArray_new();
   SP_GC_ROOT(keep);
-  int nc = 1 + x->nargs + 2 * x->rest;
+  int lead = set->init ? 2 : 1;
+  int nc = lead + x->nargs + 2 * x->rest;
   FxFfiSlot slots[nc];
   void *values[nc];
   void *heap[nc];
@@ -789,35 +1227,72 @@ static sp_RbVal fx_native_call(const FxFfi *set, sp_RbVal self, int argc, sp_RbV
     heap[i] = NULL;
     values[i] = &slots[i];
   }
-  if (set->ctor) slots[0].i64 = set->cls->inst_id;
-  else slots[0].p = self.v.p;
+  if (set->ctor) {
+    slots[0].i64 = rc->inst_id;
+  } else if (set->init) {
+    slots[0].p = self.v.p;
+    slots[1].i64 = self.cls_id;
+  } else {
+    slots[0].p = self.v.p;
+  }
   for (int i = 0; i < x->nargs; i++) {
     sp_RbVal v = argv[i];
     if (x->args[i] == FX_FT_TEXT && !fx_is_string(v)) {
       v = fx_send(v, "to_s", 0, NULL);
       sp_PolyArray_push(keep, v);
     }
-    fx_ffi_arg(x->args[i], v, &slots[1 + i], &heap[1 + i]);
+    fx_ffi_arg(x->args[i], v, &slots[lead + i], &heap[lead + i]);
   }
   if (x->rest) {
-    slots[1 + x->nargs].i64 = argc - x->nargs;
-    slots[2 + x->nargs].p = argv + x->nargs;
+    slots[lead + x->nargs].i64 = pargc - x->nargs;
+    slots[lead + x->nargs + 1].p = argv + x->nargs;
   }
   union { ffi_arg w; float f; double d; void *p; sp_RbVal v; } r;
   sp_ffi_bin_len = 0;
   /* a C function can wait (a connect, a read of a socket): the walker lock
      is given up for the call */
-  FX_UNLOCKED(ffi_call(&x->cif, FFI_FN(x->fn), &r, values));
+  /* (a constructed or copied object is boxed and rooted before the lock is taken again) */
+  sp_RbVal made = sp_box_nil();
+  SP_GC_ROOT_RBVAL(made);
+  if (set->ctor || (!set->init && x->ret == FX_FT_SELF)) {
+    FX_UNLOCKED_ROOT((ffi_call(&x->cif, FFI_FN(x->fn), &r, values),
+                      made = set->ctor ? sp_box_obj(r.p, (int)rc->inst_id)
+                                       : !r.p || r.p == self.v.p ? self : sp_box_obj(r.p, self.cls_id)),
+                     SP_GC_ROOT_RBVAL(made));
+  } else {
+    FX_UNLOCKED(ffi_call(&x->cif, FFI_FN(x->fn), &r, values));
+  }
   for (int i = 0; i < nc; i++) free(heap[i]);
-  if (set->ctor) return sp_box_obj(r.p, (int)set->cls->inst_id);
-  if (x->ret == FX_FT_SELF) return self;
+  if (set->ctor) return made;
+  if (set->init) {
+    /* an in-place init may store young references into an older receiver */
+    sp_gc_wb(self.v.p);
+    return self;
+  }
+  if (x->ret == FX_FT_SELF) {
+    if (!r.p || r.p == self.v.p) return self;
+    sp_RbVal res = made;
+    sp_bivar_copy(self, res);
+    if (is_clone) fx_singleton_copy(self, res);
+    FxClass *lk = fx_lookup_class(res);
+    const char *hook = is_clone ? "initialize_clone" : "initialize_dup";
+    if (fx_find_method(lk, sp_sym_intern(hook))) {
+      sp_RbVal av[2] = { self, ckw ? argv[0] : sp_box_nil() };
+      if (fz.tag != SP_TAG_NIL) L.kwhash = argv[0].v.p;
+      fx_send(res, hook, fz.tag != SP_TAG_NIL ? 2 : 1, av);
+    } else if (fx_find_method(lk, sp_sym_intern("initialize_copy"))) {
+      fx_send(res, "initialize_copy", 1, &self);
+    }
+    if (is_clone && (fz.tag == SP_TAG_NIL ? sp_gc_is_frozen(self.v.p) : fz.v.b)) sp_gc_freeze(res.v.p);
+    return res;
+  }
   return fx_ffi_ret(x->ret, &r);
 }
 
-static sp_RbVal fx_ffi_invoke(const FxFfi *cx, sp_RbVal self, int argc, sp_RbVal *argv) {
+static sp_RbVal fx_ffi_invoke(const FxFfi *cx, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
   FxFfi *x = (FxFfi *)cx;
   switch (x->kind) {
-  case FX_FFI_NATIVE: return fx_native_call(x, self, argc, argv);
+  case FX_FFI_NATIVE: return fx_native_call(x, self, argc, argv, blk);
   case FX_FFI_FUNC: return fx_ffi_call(x, argc, argv);
   case FX_FFI_BUFFER:
     if (argc != 0) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
@@ -884,9 +1359,13 @@ static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, 
   return 0;
 }
 
-static sp_RbVal fx_ffi_invoke(const struct FxFfi *x, sp_RbVal self, int argc, sp_RbVal *argv) {
-  (void)x, (void)self, (void)argc, (void)argv;
+static sp_RbVal fx_ffi_invoke(const struct FxFfi *x, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  (void)x, (void)self, (void)argc, (void)argv, (void)blk;
   fx_gap("an FFI call in a build with no FFI");
+}
+
+static sp_RbVal fx_native_allocate(FxClass *k) {
+  fx_gap(sp_sprintf("allocate of the native class %s in a build with no FFI", k->name));
 }
 
 /* no closure to mark */

@@ -105,10 +105,18 @@ static TyKind single_kind(BopKinds ks) {
   return k;
 }
 
+/* BOPE_TEMPLATE reads String receivers and $e operands as bytes, even
+   when a String slot stores a handle. Keep the declaration and unbox
+   together. BOPF_RET_HANDLE describes results independently. */
+static const TyTraits *template_input(TyKind k) {
+  static const TyTraits bytes = { .ctype = "const char *", .unbox = "sp_poly_unbox_s($e)" };
+  return k == TY_STRING ? &bytes : ty_traits_of(k);
+}
+
 /* Renders the unbox of `expr` into kind k. Answers 0 when k has no row. */
 static int unbox(Str *s, TyKind k, const char *expr) {
   if (k == TY_POLY) { str_puts(s, expr); return 1; }
-  const TyTraits *tr = ty_traits_of(k);
+  const TyTraits *tr = template_input(k);
   if (!tr || !tr->unbox) return 0;
   render(s, tr->unbox, expr);
   return 1;
@@ -229,6 +237,18 @@ static const char *box(Str *s, TyKind k, int oint, const char *expr) {
   /* box_nil names a function (sp_box_oint); box_text renders $e */
   if (oint && tr->box_nil) { str_printf(s, "%s(%s)", tr->box_nil, expr); return NULL; }
   if (!tr->box_text) return "result kind with no box";
+  if (ty_is_hash(k) && k != TY_POLY_POLY_HASH) {
+    str_puts(s, "fx_bop_poly_hash(recv, ");
+    render(s, tr->box_text, expr);
+    str_puts(s, ")");
+    return NULL;
+  }
+  if (ty_is_prim_array(k)) {
+    str_puts(s, "fx_bop_poly_arr(recv, ");
+    render(s, tr->box_text, expr);
+    str_puts(s, ")");
+    return NULL;
+  }
   render(s, tr->box_text, expr);
   return NULL;
 }
@@ -278,8 +298,8 @@ static int parks(const char *body) {
   static const char *const names[] = {
     "sp_File_gets", "sp_File_getc", "sp_File_getbyte", "sp_File_readbyte", "sp_File_readchar",
     "sp_File_eof_p", "sp_File_read", "sp_File_flock", "sp_File_write", "sp_File_puts", "sp_File_putc",
-    "sp_File_syswrite", "sp_File_fcntl",
-    "sp_File_pread", "sp_File_pwrite", "sp_File_open", "sp_io_copy_stream", "sp_io_select", "sp_io_wait",
+    "sp_File_syswrite", "sp_File_fcntl", "sp_File_close(", "sp_File_close_half",
+    "sp_File_pread", "sp_File_pwrite", "sp_File_open", "sp_File_reopen", "sp_io_copy_stream", "sp_io_select", "sp_io_wait",
     "sp_net_", "sp_sock_", "sp_addrinfo_",
     "sp_Thread_join", "sp_Thread_value", "sp_Thread_run", "sp_Thread_pass", "sp_Mutex_lock", "sp_Mutex_sleep",
     "sp_CondVar_wait", "sp_Queue_pop", "sp_Queue_push", "sp_sleep", "sp_process_waitpid", "sp_sched_wait_child",
@@ -288,6 +308,73 @@ static int parks(const char *body) {
   for (int i = 0; names[i]; i++)
     if (strstr(body, names[i])) return 1;
   return 0;
+}
+
+/* The arity of a Method#parameters list as builtin_arity.inc's BAP writes
+   it ("req opt:x rest key:y"), as CRuby counts it: the required ones, and
+   one for required keywords; negative past an optional part */
+static int bap_arity(const char *ps) {
+  int req = 0, keyreq = 0, opt = 0, optkw = 0;
+  for (const char *p = ps; *p;) {
+    size_t n = strcspn(p, ": ");
+    if (n == 3 && !strncmp(p, "req", 3)) req++;
+    else if (n == 6 && !strncmp(p, "keyreq", 6)) keyreq = 1;
+    else if ((n == 3 && !strncmp(p, "opt", 3)) || (n == 4 && !strncmp(p, "rest", 4))) opt = 1;
+    else if ((n == 3 && !strncmp(p, "key", 3)) || (n == 7 && !strncmp(p, "keyrest", 7))) optkw = 1;
+    p += strcspn(p, " ");
+    while (*p == ' ') p++;
+  }
+  int min = req + keyreq;
+  return opt || (!keyreq && optkw) ? -(min + 1) : min;
+}
+
+/* Method#arity of the builtin methods, from builtin_arity.inc: side 0 an
+   instance method (BAI, BAM: CRuby's own answer; BAP: from its
+   parameters), 1 a class method: a BAC row of one fixed count whose
+   keyword hash counts as a positional (BACK), so that it takes no
+   keywords, other than new, which hands its arguments to initialize */
+static int back_row(const char *c, const char *m) {
+#define BACK(k, n) if (!strcmp(c, k) && !strcmp(m, n)) return 1;
+#define BAK(...)
+#define BAKT(...)
+#define BAP(...)
+#define BAL(...)
+#define BALC(...)
+#define BALK(...)
+#define BAS(...)
+#define BAI(...)
+#define BAM(...)
+#define BAC(...)
+#include "builtin_arity.inc"
+#undef BACK
+  return 0;
+}
+static void emit_arity_table(FILE *out) {
+  fputs("\ntypedef struct { const char *cls, *name; int side, arity; } FxArity;\n"
+        "static const FxArity fx_arity_table[] = {\n", out);
+#define BACK(...)
+#undef BAP
+#undef BAI
+#undef BAM
+#undef BAC
+#define BAI(c, m, a, ...) fprintf(out, "  { \"%s\", \"%s\", 0, %d },\n", c, m, a);
+#define BAM(c, m, a) fprintf(out, "  { \"%s\", \"%s\", 0, %d },\n", c, m, a);
+#define BAP(c, m, ps, cfn) fprintf(out, "  { \"%s\", \"%s\", 0, %d },\n", c, m, bap_arity(ps));
+#define BAC(c, m, lo, hi, ...) \
+  if ((lo) >= 0 && (lo) == (hi) && strcmp(m, "new") && back_row(c, m)) fprintf(out, "  { \"%s\", \"%s\", 1, %d },\n", c, m, lo);
+#include "builtin_arity.inc"
+#undef BAK
+#undef BACK
+#undef BAKT
+#undef BAP
+#undef BAL
+#undef BALC
+#undef BALK
+#undef BAS
+#undef BAI
+#undef BAM
+#undef BAC
+  fputs("  { 0, 0, 0, 0 }\n};\n", out);
 }
 
 int main(int argc, char **argv) {
@@ -345,7 +432,7 @@ int main(int argc, char **argv) {
       const Variant *v = &vs[j];
       const char *vname = ty_name(v->recv);
       const char *rname = (int)op->recv < 0 ? (op->recv == BOP_ANY_ARRAY ? "ANY_ARRAY" : "ANY_HASH") : vname;
-      const TyTraits *rt = ty_traits_of(v->recv);
+      const TyTraits *rt = template_input(v->recv);
       Str body = { 0 }, boxed = { 0 }, recv = { 0 };
       g_temp = 0;
       g_arg_kinds[0] = op->arg0;
@@ -398,6 +485,7 @@ int main(int argc, char **argv) {
     fprintf(out, "#ifndef FX_BOP_OFF_%d\n    fx_bop_%d },\n#else\n    0 },\n#endif\n", k, k);
   }
   fputs("};\n", out);
+  emit_arity_table(out);
   fclose(out);
   fclose(man);
   return 0;

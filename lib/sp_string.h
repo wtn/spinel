@@ -21,7 +21,7 @@ typedef struct sp_String_s sp_String;   /* the struct is in sp_types.h, beside s
 
 /* The handle of a frozen literal's bytes s, or NULL for any other bytes */
 static inline sp_String *sp_String_of_literal(const char *s) {
-  if (!s || ((const unsigned char *)s)[-1] != 0xf1) return NULL;
+  if (!s || ((const unsigned char *)s)[-1] != SP_STR_MARKER_FROZEN) return NULL;
   const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
   /* a slab string's link is never written (its chunk's bitmaps hold what
      the link would): a frozen one keeps its slot's last occupant's first
@@ -60,7 +60,7 @@ static inline char *sp_fd_setup(char *raw){
   sp_str_hdr *h = (sp_str_hdr *)raw;
   h->next = NULL; h->size = 0; h->len = 0; h->hash = 0;
   char *body = (char *)(h + 1);
-  body[0] = (char)0xfd;
+  body[0] = (char)SP_STR_MARKER_PAYLOAD;
   return body + 1;
 }
 static inline void sp_fd_own(sp_String *s){
@@ -68,16 +68,24 @@ static inline void sp_fd_own(sp_String *s){
 }
 static inline void sp_fd_publish(sp_String *s){
   sp_str_hdr *h = (sp_str_hdr *)sp_fd_base(s->data);
-  h->len = (uint32_t)s->len; sp_str_hash_word_store(h, 0); sp_str_fd_gen_bump(h);
-  h->size &= ~SP_STR_SIZE_ASCII7;   /* the bytes just changed */
-  if (SP_EXPECT(s->binary != 0, 0)) h->size |= SP_STR_SIZE_BINARY;
-  sp_str_lcache_drop(s->data);
+  h->len = (uint32_t)s->len; sp_str_hash_word_store(h, 0);
+  sp_str_fd_publish_flags(h, SP_EXPECT(s->binary != 0, 0));
+  sp_str_lcache_drop_only(s->data);
 }
 static inline int sp_fd_is_ascii7(const sp_String *s){
   return (sp_str_hdr_size_load((const sp_str_hdr *)sp_fd_base(s->data)) & SP_STR_SIZE_ASCII7) != 0;
 }
 static inline void sp_fd_mark_ascii7(sp_String *s){
-  ((sp_str_hdr *)sp_fd_base(s->data))->size |= SP_STR_SIZE_ASCII7;
+  sp_str_hdr *h = (sp_str_hdr *)sp_fd_base(s->data);
+#ifdef SP_THREADS
+  uint32_t old = SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
+  for (;;) {
+    if (old & (SP_STR_SIZE_ASCII7 | SP_STR_SIZE_EXT_WRITABLE)) return;
+    if (SP_ATOMIC_CAS(&h->size, &old, old | SP_STR_SIZE_ASCII7, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) return;
+  }
+#else
+  if (!(h->size & SP_STR_SIZE_EXT_WRITABLE)) h->size |= SP_STR_SIZE_ASCII7;
+#endif
 }
 static inline void sp_fd_sync_binary(sp_String *s){
   if (SP_UNLIKELY((int)s->binary != sp_str_is_binary(s->data))) {
@@ -103,26 +111,14 @@ SP_COLD SP_NOINLINE int sp_fd_grow_inline(sp_String *s, int64_t need);
    owner link through it. sp_fd_retire marks it 0xf9 and keeps it until a
    full cycle's mark reaches no view of it (lib/sp_gc.c). */
 void sp_fd_retire(char *base, size_t bytes);
+/* The growth of a payload outside its handle: a fresh block, the old room
+   copied, the old block retired. Only the test for room is inline, so an
+   append does not carry the allocation (lib/sp_string.c). */
+SP_COLD SP_NOINLINE int sp_fd_grow_outside(sp_String *s, int64_t need);
 static inline int sp_fd_grow(sp_String *s, int64_t need){
   if (need < s->cap) return 1;
   if (SP_EXPECT(sp_fd_is_inline(s), 0)) return sp_fd_grow_inline(s, need);
-  sp_gc_hdr *h = (sp_gc_hdr *)((char *)s - sizeof(sp_gc_hdr));
-  int64_t new_cap = (need * 2) + 16;
-  sp_str_lcache_drop(s->data);
-  char *old = sp_fd_base(s->data);
-  char *raw = (char *)malloc(SP_FD_OVH + new_cap);
-  if (!raw) return 0;
-  char *data = sp_fd_setup(raw);
-  /* the whole old room, as sp_fd_grow_inline copies it */
-  memcpy(data, s->data, (size_t)s->cap + 1);
-  /* (the header and the live count move by the difference, as
-     sp_gc_payload_resize moves them: the old room was counted when it was
-     made, and the retired block is in no object's size from here) */
-  int64_t old_cap = s->cap;
-  s->cap = new_cap; s->data = data; sp_fd_own(s);
-  h->size += new_cap - old_cap; sp_gc_bytes_add((size_t)(new_cap - old_cap));
-  sp_fd_retire(old, (size_t)old_cap + SP_FD_OVH);
-  return 1;
+  return sp_fd_grow_outside(s, need);
 }
 void sp_String_fin(void *p);
 /* Build a handle over an explicit byte length. Everything the caller needs to
@@ -138,8 +134,8 @@ static inline sp_String*sp_String_new_len(const char*s,int64_t len){
   sp_String*r=(sp_String*)sp_gc_alloc(sizeof(sp_String),sp_String_fin,NULL);
   r->len=len;r->cap=cap;r->data=data;r->binary=0;sp_fd_own(r);
   {sp_gc_hdr*h=(sp_gc_hdr*)((char*)r-sizeof(sp_gc_hdr));h->size+=r->cap+SP_FD_OVH;sp_gc_bytes_add(r->cap+SP_FD_OVH);}
-  sp_fd_publish(r);
-  if(len==0)sp_fd_mark_ascii7(r);
+  ((sp_str_hdr *)sp_fd_base(data))->len = (uint32_t)len;
+  if(len==0)((sp_str_hdr *)sp_fd_base(data))->size = SP_STR_SIZE_ASCII7;
   return r;
 }
 static inline sp_String*sp_String_new(const char*s){return sp_String_new_len(s,(int64_t)strlen(s));}
@@ -152,8 +148,7 @@ static inline void sp_String_init_embedded(sp_String*r){
   if(!raw)sp_oom_die();
   r->data=sp_fd_setup(raw);r->data[0]=0;r->len=0;r->cap=cap;r->binary=0;sp_fd_own(r);
   {sp_gc_hdr*h=(sp_gc_hdr*)((char*)r-sizeof(sp_gc_hdr));h->size+=r->cap+SP_FD_OVH;sp_gc_bytes_add(r->cap+SP_FD_OVH);}
-  sp_fd_publish(r);
-  sp_fd_mark_ascii7(r);
+  ((sp_str_hdr *)sp_fd_base(r->data))->size = SP_STR_SIZE_ASCII7;
 }
 /* The same over a payload inside the object, when it fits: for a String the
    handle is made for and nobody else holds, a literal or a temporary handed to
@@ -171,8 +166,8 @@ static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
   char*data=sp_fd_setup((char*)(r+1));
   memcpy(data,tmp,(size_t)len);data[len]=0;
   r->len=len;r->cap=cap;r->data=data;r->binary=0;sp_fd_own(r);
-  sp_fd_publish(r);
-  if(len==0)sp_fd_mark_ascii7(r);
+  ((sp_str_hdr *)sp_fd_base(data))->len = (uint32_t)len;
+  if(len==0)((sp_str_hdr *)sp_fd_base(data))->size = SP_STR_SIZE_ASCII7;
   return r;
 }
 /* Foreign code can lend static bytes or a pointer into a managed String.
@@ -193,11 +188,21 @@ static inline sp_String *sp_String_from_cbinstr(const char *s, int len) {
    bare-literal-safe entry, sp_str_byte_len for the binary one). */
 /* the operand may be a view of this very payload (`s << s`, `s.replace(s)`):
    its offset survives the move a growth makes, its pointer does not */
-static inline void sp_fd_append_len(sp_String*s,const char*t,int64_t tl){
+static inline void sp_fd_append_encoded(sp_String*s,const char*t,int64_t tl,int binary){
   int64_t off=(uintptr_t)t>=(uintptr_t)s->data&&(uintptr_t)t<=(uintptr_t)(s->data+s->len)?(int64_t)(t-s->data):-1;
   if(!sp_fd_grow(s,s->len+tl))return;
   if(off>=0)t=s->data+off;
+  /* Commit the encoding only once the bytes fit. A failed growth
+     leaves both the existing bytes and their encoding unchanged. */
+  if(binary>=0){
+    s->ascii_name=0;
+    s->binary=(unsigned)binary;
+    if(!binary)sp_str_as_text(s->data);
+  }
   memmove(s->data+s->len,t,(size_t)tl);s->len+=tl;s->data[s->len]=0;sp_fd_publish(s);
+}
+static inline void sp_fd_append_len(sp_String*s,const char*t,int64_t tl){
+  sp_fd_append_encoded(s,t,tl,-1);
 }
 static inline void sp_String_append(sp_String*s,const char*t){if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}sp_fd_append_len(s,t,(int64_t)strlen(t));}
 /* Binary-safe append: sizes the operand with the header length so an embedded
@@ -237,19 +242,19 @@ static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
    operand keeps the receiver's, an ASCII-only receiver takes the operand's
    -- `+"hdr" << png.b` is ASCII-8BIT -- and two runs with high bytes in
    different encodings cannot be joined: Encoding::CompatibilityError, raised
-   before s changes. The bytes are scanned only when the two encodings
-   differ. */
+   before s changes. US-ASCII names also take the operand encoding
+   when the first non-ASCII byte arrives. */
 void sp_str_enc_incompatible(int recv_bin);
-static inline void sp_String_append_enc(sp_String*s,const char*t,size_t tl){
+/* -1 preserves the receiver's encoding, otherwise take t's binary tag. */
+static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
   int tb=sp_str_is_binary(t);
-  if(SP_EXPECT((int)s->binary==tb,1))return;
+  if(SP_EXPECT((int)s->binary==tb&&!s->ascii_name,1))return -1;
   for(size_t i=0;i<tl;i++)
     if((unsigned char)t[i]>=0x80){
       if(s->len>0&&!sp_fd_is_ascii7(s)&&!sp_str_ascii_only(s->data))sp_str_enc_incompatible((int)s->binary);
-      if(tb)s->binary=1;
-      else{s->binary=0;sp_str_as_text(s->data);}
-      return;
+      return tb;
     }
+  return -1;
 }
 /* the first tl bytes of t: the append form of an interpolation (emit_interp_append).
    Callers such as gsub tails and rb_str_cat may pass interior or raw C pointers
@@ -261,8 +266,8 @@ static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
   if(tl==0){sp_fd_sync_binary(s);return;}
   int recv_a7=(s->len==0)||sp_fd_is_ascii7(s);
   int keep_a7=recv_a7&&tl<=64&&sp_bytes_all_ascii7_small(t,tl);
-  if(!keep_a7)sp_String_append_enc(s,t,tl);
-  sp_fd_append_len(s,t,(int64_t)tl);
+  int enc=keep_a7?-1:sp_String_append_enc(s,t,tl);
+  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
 }
 static inline void sp_String_append_bin(sp_String*s,const char*t){
@@ -271,9 +276,20 @@ static inline void sp_String_append_bin(sp_String*s,const char*t){
   size_t tl=sp_str_byte_len(t);
   if(tl==0){sp_fd_sync_binary(s);return;}
   int t_a7=sp_str_is_ascii7(t);
-  if(!t_a7)sp_String_append_enc(s,t,tl);
+  int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
   int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
-  sp_fd_append_len(s,t,(int64_t)tl);
+  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
+  if(keep_a7)sp_fd_mark_ascii7(s);
+}
+/* sp_String_append_bin of a frozen literal (fzl_emit_defs): its byte length
+   and 7-bit bit, which its const header holds, are the compiler's constants */
+static inline void sp_String_append_lit(sp_String*s,const char*t,size_t tl,int t_a7){
+  if (SP_UNLIKELY(!s)) sp_nil_recv("<<");
+  if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
+  if(tl==0){sp_fd_sync_binary(s);return;}
+  int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
+  int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
+  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
 }
 /* concat(a, b, ...) with the arguments already taken (CRuby's
@@ -347,6 +363,7 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
   if (self_copy && self_copy != self_stack) free(self_copy);
   s->len = (int64_t)new_len;
   s->data[s->len] = 0;
+  if (high) s->ascii_name = 0;
   if (bin != (int)s->binary) {
     s->binary = (unsigned)bin;
     if (!bin) sp_str_as_text(s->data);
@@ -375,6 +392,15 @@ static inline sp_String*sp_str_born_owner(const char*s){
   sp_String*o=(sp_String*)(void*)h->next;
   return o&&(const char*)(o+1)==(const char*)h?o:NULL;
 }
+/* A copy can be interned before a slot adopts its bytes. Read the
+   name encoding from either form, independently of the ASCII7 cache. */
+static inline int sp_str_ascii_name(const char *s) {
+  if (!s) return 0;
+  unsigned char mk = sp_str_marker_load(s);
+  sp_String *owner = mk == SP_STR_MARKER_PAYLOAD ? sp_str_fd_owner(s) :
+    (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) ? sp_str_born_owner(s) : NULL;
+  return owner && owner->ascii_name;
+}
 /* A slot takes such a String: its handle becomes the String, over the bytes
    where they are (the length and the binary tag from the header, a frozen
    mark into the handle's), and the bytes become its payload (0xfd). No
@@ -384,12 +410,12 @@ static inline sp_String*sp_String_adopt(const char*s,sp_String*o){
   unsigned char mk=((const unsigned char*)s)[-1];
   o->len=(int64_t)sp_str_byte_len(s);
   o->binary=(h->size&SP_STR_SIZE_BINARY)!=0;
-  if(mk!=0xfe)sp_String_freeze(o);
+  if(mk!=SP_STR_MARKER_HEAP)sp_String_freeze(o);
   if(o->len==0)h->size|=SP_STR_SIZE_ASCII7;
 #ifdef SP_THREADS
   SP_ATOMIC_FENCE(__ATOMIC_RELEASE);
 #endif
-  ((unsigned char*)s)[-1]=0xfd;
+  ((unsigned char*)s)[-1]=SP_STR_MARKER_PAYLOAD;
   return o;
 }
 /* A static of one byte or none (0xff: the character table s[i] answers
@@ -403,10 +429,10 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s);
 static inline sp_String*sp_String_new_shared(const char*s){
   if(!s)return NULL;
   unsigned char mk=((const unsigned char*)s)[-1];
-  if(mk==0xfd){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(s))->next;if(o)return o;}
-  if(mk==0xfe||mk==0xfa){sp_String*o=sp_str_born_owner(s);if(o)return sp_String_adopt(s,o);}
-  if(mk==0xff&&(!s[0]||!s[1]))return sp_String_new_static1((unsigned char)s[0]);
-  if(mk==0xf1){sp_String*lh=sp_String_of_literal(s);if(lh)return lh;
+  if(mk==SP_STR_MARKER_PAYLOAD){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(s))->next;if(o)return o;}
+  if(mk==SP_STR_MARKER_HEAP||mk==SP_STR_MARKER_HEAP_FROZEN){sp_String*o=sp_str_born_owner(s);if(o)return sp_String_adopt(s,o);}
+  if(mk==SP_STR_MARKER_STATIC&&(!s[0]||!s[1]))return sp_String_new_static1((unsigned char)s[0]);
+  if(mk==SP_STR_MARKER_FROZEN){sp_String*lh=sp_String_of_literal(s);if(lh)return lh;
     /* (a heap String .freeze made 0xf1 is no literal: its handle, when it
        was born in one) */
     sp_String*o=sp_str_born_owner(s);if(o)return sp_String_adopt(s,o);
@@ -418,7 +444,7 @@ static inline sp_String*sp_String_new_shared(const char*s){
    link; any other key (a frozen copy, a static) a new frozen handle over it. */
 static inline sp_String*sp_String_key_handle(const char*k){
   if(!k)return NULL;
-  if(((const unsigned char*)k)[-1]==0xfd){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(k))->next;if(o)return o;}
+  if(((const unsigned char*)k)[-1]==SP_STR_MARKER_PAYLOAD){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(k))->next;if(o)return o;}
   return sp_String_new_shared(k);
 }
 /* A Hash#slice argument that may be stored as itself: frozen, and for a
@@ -430,8 +456,8 @@ static inline sp_String*sp_String_key_handle(const char*k){
 static inline sp_bool sp_str_slice_arg_frozen(const char*k){
   if(!k||!sp_str_is_frozen_val(k))return FALSE;
   unsigned char mk=sp_str_marker_load(k);
-  if(mk==0xf9)return FALSE;
-  if(mk==0xfd){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(k))->next;if(!o||o->data!=k)return FALSE;}
+  if(mk==SP_STR_MARKER_RETIRED)return FALSE;
+  if(mk==SP_STR_MARKER_PAYLOAD){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(k))->next;if(!o||o->data!=k)return FALSE;}
   return TRUE;
 }
 /* sp_String_new_shared for a String no one else holds (a literal's copy, a
@@ -439,10 +465,10 @@ static inline sp_bool sp_str_slice_arg_frozen(const char*k){
    the same length and marks, over a payload inside the object. */
 static inline sp_String*sp_String_new_fresh(const char*s){
   if(!s)return NULL;
-  if(((const unsigned char*)s)[-1]==0xfd){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(s))->next;if(o)return o;}
+  if(((const unsigned char*)s)[-1]==SP_STR_MARKER_PAYLOAD){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(s))->next;if(o)return o;}
   /* one representation: a heap byte string a builtin answered is a temporary
      no other name holds; the handle adopts its bytes (sp_String_new_shared) */
-  if(((const unsigned char*)s)[-1]==0xfe)return sp_String_new_shared(s);
+  if(((const unsigned char*)s)[-1]==SP_STR_MARKER_HEAP)return sp_String_new_shared(s);
   int bin=sp_str_is_binary(s);
   int frozen=sp_str_is_frozen_val(s);
   /* (one representation: a literal's bytes are the literal's own handle) */
@@ -450,7 +476,9 @@ static inline sp_String*sp_String_new_fresh(const char*s){
   if (lh) return lh;
   int64_t len=(int64_t)sp_str_byte_len(s);
   int a7=(len==0)||sp_str_is_ascii7(s);
+  int ascii_name=sp_str_ascii_name(s);
   sp_String*r=sp_String_new_inline_len(s,len);
+  r->ascii_name=ascii_name;
   if(bin){r->binary=1;sp_fd_publish(r);}
   if(a7)sp_fd_mark_ascii7(r);
   if(frozen){sp_gc_hdr*h=(sp_gc_hdr*)((char*)r-sizeof(sp_gc_hdr));h->frozen=1;}
@@ -462,26 +490,49 @@ static inline sp_String*sp_String_new_unfrozen(const char*s){
   int bin=sp_str_is_binary(s);
   int64_t len=(int64_t)sp_str_byte_len(s);
   int a7=(len==0)||sp_str_is_ascii7(s);
+  int ascii_name=sp_str_ascii_name(s);
   sp_String*r=sp_String_new_inline_len(s,len);
+  r->ascii_name=ascii_name;
   if(bin){r->binary=1;sp_fd_publish(r);}
   if(a7)sp_fd_mark_ascii7(r);
   return r;
 }
 /* force_encoding / encode! on a handle: the ASCII-8BIT tag goes on the
    handle, where every later growth re-stamps it from (sp_fd_publish), and
-   into the bytes now; mode 1 sets it, 0 clears it, -1 (another encoding)
-   leaves it. A frozen String refuses either way, as CRuby does (#3334). */
+   into the bytes now. The two text modes differ for interning.
+   A negative mode leaves the tags alone. A frozen String refuses
+   either way, as CRuby does (#3334). */
+enum { SP_STR_UTF8 = 0, SP_STR_BINARY = 1, SP_STR_US_ASCII = 2 };
+static inline int sp_str_encoding_mode_of(const char *s) {
+  return sp_str_is_binary(s) ? SP_STR_BINARY : sp_str_ascii_name(s) ? SP_STR_US_ASCII : SP_STR_UTF8;
+}
 static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return s;}
   if(mode<0)return s;
   int a7=(s->len==0)||sp_fd_is_ascii7(s);
-  s->binary=(unsigned)mode;
+  s->ascii_name=mode==SP_STR_US_ASCII;
+  s->binary=mode==SP_STR_BINARY;
   sp_str_hdr*h=(sp_str_hdr*)sp_fd_base(s->data);
-  if(mode)h->size|=SP_STR_SIZE_BINARY;else h->size&=~SP_STR_SIZE_BINARY;
+  if(s->binary)sp_str_hdr_size_or(h,SP_STR_SIZE_BINARY);else sp_str_hdr_size_and(h,~SP_STR_SIZE_BINARY);
   sp_str_hash_word_store(h,0);  /* the BINARY tag feeds the hash of a non-ASCII String; no generation bump: CRuby's gsub does not raise for a force_encoding in its block */
-  sp_str_lcache_drop(s->data);
+  sp_str_lcache_drop_only(s->data);
   if(a7)sp_fd_mark_ascii7(s);
   return s;
+}
+/* A mutable byte result can be retagged before a slot adopts its
+   handle. Apply the same destination to both forms. */
+static inline const char *sp_str_apply_encoding(const char *s, int mode) {
+  if (!s || mode < 0) return s;
+  sp_String *owner = sp_str_fd_owner(s);
+  if (owner) {
+    sp_String_force_encoding(owner, mode);
+    return s;
+  }
+  if (sp_str_marker_load(s) == SP_STR_MARKER_HEAP) {
+    owner = sp_str_born_owner(s);
+    if (owner) owner->ascii_name = mode == SP_STR_US_ASCII;
+  }
+  return mode == SP_STR_BINARY ? sp_str_as_binary(s) : sp_str_as_text(s);
 }
 static inline const char*sp_String_cstr(sp_String*s){return s->data;}
 /* Borrow the current bytes of a nullable handle (NULL for nil). */
@@ -522,4 +573,24 @@ void sp_String_splice_bytes(sp_String *s, sp_int start, sp_int len, const char *
 void sp_String_splice_match(sp_String *s, sp_int start, sp_int len, const char *val);
 void sp_String_replace(sp_String*s,const char*t);
 sp_String*sp_String_dup(sp_String*s);
+/* String#-@ and #dedup's table of frozen Strings, one per generated unit
+   (spinel_rt.h owns it and marks it from its roots), compiled once in
+   lib/sp_string.c. lits points at the unit's frozen literals, which the
+   first request enters and clears. The heap lock guards the table. */
+typedef struct { const char **tab; size_t cap, len; } sp_fstr_table;
+/* The frozen String of s's bytes and encoding, a frozen copy of s entered
+   when there is none. */
+const char *sp_fstr_dedup(sp_fstr_table *t, const char *const **lits, const char *s, int ascii_name);
+/* The entry of f's bytes and encoding, f itself entered when there is none. */
+const char *sp_fstr_intern(sp_fstr_table *t, const char *const **lits, const char *f);
+/* The entry of s's bytes and encoding, or NULL; enters nothing but the
+   unit's frozen literals. */
+const char *sp_fstr_find(sp_fstr_table *t, const char *const **lits, const char *s);
+void sp_fstr_mark(sp_fstr_table *t);
+/* Typed Symbol#name's cache of one frozen String per Symbol, one per
+   generated unit as its Symbol ids are (spinel_rt.h owns and marks it),
+   filled here through the unit's frozen-string table. */
+typedef struct { sp_String **tab; sp_int cap; } sp_sym_name_cache;
+sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const char *const **lits, sp_sym id);
+void sp_sym_name_cache_mark(sp_sym_name_cache *c);
 #endif /* SP_STRING_H */

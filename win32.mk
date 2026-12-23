@@ -106,15 +106,22 @@ TEST_SKIP += test/process_spawn_failure_names_path.rb test/process_spawn_file_re
 TEST_SKIP += test/process_spawn_splat_and_pair.rb test/std_stream_stat.rb
 # the user database knows the current user alone, as uid 0, and no group
 TEST_SKIP += packages/etc/test/etc_each.rb packages/etc/test/etc_getgr.rb packages/etc/test/etc_getpw.rb
+TEST_SKIP += packages/etc/test/etc_getent.rb
+# uname, sysconf and confstr are POSIX's: NotImplementedError on Windows
+TEST_SKIP += packages/etc/test/etc_sysconf.rb
 TEST_SKIP += test/file_expand_path_user.rb
 # Process.daemon and a real fork are unavailable on native Windows.
 TEST_SKIP += test/process_daemon.rb test/fork_hook.rb
 # no pty package (PLATFORM_NO_PKG_OBJS above)
 TEST_SKIP += $(wildcard packages/pty/test/*.rb)
+# no getifaddrs: Socket.ip_address_list raises ENOSYS; a struct linger is two
+# u_shorts, which Socket::Option.linger's packed data and inspect read as ints
+TEST_SKIP += test/socket_ip_address_list.rb test/socket_option_values.rb
 # no job control: SIGSTOP ends a child, so no wait sees one stopped
 TEST_SKIP += test/process_wait_wuntraced.rb test/process_wait_flags_thread.rb
 # FIFOs (File.mkfifo)
 TEST_SKIP += test/fifo_open_does_not_pin_worker.rb test/issue_3118.rb test/fifo_read_open_waits.rb
+TEST_SKIP += test/io_copy_stream_offset.rb
 # Linux's numeric O_* flags; ELF-only asm; NTFS's 100 ns file times
 TEST_SKIP += test/io_sysopen_flags.rb test/ffi_bool_return_low_byte.rb test/file_utime_nanoseconds.rb
 # what RbConfig and Gem.win_platform? answer on Windows, as in CRuby there
@@ -122,6 +129,8 @@ TEST_SKIP += test/gem_rbconfig_stub.rb test/gem_toplevel_path.rb
 # a case on the host OS, and a regexp against the platform, answer for a POSIX host
 TEST_SKIP += test/platform_case_host_os.rb test/platform_guard_match_state.rb
 TEST_SKIP += test/platform_guard_match_state_def_first.rb test/platform_guard_match_state_param_default.rb
+# Winsock does not expose the POSIX interface flags (IFF_UP, IFF_BROADCAST, ...).
+TEST_SKIP += test/socket_platform_constants.rb
 # winsock accepts a whole non-blocking send while its buffer has room
 TEST_SKIP += test/sp_net_write_partial.rb
 # tools/cident.sh, a POSIX shell tool: its forks run past the 10 s limit under MSYS2

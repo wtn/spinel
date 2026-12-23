@@ -23,13 +23,14 @@ module StringIOPackage
   native_lib "stringio"
   native_obj "packages/stringio/sp_stringio.o"
 
-  native_struct "StringIO", "sp_StringIO", "sp_StringIO_free"
+  native_struct "StringIO", "sp_StringIO"
   native_subclass "packages/stringio/sp_stringio.h", "sp_StringIO_scan_gc"
   native_new [],                 "sp_StringIO_new"
   native_new [:string],          "sp_StringIO_new_s"
   native_new [:string, :string], "sp_StringIO_new_sm"
   native_new [:string, :int],    "sp_StringIO_new_si"   # IO::* flags
   native_new [:string, :any],    "sp_StringIO_new_sa"   # either, or nil, at run time
+  native_new [:string, :any, :any], "sp_StringIO_new_saa" # a mode and the keyword options
 
   native_method :string,   [], :string,  "sp_StringIO_string"
   native_method :string=,  [:string], :string, "sp_StringIO_set_string"
@@ -59,6 +60,9 @@ module StringIOPackage
   native_method :putc,     [:string], :string, "sp_StringIO_putc_s"
   native_method :putc,     [:any], :any, "sp_StringIO_putc_v"
   native_method :flush,    [], :self,    "sp_StringIO_flush"
+  # the copy shares the String, position, line number and encoding
+  native_method :dup,      [], :self,    "sp_StringIO_dup"
+  native_method :clone,    [], :self,    "sp_StringIO_dup"
   native_method :read,     [], :string,  "sp_StringIO_read"
   native_method :read,     [:any], :string, "sp_StringIO_read_opt"
   native_method :read,     [:rest], :string, "sp_StringIO_read_va"
@@ -108,6 +112,7 @@ module StringIOPackage
   # #reopen's in-place restart (below, in Ruby): the String, the sides its
   # mode leaves closed (1 read, 2 write), truncate, append
   native_method :__reopen,  [:string, :int, :int, :int], :nil, "sp_StringIO_restart"
+  native_method :__attach,  [:any], :nil, "sp_StringIO_attach"
   native_method :sync,     [], :bool,    "sp_StringIO_sync"
   native_method :isatty,   [], :bool,    "sp_StringIO_isatty"
   native_method :tty?,     [], :bool,    "sp_StringIO_isatty"
@@ -168,7 +173,8 @@ class StringIO
   # Without a length (or a nil one) each reads the rest, "" at the end, as
   # read does. Neither passes its buffer on to the other: that changed how
   # the buffer parameter is passed, and the caller's buffer stopped seeing
-  # the replace.
+  # the replace. With a length, a given buffer keeps its own encoding, as
+  # CRuby's does, where replace alone gives it the read bytes' BINARY.
   def readpartial(maxlen = nil, outbuf = nil)
     if maxlen.nil?
       s = read
@@ -180,12 +186,17 @@ class StringIO
     raise IOError, "not opened for reading" if closed_read?
     s = n == 0 ? String.new : read(n)   # a new BINARY String, as CRuby's
     if s.nil?
-      outbuf.replace("") if outbuf
+      if outbuf
+        enc = outbuf.encoding
+        outbuf.replace("")
+        outbuf.force_encoding(enc)
+      end
       raise EOFError, "end of file reached"
     end
     return s unless outbuf
+    enc = outbuf.encoding
     outbuf.replace(s)
-    outbuf
+    outbuf.force_encoding(enc)
   end
   alias sysread readpartial
 
@@ -201,13 +212,18 @@ class StringIO
     raise IOError, "not opened for reading" if closed_read?
     s = n == 0 ? String.new : read(n)   # a new BINARY String, as CRuby's
     if s.nil?
-      outbuf.replace("") if outbuf
+      if outbuf
+        enc = outbuf.encoding
+        outbuf.replace("")
+        outbuf.force_encoding(enc)
+      end
       raise EOFError, "end of file reached" if exception
       return nil
     end
     return s unless outbuf
+    enc = outbuf.encoding
     outbuf.replace(s)
-    outbuf
+    outbuf.force_encoding(enc)
   end
 
   # a read length: an Integer, or what #to_int makes one; not negative
@@ -418,14 +434,7 @@ class StringIO
       o = args[0]
       o = o.to_strio if !o.is_a?(StringIO) && o.respond_to?(:to_strio)
       raise TypeError, "can't convert #{args[0].class} into StringIO" unless o.is_a?(StringIO)
-      # read before the restart: o may be self
-      str = o.string
-      sides = (o.closed_read? ? 1 : 0) | (o.closed_write? ? 2 : 0)
-      pos = o.pos
-      lineno = o.lineno
-      __reopen(str, sides, 0, 0)
-      self.pos = pos
-      self.lineno = lineno
+      __attach(o)
     else
       str = __str_arg(args[0])
       if args.size == 1

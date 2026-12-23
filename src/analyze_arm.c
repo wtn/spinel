@@ -42,6 +42,14 @@ ArmBinding element_binding(Compiler *c, int block, int recv) {
   return iteration_binding(c, block, r.as_ty == TY_RANGE ? TY_INT : r.elem);
 }
 
+/* (analyze.h) `|x| ARGV.each { x = 5 }`: the write lands in the parameter's slot, which takes the value boxed, as
+   hash_block_binding keeps a written value parameter */
+int arm_param_kept_boxed(Compiler *c, int block, const ArmBinding *b) {
+  const char *p0 = b->slot[0] ? block_param_name(c, block, 0) : NULL;
+  return p0 && b->saved[0] == TY_POLY && b->type[0] != TY_POLY && b->type[0] != TY_UNKNOWN &&
+         subtree_writes_var(c, nt_ref(c->nt, block, "body"), p0, VW_LOCAL);
+}
+
 /* Pushes through the parameter can give [].tap its array kind. Both
    inference and materialization need the original, unrenamed slot. */
 LocalVar *tap_empty_array_slot(Compiler *c, int block, int recv) {
@@ -97,6 +105,11 @@ ArmBinding hash_block_binding(Compiler *c, int block, TyKind hash_ty, int solo_m
   ArmBinding b = {0};
   if (p0 && p0_ty != TY_UNKNOWN) arm_slot(&b, sc, 0, p0, p0_ty);
   if (p1 && vt != TY_UNKNOWN) arm_slot(&b, sc, 1, p1, vt);
+  /* (a boxed value parameter the body writes, `|k, v| v = 1 if c`, stays
+     boxed: the write lands in its slot, which takes the value boxed) */
+  if (p1 && b.slot[1] && b.saved[1] == TY_POLY && vt != TY_POLY &&
+      subtree_writes_var(c, block, p1, VW_LOCAL))
+    b.type[1] = TY_POLY;
   return b;
 }
 
@@ -204,6 +217,11 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
   if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
     Repr br = repr_of(c, tail);
     TyKind bt = br.as_ty;
+    /* (a value a `next` hands back of another kind than the tail's: `next "s" if c; a + 1` answers either, boxed) */
+    { int bd = block >= 0 && nt_kind(nt, block) == NK_BlockNode ? nt_ref(nt, block, "body") : -1;
+      if (bd >= 0 && br.kind != RK_BOXED && bt != TY_UNKNOWN && block_value_join_ty(c, bd, bt) == TY_POLY && bt != TY_POLY) {
+        br.kind = RK_BOXED; bt = br.as_ty = TY_POLY;
+      } }
     /* With no seed over an Array of one class, the accumulator starts as an
        element: a block answering anything else rides boxed, as the
        inference has it (infer_array_reduce), the first element boxed too. */
@@ -228,6 +246,11 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
              (br.kind == RK_BOXED || bt == TY_UNKNOWN))
       acc_ty = TY_POLY;
   }
+  /* (an Array or Hash seed beside a `next` of another kind, `next 1..2 if c; m.push(v)`: either, boxed, as the
+     inference has it, fold_container_next_other_kind) */
+  if (init >= 0 && block >= 0 && nt_kind(nt, block) == NK_BlockNode &&
+      fold_container_next_other_kind(c, nt_ref(nt, block, "body"), acc_ty))
+    acc_ty = TY_POLY;
   /* A block that may answer nil leaves nil in the accumulator, which the
      slot of a number, a Symbol or a boolean seed cannot hold: accumulate
      boxed, as the inference types the fold (fold_block_may_answer_nil) */
@@ -242,6 +265,9 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
   if (acc_ty != TY_POLY && init >= 0 &&
       !reduce_tail_from_acc(c, tail, p0_orig, acc_ty) &&
       repr_of(c, tail).kind == RK_BOXED)
+    acc_ty = TY_POLY;
+  /* (and a Hash of another kind than a Hash seed, as the inference has it) */
+  if (ty_is_hash(acc_ty) && init >= 0 && ty_is_hash(repr_as_ty(c, tail)) && repr_as_ty(c, tail) != acc_ty)
     acc_ty = TY_POLY;
   int bacc = 0;
   if (acc_ty == TY_STRING && init >= 0 && p0_orig) {
@@ -383,16 +409,13 @@ static const ArmFact *arm_binding_fact(Compiler *c, int block, const ArmBinding 
   return NULL;
 }
 
-/* Bound parameters require a children-first refresh so a call can
-   read its argument types. Single-parameter dispatch arms type the
-   statements in order, then the optional symbol-proc pair. */
+/* Children-first refresh so compound expressions and rescue operands
+   (`infer_type` does not descend into NK_RescueNode's exceptions) see the
+   arm's bound parameter types. */
 static void measure_arm(Compiler *c, ArmFact *f, const ArmBinding *binding,
                         const int *body, int n, int extra) {
-  for (int j = 0; j < n; j++) {
-    if (binding) infer_subtree(c, body[j]);
-    else infer_type(c, body[j]);
-  }
-  if (extra >= 0) infer_type(c, extra);
+  for (int j = 0; j < n; j++) infer_subtree(c, body[j]);
+  if (extra >= 0) infer_subtree(c, extra);
   for (int i = 0; i < f->n; i++) f->types[i] = comp_ntype_settled(c, f->nodes[i]);
   if (binding) f->accumulator = n ? fold_accumulator_after_body(c, f->kind, body[n - 1]) : f->kind;
 }
@@ -676,7 +699,7 @@ static int record_iteration(Compiler *c, int id, int block) {
     record_binding(c, block, int_elem_binding(c, block, 2));
     return 0;
   }
-  if (sp_streq(nm, "chunk") && repr_of(c, r).elem == TY_INT) {
+  if (sp_streq(nm, "chunk") && repr_of(c, r).elem == TY_INT && !an_adjacent_predicate_mode(c, id)) {
     /* `.inspect` / first-class chunk opens this binding; `.to_a` via
        emit_chunk_family_runs uses the settled slots, so return 0. */
     record_binding(c, block, int_elem_binding(c, block, 1));
@@ -689,7 +712,7 @@ static int record_iteration(Compiler *c, int id, int block) {
     /* A window Enumerator over a box can be materialized as an Array
        of boxed slices. The ordinary Enumerator has no element kind. */
     if (b.type[0] == TY_UNKNOWN && nt_kind(nt, r) == NK_CallNode &&
-        is_each_window(nt_str(nt, r, "name")) && nt_ref(nt, r, "block") < 0)
+        nt_name_is2(nt, r, SYM_EACH_CONS, SYM_EACH_SLICE) && nt_ref(nt, r, "block") < 0)
       b = iteration_binding(c, block, TY_POLY);
     return b.type[0] != TY_UNKNOWN && record_binding(c, block, b);
   }
