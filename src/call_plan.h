@@ -2412,10 +2412,14 @@ int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name);
 int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name);
 /* ...and the analysis' reading of it, before the nullability settles: call
    id of name on recv (type rt) is answered boxed, NilClass's method for nil
-   and Object's for the rest (cplan_nil_scalar_form_ok, NilClass's public
-   method, and a String, an Integer or Float beside Object's public one or
+   and Object's for the rest (cplan_nil_scalar_form_ok, NilClass's method
+   that is open to the call, and a String, an Integer or Float beside Object's public one or
    that may be nil) */
 int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKind rt);
+/* May NilClass's method mi change what its calls pass, or hand it on (nil_method_reads_params)? */
+int nil_method_may_change_args(Compiler *c, int mi);
+/* Does call id, a send, reach a private or protected method of NilClass's? */
+int cplan_nil_closed_send(Compiler *c, int id, const char *name);
 /* the most splats the boxed default arm spreads into Object's method */
 #define POLY_OBJ_SPREAD_MAX 8
 int cplan_nil_scalar_form_ok(Compiler *c, int id, const char *name);

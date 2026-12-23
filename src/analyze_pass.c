@@ -26771,6 +26771,10 @@ static int nil_method_params_use(Compiler *c, int mi) {
   }
   return ans[d];
 }
+/* See call_plan.h. */
+int nil_method_may_change_args(Compiler *c, int mi) {
+  return c->scopes[mi].nparams > 0 && !nil_method_params_use(c, mi);
+}
 /* May argument v be an Array or a Hash, whose element type a later store widens? A boxed one is boxed for its callee
    whatever that declares. */
 static int nil_arg_container(Compiler *c, int v) {

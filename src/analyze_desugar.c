@@ -53353,9 +53353,12 @@ static int nil_split_builtin_differs(Compiler *c, int id, TyKind rt, const char 
   /* (an object of a class with no <=> has Object's, which NilClass's answers ahead of) */
   if (obj && (call_target(c, id, k, nm, 0, NULL) >= 0 || call_attr_target(c, id, k, nm, 0, NULL))) return 0;
   if (obj && sp_streq(nm, "<=>")) return 1;
+  /* (a private one, which a send reaches, takes the split whatever it answers: the builtin's call checks visibility) */
+  int closed = cplan_nil_closed_send(c, id, nm);
   /* (an operator but [] keeps its own emission, which tests the nil) */
-  if ((core < 0 && !obj) || !(nm[0] == '_' || isalpha((unsigned char)nm[0]) || sp_streq(nm, "[]"))) return 0;
+  if ((core < 0 && !obj) || !(closed || nm[0] == '_' || isalpha((unsigned char)nm[0]) || sp_streq(nm, "[]"))) return 0;
   if (mi < 0 || (k >= 0 && call_target(c, id, k, nm, 0, NULL) >= 0) || !builtin_instance_name_known(nm)) return 0;
+  if (closed) return 1;
   TyKind bt = infer_type(c, id), nr = (TyKind)c->scopes[mi].ret;
   return !ty_is_untyped(bt) && !ty_is_unknown_or_void(bt) && nr != TY_UNKNOWN && nr != bt;
 }

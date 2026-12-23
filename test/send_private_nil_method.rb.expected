@@ -1,0 +1,59 @@
+none: [:none, :none]
+integer: :none
+float: :none
+a one: [:one, "a"]
+2 integer one: [:one, 2]
+3 splat: [:rest, [1, 2], 3]
+num: 8
+flo: 3.0
+str: "nil!?"
+yes: 1
+hsh: 1
+prot: 5
+public: [:shared, 1]
+string name: [:one, 5]
+safe: nil
+shown
+show: 1
+upcase: "NIL"
+plus: [[:plus, 1], [:plus, "a"]]
+round: [[:round, []], [:round, []]]
+abs: [:abs]
+floor: [:floor, []]
+beside: [[:nil, 1], [:nil, 2], [:nil, 3]]
+block: [:one, 1]
+none: undefined method 'none' for an instance of String
+integer: undefined method 'none' for an instance of Integer
+float: undefined method 'none' for an instance of Float
+a one: undefined method 'one' for an instance of String
+2 integer one: undefined method 'one' for an instance of Integer
+3 splat: undefined method 'rest' for an instance of String
+num: undefined method 'num' for an instance of String
+flo: undefined method 'flo' for an instance of Integer
+str: undefined method 'str' for an instance of Float
+yes: undefined method 'yes' for an instance of String
+hsh: undefined method 'hsh' for an instance of Integer
+prot: undefined method 'prot' for an instance of String
+public: undefined method 'shared' for an instance of String
+string name: undefined method 'one' for an instance of String
+safe: undefined method 'none' for an instance of String
+show: undefined method 'show' for an instance of String
+upcase: "S"
+plus: [6, "sa"]
+round: [2, 5]
+abs: 1.5
+floor: 1
+beside: [[:object, 1], [:object, 2], [:object, 3]]
+block: undefined method 'one' for an instance of String
+computed none: :none
+computed none: undefined method 'none' for an instance of Integer
+computed one: [:one, 1]
+computed one: undefined method 'one' for an instance of String
+[:one, 1]
+param: undefined method 'one' for an instance of String
+[:one, 2]
+ivar: undefined method 'one' for an instance of String
+[:one, 3]
+NoMethodError
+NoMethodError
+NoMethodError

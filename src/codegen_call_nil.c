@@ -1387,6 +1387,8 @@ static int onum_nil_program_method(Compiler *c, int id, int *rn, const char **nm
   if (repr_has_opt(c, id)) return -1;
   int nmi = cplan_onum_nil_program_target(c, id, rt, name, nilcls);
   if (nmi < 0) return -1;
+  /* (one with parameters to fill is the boxed dispatch's, where that serves the call) */
+  if (c->scopes[nmi].nparams > 0 && cplan_nil_scalar_reach(c, id)) return -1;
   /* nil's answer has a place in the call's slot (as cplan_nil_program_served) */
   if (*nilcls) {
     Repr want = repr_of(c, id);

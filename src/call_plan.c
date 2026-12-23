@@ -25388,6 +25388,33 @@ static int nil_scalar_may_nil(Compiler *c, int v) {
 int cplan_nil_scalar_value(Compiler *c, int v, TyKind t) {
   return ty_is_string(t) ? repr_of(c, v).may_nil : nil_scalar_may_nil(c, v);
 }
+/* Does call id, a `send`'s, skip visibility (as in cplan_nil_closed_method)? */
+static int nil_scalar_send(const NodeTable *nt, int id) {
+  return nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind") ||
+         (nt_int(nt, id, "dyn_arm", 0) && !nt_str(nt, id, "vis_enforce"));
+}
+/* Is class k's method of name open to call id: public, or the call is a send's? Not a send of a name a builtin has:
+   the boxed dispatch would run the builtin for the rest without the checks of its arguments, and the call takes the
+   nil split (nil_split_builtin_differs) */
+static int nil_scalar_open(Compiler *c, int id, int k, const char *name) {
+  if (nil_scalar_send(c->nt, id) && !builtin_instance_name_known(name)) return 1;
+  return cplan_method_vis(c, id, k, name, 0, NULL) == SP_VIS_PUBLIC;
+}
+/* ...and NilClass's: a private one that may change what it is given stays closed, for the boxed dispatch does not
+   widen the caller's object for it */
+static int nil_scalar_own_open(Compiler *c, int id, const char *name) {
+  int nk = comp_core_class(c, CORE_NILCLASS), mi = cplan_core_method(c, id, CORE_NILCLASS, name);
+  if (!nil_scalar_open(c, id, nk, name)) return 0;
+  return cplan_method_vis(c, id, nk, name, 0, NULL) == SP_VIS_PUBLIC || mi < 0 || !nil_method_may_change_args(c, mi);
+}
+int cplan_nil_closed_send(Compiler *c, int id, const char *name) {
+  int nk = comp_core_class(c, CORE_NILCLASS);
+  /* (`s.grapheme_clusters` is held as a call of chars) */
+  const char *wn = nt_str(c->nt, id, "written_name");
+  if (wn && !sp_streq(wn, name)) return 0;
+  return nk >= 0 && nil_scalar_send(c->nt, id) && cplan_core_method(c, id, CORE_NILCLASS, name) >= 0 &&
+         cplan_method_vis(c, id, nk, name, 0, NULL) != SP_VIS_PUBLIC;
+}
 int cplan_nil_scalar_reach(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
@@ -25407,7 +25434,7 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   CplanNilLookup nl = cplan_nil_lookup(c, id, name);
   if (nl.mi < 0 || nl.owner != CNL_NILCLASS) return 0;
   /* a method of the name on Kernel, BasicObject or at the top level, or
-     a private one on Object, keeps the old path */
+     one on Object that is closed to the call, keeps the old path */
   if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
   /* a public method the program adds to Object stays the answer for the
      rest: the boxed dispatch's default arm runs it */
@@ -25416,15 +25443,14 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
     int ok = comp_core_class(c, others[i]);
     int omi = ok >= 0 ? call_target(c, id, ok, name, 0, NULL) : -1;
     if (omi >= 0 &&
-        !(others[i] == CORE_OBJECT && cplan_method_vis(c, id, ok, name, 0, NULL) == SP_VIS_PUBLIC)) return 0;
+        !(others[i] == CORE_OBJECT && nil_scalar_open(c, id, ok, name))) return 0;
     /* (a block into one that yields keeps the old path: the default arm
        does not hand Object's method the block) */
     if (omi >= 0 && nt_ref(nt, id, "block") >= 0 && c->scopes[omi].yields) return 0;
   }
-  /* (a private or protected one keeps the old path: the boxed dispatch
-     does not check visibility) */
-  int nk = comp_core_class(c, CORE_NILCLASS);
-  if (cplan_method_vis(c, id, nk, name, 0, NULL) != SP_VIS_PUBLIC) return 0;
+  /* (a private or protected one that is closed to the call keeps the old
+     path: the boxed dispatch does not check visibility) */
+  if (!nil_scalar_own_open(c, id, name)) return 0;
   int k = comp_core_class(c, core);
   return k < 0 || call_target(c, id, k, name, 0, NULL) < 0;
 }
@@ -25474,15 +25500,15 @@ int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKi
   if (recv < 0 || !cplan_nil_scalar_form_ok(c, id, name)) return 0;
   /* (a block into Object's method of the name that yields keeps the old
      path, as cplan_nil_scalar_reach) */
-  int oc = comp_core_class(c, CORE_OBJECT), nk = comp_core_class(c, CORE_NILCLASS);
+  int oc = comp_core_class(c, CORE_OBJECT);
   int omi = cplan_core_method(c, id, CORE_OBJECT, name);
   if (nt_ref(nt, id, "block") >= 0 && omi >= 0 && c->scopes[omi].yields) return 0;
-  if (cplan_core_method(c, id, CORE_NILCLASS, name) < 0 || cplan_method_vis(c, id, nk, name, 0, NULL) != SP_VIS_PUBLIC) return 0;
+  if (cplan_core_method(c, id, CORE_NILCLASS, name) < 0 || !nil_scalar_own_open(c, id, name)) return 0;
   /* beside a public method the program adds to Object, an Integer or a
      Float answers boxed before the analysis settles whether it may be nil:
      an Array the answer is pushed into is built boxed from the start, not
      typed by Object's method alone */
-  int beside_obj = (ty_is_int_or_float(rt)) && omi >= 0 && cplan_method_vis(c, id, oc, name, 0, NULL) == SP_VIS_PUBLIC;
+  int beside_obj = (ty_is_int_or_float(rt)) && omi >= 0 && nil_scalar_open(c, id, oc, name);
   return ty_is_string(rt) || beside_obj || ((ty_is_int_or_float(rt)) && nil_scalar_may_nil(c, recv));
 }
 

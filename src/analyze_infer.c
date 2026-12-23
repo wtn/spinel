@@ -11935,7 +11935,8 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
    universal rules, which type a `?` name as a bool. */
 static int infer_nil_scalar_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                  int recv, TyKind rt, TyKind *out) {
-  if (recv < 0 || !cplan_nil_scalar_boxed(c, id, name, recv, rt)) return 0;
+  /* (a `&.` stops at the nil: the call is the builtin's alone) */
+  if (recv < 0 || nt_safe_nav(nt, id) || !cplan_nil_scalar_boxed(c, id, name, recv, rt)) return 0;
   *out = TY_POLY;
   return 1;
 }
