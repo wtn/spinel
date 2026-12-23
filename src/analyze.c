@@ -50004,6 +50004,11 @@ static void lower_builtin_supers(Compiler *c) {
   int blocks_read_match = 0;
   for (int id = 0; id < n0 && !blocks_read_match; id++)
     if (nt_kind(nt, id) == NK_BlockNode && subtree_reads_match_globals(c, id)) blocks_read_match = 1;
+  /* (whether each class's respond_to_missing? is applied, asked before the lowering's edits, which rebuild the record:
+     cplan_class_missing_hook) */
+  for (int h = an_scopes_named_first(c, RESPOND_TO_MISSING_NAME); h >= 0; h = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, h))
+    if (c->scopes[h].is_cmethod && c->scopes[h].def_node >= 0)
+      nt_node_set_int(nt, c->scopes[h].def_node, "hook_applied", elab_def_applied(c, c->scopes[h].def_node) ? 1 : 2);
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
     if (!nt_is_super_kind(k)) continue;
@@ -50145,6 +50150,10 @@ static void lower_builtin_supers(Compiler *c) {
       else if (path != BSP_PREPENDED) expand_static_splat_args(c, id, id + 1);
       arysub_keep_builtin_only(c, m0, mn);
     }
+    /* (a class method's respond_to? asks the class's respond_to_missing? next, rtm_class_own) */
+    for (int n = id; s->is_cmethod && is_respond_to_name(mn) && n < nt->count; n = n == id ? pre : n + 1)
+      if (nt_kind(nt, n) == NK_CallNode && is_respond_to_name(nt_str(nt, n, "name")) && cplan_builtin_call(c, n))
+        nt_node_set_int(nt, n, "class_super", 1);
     free(mn);
   }
   /* the arms a split on block_given? made spread a splat by its length too */

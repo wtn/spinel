@@ -15198,6 +15198,16 @@ static int cmethod_sends_to_own(Compiler *c, int mi, int ci, int def_cls) {
   }
   return 0;
 }
+/* Is inherited class method mi a respond_to? whose super reaches Kernel's (or the call on self that super is lowered to),
+   where ci has a respond_to_missing? of its own? Kernel's asks self's, ci's only in a copy of the method for ci. */
+static int cmethod_super_asks_own(Compiler *c, int mi, int ci, int def_cls) {
+  const NodeTable *nt = c->nt;
+  if (ci == def_cls || !is_respond_to_name(comp_scope_user_name(&c->scopes[mi])) ||
+      call_target(c, -1, ci, RESPOND_TO_MISSING_NAME, CT_CMETHOD | CT_OWN, NULL) < 0) return 0;
+  for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id))
+    if (nt_is_super_kind(nt_kind(nt, id)) || nt_int(nt, id, "class_super", 0)) return 1;
+  return 0;
+}
 /* (the method's own part of the answer: what its body and the methods it
    reaches say, without the siblings' say) */
 static const char *cls_call_name(Compiler *c, int id);
@@ -15238,6 +15248,7 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
   if (!need && cmethod_reaches_class_ivar(c, mi, def_cls, 0)) need = 1;
   if (cmethod_reaches_override(c, mi, ci, def_cls, 0)) need = 1;
   if (!need && cmethod_sends_to_own(c, mi, ci, def_cls)) need = 1;
+  if (!need && cmethod_super_asks_own(c, mi, ci, def_cls)) need = 1;
   return need;
 }
 static int cmethod_needs_specialization_d(Compiler *c, int mi, int ci, int def_cls,

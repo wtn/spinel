@@ -2665,6 +2665,7 @@ static const char *cplan_count_owner(Compiler *c, const Scope *s, const char *un
       cplan_super_reaches_comparable(c, -1, s, uname))
     return "Comparable";
   if (bowner || !s->is_cmethod || s->class_id < 0) return bowner;
+  if (uname && is_respond_to_name(uname)) return "Object";
   ClassSuperArm csa = class_super_arm(uname);
   if (csa == CSA_IVAR_GET || csa == CSA_IVAR_SET || csa == CSA_IVAR_DEFINED_P) return "Object";
   int copy = s->origin_module_ci || s->is_extend_copy || s->is_prepend_copy || s->is_include_copy || s->is_cmethod_copy;
@@ -2763,6 +2764,61 @@ int cplan_super_wrong_count(Compiler *c, int id, const char **exp) {
   return cplan_super_count_fails(c, id, s, uname, cplan_count_owner(c, s, uname, p.bowner), exp);
 }
 
+/* Is super id, in class method s of the name uname, a respond_to? that reaches Kernel's, which a class object has as any
+   object does? Not where the program has one on Class, Module, Object, Kernel or BasicObject, or at the top level, which
+   the class has first, nor in a class below a builtin's (a Struct, an exception), whose own class methods a name the
+   run gives is not looked up in */
+static int cplan_class_respond_to_kernel(Compiler *c, int id, const Scope *s, const char *uname) {
+  static const int roots[] = { CORE_CLASS, CORE_CLASS_REOPEN, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  if (!s->is_cmethod || s->class_id < 0 || s->class_id == c->toplevel_class || !uname || !is_respond_to_name(uname)) return 0;
+  int self = 0;
+  if (!comp_class_is_module(c, &c->classes[s->class_id])) {
+    const char *root = comp_super_builtin_root(c, s->class_id, &self);
+    if (!root || self || builtin_core_class_slot(root) != CORE_OBJECT) return 0;
+  }
+  else if (c->classes[s->class_id].is_builtin_const) return 0;
+  for (int i = 0; i < 6; i++) {
+    int r = comp_core_class(c, roots[i]);
+    if (r >= 0 && call_target(c, id, r, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 0;
+  }
+  return !root_reopen_defines(c, id, RESPOND_TO_NAME) && !cplan_kernel_def(c, RESPOND_TO_NAME) &&
+         call_target(c, id, -1, RESPOND_TO_NAME, CT_TOP, NULL) < 0;
+}
+/* See call_plan.h. */
+int cplan_class_missing_hook(Compiler *c, int id, int k) {
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
+  if (mi < 0 && !ml.unsure) return -1;
+  int d = mi >= 0 && !ml.unsure && !c->scopes[mi].entry ? c->scopes[mi].def_node : -1;
+  int ap = d >= 0 ? (int)nt_int(c->nt, d, "hook_applied", 0) : 0;   /* (asked ahead: lower_builtin_supers) */
+  return d >= 0 && !nt_int(c->nt, d, "cond_lone", 0) && !nt_int(c->nt, d, "cond_dispatch", 0) &&
+         (ap ? ap == 1 : elab_def_applied(c, d)) ? mi : -2;
+}
+/* See call_plan.h. */
+int cplan_class_hook_asked(Compiler *c, int id, int k) {
+  MethodLookup ml = { .def_class = -1 };
+  return nt_int(c->nt, id, "rtm_half", 0) && call_target(c, id, k, RESPOND_TO_NAME, CT_CMETHOD, &ml) >= 0 && !ml.unsure;
+}
+/* May self be a class below s's whose own respond_to? reaches s by super, and whose respond_to_missing? is another than
+   s's class asks? s runs there with the hook of its own class: a method reached by super has no copy for the class
+   below. */
+static int cplan_class_hook_below(Compiler *c, int id, const Scope *s) {
+  int nd = 0, own = cplan_class_missing_hook(c, id, s->class_id);
+  const int *ds = comp_descendants(c, s->class_id, &nd);
+  for (int i = 0; i < nd; i++)
+    if (ds[i] != s->class_id && call_target(c, id, ds[i], RESPOND_TO_NAME, CT_CMETHOD | CT_OWN, NULL) >= 0 &&
+        cplan_class_missing_hook(c, id, ds[i]) != own) return 1;
+  return 0;
+}
+/* ...with arguments the call on self spells, of a count it takes or one the run gives (cplan_super_gathered)? */
+static int cplan_class_respond_to_super(Compiler *c, int id, const Scope *s, const char *uname) {
+  if (!cplan_class_respond_to_kernel(c, id, s, uname)) return 0;
+  if (cplan_class_missing_hook(c, id, s->class_id) == -2 || cplan_class_hook_below(c, id, s)) return 0;
+  unsigned sh = cplan_super_args_shape(c, id, s);
+  int unread = 0;
+  return !(sh & (SAS_FWD | SAS_UNSPELLED | SAS_KW)) && comp_super_blockarg_effect(c->nt, id) < 0 &&
+         cplan_super_arm_takes(c, id, s, uname, "Object", &unread) && (!(sh & SAS_SPLAT) || cplan_super_gathers(c, id, s));
+}
 /* A class method's super that no program method answers: the builtin's arm (BsuperArm); *unread as
    cplan_super_arm_takes says */
 static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, const char *uname, const char *bowner,
@@ -2776,6 +2832,9 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
       !root_reopen_defines(c, id, uname) && !cplan_kernel_def(c, uname))
     return BSUP_KERNEL_ROW;
   if (bowner) return BSUP_CORE_HOOK;
+  /* (Kernel#respond_to? with a count it does not take) */
+  { const char *rexp;
+    if (cplan_class_respond_to_kernel(c, id, s, uname) && cplan_super_count_fails(c, id, s, uname, "Object", &rexp) >= 0) return BSUP_ARITY; }
   /* (Class's method, or Module's from a module, whose counts the facts give: a count they do not take is CRuby's
      ArgumentError, one the run gives the arm gathers, cplan_super_arm_takes; a name Module lacks, superclass or
      subclasses, has no arm there) */
@@ -3372,6 +3431,9 @@ static void cplan_resolve_super(Compiler *c, int id, CallPlan *p) {
   if (!s->is_cmethod && s->class_id != c->toplevel_class && ml.bowner && mname && ml.kind != ML_ATTR &&
       !cplan_super_defined_operand(c, id))
     p->bpath = (unsigned char)cplan_super_path(c, id, s, st, mname, ml.bowner);
+  /* (a class method's respond_to?: Kernel's, which the class object reaches as any object does, the call on self) */
+  if (ml.kind == ML_NONE && !cplan_super_defined_operand(c, id) && cplan_class_respond_to_super(c, id, s, uname))
+    p->bpath = BSP_OBJECT;
   /* (the default text answers ahead of a prepend chain's shadow; a class method's shadow is its own lookup) */
   p->bsuper = (unsigned char)cplan_super_text(c, id, s, p->bowner);
   int unread = 0;
@@ -10384,6 +10446,33 @@ int root_reopen_defines(Compiler *c, int id, const char *qm) {
   }
   return 0;
 }
+/* See call_plan.h. */
+int cplan_class_value_undefs(Compiler *c, int k, const char *qm) {
+  if (k < 0 || !class_chain_has_cm_rm_undef(c, k)) return 0;
+  ElabVersion vs[8];
+  int n = elab_chain_versions(c, k, 1, qm, vs, 8);
+  for (int i = 0; i < n && i < 8; i++) if (vs[i].v && vs[i].v->kind == LR_UNDEF) return 1;
+  return n >= 0 && n <= 8 ? 0 : 2;
+}
+/* See call_plan.h. */
+int cplan_undef_ahead(Compiler *c, int id, int k, const char *qm) {
+  ElabWindow w;
+  ElabVersion vs[8];
+  int n = elab_chain_versions(c, k, 1, qm, vs, 8);
+  if (n < 1 || n > 8 || elab_call_window(c, id, &w) != ELAB_YES || w.wraps || w.never) return 0;
+  for (int i = 0; i < n; i++) {
+    const LrDef *v = vs[i].v;
+    if (!v || v->kind != LR_UNDEF || v->may || v->body || elab_cmp(elab_point_of(c, v->node), w.from) != PROG_BEFORE) return 0;
+  }
+  return 1;
+}
+/* See call_plan.h. */
+int cplan_class_value_private(Compiler *c, int id, int k, int is_module, const char *qm) {
+  int own = class_object_private_method(qm, is_module);
+  if (!own && (!object_private_method_name(qm) || root_reopen_defines(c, id, qm))) return 0;
+  if (id >= 0 && k >= 0 && class_chain_has_cm_rm_undef(c, k)) return class_side_undef(c, id, k, qm) == 0;
+  return !cplan_class_value_undefs(c, k, qm);
+}
 
 /* Versions on cls's chain for a runtime hook, falling back to cls's own
    history when an unreopened builtin mixin (such as Comparable) answers `name`
@@ -10762,7 +10851,7 @@ static void class_value_class_arm(Compiler *c, int id, int k, const char *qm, in
   PresenceKind pk;
   int nb = out->n, all_vis = (mask & ~1) != 0;
   if (!class_value_arm_reaches(c, id, k)) return;
-  int priv_bi = all_vis && class_object_private_method(qm, comp_class_is_module(c, &c->classes[k]));
+  int priv_bi = all_vis && cplan_class_value_private(c, id, k, comp_class_is_module(c, &c->classes[k]), qm);
   /* (its version cells, where they answer; their els the builtin's answer where none is live) */
   if (cplan_cmethod_presence(c, id, k, qm, mask ? mask : 1, 0, &cs) && cplan_cells_testable(c, &cs)) {
     cs.els = cs.els || cplan_class_builtin_responds(c, k, qm) || priv_bi;
@@ -12381,13 +12470,25 @@ void cplan_respond_runtime_cside_each(Compiler *c, int id, CplanRespondFn fn, vo
       if (class_value_arm_reaches(c, id, ks[i])) fn(c, id, nm, ks[i], arg);
   }
 }
+/* Is each version of name on class k's side an undef? */
+static int class_value_only_undefs(Compiler *c, int k, const char *name) {
+  ElabVersion vs[8];
+  int n = class_chain_has_cm_rm_undef(c, k) ? elab_chain_versions(c, k, 1, name, vs, 8) : 0;
+  if (n > 8) return 0;
+  for (int i = 0; i < n; i++) if (!vs[i].v || vs[i].v->kind != LR_UNDEF) return 0;
+  return n > 0;
+}
 int cplan_respond_runtime_cside_arm(Compiler *c, int id, int cls, const char *name, int all, CplanPresArm *out) {
   if (!respond_to_runtime_name(c, id)) return 0;
+  /* (a name of each class's that this one only undefines: sp_class_value_responds tells) */
+  if (class_value_only_undefs(c, cls, name) &&
+      (class_object_universal_method(name) || class_object_private_method(name, comp_class_is_module(c, &c->classes[cls])) ||
+       object_private_method_name(name))) return 0;
   if (cplan_class_value_arm(c, id, cls, name, all ? 7 : 1, out)) return 1;
   /* (none of the class's own where it runs: the builtin's answer, where no method of Object's answers the name
      either, which the shared table answers) */
   if (cplan_class_responds(c, cls, name, id) > 0 || cplan_class_value_root_vis(c, id, cls, NULL, name) >= 0) return 0;
-  int yes = cplan_class_builtin_responds(c, cls, name) > 0 || (all && class_object_private_method(name, comp_class_is_module(c, &c->classes[cls])));
+  int yes = cplan_class_builtin_responds(c, cls, name) > 0 || (all && cplan_class_value_private(c, id, cls, comp_class_is_module(c, &c->classes[cls]), name));
   *out = (CplanPresArm){ cls, yes ? PRA_YES : PRA_NO, { 0 } };
   return 1;
 }
@@ -24539,6 +24640,7 @@ static int cpoly_cls_value_arms(Compiler *c, int id, const char *name, int argc,
   int wants_blk = 0;
   int n = poly_cls_value_cands(c, id, name, argc, A, 0, ccls, cmi, cexp, &wants_blk);
   for (int i = 0; i < n; i++) {
+    if (cplan_class_hook_asked(c, id, ccls[i])) continue;   /* (its arm is false) */
     Scope *ks = &c->scopes[cmi[i]];
     /* (a class method the call may not reach raises NoMethodError, emit_poly_cls_value_prearm) */
     if (!reopen_arm_answers(c, cmi[i], name) && !cplan_cmethod_visible(c, id, ccls[i], name))
@@ -34944,7 +35046,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
         int hidden = 0;
         if (yes && foldable && cplan_method_vis(c, id, ci, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC)
           yes = include_all, hidden = !include_all;
-        if (!yes && foldable && include_all && class_object_private_method(qm, comp_class_is_module(c, &c->classes[ci])))
+        if (!yes && foldable && include_all && cplan_class_value_private(c, id, ci, comp_class_is_module(c, &c->classes[ci]), qm))
           yes = 1;
         if (!yes && !hidden && bcn && core_class_value_answers(bcn, qm) && (is_builtin_class_name(bcn) || is_builtin_module_const_name(bcn))) {
           CplanPresence pr;
@@ -34954,7 +35056,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       }
       else if (rcn && ci < 0 && is_builtin_module_name(rcn) && class_only_method(qm)) { resolved = 1; yes = 0; }
       else if (rcn && ci < 0 && builtin_class_id(rcn) != 0 && foldable && include_all &&
-               class_object_private_method(qm, is_builtin_module_name(rcn))) { resolved = 1; yes = 1; }
+               cplan_class_value_private(c, id, -1, is_builtin_module_name(rcn), qm)) { resolved = 1; yes = 1; }
       else if (rcn && ci < 0 && builtin_class_id(rcn) != 0 && (bop_flags(TY_CLASS, qm) & BOPF_PRIVATE)) {
         if (foldable) { resolved = 1; yes = 0; }
       }
@@ -34980,7 +35082,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       if (!yes && (is_builtin_class_name(rcn) || is_builtin_module_const_name(rcn)) && !(mod && class_only_method(qm)))
         rt_probe_answer(c, id, &yes);
       if (yes && foldable && cplan_method_vis(c, id, ci, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC) yes = include_all;
-      if (!yes && foldable && include_all && class_object_private_method(qm, mod)) yes = 1;
+      if (!yes && foldable && include_all && cplan_class_value_private(c, id, ci, mod, qm)) yes = 1;
     }
     else if (recv >= 0 && ty_is_object(rt)) {
       int cid = ty_object_class(rt);
@@ -35006,7 +35108,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
           yes = cplan_class_responds(c, cid, qm, id);
           if (yes && foldable && cplan_method_vis(c, id, cid, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC)
             yes = include_all;
-          if (!yes && foldable && include_all && class_object_private_method(qm, comp_class_is_module(c, &c->classes[cid])))
+          if (!yes && foldable && include_all && cplan_class_value_private(c, id, cid, comp_class_is_module(c, &c->classes[cid]), qm))
             yes = 1;
         }
         else {
@@ -35026,7 +35128,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
           yes = cplan_class_responds(c, cid, qm, id);
           if (yes && foldable && cplan_method_vis(c, id, cid, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC)
             yes = include_all;
-          if (!yes && foldable && include_all && class_object_private_method(qm, comp_class_is_module(c, &c->classes[cid])))
+          if (!yes && foldable && include_all && cplan_class_value_private(c, id, cid, comp_class_is_module(c, &c->classes[cid]), qm))
             yes = 1;
           if (!foldable && !yes) resolved = 0;
         }

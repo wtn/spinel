@@ -375,6 +375,7 @@ static inline int class_object_universal_method(const char *n) { return bn_has(n
 const char *class_object_universal_name(int i); /* ...the i-th of them, NULL past the last */
 static inline int class_only_method(const char *n) { return bn_has(n, BN_CLASS_ONLY_METHOD); } /* new allocate attached_object subclasses superclass: not a module object's */
 int class_object_private_method(const char *n, int is_module); /* Class's or Module's private ones beyond Object's: included private ... */
+const char *class_object_private_name(int module_own, int i);   /* ...the i-th that both have, or a module alone; NULL past the last */
 int class_object_answers_builtin(const char *n, int is_module); /* one of the two a class (module) object answers */
 int class_object_builtin_responds(const char *n, int is_module, int exc, int record); /* ...to respond_to?, with exception and a record class's own */
 static inline int is_enumerator_maker(const char *n) { return n && (sp_streq(n, "to_enum") || sp_streq(n, "enum_for")); } /* to_enum enum_for */

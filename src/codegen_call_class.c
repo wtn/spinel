@@ -695,6 +695,7 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   }
   sp_namelist_free(&names);
   buf_printf(b, "%s)", fallback);
+  class_value_ask_add(id);
   class_value_responds_runtime(tv, b);
   if (!literal) buf_puts(b, ")");
   buf_puts(b, "; })");

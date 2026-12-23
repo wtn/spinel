@@ -63,6 +63,12 @@ static void bn_trait_add_zlist(unsigned bit, const char *const *names) {
   bn_trait_add_list(bit, names, n);
 }
 
+/* the private methods of each class object ([0]) and a module's own besides ([1]): class_object_private_method */
+static const char *const cls_obj_priv[2][16] = {
+  { "const_added", "extended", "included", "method_added", "method_removed", "method_undefined",
+    "prepended", "private", "protected", "public", "remove_const", "using", NULL },
+  { "append_features", "extend_object", "module_function", "prepend_features", "refine", NULL },
+};
 static void bn_trait_add_iter(unsigned bit, const char *(*at)(int)) {
   for (int i = 0; ; i++) {
     const char *nm = at(i);
@@ -321,11 +327,8 @@ static void bn_trait_init(void) {
   BN_ADD(BN_SINGLETON_CLASS_MAKER,
     "singleton_class", "extend", "define_singleton_method", "instance_variable_set", "class_variable_set",
     "private_class_method", "public_class_method", "refine");
-  BN_ADD(BN_CLASS_OBJ_PRIV_BOTH,
-    "const_added", "extended", "included", "method_added", "method_removed", "method_undefined",
-    "prepended", "private", "protected", "public", "remove_const", "using");
-  BN_ADD(BN_CLASS_OBJ_PRIV_MODULE,
-    "append_features", "extend_object", "module_function", "prepend_features", "refine");
+  bn_trait_add_zlist(BN_CLASS_OBJ_PRIV_BOTH, cls_obj_priv[0]);
+  bn_trait_add_zlist(BN_CLASS_OBJ_PRIV_MODULE, cls_obj_priv[1]);
   BN_ADD(BN_OBJ_OWNER_BASIC, "equal?", "__send__", "==", "!=", "!");
   BN_ADD(BN_OBJ_OWNER_KERN,
     "class", "clone", "dup", "display", "enum_for", "eql?",
@@ -3946,6 +3949,8 @@ int class_object_private_method(const char *qm, int is_module) {
   if (t && BN_TEST(*t, BN_CLASS_OBJ_PRIV_BOTH)) return 1;
   return is_module ? (t && BN_TEST(*t, BN_CLASS_OBJ_PRIV_MODULE)) : sp_streq(qm, "inherited");
 }
+/* See builtin_names.h. */
+const char *class_object_private_name(int module_own, int i) { return cls_obj_priv[module_own][i]; }
 /* Does a class object (a module's when is_module) answer `qm` with one of
    Class's or Module's own methods, public or private: what a bare call in
    its body or in one of its class methods reaches? */

@@ -415,6 +415,12 @@ static int rtm_class_has_respond_to(Compiler *c, int id, int k) {
    module's)? CRuby's respond_to? on the class asks it. */
 static int rtm_class_own(Compiler *c, int id, int *hook) {
   int recv = nt_ref(c->nt, id, "receiver");
+  /* (a class method's super into Kernel's respond_to?, lowered to the builtin's call on self: lower_builtin_supers) */
+  if (recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode && nt_int(c->nt, id, "class_super", 0)) {
+    const Scope *es = comp_scope_of(c, id);
+    *hook = es && es->is_cmethod && es->class_id >= 0 ? cplan_class_missing_hook(c, id, es->class_id) : -1;
+    return *hook >= 0;
+  }
   if (recv < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return 0;
   int k = const_node_class_index(c, recv);
   if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
@@ -477,7 +483,7 @@ int desugar_respond_to_missing(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "rtm_or", 0) ||
         nt_int(nt, id, "dyn_arm", 0) || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) continue;
-    if (own_rto && rtm_user_respond_to_runs(c, id)) continue;
+    if (own_rto && !nt_int(nt, id, "class_super", 0) && rtm_user_respond_to_runs(c, id)) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc < 1 || argc > 2 || !argv) continue;
     NodeKind k0 = nt_kind(nt, argv[0]);
@@ -544,6 +550,7 @@ int desugar_respond_to_missing(Compiler *c) {
     nt_node_set_ref(nt, mc, "block", -1);
     nt_set_ignore_visibility(nt, mc, 1);
     nt_node_set_str(nt, mc, "send_blind", "1");
+    nt_node_set_int(nt, mc, "rtm_half", 1);
     int orn = nt_new_node(nt, "OrNode");
     nt_node_set_ref(nt, orn, "left", keep);
     int answer = rtm_bool_of(nt, mc);

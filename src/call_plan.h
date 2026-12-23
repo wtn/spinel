@@ -157,6 +157,13 @@ int cplan_super_wrong_count(Compiler *c, int id, const char **exp);
    counts are lo..hi: its builtin arm gathers it and checks the count (emit_super_gathered_args), or its call on
    self switches on it (lower_builtin_supers)? */
 int cplan_super_gathered(Compiler *c, int id, int *lo, int *hi);
+/* The respond_to_missing? class k's respond_to? asks at node id: its scope, on k's class side; -1 where k has none, -2
+   where the run decides whether it has. (A class below k with one of its own has its own copy of k's respond_to?:
+   cmethod_super_asks_own) */
+int cplan_class_missing_hook(Compiler *c, int id, int k);
+/* Is call id the respond_to_missing? that desugar_respond_to_missing asks after respond_to?, and has class k a
+   respond_to? of its own, which has asked the hook or not as its body says? */
+int cplan_class_hook_asked(Compiler *c, int id, int k);
 /* Does Comparable's clamp or between? reached by super lack <=> on this receiver? */
 int cplan_super_comparison_missing(Compiler *c, int id, int cls);
 
@@ -3689,6 +3696,14 @@ typedef enum { PR_PRESENT, PR_ABSENT, PR_TABLE, PR_CELLS } PresenceKind;
 typedef struct { int table, vis, undef, implied, sg_only; } CplanPresence;
 PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const char *name, CplanPresence *out);
 int root_reopen_defines(Compiler *c, int id, const char *qm);
+/* Has class k (-1: a builtin's, a module's when is_module) the private method qm at call id (-1: whenever it runs), as
+   any object does (Kernel's puts) or as a class or a module (private)? Not one Object has from the program, nor one the
+   class's side undefines. */
+int cplan_class_value_private(Compiler *c, int id, int k, int is_module, const char *qm);
+/* Does an undef on class k's side, or on one it inherits, take the method qm away somewhere (1), or may one (2)? */
+int cplan_class_value_undefs(Compiler *c, int k, const char *qm);
+/* ...and has each of them run before call id, in a method's body, first runs? */
+int cplan_undef_ahead(Compiler *c, int id, int k, const char *qm);
 /* ...and the ask with no site: do the tables of an Object, Kernel or BasicObject reopening hold or undefine qm at all
    (root_reopen_defines is 0 for every call where they do not) */
 int root_reopen_holds(Compiler *c, const char *qm);

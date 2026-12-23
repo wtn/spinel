@@ -2936,6 +2936,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   char **gtext8 = sp_xmalloc(sizeof(char *) * (size_t)(nc8 > 0 ? nc8 : 1));
   Buf *glab8 = sp_xmalloc(sizeof(Buf) * (size_t)(nc8 > 0 ? nc8 : 1));
   for (int i = 0; i < nc8; i++) {
+    if (cplan_class_hook_asked(c, id, ccls8[i])) { buf_printf(b, " case %d: break;", ccls8[i]); continue; }
     int rarm8 = emit_reopen_arm_test(c, cmi8[i], name, rcls8, rraise8, b);
     rdef8 |= rarm8 == 1;
     /* a private or protected class method the call may not reach from here raises, as a call on the class does
@@ -17156,7 +17157,7 @@ int emit_respond_to_cells(Compiler *c, int id, int recv, TyKind rt, const char *
     return 1;
   }
   if (ci < 0 || !cplan_cmethod_presence(c, id, ci, qm, all ? 7 : 1, 0, &cs) || !cplan_cells_testable(c, &cs)) return 0;
-  int els = cs.els || cplan_class_builtin_responds(c, ci, qm) || (all && class_object_private_method(qm, comp_class_is_module(c, &c->classes[ci])));
+  int els = cs.els || cplan_class_builtin_responds(c, ci, qm) || (all && cplan_class_value_private(c, id, ci, comp_class_is_module(c, &c->classes[ci]), qm));
   buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_bool" : "");
   emit_class_cells_answer(c, &cs, els, b);
   return 1;
@@ -17206,6 +17207,28 @@ static void class_value_name_once(Buf *b, Buf *seen, const char *nm) {
   buf_putn(seen, nm, n + 1);
   buf_puts(b, "\""); emit_c_escaped(b, nm); buf_puts(b, "\", ");
 }
+/* The calls that ask sp_class_value_responds, -1 for one no node tells: what an undef of the class's side has done is
+   asked at each (class_value_undef_met) */
+static int *cv_ask;
+static int cv_nask, cv_ask_cap;
+void class_value_ask_add(int id) {
+  if (cv_nask == cv_ask_cap) cv_ask = sp_xrealloc(cv_ask, sizeof *cv_ask * (size_t)(cv_ask_cap = cv_ask_cap ? cv_ask_cap * 2 : 16));
+  cv_ask[cv_nask++] = id;
+}
+/* Has an undef on class k's side taken nm away wherever a call asks? */
+static int class_value_undef_met(Compiler *c, int k, const char *nm) {
+  if (cplan_class_value_undefs(c, k, nm) != 1 || !cv_nask) return 0;
+  for (int i = 0; i < cv_nask; i++)
+    if (cv_ask[i] < 0 || (class_side_undef(c, cv_ask[i], k, nm) != 1 && !cplan_undef_ahead(c, cv_ask[i], k, nm))) return 0;
+  return 1;
+}
+/* ...or, of a private method classes have (inherited), wherever a call that has a node asks? */
+static int class_value_private_gone(Compiler *c, int k, int mod, const char *nm) {
+  if (cplan_class_value_private(c, -1, k, mod, nm)) return 0;
+  for (int i = 0; i < cv_nask; i++)
+    if (cv_ask[i] >= 0 && class_side_undef(c, cv_ask[i], k, nm) != 1 && !cplan_undef_ahead(c, cv_ask[i], k, nm)) return 0;
+  return 1;
+}
 typedef struct { Compiler *c; Buf *b, *priv, *seen; } ClassValueNames;
 /* one class-side name of the call plan's list that a respond_to? answers, and not the compiler's own: a public one
    goes in b, a private or protected one in priv (the helper's include_all list) */
@@ -17243,6 +17266,38 @@ static void class_only_names_term(Compiler *c, int k, const char *cls, Buf *b) {
   if (l.len) buf_printf(b, "sp_str_in_list(n, (const char *const[]){%sNULL}) || ", l.p);
   free(l.p);
 }
+/* The private methods a class value has as any object does (Kernel's puts) and as a class or a module (private,
+   define_method's kin), which it answers to a true include_all: not one Object has from the program, which its
+   lists answer for, nor one the class undefines on its own side */
+static void class_value_private_term(Compiler *c, Buf *b) {
+  const char *const *priv = object_private_method_names();
+  buf_puts(b, "  if (a && (sp_str_in_list(n, (const char *const[]){");
+  for (int u = 0; priv[u]; u++)
+    if (!root_reopen_defines(c, -1, priv[u])) buf_printf(b, "\"%s\", ", priv[u]);
+  for (int u = 0; class_object_private_name(0, u); u++) buf_printf(b, "\"%s\", ", class_object_private_name(0, u));
+  buf_puts(b, "NULL}) || ((0");
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_class_is_module(c, &c->classes[k])) buf_printf(b, " || v.cls_id == %d", k);
+  const char *mn; int mid;
+  for (int i = 0; builtin_module_at(i, &mn, &mid); i++) if (mid) buf_printf(b, " || v.cls_id == %d", mid);
+  buf_puts(b, ") ? sp_str_in_list(n, (const char *const[]){");
+  for (int u = 0; class_object_private_name(1, u); u++) buf_printf(b, "\"%s\", ", class_object_private_name(1, u));
+  buf_puts(b, "NULL}) : !strcmp(n, \"inherited\")))");
+  for (int k = 0; k < c->nclasses; k++) {
+    Buf un = {0};
+    int mod = comp_class_is_module(c, &c->classes[k]);
+    for (int u = 0; priv[u]; u++)
+      if (!root_reopen_defines(c, -1, priv[u]) && !cplan_class_value_private(c, -1, k, mod, priv[u])) buf_printf(&un, "\"%s\", ", priv[u]);
+    for (int m = 0; m <= mod; m++)
+      for (int u = 0; class_object_private_name(m, u); u++)
+        if (class_value_private_gone(c, k, mod, class_object_private_name(m, u))) buf_printf(&un, "\"%s\", ", class_object_private_name(m, u));
+    /* (inherited, a class's alone, is in neither list) */
+    if (!mod && class_value_private_gone(c, k, 0, "inherited")) buf_puts(&un, "\"inherited\", ");
+    if (un.len) buf_printf(b, " && !(v.cls_id == %d && sp_str_in_list(n, (const char *const[]){%sNULL}))", k, un.p);
+    free(un.p);
+  }
+  buf_puts(b, ") return 1;\n");
+}
 void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int ntexts, Buf *protos, Buf *defs) {
   int any = 0;
   for (int t = 0; t < ntexts && !any; t++) any = texts[t] && strstr(texts[t], "sp_class_value_responds(") != NULL;
@@ -17268,7 +17323,20 @@ void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int
       class_value_name_once(&reopen, &seen, sc->name);
   }
   free(seen.p);
-  buf_printf(b, "static sp_bool sp_class_value_responds(sp_RbVal v, const char *n, sp_bool a) {\n  if (v.tag != SP_TAG_CLASS) return 0;\n  if (sp_str_in_list(n, (const char *const[]){%sNULL})) return 1;\n  sp_bool r = 0;\n  switch (", uni.p ? uni.p : "");
+  buf_printf(b, "static sp_bool sp_class_value_responds(sp_RbVal v, const char *n, sp_bool a) {\n  if (v.tag != SP_TAG_CLASS) return 0;\n  if (sp_str_in_list(n, (const char *const[]){%sNULL})", uni.p ? uni.p : "");
+  /* (but one the class undefines on its own side) */
+  for (int k = 0; k < c->nclasses; k++) {
+    Buf un = {0};
+    for (int u = 0; class_object_universal_name(u); u++) {
+      const char *nm = class_object_universal_name(u);
+      if (!class_only_method(nm) && class_value_undef_met(c, k, nm)) { buf_puts(&un, "\""); emit_c_escaped(&un, nm); buf_puts(&un, "\", "); }
+    }
+    if (un.len) buf_printf(b, " && !(v.cls_id == %d && sp_str_in_list(n, (const char *const[]){%sNULL}))", k, un.p);
+    free(un.p);
+  }
+  buf_puts(b, ") return 1;\n");
+  class_value_private_term(c, b);
+  buf_puts(b, "  sp_bool r = 0;\n  switch (");
   emit_class_value_key(c, -1, "v", b); buf_puts(b, ") {");
   /* the class methods of the program, asked of each class's chain: the names the call plan lists for the class's side */
   for (int k = 0; k < c->nclasses; k++) {
@@ -30989,9 +31057,11 @@ void emit_super_respond_to(Compiler *c, int id, Scope *s, Buf *b) {
   free(cls);
   buf_printf(b, " default: _r%d = 0; }", t);
   /* a builtin value that reached Object's respond_to? answers its own surface too */
-  if (rootself)
+  if (rootself) {
+    class_value_ask_add(-1);
     buf_printf(b, " if (!_r%d && _c%d < 0) _r%d = sp_poly_responds_builtin(%s, sp_sym_to_s(_s%d)) || sp_class_value_responds(%s, sp_sym_to_s(_s%d), _i%d);",
                t, t, t, g_cg.self.self, t, g_cg.self.self, t, t);
+  }
   buf_printf(b, " _r%d; })", t);
 }
 
