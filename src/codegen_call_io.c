@@ -1282,6 +1282,10 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       const char *base = NULL;
       if ((base = setter_base(name)) != NULL && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL)) iocand = 1;
     }
+    /* (a method a reopening of Object or Kernel defines, which any value may reach though the program makes no
+       instance of the class) */
+    if (!iocand && !g_arm.builtin_arm)
+      iocand = cplan_core_method(c, id, CORE_OBJECT, name) >= 0 || cplan_core_method(c, id, CORE_KERNEL, name) >= 0;
     if (iocand) return 0;
 
     if (pa && pa->op == PIO_SYSWRITE) {
