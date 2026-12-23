@@ -406,6 +406,8 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       if (rci >= 0) mi = call_target(c, node, rci, nm, CT_CMETHOD, NULL);
       /* (a builtin class's constant: the method a Class or Module reopening gives it) */
       if (mi < 0) mi = class_reopen_cmethod(c, node, r, nm);
+      /* (one that holds a class picked at run time, `K = x ? A : B`: a class value, as below) */
+      if (mi < 0 && rt == TY_CLASS && class_recv_is_dynamic(c, r) && nullable_int_value(c, node)) return 1;
     }
     /* `obj.class.m`: the switch over obj's class and the classes below it
        (emit_call_class_method_arms) */

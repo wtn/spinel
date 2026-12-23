@@ -6195,7 +6195,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
       nt_node_set_arr(nt, st, "body", seq, 2);
       nt_node_set_ref(nt, id, "body", st);
       if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
-      comp_stamp_scope_from(c, base, id);
+      comp_stamp_nodes_from(c, base, id);
       changed = 1;
       continue;
     }
@@ -6226,7 +6226,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
       nt_node_set_arr(nt, st, "body", seq, 2);
       nt_node_set_ref(nt, id, "body", st);
       if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
-      comp_stamp_scope_from(c, base, id);
+      comp_stamp_nodes_from(c, base, id);
       changed = 1;
       continue;
     }
@@ -6318,7 +6318,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
     int st = ast_stmts(nt, &top, 1);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", st);
-    comp_stamp_scope_from(c, base, id);
+    comp_stamp_nodes_from(c, base, id);
     changed = 1;
   }
   free(calls);
@@ -56427,10 +56427,12 @@ static void cbi_collect(Compiler *c, const NodeTable *nt, int node, int in_block
     if (k == NK_InstanceVariableReadNode || in_block) *trigger = 1;
   }
   /* an `@x op= v` is recorded for a caller to lower (cbi_lower_op_writes)
-     before it collects again; it triggers nothing of itself */
+     before it collects again; like the plain write, it triggers in a block */
   if (k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode ||
-      k == NK_InstanceVariableAndWriteNode)
+      k == NK_InstanceVariableAndWriteNode) {
     cbi_push(hits, nhits, cap, node);
+    if (in_block) *trigger = 1;
+  }
   /* `defined?(@x)` asks the module's ivar as a whole: it goes to an
      accessor of its own (`Mod.__spinel_civdef_x`) */
   if (k == NK_DefinedNode && cbi_defined_ivar(nt, node)) {

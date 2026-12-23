@@ -38931,7 +38931,10 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
              may be nil where an arm's may */
           if (mi < 0 && cplan_subclass_dispatch(c, v, ty_object_class(rt), cn)) return poly_dispatch_nullable(c, v, cn);
         }
-        else if (nt_is_const_ref_kind(nt_kind(nt, rcv))) {
+        /* (a constant that holds a class picked at run time, `K = x ? A : B`,
+           is a class value, below) */
+        else if (nt_is_const_ref_kind(nt_kind(nt, rcv)) &&
+                 (rt != TY_CLASS || !class_recv_is_dynamic(c, rcv) || class_reopen_cmethod(c, v, rcv, cn) >= 0)) {
           int rci = const_node_class_index(c, rcv);
           if (rci >= 0) mi = call_target(c, v, rci, cn, CT_CMETHOD, NULL);
           /* (a builtin class's constant runs the method a Class or Module
@@ -41635,17 +41638,20 @@ static void mark_nullable_int_locals(Compiler *c) {
   int toplevel_cid = c->toplevel_class;
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
-    if (ci->is_struct) continue;
     /* the top level has no initialize: its ivars are statics whose reads
        the nil marks of their writes decide */
     int is_toplevel = k == toplevel_cid;
-    for (int iv = 0; iv < ci->nivars; iv++)
+    for (int iv = 0; iv < ci->nivars; iv++) {
+      /* (a Struct's constructor fills its members; an ivar of the Struct
+         class itself is none of them) */
+      if (ci->is_struct && (iv < ci->nmembers || comp_ivar_on(ci, iv, IVS_INST))) continue;
       /* an Integer one too: nil out of band, its read is nil until the
          first write (the nil bit), and "assigned in initialize" means on
          every path (a top-level statement of initialize) */
       if ((ci->ivar_types[iv] == TY_FLOAT || (ci->ivar_types[iv] == TY_INT && !is_toplevel)) &&
           !ivar_assigned_in_initialize(c, k, ci->ivars[iv]))
         { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); }
+    }
   }
   /* Method returns propagate through this fixpoint too (a pass-through method
      is nilable because its callee is), so the cap has to clear a chain of
