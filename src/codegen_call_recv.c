@@ -18952,6 +18952,35 @@ static void emit_poly_ivar_set_computed(Compiler *c, int id, int recv, TyKind rt
   emit_ivar_reflect_answer(c, id, ivn, b);
 }
 
+/* `o.remove_instance_variable(name)` with a computed name on a boxed receiver: the class dispatch of the literal
+   arm (emit_poly_ivar_remove), each arm removing by name. One function for the program's sends, as the arms are
+   every class's. */
+static void ivrm_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  int id = *(int *)ud, tv = ++g_tmp;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE sp_RbVal sp_pd_%s(sp_RbVal _t%d, sp_sym _sy);\n", fname, tv);
+  buf_printf(def, "/* remove_instance_variable of a name read at run time, on a boxed receiver */\n"
+                  "static sp_RbVal sp_pd_%s(sp_RbVal _t%d, sp_sym _sy) {\n  sp_RbVal _ivr = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n"
+                  "  sp_bivar_frozen_check(_t%d);\n  if (_t%d.tag == SP_TAG_OBJ) switch (", fname, tv, tv, tv, tv);
+  emit_ivar_switch_key(c, tv, def);
+  buf_puts(def, ") {\n");
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ck = &c->classes[k];
+    if (!ck->instantiated || is_builtin_reopen(ck->name)) continue;
+    char obj[200];
+    snprintf(obj, sizeof obj, comp_ty_value_obj(c, ty_object(k)) ? "(*(sp_%s *)_t%d.v.p)" : "((sp_%s *)_t%d.v.p)", ck->c_name, tv);
+    buf_printf(def, "  case %d: { ", k);
+    emit_ivar_remove_by_name(c, id, k, obj, "_sy", "_ivr", def);
+    buf_puts(def, " return _ivr; }\n");
+  }
+  buf_printf(def, "  case SP_BUILTIN_OBJECT: return sp_Object_ivar_remove((sp_Object *)_t%d.v.p, _sy);\n", tv);
+  if (c->bivar_table) buf_printf(def, "  default: if (_t%d.cls_id < 0) return sp_bivar_remove(_t%d, _sy);\n", tv, tv);
+  buf_printf(def, "  }\n  else if (_t%d.tag == SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg_args(\"remove_instance_variable\", _t%d, 1, "
+                  "(sp_RbVal[]){sp_box_sym(_sy)}));\n", tv, tv);
+  if (c->bivar_table) buf_printf(def, "  else return sp_bivar_remove(_t%d, _sy);\n", tv);
+  buf_puts(def, "  sp_raise_cls(\"NameError\", sp_sprintf(\"instance variable %s not defined\", sp_sym_to_s(_sy)));\n"
+                "  return _ivr;\n}\n");
+}
+
 static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, int *out) {
   /* an exception class of the program's that defines the method answers it */
   if (rt == TY_EXCEPTION && exc_class_defines(c, id, name)) return 0;
@@ -19096,6 +19125,23 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       buf_puts(b, "; })");
       *out = 1; return 1;
     }
+  }
+  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && is_ivar_remove_name(name) && argc == 1 &&
+      nt_ref(nt, id, "block") < 0 && poly_ivar_builtin_arm(c, id, name) && !poly_class_defines(c, name) &&
+      nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode &&
+      nt_kind(nt, argv[0]) != NK_SplatNode) {
+    int tv = ++g_tmp;
+    char syv[24], ivn[24];
+    buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
+    snprintf(syv, sizeof syv, "_sy%d", tv);
+    snprintf(ivn, sizeof ivn, "_ivr%d", tv);
+    /* (a name that is no Symbol or String raises CRuby's TypeError) */
+    buf_printf(b, "sp_sym %s = sp_sym_intern(sp_poly_to_name(", syv); emit_boxed(c, argv[0], b); buf_puts(b, ")); ");
+    emit_ivar_name_check(syv, b);
+    const char *fn = pd_helper(c, "ivrm", ivrm_make, &id);
+    buf_printf(b, "sp_RbVal %s = sp_pd_%s(_t%d, %s); ", ivn, fn, tv, syv);
+    emit_ivar_reflect_answer(c, id, ivn, b);
+    *out = 1; return 1;
   }
   /* remove_instance_variable(:@x) on a POLY receiver (emit_poly_ivar_remove) */
   if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && is_ivar_remove_name(name) && argc == 1 &&

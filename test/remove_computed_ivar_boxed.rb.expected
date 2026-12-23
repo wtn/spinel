@@ -1,0 +1,21 @@
+1
+1
+"x"
+[2]
+:s
+NameError: instance variable @b not defined
+NameError: instance variable @zz not defined
+NameError: 'zz' is not allowed as an instance variable name
+TypeError: 1 is not a symbol nor a string
+TypeError: nil is not a symbol nor a string
+FrozenError: can't modify frozen C: #<C:X @a=1>
+FrozenError: can't modify frozen C: #<C:X @a=1>
+NameError: 'zz' is not allowed as an instance variable name
+FrozenError: can't modify frozen Integer: 3
+NameError: instance variable @a not defined
+FrozenError: can't modify frozen String: "s"
+FrozenError: can't modify frozen NilClass: nil
+NameError: instance variable @a not defined
+NameError: 'zz' is not allowed as an instance variable name
+NameError: instance variable @a not defined
+5
