@@ -801,14 +801,16 @@ ahead-of-time model:
   [int-overflow.md](int-overflow.md).
 - **Float `round(ndigits)`** -- the value is always correct; the *return class*
   follows CRuby (Integer for `round` with 0 digits, Float otherwise).
-- **`Proc#ruby2_keywords`** -- not supported (rejected at compile time). It is a
-  migration shim for the Ruby 2.x-to-3.0 keyword-argument transition, flagging a
-  proc so a trailing `Hash` forwarded through `*args` is treated as keywords.
-  Spinel targets modern Ruby keyword semantics directly, so the shim has nothing
-  to toggle; there is no 2.x behavior to opt back into.
-  `Hash.ruby2_keywords_hash` / `Hash.ruby2_keywords_hash?` are the same shim
-  from the hash side (marking / reading the flag) and are rejected the same
-  way.
+- **`ruby2_keywords`** -- `ruby2_keywords :name` (or `ruby2_keywords def
+  name`) is supported for a method that the same body defines with `def`
+  ahead of the call, whose parameters are a rest parameter and optionally a
+  block (`method_missing` may name its first), and whose rest parameter is
+  only splatted as the last argument of a call or `super`. Each other use is
+  rejected at compile time, as is a program that reads a method's `arity` or
+  `parameters`. A splat into a builtin that takes no Hash there, such as
+  `puts`, is rejected too. **`Proc#ruby2_keywords`** is not supported, and
+  `Hash.ruby2_keywords_hash` / `Hash.ruby2_keywords_hash?` (marking / reading
+  the flag from the hash side) are rejected the same way.
 - **A bundled library carries only what it uses.** A `require` loads that
   library and nothing else. CRuby's own stdlib files often pull in others as an
   implementation detail -- `require "csv"` loads `stringio` there, so a program

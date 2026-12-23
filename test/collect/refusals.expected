@@ -4166,6 +4166,18 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/retry_in_ensure.rb:12: Invalid retry (SyntaxError)
 == test/reject/retry_in_ensure.rb [promote] rc=1
 spinel: test/reject/retry_in_ensure.rb:12: Invalid retry (SyntaxError)
+== test/reject/ruby2_keywords_arity_read.rb [default] rc=1
+spinel: test/reject/ruby2_keywords_arity_read.rb:4: ruby2_keywords f: a program that reads a method's arity or parameters is not supported; see docs/limitations.md
+== test/reject/ruby2_keywords_arity_read.rb [promote] rc=1
+spinel: test/reject/ruby2_keywords_arity_read.rb:4: ruby2_keywords f: a program that reads a method's arity or parameters is not supported; see docs/limitations.md
+== test/reject/ruby2_keywords_leading_param.rb [default] rc=1
+spinel: test/reject/ruby2_keywords_leading_param.rb:4: ruby2_keywords f: a parameter ahead of the rest parameter is not supported; see docs/limitations.md
+== test/reject/ruby2_keywords_leading_param.rb [promote] rc=1
+spinel: test/reject/ruby2_keywords_leading_param.rb:4: ruby2_keywords f: a parameter ahead of the rest parameter is not supported; see docs/limitations.md
+== test/reject/ruby2_keywords_rest_read.rb [default] rc=1
+spinel: test/reject/ruby2_keywords_rest_read.rb:4: ruby2_keywords f: a read of the rest parameter other than a last-argument splat is not supported; see docs/limitations.md
+== test/reject/ruby2_keywords_rest_read.rb [promote] rc=1
+spinel: test/reject/ruby2_keywords_rest_read.rb:4: ruby2_keywords f: a read of the rest parameter other than a last-argument splat is not supported; see docs/limitations.md
 == test/reject/ruby_engine_guard_alias_export.rb [default] rc=1
 spinel: test/reject/ruby_engine_guard_alias_export.rb:8: unsupported call: node N (CallNode `class_eval`) recv=ConstantReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written

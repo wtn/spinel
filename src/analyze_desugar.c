@@ -4690,6 +4690,249 @@ int desugar_fiber_prepended_init(Compiler *c) {
   return 1;
 }
 
+/* ---- `ruby2_keywords :f` -----------------------------------------------------
+   A method whose `*a` goes only, as the last argument, into calls and `super`
+   passes its caller's keywords on as keywords once flagged. Its def takes
+   `**r2k` beside the rest and each of those calls passes it, which is the
+   same: an empty one passes nothing, and a positional Hash stays in `a`.
+   Every other use of the flag is refused, since the flagged Hash could be
+   seen there. */
+#define R2K_REST "__r2k"
+static int local_read_like(NodeTable *nt, int like, const char *name);
+static void r2k_refuse(Compiler *c, int at, const char *name, const char *why) {
+  char msg[400];
+  snprintf(msg, sizeof msg, "ruby2_keywords %s: %s is not supported; see docs/limitations.md", name ? name : "", why);
+  unsupported_feature(c, at, msg);
+}
+/* The splats of `rest` under n, each the last argument of a call or super,
+   collected as the argument lists that hold them; NULL when `rest` is read,
+   written or reachable another way, the reason then */
+static const char *r2k_walk(const NodeTable *nt, int n, const char *rest, int **sites, int *nsites) {
+  if (n < 0) return NULL;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) return NULL;
+  const char *nm = nt_str(nt, n, "name");
+  if (k == NK_LocalVariableReadNode) return nm && sp_streq(nm, rest) ? "a read of the rest parameter other than a last-argument splat" : NULL;
+  if (nm && sp_streq(nm, rest) && (k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
+      k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode))
+    return "a write to the rest parameter";
+  if (k == NK_CallNode && nm) {
+    if (sp_streq(nm, "binding") || sp_streq(nm, "eval") || sp_streq(nm, "local_variables"))
+      return "a binding or eval in the method";
+    int ac = 0; nt_call_args(nt, n, &ac);
+    if (ac && (sp_streq(nm, "instance_eval") || sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")))
+      return "a binding or eval in the method";
+  }
+  if (k == NK_CallNode || k == NK_SuperNode) {
+    int args = nt_ref(nt, n, "arguments"), an = 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    int ex = an && nt_kind(nt, av[an - 1]) == NK_SplatNode ? nt_ref(nt, av[an - 1], "expression") : -1;
+    if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && nt_str(nt, ex, "name") &&
+        sp_streq(nt_str(nt, ex, "name"), rest)) {
+      *sites = sp_xrealloc(*sites, sizeof(int) * (size_t)(*nsites + 1));
+      (*sites)[(*nsites)++] = n;
+      int nr = nt_num_refs(nt, n);
+      for (int i = 0; i < nr; i++) {
+        int ch = nt_ref_at(nt, n, i);
+        if (ch == args) continue;
+        const char *why = r2k_walk(nt, ch, rest, sites, nsites);
+        if (why) return why;
+      }
+      for (int i = 0; i < an - 1; i++) {
+        const char *why = r2k_walk(nt, av[i], rest, sites, nsites);
+        if (why) return why;
+      }
+      return NULL;
+    }
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) {
+      const char *why = r2k_walk(nt, ch, rest, sites, nsites);
+      if (why) return why;
+    } }
+  return NULL;
+}
+/* does the program read the method's signature, which `**r2k` would show in? */
+static int r2k_reflected(const NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *m = nt_str(nt, id, "name");
+    if (!m || nt_int(nt, id, "node_bi", 0)) continue;
+    if (sp_streq(m, "arity") || sp_streq(m, "parameters")) return 1;
+    if (!sp_streq(m, "method") && !sp_streq(m, "instance_method") && !sp_streq(m, "public_method") &&
+        !sp_streq(m, "public_instance_method") && !sp_streq(m, "singleton_method")) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    if (ac != 1) continue;
+    NodeKind k = nt_kind(nt, av[0]);
+    const char *v = k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (!v || sp_streq(v, name)) return 1;
+  }
+  return 0;
+}
+static void r2k_flag(Compiler *c, int def, int at) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *name = nt_str(nt, def, "name");
+  int pn = nt_ref(nt, def, "parameters");
+  int rp = pn >= 0 ? nt_ref(nt, pn, "rest") : -1;
+  if (rp < 0) return;   /* (CRuby warns and sets no flag, as with keywords or post parameters) */
+  int kr = nt_ref(nt, pn, "keyword_rest");
+  if (kr >= 0 && nt_str(nt, kr, "name") && sp_streq(nt_str(nt, kr, "name"), R2K_REST)) return;
+  int nk = 0, np = 0;
+  nt_arr(nt, pn, "keywords", &nk); nt_arr(nt, pn, "posts", &np);
+  if (nk || np || kr >= 0) return;
+  const char *rest = nt_str(nt, rp, "name");
+  if (!rest) r2k_refuse(c, at, name, "an anonymous rest parameter");
+  /* (a call with keywords alone fills a required parameter with them, which `**r2k` would take instead;
+     method_missing is called with a name) */
+  int nr = 0, no = 0;
+  nt_arr(nt, pn, "requireds", &nr); nt_arr(nt, pn, "optionals", &no);
+  if (no || nr > (sp_streq(name, "method_missing") ? 1 : 0))
+    r2k_refuse(c, at, name, "a parameter ahead of the rest parameter");
+  if (r2k_reflected(nt, name)) r2k_refuse(c, at, name, "a program that reads a method's arity or parameters");
+  int *sites = NULL, nsites = 0;
+  const char *why = r2k_walk(nt, pn, rest, &sites, &nsites);
+  if (!why) why = r2k_walk(nt, nt_ref(nt, def, "body"), rest, &sites, &nsites);
+  if (why) r2k_refuse(c, at, name, why);
+  int kp = fwd_new_node_like(nt, def, "KeywordRestParameterNode");
+  nt_node_set_str(nt, kp, "name", R2K_REST);
+  nt_node_set_ref(nt, pn, "keyword_rest", kp);
+  const char *locals = nt_str(nt, def, "locals");
+  if (locals) {
+    size_t n = strlen(locals) + sizeof "," R2K_REST;
+    char *l = sp_xmalloc(n);
+    snprintf(l, n, "%s%s%s", locals, *locals ? "," : "", R2K_REST);
+    nt_node_set_str(nt, def, "locals", l);
+    free(l);
+  }
+  /* `g(*a)` => `r.empty? ? g(*a) : g(*a, **r)`, so that a callee that takes
+     no keywords is handed the call as written; the inner sites first, which
+     the outer ones' copies then carry */
+  for (int i = nsites - 1; i >= 0; i--) {
+    int call = sites[i];
+    int plain = nt_clone_subtree(nt, call);
+    int args = nt_ref(nt, call, "arguments"), an = 0;
+    const int *av = nt_arr(nt, args, "arguments", &an);
+    int *nav = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
+    memcpy(nav, av, sizeof(int) * (size_t)an);
+    int as = fwd_new_node_like(nt, def, "AssocSplatNode");
+    nt_node_set_ref(nt, as, "value", local_read_like(nt, def, R2K_REST));
+    int kh = fwd_new_node_like(nt, def, "KeywordHashNode");
+    nt_node_set_arr(nt, kh, "elements", &as, 1);
+    nav[an] = kh;
+    nt_node_set_arr(nt, args, "arguments", nav, an + 1);
+    free(nav);
+    /* (a send of a name the run time gives is kept whole, as a delegator's `**kw` is:
+       kwsplat_hold_kwless_list) */
+    const char *cn = nt_str(nt, call, "name");
+    if (cn && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send"))) continue;
+    int test = fwd_new_node_like(nt, def, "CallNode");
+    nt_node_set_str(nt, test, "name", "empty?");
+    nt_node_set_ref(nt, test, "receiver", local_read_like(nt, def, R2K_REST));
+    int with = fwd_new_node_like(nt, def, "CallNode");
+    elab_swap_nodes(c, call, with);
+    int ts = fwd_new_node_like(nt, def, "StatementsNode"), es = fwd_new_node_like(nt, def, "StatementsNode");
+    nt_node_set_arr(nt, ts, "body", &plain, 1);
+    nt_node_set_arr(nt, es, "body", &with, 1);
+    int en = fwd_new_node_like(nt, def, "ElseNode");
+    nt_node_set_ref(nt, en, "statements", es);
+    nt_node_reset_keep_loc(nt, call, "IfNode");
+    nt_node_set_ref(nt, call, "predicate", test);
+    nt_node_set_ref(nt, call, "statements", ts);
+    nt_node_set_ref(nt, call, "subsequent", en);
+  }
+  free(sites);
+}
+/* the def of `name` a statement of body[0, upto) writes, bare or under `private` and the like */
+static int r2k_def_in(const NodeTable *nt, const int *body, int upto, const char *name) {
+  int found = -1;
+  for (int i = 0; i < upto; i++) {
+    int d = body[i];
+    while (d >= 0 && nt_kind(nt, d) == NK_CallNode) {
+      int ac = 0; const int *av = nt_call_args(nt, d, &ac);
+      d = ac == 1 ? av[0] : -1;
+    }
+    if (d >= 0 && nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 && sp_streq(nt_str(nt, d, "name"), name))
+      found = d;
+  }
+  return found;
+}
+/* `respond_to?(:ruby2_keywords, true)` */
+static int r2k_guard(const NodeTable *nt, int pred) {
+  if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return 0;
+  const char *m = nt_str(nt, pred, "name");
+  int ac = 0; const int *av = nt_call_args(nt, pred, &ac);
+  return m && sp_streq(m, "respond_to?") && ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode &&
+         sp_streq(nt_str(nt, av[0], "value"), "ruby2_keywords");
+}
+void desugar_ruby2_keywords(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (an_calls_named_first(c, "ruby2_keywords") < 0) return;
+  /* (a method of the program's own by the name is the program's) */
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (sp_streq(nt_str(nt, d, "name"), "ruby2_keywords")) return;
+  int n0 = nt->count;
+  for (int st = 0; st < n0; st++) {
+    if (nt_kind(nt, st) != NK_StatementsNode) continue;
+    int bn = 0; const int *bb0 = nt_arr(nt, st, "body", &bn);
+    if (bn <= 0) continue;
+    int *bb = sp_xmalloc(sizeof(int) * (size_t)bn);
+    memcpy(bb, bb0, sizeof(int) * (size_t)bn);
+    int changed = 0;
+    for (int j = 0; j < bn; j++) {
+      int call = bb[j];
+      if (call >= 0 && nt_kind(nt, call) == NK_IfNode && nt_ref(nt, call, "subsequent") < 0 &&
+          r2k_guard(nt, nt_ref(nt, call, "predicate"))) {
+        int in = nt_ref(nt, call, "statements"), m = 0;
+        const int *ib = in >= 0 ? nt_arr(nt, in, "body", &m) : NULL;
+        call = m == 1 ? ib[0] : -1;
+      }
+      if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_int(nt, call, "node_bi", 0)) continue;
+      const char *m = nt_str(nt, call, "name");
+      int recv = nt_ref(nt, call, "receiver");
+      if (!m || !sp_streq(m, "ruby2_keywords") || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) continue;
+      int ac = 0; const int *av0 = nt_call_args(nt, call, &ac);
+      if (ac <= 0 || nt_ref(nt, call, "block") >= 0) continue;
+      int *av = sp_xmalloc(sizeof(int) * (size_t)ac);
+      memcpy(av, av0, sizeof(int) * (size_t)ac);
+      int repl = -1, ok = 1;
+      for (int i = 0; i < ac && ok; i++) {
+        int a = av[i];
+        NodeKind k = nt_kind(nt, a);
+        const char *nm = k == NK_SymbolNode ? nt_str(nt, a, "value") : k == NK_StringNode ? nt_str(nt, a, "content") : NULL;
+        /* (`ruby2_keywords def f` and `ruby2_keywords private def f`) */
+        int d = a;
+        if (k == NK_CallNode && ac == 1) {
+          int pc = 0; const int *pv = nt_call_args(nt, a, &pc);
+          const char *pm = nt_str(nt, a, "name");
+          d = pc == 1 && pm && (sp_streq(pm, "private") || sp_streq(pm, "public") || sp_streq(pm, "protected")) ? pv[0] : -1;
+        }
+        if (d >= 0 && nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 && ac == 1) {
+          r2k_flag(c, d, call);
+          repl = a;
+          continue;
+        }
+        d = nm ? r2k_def_in(nt, bb, j, nm) : -1;
+        if (d < 0) r2k_refuse(c, call, nm, "a method the same body does not define with `def` ahead of the call");
+        r2k_flag(c, d, call);
+      }
+      free(av);
+      /* (the call, left out of the body, keeps no name for the checks below) */
+      nt_node_reset_keep_loc(nt, call, "NilNode");
+      if (repl < 0) repl = call;
+      bb[j] = repl;
+      changed = 1;
+    }
+    if (changed) nt_node_set_arr(nt, st, "body", bb, bn);
+    free(bb);
+  }
+  /* (one written anywhere else -- in a loop's block, as a value -- still raises or is refused) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *m = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (id < n0 && m && sp_streq(m, "ruby2_keywords") && !nt_int(nt, id, "node_bi", 0) &&
+        (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))
+      r2k_refuse(c, id, NULL, "this form of the call");
+  }
+}
+
 /* ---- `Other::Path::C = remove_const(:C)` -----------------------------------
    activesupport's core_ext/enumerable.rb moves a class it defined out of
    Enumerable:
