@@ -64567,3 +64567,65 @@ int desugar_const_vis_word_locals(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+
+/* The names of the program's defs, sorted when the first is asked: a def with no namesake replaces nothing,
+   and keeps its section's visibility. */
+typedef struct { const char **name; int n, cap, read; } CondDefs;
+static int cond_name_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+static int defined_twice(const NodeTable *nt, CondDefs *d, const char *name) {
+  if (!d->read) {
+    d->read = 1;
+    NT_FOREACH_KIND(nt, NK_DefNode, def) {
+      SP_VEC_ENSURE(d->name, d->cap, d->n + 1, 16);
+      d->name[d->n++] = nt_str(nt, def, "name");
+    }
+    qsort(d->name, (size_t)d->n, sizeof *d->name, cond_name_cmp);
+  }
+  const char **hit = bsearch(&name, d->name, (size_t)d->n, sizeof *d->name, cond_name_cmp);
+  return hit && ((hit > d->name && sp_streq(hit[-1], name)) || (hit < d->name + d->n - 1 && sp_streq(hit[1], name)));
+}
+/* A bare `private` or `public` in a class or module body that may not run is a change made where the
+   body runs: each def after it becomes `private def m`, whose change is made there, not a property of the def. */
+static void conditional_sections_walk(NodeTable *nt, int node, int cond, CondDefs *defs) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode) return;
+  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_WhileNode ||
+      k == NK_UntilNode) cond = 1;
+  if (cond && (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode)) {
+    int body = nt_ref(nt, node, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    int *out = n ? sp_xmalloc(sizeof(int) * (size_t)n) : NULL, changed = 0;
+    if (n) memcpy(out, st, sizeof(int) * (size_t)n);
+    const char *word = NULL;
+    for (int i = 0; i < n; i++) {
+      int s = out[i];
+      if (nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 && nt_ref(nt, s, "arguments") < 0 &&
+          nt_ref(nt, s, "block") < 0) {
+        const char *nm = nt_str(nt, s, "name");
+        if (nm && (sp_streq(nm, "private") || sp_streq(nm, "public"))) word = nm;
+        else if (nm && (sp_streq(nm, "protected") || sp_streq(nm, "module_function"))) word = NULL;
+      }
+      else if (word && nt_kind(nt, s) == NK_DefNode && nt_ref(nt, s, "receiver") < 0 && defined_twice(nt, defs, nt_str(nt, s, "name"))) {
+        int call = fwd_new_node_like(nt, s, "CallNode");
+        nt_node_set_str(nt, call, "name", word);
+        nt_node_set_ref(nt, call, "receiver", -1);
+        nt_node_set_ref(nt, call, "arguments", ast_args(nt, &s, 1));
+        nt_node_set_ref(nt, call, "block", -1);
+        out[i] = call; changed = 1;
+      }
+    }
+    if (changed) nt_node_set_arr(nt, body, "body", out, n);
+    free(out);
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); ) conditional_sections_walk(nt, ch, cond, defs);
+}
+void desugar_conditional_sections(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  CondDefs defs = { 0 };
+  for (int r = 0; r < nt_nroots(nt); r++) conditional_sections_walk(nt, nt_root(nt, r), 0, &defs);
+  free(defs.name);
+}

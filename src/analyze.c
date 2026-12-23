@@ -61819,6 +61819,7 @@ void analyze_program(Compiler *c) {
   lower_row_once(c, LW_SYM_PROC_BLOCK);
   lower_row_once(c, LW_FWD_SUPER_TO_REST);
   note_program_attribute_methods(c);   /* (before any pass reads a class body's declarations) */
+  desugar_conditional_sections(c);   /* (before any pass reads a def's visibility) */
   refuse_end_beside_own_at_exit(c);
   double tm_an = sp_timing_now();
   AN_STEP_V("prune_unnamed_methods", prune_unnamed_methods(c));   /* (before any pass reads or copies them) */
