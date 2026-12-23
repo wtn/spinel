@@ -10900,28 +10900,42 @@ static void mark_array_subclasses(Compiler *c) {
   }
 }
 
-/* See compiler.h. */
+/* See compiler.h. Every write of each name, indexed once under cw_first's stamps (a scan of the writes at each ask
+   made K aliases cost K times K). Slot: the write, -1 for one that is no whole write (`||=`, `op=`, a `M::Impl = v`
+   path), -2 for two or more. */
+static struct { const NodeTable *nt; int cnt; unsigned ver; int gen; int cap; const char **key; int *id; } g_csw;
+static void csw_note(const char *k, int id) {
+  if (!k) return;
+  unsigned h = cwk_slot(k, g_csw.cap);
+  while (g_csw.key[h] && !sp_streq(g_csw.key[h], k)) h = (h + 1) & (unsigned)(g_csw.cap - 1);
+  if (!g_csw.key[h]) { g_csw.key[h] = k; g_csw.id[h] = id; }
+  else g_csw.id[h] = -2;
+}
 int const_single_write(Compiler *c, const char *name) {
   const NodeTable *nt = c->nt;
-  int w = -1, nw = 0;
+  static const NodeKind kinds[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                    NK_ConstantOperatorWriteNode, NK_ConstantPathWriteNode };
   if (!name) return -1;
-  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
-    const char *n = const_key_at(c, id);
-    if (n && sp_streq(n, name)) { w = id; nw++; }
-  }
-  /* (and every other write of the name: `||=`, `&&=`, `op=`, and a path write `::Impl = v` by its last name) */
-  static const NodeKind other[] = { NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode };
-  for (int k = 0; k < 3 && nw <= 1; k++)
-    NT_FOREACH_KIND(nt, other[k], id) {
-      const char *n = const_key_at(c, id);
-      if (n && sp_streq(n, name)) nw++;
+  if (g_csw.nt != nt || g_csw.cnt != nt->count || g_csw.ver != nt->version || g_csw.gen != elab_const_keys_gen(c)) {
+    int nw = 0, cap = 16;
+    for (int k = 0; k < 5; k++) NT_FOREACH_KIND(nt, kinds[k], id) { (void)id; nw++; }
+    while (cap < 2 * nw + 2) cap *= 2;
+    free(g_csw.key); free(g_csw.id);
+    g_csw.key = sp_xcalloc((size_t)cap, sizeof *g_csw.key);
+    g_csw.id = sp_xmalloc(sizeof *g_csw.id * (size_t)cap);
+    g_csw.cap = cap;
+    for (int k = 0; k < 4; k++)
+      NT_FOREACH_KIND(nt, kinds[k], id) csw_note(const_key_at(c, id), k == 0 ? id : -1);
+    /* (a rooted `::Impl = v` is the top-level constant's write, wherever it stands) */
+    NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, id) {
+      int t = nt_ref(nt, id, "target");
+      if (t >= 0) csw_note(nt_str(nt, t, "name"), nt_ref(nt, t, "parent") < 0 ? id : -1);
     }
-  if (nw == 1) NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, id) {
-    int t = nt_ref(nt, id, "target");
-    const char *n = t >= 0 ? nt_str(nt, t, "name") : NULL;
-    if (n && sp_streq(n, name)) nw++;
+    g_csw.nt = nt; g_csw.cnt = nt->count; g_csw.ver = nt->version; g_csw.gen = elab_const_keys_gen(c);
   }
-  return nw == 1 ? w : -1;
+  for (unsigned h = cwk_slot(name, g_csw.cap); g_csw.key[h]; h = (h + 1) & (unsigned)(g_csw.cap - 1))
+    if (sp_streq(g_csw.key[h], name)) return g_csw.id[h] >= 0 ? g_csw.id[h] : -1;
+  return -1;
 }
 /* The class a superclass constant that names no class of its own holds:
    `Impl = Base; class Sub < Impl`, a chain of such constants followed to
