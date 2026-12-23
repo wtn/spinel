@@ -12144,6 +12144,14 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     /* (a module function's instance side too: the include's cell guards its copy as an instance method's) */
     int guarded = guard && (!src->is_cmethod || src->is_module_function) && !src->shadow;
     if (viasuper) guarded = 0;
+    /* (nor of a module this one brings that the superclass has, which the include leaves where it is) */
+    if (guarded && own < 0 && src->is_include_copy && c->classes[ci].parent >= 0 && !mixin_aliases_name(c, mod_id, src->name) &&
+        mixin_already_brought(c, c->classes[ci].parent, mixin_def_module(c, src), LR_INCLUDE, c->classes[c->classes[ci].parent].included_mods,
+                              c->classes[c->classes[ci].parent].nincluded_mods, NULL, -1) &&
+        !elab_mixin_lost(c, ci, mixin_def_module(c, src))) {
+      src->is_transplanted_source = 1;
+      continue;
+    }
     /* (a module's guarded copy under a guarded include that runs after the module's own: the include's cell is the
        later of the two, and the class's copy is guarded by it) */
     int late_inc = guard && src->shadow && mixin_cell_set_before(c, src->mixin_guarded, stmt);
@@ -12803,15 +12811,28 @@ static int mixin_body_late_stmt(Compiler *c, int ci, int body) {
    not where an include of another module stands between the two (the
    record's order): where that one did not run, CRuby's include at stmt
    puts mod in front of the other, which the copies behind it cannot
-   answer, so stmt makes copies of its own */
+   answer, so stmt makes copies of its own (but where the two have no
+   method of one name, which of them is in front tells nothing) */
+static int mixin_names_meet(Compiler *c, int a, int b) {
+  const ClassInfo *ka = &c->classes[a], *kb = &c->classes[b];
+  if (ka->nreaders || ka->nwriters || kb->nreaders || kb->nwriters) return 1;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *k = &c->scopes[s];
+    if (k->class_id == a && !k->is_cmethod && k->name && comp_self_method_in_chain(c, b, comp_scope_user_name(k), NULL) >= 0) return 1;
+  }
+  return 0;
+}
 static int mixin_cond_brought(Compiler *c, int ci, int mod, int stmt) {
   int nmx = 0, any = 0;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+  int whole = (int)nt_int(c->nt, stmt, "mixin_list", 0);
   for (int i = 0, before = 1; i < nmx; i++) {
-    if (mx[i].node == stmt) before = 0;
-    if (mx[i].kind != LR_INCLUDE || mx[i].node == stmt) continue;
-    if (elab_mixin_module(c, &mx[i]) == mod) any |= !mx[i].applied;
-    else if (before) any = 0;
+    int same = mx[i].node == stmt || (whole && nt_int(c->nt, mx[i].node, "mixin_list", 0) == whole);
+    if (same) before = 0;
+    if (mx[i].kind != LR_INCLUDE || same) continue;
+    int m = elab_mixin_module(c, &mx[i]);
+    if (m == mod) any |= !mx[i].applied;
+    else if (before && any && (m < 0 || m >= c->nclasses || mixin_names_meet(c, mod, m))) any = 0;
   }
   for (int s = 0; any && s < c->nscopes; s++)
     if (c->scopes[s].class_id == ci && c->scopes[s].is_include_copy && c->scopes[s].mixin_guarded &&
@@ -13025,6 +13046,9 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     if (mx[j].conditional && late < 0 && cond_late == -2)
       cond_late = mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);
     int jlate = mx[j].conditional && late < 0 ? (mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : cond_late) : late, list = mx[j].list;
+    /* (one in the body that made the class, behind code that may ask for what it brings; a module's own copies stay
+       plain, as what extends or prepends the module takes those: its ancestry alone has the cell) */
+    if (jlate < 0 && !core && mx[j].kind == LR_INCLUDE && mod_id >= 0 && !comp_class_is_module(c, &c->classes[ci]) && nt_int(nt, mx[j].stmt, "mixin_asked", 0)) jlate = mixin_body_late_stmt(c, ci, body_node);
     /* (Object's include is late only where code may run ahead of it: prog_code_runs_before. Not one of a module
        with a name Object or Kernel has, or a module_function (mod_defines_object_name): a call that runs ahead of
        it still finds the module's method, a wrong answer left as it was) */
@@ -13072,6 +13096,9 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
        front; `include M` twice runs M#g once) */
     int brought = mixin_already_brought(c, ci, mod_id, LR_INCLUDE, c->classes[ci].included_mods,
                                         c->classes[ci].nincluded_mods, NULL, -1);
+    /* (or by a superclass whose bodies come later in this pass, where its mixin or this one is guarded: the calls then read
+       the tables, where a copy here would stand in front of the superclass's) */
+    if (!brought && mx[j].kind == LR_INCLUDE && !mx[j].conditional) brought = elab_super_mixed(c, ci, mod_id, mx[j].stmt, !nt_int(nt, mx[j].stmt, "mixin_asked", 0));
     /* (one only an earlier conditional include brought, whose copies the
        list leaves out: brought where this include can set their cells, in
        its list, a first body's too; else it makes copies of its own) */
@@ -13310,6 +13337,9 @@ static void mixin_ancestry_cells(Compiler *c) {
       int at_open = m->body > 0 && !ubranch;
       prepend_cell_write_at(c, at_open ? m->open : m->node, list, m->node, cell, at_open ? 0 : 1);
       nt_node_set_int(nt, m->node, "mixin_anc_cell", cell);
+      /* (one that surely runs as the class is made: the ancestry is fixed once the last of these ran, sp_anc_left) */
+      if (m->asked && !m->cond && !m->may && m->applied && !m->unplaced && !m->body && m->open == k->def_node)
+        nt_node_set_int(nt, m->node, "mixin_anc_load", 1);
     }
   }
   free(answers);
@@ -14443,8 +14473,9 @@ static int module_prepend_list(Compiler *c, int mod_id, int *out, int max) {
   return n;
 }
 
-/* Conditional non-body `extend` / singleton `prepend` calls that may not run
-   carry their own ancestry cell (`mixin_anc_cell`), matching
+/* Conditional non-body `extend` / singleton `prepend` calls that may not run,
+   and an `extend` behind code that may ask for it (LrMixin.asked), carry
+   their own ancestry cell (`mixin_anc_cell`), matching
    `mixin_ancestry_cells` for `include`/`prepend`, so leaf classes that also
    method-body-extend an overlapping module combine ancestor and leaf runtime
    guards rather than omitting the ancestor extension. */
@@ -14459,11 +14490,12 @@ static void extend_ancestry_cells(Compiler *c) {
     for (int i = 0; i < nmx; i++) {
       const LrMixin *m = &mx[i];
       if ((m->kind != LR_EXTEND && m->kind != LR_SG_PREPEND) || m->body > 0 ||
-          !(m->cond || m->may || !m->applied) || m->unplaced || m->node < 0 ||
+          !(m->cond || m->may || !m->applied || (m->asked && m->kind == LR_EXTEND)) || m->unplaced || m->node < 0 ||
           nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
       int mod = elab_mixin_module(c, m);
       if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;
       int list = elab_conditional_mixin_list(c, m);
+      if (list < 0 && m->asked) list = elab_stmt_list(c, m->node, NULL);
       if (list < 0 || !list_has_stmt(nt, list, m->node)) continue;
       int tf = -1, tr = 0;
       elab_top_place(c, m->node, &tf, &tr);
@@ -14870,13 +14902,16 @@ void register_extends(Compiler *c) {
         else if (!is_body && stmt_late == -2)
           stmt_late = jlate = (sprep || own_bi >= 0 || sclass_open) && body >= 0
                               ? prepend_late_stmt(c, ci, body, -1, 1, 0, (1u << LR_EXTEND) | (1u << LR_SG_PREPEND)) : -1;
+        /* (one in the body that made the class, behind code that may ask for what it brings) */
+        int asked = !is_body && !sprep && has_stmt && nt_int(c->nt, s, "mixin_asked", 0);
+        if (asked && jlate < 0) stmt_late = jlate = mixin_body_late_stmt(c, ci, body);
         int guard = jlate >= 0;
         int cond_ext = is_body || cond_stmt || (guard && reopening_may_not_run(c, jlate));
         if (!cond_ext) uncond_seen[nuncond++] = mod_id;
         int plain = !guard && !is_body && own_bi > 0 && reopening_may_not_run(c, ob[own_bi].node);
         if (guard && !cells) cells = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int));
         int s0 = c->nscopes;
-        did_clone |= extend_class_with(c, ci, mod_id, inherited, sprep, plain, guard ? cells : NULL, cond_ext);
+        did_clone |= extend_class_with(c, ci, mod_id, inherited, sprep, plain, guard ? cells : NULL, cond_ext || (guard && asked));
         if (is_body && guard) body_stmt_guarded = 1;
         for (int k = s0; plain && k < c->nscopes; k++)
           if (c->scopes[k].class_id == ci && c->scopes[k].is_cmethod) { c->scopes[k].mixin_unversioned = 1; comp_touch_scope_shape(c, k); }

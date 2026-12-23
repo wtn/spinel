@@ -3455,14 +3455,26 @@ static int cplan_row_defines(const char *row, const char *nm) {
    of cls's ancestors' or descendants') itself super into its row's method with no arm (that answer is CRuby's, this
    one's a raise)? */
 static int cplan_display_super_unarmed(Compiler *c, int cls) {
-  for (int k = 0; k < 2; k++)
-    NT_FOREACH_KIND(c->nt, k ? NK_ForwardingSuperNode : NK_SuperNode, id) {
-      const char *row, *nm = cplan_super_unarmed_name(c, id, &row);
-      int dc = nm ? comp_scope_of(c, id)->class_id : -1;
-      if (nm && (is_class_name_name(nm) || is_inspect_name(nm)) && cplan_row_defines(row, nm) &&
-          (dc == cls || is_descendant(c, dc, cls) || is_descendant(c, cls, dc)))
-        return 1;
-    }
+  /* (the supers of such methods, listed once for the program as it stands) */
+  static const Compiler *of;
+  static int *ids, cap, n, nodes, scopes;
+  static unsigned gen;
+  if (of != c || nodes != c->nt->count || scopes != c->nscopes || gen != comp_scope_index_gen()) {
+    of = c; nodes = c->nt->count; scopes = c->nscopes; gen = comp_scope_index_gen(); n = 0;
+    for (int k = 0; k < 2; k++)
+      NT_FOREACH_KIND(c->nt, k ? NK_ForwardingSuperNode : NK_SuperNode, id) {
+        const Scope *s = comp_scope_of(c, id);
+        const char *nm = s && s->is_cmethod && s->name ? comp_scope_def_name(c, s) : NULL;
+        if (!nm || !(is_class_name_name(nm) || is_inspect_name(nm))) continue;
+        SP_VEC_ENSURE(ids, cap, n + 1, 16);
+        ids[n++] = id;
+      }
+  }
+  for (int i = 0; i < n; i++) {
+    const char *row, *nm = cplan_super_unarmed_name(c, ids[i], &row);
+    int dc = nm ? comp_scope_of(c, ids[i])->class_id : -1;
+    if (nm && cplan_row_defines(row, nm) && (dc == cls || is_descendant(c, dc, cls) || is_descendant(c, cls, dc))) return 1;
+  }
   return 0;
 }
 
@@ -27815,6 +27827,11 @@ static int ver_entry_emit(Compiler *c, int rcls, int sg, const char *name, int a
   comp_grow_node_arrays(c);
   walk_scope(c, def, c->nscope[like], rcls < 0 ? -1 : rcls);
   c->scopes[e].entry = ENTRY_DISPATCH;
+  /* (a module's entry over a method whose copies alone are emitted is no function either) */
+  for (int k = 0; !sg && rcls >= 0 && k <= na && comp_class_is_module(c, &c->classes[rcls]); k++) {
+    int t = k < na ? to[k] : pin ? els_to : -1;
+    if (t >= 0 && c->scopes[t].is_transplanted_source) c->scopes[e].is_transplanted_source = 1;
+  }
   /* the entry only forwards its block: a call that gives it one splices
      it, its arms spliced in turn, when every method an arm calls is
      spliced (an_phase_block_inline's rule for a forwarder) */

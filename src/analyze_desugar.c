@@ -46429,10 +46429,17 @@ int desugar_mixin_ternary_arg(Compiler *c) {
 int desugar_mixin_args_split(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int hooked = 0;
+  static const char *const HOOKS[] = { "append_features", "prepend_features", "extend_object", "included", "prepended", "extended", NULL };
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    if (dn && (sp_streq(dn, "append_features") || sp_streq(dn, "prepend_features") || sp_streq(dn, "extend_object"))) hooked = 1;
+    if (dn && str_in(dn, HOOKS)) hooked = 1;
   }
+  /* (or made by an alias or a define_method) */
+  if (!hooked)
+    NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
+      const char *v = nt_str(nt, y, "value");
+      if (v && str_in(v, HOOKS)) hooked = 1;
+    }
   if (!hooked) return 0;
   int changed = 0, n0 = nt->count, own[3] = { 0, 0, 0 };
   MixSplit m = { .nt = nt };
@@ -46463,6 +46470,7 @@ int desugar_mixin_args_split(Compiler *c) {
         nt_node_set_ref(nt, call, "block", -1);
         nt_node_set_arr(nt, args, "arguments", &arg[a], 1);
         nt_node_set_ref(nt, call, "arguments", args);
+        nt_node_set_int(nt, call, "mixin_list", s + 1);   /* (the statement the calls were: mixin_cond_brought) */
         out[at] = call;
       }
       st = nt_arr(nt, list, "body", &n);   /* the node table may have moved */
