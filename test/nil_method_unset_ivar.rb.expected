@@ -1,0 +1,33 @@
+nums: [7, 7, 7, 7, 7]
+sums: 21
+syms: "nonenone"
+tags: [[:tag, 5], [:tag, "x"], [:tag, 1.5]]
+own: :nil_shared
+builtin: [9, 10, 0, 0, 0, "nil-"]
+either: :none
+copied: [7, 7]
+sent: [:closed, 7]
+statement: :done
+safe: [nil, nil]
+nums: undefined method 'num' for an instance of Thing
+sums: undefined method 'num' for an instance of Thing
+syms: undefined method 'sym' for an instance of Array
+tags: undefined method 'tag' for an instance of Thing
+own: :thing_shared
+builtin: [2, 3, 2, 1, 1, "a"]
+either: undefined method 'sym' for an instance of Array
+copied: undefined method 'num' for an instance of Array
+closed: undefined method 'closed' for an instance of Array
+sent: undefined method 'closed' for an instance of Array
+statement: undefined method 'num' for an instance of Array
+safe: undefined method 'num' for an instance of Array
+readers: [7, 8, 7, 7, [:tag, :a]]
+readers: undefined method 'num' for an instance of Thing
+[:tag, :b]
+class variable: 8
+class variable: undefined method 'num' for an instance of Array
+7
+7
+7
+nil
+1

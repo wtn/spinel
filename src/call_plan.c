@@ -28031,8 +28031,9 @@ static int cplan_nil_runs_other(Compiler *c, int call, TyKind rt, const char *na
         : ty_is_array(rt) ? comp_core_class(c, CORE_ARRAY)
         : ty_is_hash(rt) ? comp_core_class(c, CORE_HASH)
         : ty_is_object(rt) ? ty_object_class(rt) : -1;
-  if (k < 0) return 0;
-  int own = call_target(c, call, k, name, 0, NULL);
+  /* (an Array or a Hash the program does not reopen has no method of the program's) */
+  if (k < 0 && !ty_is_array(rt) && !ty_is_hash(rt)) return 0;
+  int own = k >= 0 ? call_target(c, call, k, name, 0, NULL) : -1;
   /* (a receiver whose class has none runs Object's through its fallback,
      with the value boxed, which answers for nil as nil's own) */
   return own != nmi && (own >= 0 || nilcls);
@@ -28309,7 +28310,11 @@ int cplan_nil(Compiler *c, int id) {
   /* (and see cplan_nil_ivar_tested) */
   NodeKind rk = nt_kind(nt, r);
   int ivar_tested = rk == NK_InstanceVariableReadNode && cplan_nil_ivar_tested(c, id, r, rt, nm);
-  if ((rk == NK_InstanceVariableReadNode && !conv && !ivar_tested) || rk == NK_ClassVariableReadNode) return CN_NONE;
+  /* (a name the program gives nil a method of runs that method, wherever the nil is
+     from: the other type's call would read the NULL, or raise) */
+  CplanNilLookup nl = cplan_nil_lookup(c, id, nm);
+  int nil_runs = nl.owner == CNL_NILCLASS && cplan_nil_runs_other(c, id, rt, nm);
+  if (!nil_runs && ((rk == NK_InstanceVariableReadNode && !conv && !ivar_tested) || rk == NK_ClassVariableReadNode)) return CN_NONE;
   /* a local or a global is tested in its slot, where a mutator writes
      back: a slot that holds the pointer, or a shared String's handle; one
      held another way (a box a read unboxes) is left as it is */
@@ -28349,7 +28354,7 @@ int cplan_nil(Compiler *c, int id) {
   }
   NodeKind rlk = nt_kind(nt, rl);
   int reader_tested = (rlk == NK_CallNode || rlk == NK_LocalVariableReadNode) && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt));
-  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested) return CN_NONE;
+  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested && !nil_runs) return CN_NONE;
   /* an element read the facts keep within its array reads an element: it is
      nil only where the array holds one (NFW_ELEM_NIL), not past the end */
   if (why == NFW_ELEM && !conv && !ivar_tested && an_elem_read_in_bounds(c, r)) return CN_NONE;
@@ -28365,7 +28370,6 @@ int cplan_nil(Compiler *c, int id) {
   /* (a builtin method NilClass has of its own answers for nil ahead of a
      top-level def or a Kernel or BasicObject method of the name: nil's
      answer, where neither NilClass nor Object has one of the program's) */
-  CplanNilLookup nl = cplan_nil_lookup(c, id, nm);
   int nil_own = builtin_answers_ahead_of("NilClass", nm, "Object") &&
                 !(nl.owner == CNL_NILCLASS || nl.owner == CNL_OBJECT);
   if (!nil_own && nl.mi >= 0)

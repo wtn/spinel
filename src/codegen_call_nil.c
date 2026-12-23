@@ -1227,7 +1227,7 @@ int cplan_nil_program_served(Compiler *c, int id) {
   /* (an Integer method of the program's is held boxed under
      --int-overflow=promote, its Integer-or-Bignum: unboxed into the call's
      Integer, as a Queue's size beside NilClass#size) */
-  if (g_promote_mode && want.kind == RK_SCALAR && want.as_ty == TY_INT &&
+  if (g_promote_mode && (want.kind == RK_SCALAR || want.kind == RK_OPT) && want.as_ty == TY_INT &&
       repr_method_ret_ty(&c->scopes[mi]) == TY_POLY) return 1;
   return nil_method_result_fits(&c->scopes[mi], want);
 }
@@ -1324,8 +1324,12 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
                nil_method_zero(c, id, want));
   else if (nilcls && want.kind == RK_BOXED) emit_boxed_ret_call(c, s, nb.p ? nb.p : "0", &nv);
   /* (promote's boxed Integer, unboxed into the call's: cplan_nil_program_served) */
-  else if (nilcls && want.kind == RK_SCALAR && want.as_ty == TY_INT && repr_method_ret_ty(s) == TY_POLY)
-    buf_printf(&nv, "sp_poly_arg_int_chk(%s)", nb.p ? nb.p : "sp_box_nil()");
+  else if (nilcls && (want.kind == RK_SCALAR || want.kind == RK_OPT) && want.as_ty == TY_INT && repr_method_ret_ty(s) == TY_POLY)
+    buf_printf(&nv, "%s(%s)", repr_opt_producer(c, id) ? "sp_unbox_oint" : "sp_poly_arg_int_chk",
+               nb.p ? nb.p : "sp_box_nil()");
+  /* (beside a call whose Integer or Float may be nil, `list.last`) */
+  else if (nilcls && oint_kind(want.as_ty) && repr_opt_producer(c, id) && !method_ret_is_oint(s))
+    buf_printf(&nv, "%s(%s)", want.as_ty == TY_FLOAT ? "sp_ofloat_of" : "sp_oint_of", nb.p ? nb.p : "0");
   else buf_puts(&nv, nb.p ? nb.p : "0");
   Buf rb; memset(&rb, 0, sizeof rb);
   nil_target_recv_text(c, r, rtext, &rb);

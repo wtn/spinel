@@ -27419,6 +27419,15 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       }
     }
     if (name && rt == TY_EXCEPTION) changed |= bind_exc_reopen_params(c, id, name);
+    /* NilClass's method takes the arguments too where the receiver, typed as what it holds otherwise, is nil: a
+       variable, or a call's value other than a "new" object */
+    if (name && !ty_is_untyped(rt) && !ty_is_unknown_or_void(rt) && rt != TY_NIL && comp_core_class(c, CORE_NILCLASS) >= 0) {
+      NodeKind nrk = nt_kind(nt, recv);
+      int may = nrk == NK_LocalVariableReadNode || nrk == NK_InstanceVariableReadNode || nrk == NK_GlobalVariableReadNode ||
+                nrk == NK_ClassVariableReadNode || nrk == NK_ParenthesesNode || (nrk == NK_CallNode && !nt_name_is(nt, recv, SYM_NEW));
+      int nmi = may ? cplan_core_method(c, id, CORE_NILCLASS, name) : -1;
+      if (nmi >= 0 && c->scopes[nmi].class_id == comp_core_class(c, CORE_NILCLASS)) changed |= bind_call_params(c, id, nmi);
+    }
     /* String#== hands an operand with #to_str to the operand's own == with
        the String (codegen's primitive-against-object arm), so the parameter
        that == binds its argument to, and a subclass override's, takes a

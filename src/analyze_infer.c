@@ -5056,6 +5056,18 @@ TyKind infer_call(Compiler *c, int id) {
     }
   }
   TyKind t = infer_call_inner(c, id);
+  /* a method of NilClass's on an object whose class has none of the name:
+     nil's answer where the object is nil, which goes boxed beside the raise
+     for the rest (cplan_nil_program_served) */
+  if (t == TY_UNKNOWN && !an_builtin_only && comp_core_class(c, CORE_NILCLASS) >= 0) {
+    int nr = nt_ref(c->nt, id, "receiver");
+    const char *nn = nr >= 0 ? cplan_call_name(c->nt, id) : NULL;
+    TyKind nrt = nn && cplan_core_method(c, id, CORE_NILCLASS, nn) >= 0 ? infer_type(c, nr) : TY_UNKNOWN;
+    if (ty_is_object(nrt) && !cplan_class_answers_name(c, id, ty_object_class(nrt), nn)) return TY_POLY;
+    /* (nor an Array's or a Hash's class, whose builtin of the name would have a type) */
+    int nrc = ty_is_array(nrt) ? CORE_ARRAY : ty_is_hash(nrt) ? CORE_HASH : -1;
+    if (nrc >= 0 && cplan_core_method(c, id, nrc, nn) < 0 && !builtin_instance_name_known(nn)) return TY_POLY;
+  }
   /* a call on a boxed receiver that holds a class whose method never answers
      (it only raises, or ends in a throw or an exit), where another class's
      method or reader of the name does: that one is no arm, as the receiver
