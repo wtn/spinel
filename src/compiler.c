@@ -1531,12 +1531,12 @@ static int class_at_or_below(Compiler *c, int k, int anc) {
   while (k >= 0 && k != anc) k = c->classes[k].parent;
   return k >= 0;
 }
-/* The owner of the instance variables a method's scope names (ivar_owner), by that scope alone */
-static int ivar_scope_owner(Compiler *c, const Scope *s) {
+/* The owner (ivar_owner) of the instance variables of class or module k's instances or, cside, of k itself; -1 where its
+   ancestors or the objects its methods run on are not known */
+static int ivar_class_owner(Compiler *c, int k, int cside) {
   const NodeTable *nt = c->nt;
-  int k = s->class_id;
-  if (k < 0 || k >= c->nclasses || s->is_module_function || c->classes[k].is_singleton_of ||
-      is_builtin_reopen(c->classes[k].name) || (!s->is_cmethod && comp_class_is_module(c, &c->classes[k]))) return -1;
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_singleton_of || is_builtin_reopen(c->classes[k].name) ||
+      (!cside && comp_class_is_module(c, &c->classes[k]))) return -1;
   int top = k;
   while (c->classes[top].parent >= 0) top = c->classes[top].parent;
   int sup = class_def_super(nt, c->classes[top].def_node);
@@ -1544,7 +1544,11 @@ static int ivar_scope_owner(Compiler *c, const Scope *s) {
     const char *sn = nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_key_name(nt, sup) : NULL;
     if (!sn || !is_builtin_class_name(sn) || sp_streq(sn, "Module") || sp_streq(sn, "Class")) return -1;
   }
-  return 2 * k + (s->is_cmethod != 0);
+  return 2 * k + (cside != 0);
+}
+/* ...of those a method's scope names, by that scope alone */
+static int ivar_scope_owner(Compiler *c, const Scope *s) {
+  return s->is_module_function ? -1 : ivar_class_owner(c, s->class_id, s->is_cmethod);
 }
 /* ...of the def at node d: the scopes that share it, a class's and its subclasses' copies, have the topmost class's.
    -1 where they have none in common, -2 for a def no scope has. */
@@ -1588,11 +1592,17 @@ static int ivar_def_owner(Compiler *c, int d) {
 static int ivar_owner(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
-  int q = par ? par[node] : -1;
-  for (; q >= 0 && nt_kind(nt, q) != NK_DefNode; q = par[q])
-    if (nt_is_block_kind(nt_kind(nt, q)) || nt_kind(nt, q) == NK_LambdaNode) return -1;
-  int own = q >= 0 ? ivar_def_owner(c, q) : -1;
-  return own < 0 ? -1 : own;
+  int top = node;
+  for (int q = par ? par[node] : -1; q >= 0; top = q, q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_DefNode) { int own = ivar_def_owner(c, q); return own < 0 ? -1 : own; }
+    if (nt_is_block_kind(k) || k == NK_LambdaNode || k == NK_SingletonClassNode) return -1;
+    if (k == NK_ClassNode || k == NK_ModuleNode)
+      return c->node_cbody && node < c->node_cap ? ivar_class_owner(c, c->node_cbody[node], 1) : -1;
+  }
+  /* (the body of a copy, a module's method in what extends it, hangs on no def: its scope holds it) */
+  const Scope *s = par ? comp_scope_of(c, node) : NULL;
+  return s && s->def_node >= 0 && s->body == top && top != node ? ivar_scope_owner(c, s) : -1;
 }
 /* May owners a and b (ivar_owner) name one object: a class's methods run on its subclasses' objects too, so one class
    is above the other */
