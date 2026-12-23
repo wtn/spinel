@@ -420,6 +420,37 @@ static int rtm_class_own(Compiler *c, int id, int *hook) {
   *hook = mi;
   return 1;
 }
+/* Is call id's receiver a class value, whose class only the run knows (a parameter, say), with a class of the program
+   it may hold whose class side has a respond_to_missing? of its own? The rewritten call dispatches by the class, and
+   one with no such hook answers Kernel's false. Left to the method table: a hook under a run-time condition, one the
+   call may meet before its def has run, and a program where Object's side has one, which every class answers. */
+static int rtm_class_value(Compiler *c, int id) {
+  static const int roots[] = { CORE_CLASS, CORE_CLASS_REOPEN, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  int recv = nt_ref(c->nt, id, "receiver"), any = 0, n = 0;
+  if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(c->nt, recv)) ||
+      infer_type(c, recv) != TY_CLASS) return 0;
+  for (int i = 0; i < 6; i++) {
+    int r = comp_core_class(c, roots[i]);
+    if (r >= 0 && call_target(c, id, r, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) >= 0) return 0;
+  }
+  if (call_target(c, id, -1, RESPOND_TO_MISSING_NAME, CT_TOP, NULL) >= 0) return 0;
+  const PolyCand *cands = comp_cmethod_candidates(c, RESPOND_TO_MISSING_NAME, &n);
+  for (int q = 0; q < n; q++) {
+    int k = cands[q].cls;
+    if (!comp_cv_arm_class(c, k)) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
+    if (mi < 0 && !ml.unsure) continue;
+    int d = mi >= 0 && !ml.unsure && !c->scopes[mi].entry ? c->scopes[mi].def_node : -1;
+    if (d < 0 || nt_int(c->nt, d, "cond_lone", 0) || nt_int(c->nt, d, "cond_dispatch", 0) || !elab_def_applied(c, d)) return 0;
+    ElabMeet m; const LrDef *out[1];
+    elab_call_meet(c, id, k, RESPOND_TO_MISSING_NAME, 1, 0, &m, out, 1);
+    if (!(m.at == ELAB_YES && m.d) && !(m.at == ELAB_UNKNOWN && m.win == ELAB_YES && m.n == 1 && out[0]) &&
+        !elab_cmethod_before_call(c, id, k, RESPOND_TO_MISSING_NAME)) return 0;
+    any = 1;
+  }
+  return any;
+}
 /* Beside a respond_to? of the program's own: may respond_to? call id run one? A call on self asks
    rto_user_answers_self. A receiver typed as an instance of class k runs one where k's chain or the chain of a
    class below k has one. A receiver of another kind (a class) may. A boxed value runs one only where its class
@@ -434,6 +465,14 @@ static int rtm_user_respond_to_runs(Compiler *c, int id) {
     for (int j = 0; j < c->nclasses; j++)
       if (call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0 &&
           call_target(c, id, j, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) >= 0) return 1;
+    return 0;
+  }
+  /* (a class value: as a boxed one, on the class side) */
+  if (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(c->nt, recv))) {
+    if (rto_object_side_answers(c, id)) return 1;
+    for (int j = 0; j < c->nclasses; j++)
+      if (call_target(c, id, j, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0 &&
+          call_target(c, id, j, RESPOND_TO_MISSING_NAME, CT_CMETHOD, NULL) >= 0) return 1;
     return 0;
   }
   if (!ty_is_object(rt)) return 1;
@@ -470,7 +509,7 @@ int desugar_respond_to_missing(Compiler *c) {
        symbol. Convert once, after evaluating the optional argument. */
     int computed = !sym && !nt_is_nonpos_arg_kind(k0);
     int hook = -1, guard = 0;
-    if ((sym ? !*sym : !computed) || !(rtm_live_at(c, id, &hook, &guard) || rtm_class_own(c, id, &hook))) continue;
+    if ((sym ? !*sym : !computed) || !(rtm_live_at(c, id, &hook, &guard) || rtm_class_own(c, id, &hook) || rtm_class_value(c, id))) continue;
     if (argc == 2 && (nt_kind(nt, argv[1]) == NK_SplatNode || nt_kind(nt, argv[1]) == NK_BlockArgumentNode)) continue;
     char cell[32];
     int version = hook >= 0 ? cplan_hook_definition_cell(c, id, hook, cell) : 0;
