@@ -7848,7 +7848,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
              the general matcher. A bare LV target is a pure binding (bound
              below), so only presence gates it. */
           int vchk = vpat;
-          if (vchk >= 0 && nt_kind(nt, vchk) == NK_CapturePatternNode)
+          while (vchk >= 0 && nt_kind(nt, vchk) == NK_CapturePatternNode)
             vchk = nt_ref(nt, vchk, "value");
           if (vchk >= 0 && nt_type(nt, vchk) &&
               nt_kind(nt, vchk) != NK_LocalVariableTargetNode &&
