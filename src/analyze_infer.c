@@ -12088,7 +12088,19 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
    universal rules, which type a `?` name as a bool. */
 static int infer_nil_scalar_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                  int recv, TyKind rt, TyKind *out) {
-  if (recv < 0 || !cplan_nil_scalar_boxed(c, id, name, recv, rt)) return 0;
+  if (recv < 0 || !(cplan_nil_scalar_boxed(c, id, name, recv, rt) ||
+                    cplan_nil_object_eq_boxed(c, id, name, rt))) return 0;
+  /* (a String found never nil once the analysis settles runs the builtin,
+     whose answer the emitter boxes: emit_call_nonnil_string_boxed) */
+  if (ty_is_string(rt) || ty_is_object(rt)) {
+    if (an_builtin_only) return 0;
+    if (!an_pure_reads && c->nonnil_str_ty && id < c->node_cap) {
+      int mi = ty_is_object(rt) ? call_target(c, id, ty_object_class(rt), name, 0, NULL) : -1;
+      comp_set_nonnil_str_ty(c, id, mi >= 0 ? an_user_operator_ret(c, id, mi, ty_object_class(rt))
+                                            /* (Object's ==, whose bool an Array on the right left untyped) */
+                                            : ty_is_object(rt) ? TY_BOOL : an_builtin_answer(c, id));
+    }
+  }
   *out = TY_POLY;
   return 1;
 }
@@ -13580,6 +13592,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* (and a lazy chain's each made eager, which still answers nil: unlike
      nil_result, the each it is may become the method it walks) */
   if (nt_int(c->nt, id, "nil_result", 0) || nt_int(c->nt, id, "lazy_nil_result", 0)) return TY_NIL;
+  /* (a nil split's own test: desugar_nilable_object_nil_methods) */
+  if (nt_int(c->nt, id, "nil_split_test", 0)) return TY_BOOL;
   /* the redirect recorded that this call yields its original receiver (#2981) */
   {
     int sr = nt_int(c->nt, id, "enum_self_result", -1);
@@ -13737,6 +13751,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
             char *bn = strdup(brn);
             if (!bn) { fprintf(stderr, "out of memory\n"); exit(1); }
             if (!an_pure_reads) {
+              /* (nil's method keeps the name written: desugar_nilable_object_nil_methods) */
+              if (cplan_core_method(c, id, CORE_NILCLASS, name) >= 0)
+                nt_node_set_str((NodeTable *)nt, id, "nil_name", name);
               nt_node_set_str((NodeTable *)nt, id, "name", bn);
               nt_mark_builtin_call((NodeTable *)nt, id);
             }
@@ -13897,6 +13914,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv >= 0 && (sp_streq(name, "!") || sp_streq(name, "!=") || (sp_streq(name, "==") && argc == 1))) {
     TyKind nrt = infer_type(c, recv);
     if (ty_is_object(nrt)) {
+      /* (boxed beside a NilClass#== of another type) */
+      TyKind nbt;
+      if (cplan_nil_object_eq_boxed(c, id, name, nrt) &&
+          infer_nil_scalar_call(c, id, nt, name, recv, nrt, &nbt)) return nbt;
       int nmi = call_target(c, id, ty_object_class(nrt), name, 0, NULL);
       if (nmi >= 0) return an_user_operator_ret(c, id, nmi, ty_object_class(nrt));
     }

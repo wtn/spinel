@@ -56301,10 +56301,14 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0 || nt_int(nt, id, "nil_split_kept", 0)) continue;
+    /* (an aliased call renamed in place: nil's arm keeps the name written, where the program gives nil a method of
+       it) */
+    const char *nilnm = nt_str(nt, id, "nil_name");
+    if (nilnm && (sp_streq(nilnm, nm) || !nil_split_prog_name(c, id, nilnm))) nilnm = NULL;
     if (!sp_streq(nm, ns_cache.items[ci].name)) {
       /* An earlier infer_type in this round may have renamed an aliased call in place. */
       always = nil_split_in_list(nil_split_always_names, nm);
-      if (!always && !nil_split_in_list(nil_split_own_names, nm)) continue;
+      if (!always && !nilnm && !nil_split_in_list(nil_split_own_names, nm)) continue;
     }
     if (always == 2 && !nil_split_prog_name(c, id, nm)) continue;
     if (nil_split_non_object_lit(nt_kind(nt, recv))) continue;
@@ -56335,7 +56339,8 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
       splat |= ak == NK_SplatNode || ak == NK_BlockArgumentNode;
     }
     if (splat) continue;
-    if (always == 2) {
+    if (nilnm) { }
+    else if (always == 2) {
       /* (the class's own method ran with a NULL self where CRuby runs NilClass's) */
       if (call_target(c, id, k, nm, 0, NULL) < 0 && call_attr_target(c, id, k, nm, 0, NULL) == 0) continue;
     } else if (!always) {
@@ -56361,6 +56366,7 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     int keep = nt_clone_subtree(nt, id);
     if (nilc < 0 || keep < 0) { nt_node_set_ref(nt, id, "receiver", recv); continue; }
     int wr = ast_lvar_write(nt, rn, recv);
+    if (nilnm) { nt_node_set_str(nt, nilc, "name", nilnm); nt_clear_builtin_call(nt, nilc); }
     nt_node_set_ref(nt, nilc, "receiver", nt_new_node(nt, "NilNode"));
     nt_node_set_ref(nt, keep, "receiver", ast_lvar_read(nt, rn));
     nt_node_set_int(nt, keep, "nil_split_kept", 1);
@@ -56368,6 +56374,9 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     int pa = ast_args(nt, &rd, 1);
     int pred = ast_call(nt, nt_new_node(nt, "NilNode"), "==", pa);
     nt_node_set_ref(nt, pred, "block", -1);
+    /* (by identity where the program gives nil an == of its own: emit_nil_split_test) */
+    int eqk = comp_core_class(c, CORE_NILCLASS);
+    if (eqk >= 0 && call_target(c, id, eqk, "==", 0, NULL) >= 0) nt_node_set_int(nt, pred, "nil_split_test", 1);
     int tst = ast_stmts(nt, &nilc, 1);
     int kst = ast_stmts(nt, &keep, 1);
     int kel = nt_new_node(nt, "ElseNode"); nt_node_set_ref(nt, kel, "statements", kst);
