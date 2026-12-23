@@ -18903,15 +18903,17 @@ int poly_recv_may_be(Compiler *c, int call, int k) {
 int poly_recv_defines(Compiler *c, int call, const char *name) {
   if (an_builtin_only_p()) return 0;   /* deriving the builtin-only answer (#3459) */
   if (cplan_core_method(c, call, CORE_OBJECT, name) >= 0) return 1;   /* every value is an Object */
-  for (int k = 0; k < c->nclasses; k++) {
+  int *ks = NULL, nk = 0, hit = 0, known = cplan_classes_answering(c, call, name, &ks, &nk);
+  for (int q = 0; q < (known ? nk : c->nclasses) && !hit; q++) {
+    int k = known ? ks[q] : q;
     if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) continue;
     if (!poly_recv_may_be(c, call, k)) continue;
-    if (call_target(c, call, k, name, CT_METHODS, NULL) >= 0) return 1;
     /* an attr_reader is the class's own method too */
     MethodLookup ml = { .def_class = -1 };
-    if (call_attr_target(c, call, k, name, 0, &ml)) return 1;
+    hit = call_target(c, call, k, name, CT_METHODS, NULL) >= 0 || call_attr_target(c, call, k, name, 0, &ml);
   }
-  return 0;
+  free(ks);
+  return hit;
 }
 /* See analyze.h. */
 int call_reaches_program_method(Compiler *c, int call) {

@@ -11941,6 +11941,38 @@ int call_attr_target(Compiler *c, int id, int cls, const char *name, unsigned fl
   MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;
   return call_target(c, id, cls, name, flags, ml) < 0 && ml->kind == ML_ATTR;
 }
+/* See call_plan.h. A pin of the call may answer for a class whose tables hold nothing, and Object's class takes the
+   top level's methods too (ct_lookup_object_top). */
+int cplan_classes_answering(Compiler *c, int id, const char *name, int **ids, int *n) {
+  *ids = NULL; *n = 0;
+  if (!name || !c->ver_built || cplan_pinned(c, id) || comp_name_reader_any(c, name) ||
+      !comp_chain_classes(c, name, 0, ids, n)) return 0;
+  int ob = comp_core_class(c, CORE_OBJECT);
+  if (ob >= 0) {
+    *ids = sp_xrealloc(*ids, sizeof **ids * (size_t)(*n + 1));
+    (*ids)[(*n)++] = ob;
+  }
+  return 1;
+}
+static int ct_int_order(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+int cplan_classes_own_cmethod(Compiler *c, int id, const char *name, int **ids, int *n) {
+  *ids = NULL; *n = 0;
+  if (!name || !c->ver_built || cplan_pinned(c, id)) return 0;
+  int nk = 0, cap = 0, *ks = NULL;
+  for (int s = an_scopes_named_first(c, name); s >= 0; s = an_scopes_named_next(c, name, s)) {
+    int k = c->scopes[s].class_id;
+    if (!c->scopes[s].is_cmethod || k < 0 || k >= c->nclasses) continue;
+    SP_VEC_ENSURE(ks, cap, nk + 1, 16);
+    ks[nk++] = k;
+  }
+  if (nk > 1) qsort(ks, (size_t)nk, sizeof *ks, ct_int_order);
+  for (int j = 0; j < nk; j++) if (!j || ks[j] != ks[j - 1]) ks[(*n)++] = ks[j];
+  *ids = ks;
+  return 1;
+}
 /* See call_plan.h. */
 int call_answers(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out) {
   MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;

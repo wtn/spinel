@@ -3781,8 +3781,10 @@ SPLICES_LIMIT ?= 2.2
 # defines class_eval by a scan of every node, each hook's edits rebuilt the
 # call-name index, and each spliced send was resolved before its name was
 # read: 3.24x, and 2.42x with the names kept for the pass, the index mended
-# and the name read first.
-CONCERN_HOOKS_LIMIT ?= 2.7
+# and the name read first. A super in a class method that bound each class's
+# method of the name, and a `K.m` that asked each class with an m, were the
+# next: 2.31x with both asked of the class.
+CONCERN_HOOKS_LIMIT ?= 2.4
 # Class-body macros (test/scale/class_macros.sh), compiled to C at N=100
 # and N=200 classes of ten calls each to a
 # superclass's define_method macro: the walk runs each call at its point and

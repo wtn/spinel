@@ -13817,10 +13817,14 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* (the builtin answer alone, an_builtin_answer, asks no candidate) */
   if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") >= 0 && !an_builtin_only &&
       poly_enum_op_for(name)) {
-    for (int k = 0; k < c->nclasses; k++) {
+    int *ks = NULL, nk = 0, hit = 0, known = cplan_classes_answering(c, id, name, &ks, &nk);
+    for (int q = 0; q < (known ? nk : c->nclasses) && !hit; q++) {
+      int k = known ? ks[q] : q;
       if (!c->classes[k].ctor_reachable) continue;
-      if (call_target(c, id, k, name, 0, NULL) >= 0) return TY_POLY;
+      hit = call_target(c, id, k, name, 0, NULL) >= 0;
     }
+    free(ks);
+    if (hit) return TY_POLY;
     /* (an Array or a Hash the program reopens, or prepends a module to, with a method of the name: its
        instances have no `new` of the program's) */
     if (an_poly_builtin_owner(c, id, name) >= 0) return TY_POLY;
@@ -13829,11 +13833,15 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      the call a dispatch there, since a non-yielding one leaves a
      block-carrying call on the builtin path entirely. */
   if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") >= 0 && !an_builtin_only) {
-    for (int k = 0; k < c->nclasses; k++) {
+    int *ks = NULL, nk = 0, hit = 0, known = cplan_classes_answering(c, id, name, &ks, &nk);
+    for (int q = 0; q < (known ? nk : c->nclasses) && !hit; q++) {
+      int k = known ? ks[q] : q;
       if (!c->classes[k].ctor_reachable) continue;
       int ymi = call_target(c, id, k, name, 0, NULL);
-      if (ymi >= 0 && c->scopes[ymi].yields) return TY_POLY;
+      hit = ymi >= 0 && c->scopes[ymi].yields;
     }
+    free(ks);
+    if (hit) return TY_POLY;
   }
   /* ...and for the Array block methods the dispatch's default arm serves
      (poly_ary_blk_default_name), any candidate makes the call a dispatch:
@@ -13841,10 +13849,14 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      answer of another type (a Symbol into an Array pointer) */
   if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") >= 0 && !an_builtin_only &&
       poly_ary_blk_default_name(name, argc)) {
-    for (int k = 0; k < c->nclasses; k++) {
+    int *ks = NULL, nk = 0, hit = 0, known = cplan_classes_answering(c, id, name, &ks, &nk);
+    for (int q = 0; q < (known ? nk : c->nclasses) && !hit; q++) {
+      int k = known ? ks[q] : q;
       if (!c->classes[k].ctor_reachable) continue;
-      if (call_target(c, id, k, name, 0, NULL) >= 0) return TY_POLY;
+      hit = call_target(c, id, k, name, 0, NULL) >= 0;
     }
+    free(ks);
+    if (hit) return TY_POLY;
     /* (a Hash or a Range the program reopens with the method has
        instances with no `new` of the program's: a Hash literal beside
        the Array) */

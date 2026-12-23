@@ -25501,13 +25501,16 @@ static int bind_dynamic_class_call(Compiler *c, int id, int recv, const char *na
   /* (a boxed receiver may hold a class too: its `new` switch calls the
      class's own self.new as a typed one does, dnew_share) */
   if (crt == TY_CLASS || (crt == TY_POLY && is_new_name(name))) {
-    int bound_any = 0;
-    for (int k = 0; k < c->nclasses; k++) {
+    int bound_any = 0, *ks = NULL, nk = 0;
+    int known = !is_new_name(name) && cplan_classes_own_cmethod(c, id, name, &ks, &nk);
+    for (int q = 0; q < (known ? nk : c->nclasses); q++) {
+      int k = known ? ks[q] : q;
       /* (a class the call cannot reach binds nothing) */
       int cmi = is_new_name(name) && (cls_fact_excludes_class_value(c, recv, k) || !dynamic_new_may_reach(c, id, k)) ? -1
               : cplan_cmethod_target(c, id, k, name, CT_OWN);
       if (cmi >= 0) { *changed |= bind_call_params(c, id, cmi); bound_any = 1; }
     }
+    free(ks);
     if (bound_any && crt == TY_CLASS) return 1;
   }
   return splat && !aref;

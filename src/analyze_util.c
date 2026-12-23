@@ -5558,6 +5558,13 @@ static int yvt_poly_recv_may_reach(Compiler *c, int cid, int mi) {
    is an initialize that yields. yvt_reaches reads the answer for that method
    alone, and asks itself for any other (a collector nested in the query,
    yield_block_tails through a receiver's inference, asks of its own). */
+/* A bare call written in a class body runs on the class: is mi a class method of a class that is neither it nor above
+   it? Asked before the call is resolved, for the copies of an extended module's method each class has. */
+static int yvt_body_call_elsewhere(Compiler *c, int cid, const Scope *m) {
+  if (!m->is_cmethod || m->class_id < 0 || nt_ref(c->nt, cid, "receiver") >= 0) return 0;
+  int k = comp_scope_of(c, cid)->name ? -1 : self_class_body(c, cid);
+  return k >= 0 && k != m->class_id && !is_descendant(c, k, m->class_id);
+}
 static int yvt_reaches(Compiler *c, int cid, int mi) {
   /* A `new` on a cycle of constructors hands its block to the initialize's
      proc-form clone as a proc (ctor_site_on_cycle), so it is no site of the
@@ -5568,6 +5575,7 @@ static int yvt_reaches(Compiler *c, int cid, int mi) {
   if (m->ctor_cycle && m->class_id >= 0 && !c->classes[m->class_id].is_struct &&
       is_initialize_name(comp_scope_user_name(m)) && ctor_site_on_cycle(c, cid, mi))
     return 0;
+  if (yvt_body_call_elsewhere(c, cid, m)) return 0;
   if (yvt_callee_index(c, cid) == mi) return 1;
   /* the rest is a `new` reaching an initialize: the method's side first,
      before the site's fields are read (every site asks this of every

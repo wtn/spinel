@@ -41198,10 +41198,8 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
 }
 
 /* Propagate nilable-scalar marks through call arguments, block params, and destructuring. */
-static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth, int nimeth,
-                                           int **cm_cls_p, int *cm_cap_p) {
+static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth, int nimeth) {
   const NodeTable *nt = c->nt;
-  int *cm_cls = *cm_cls_p, cm_cap = *cm_cap_p;
   int *caps = NULL, ncaps = -1;
   int changed = 0;
   /* A PARAMETER bound from such a value carries nil into the callee,
@@ -41311,29 +41309,12 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
     else if (recv >= 0 && cn && nt_ref(nt, id, "arguments") >= 0 &&
              (infer_type(c, recv) == TY_CLASS || infer_type(c, recv) == TY_POLY)) {
       /* (only a class with a class-side scope of the name, or a pin of the call, answers CT_OWN: asking every class for each such call was a twentieth of a large program's compile) */
-      if (!c->ver_built || cplan_pinned(c, id))
-        for (int k = 0; k < c->nclasses; k++) {
-          int cmi = call_target(c, id, k, cn, CT_OWN | CT_CMETHOD, NULL);   /* an inherited one is its definer's */
-          if (cmi >= 0) changed |= mark_nullable_params_of_call(c, id, cmi);
-        }
-      else {
-        int nk = 0;
-        for (int s = an_scopes_named_first(c, cn); s >= 0; s = an_scopes_named_next(c, cn, s)) {
-          int sk = c->scopes[s].class_id;
-          if (!c->scopes[s].is_cmethod || sk < 0 || sk >= c->nclasses) continue;
-          if (nk == cm_cap) {
-            cm_cap = cm_cap ? 2 * cm_cap : 16;
-            cm_cls = sp_xrealloc(cm_cls, sizeof(int) * (size_t)cm_cap);
-          }
-          cm_cls[nk++] = sk;
-        }
-        if (nk > 1) qsort(cm_cls, (size_t)nk, sizeof(int), qc_int_order);
-        for (int j = 0; j < nk; j++) {
-          if (j > 0 && cm_cls[j] == cm_cls[j - 1]) continue;
-          int cmi = call_target(c, id, cm_cls[j], cn, CT_OWN | CT_CMETHOD, NULL);   /* an inherited one is its definer's */
-          if (cmi >= 0) changed |= mark_nullable_params_of_call(c, id, cmi);
-        }
+      int *ks = NULL, nk = 0, known = cplan_classes_own_cmethod(c, id, cn, &ks, &nk);
+      for (int q = 0; q < (known ? nk : c->nclasses); q++) {
+        int cmi = call_target(c, id, known ? ks[q] : q, cn, CT_OWN | CT_CMETHOD, NULL);   /* an inherited one is its definer's */
+        if (cmi >= 0) changed |= mark_nullable_params_of_call(c, id, cmi);
       }
+      free(ks);
     }
     /* UnboundMethod#bind_call puts self before the actual arguments.
        Use the same slice as bind_unbound_invocation, including self for
@@ -41498,8 +41479,6 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
       if (tl && (ty_is_int_or_float(tl->type)) && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
     }
   }
-  *cm_cls_p = cm_cls;
-  *cm_cap_p = cm_cap;
   return changed;
 }
 
@@ -41567,7 +41546,6 @@ static void nn_marks_moved(Compiler *c, NnMarkSig *g) {
 }
 static void mark_nullable_int_locals(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int *cm_cls = NULL, cm_cap = 0;
   NnMarkSig nn_sig = { 0 };
   nn_marks_take(c, &nn_sig);
   /* A scalar local a read can reach before any write starts as its nil and
@@ -42005,7 +41983,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       if (!ty_is_int_or_float(ci->cvar_types[cv])) continue;
       ci->cvar_nullable_int[cv] = 1; changed = 1;
     }
-    changed |= mark_nullable_param_block_round(c, imeth, nimeth, &cm_cls, &cm_cap);
+    changed |= mark_nullable_param_block_round(c, imeth, nimeth);
     nn_marks_moved(c, &nn_sig);
     if (!changed) { converged = 1; break; }
   }
@@ -42018,7 +41996,7 @@ static void mark_nullable_int_locals(Compiler *c) {
      this firing means a marking arm that is not monotone -- worth a bug
      report. */
   free(nn_sig.scope); free(nn_sig.cls);
-  free(imeth); free(cm_cls);
+  free(imeth);
   if (!converged) {
     fprintf(stderr, "spinel: internal: nilable-scalar marking did not converge in "
                     "%ld rounds; refusing to emit (a slot that can hold nil would be "

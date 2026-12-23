@@ -612,6 +612,12 @@ int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *s
    ask: call_target's answer has no scope and its kind is ML_ATTR? *out
    (optional) is call_target's, so def_class names the class declaring it. */
 int call_attr_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out);
+/* The classes call_target may find a method or an accessor of call id's name on, asked of an instance of each: 1 and
+   their list in *ids (to free, of *n, in no order, one perhaps twice), or 0 where the tables cannot tell and every
+   class is to be asked. */
+int cplan_classes_answering(Compiler *c, int id, const char *name, int **ids, int *n);
+/* ...the same for a class method of each class's own (CT_OWN | CT_CMETHOD), in the classes' order, each once. */
+int cplan_classes_own_cmethod(Compiler *c, int id, const char *name, int **ids, int *n);
 /* Does a method or an attribute answer this ask (call_target's scope, or
    ML_ATTR)? Its negation is "nothing of the program's answers". */
 int call_answers(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out);

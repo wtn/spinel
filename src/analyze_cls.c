@@ -61,7 +61,7 @@
 #define CF_SUPER_CHAIN 64   /* the classes a super's chain holds where it is narrowed to them (cf_super_chain) */
 #define CF_WHY_CAP (-1)
 
-typedef struct { int cls; unsigned hash; const char *name; int el; } CFEntry;
+typedef struct { int cls; unsigned hash; const char *name; int el, seen; } CFEntry;   /* (seen: cf_join_el) */
 typedef struct {
   const char *name;
   int *mi; int n;
@@ -84,6 +84,7 @@ typedef struct {
   unsigned char *k_flags; /* per class k: bit 0=inst/rd, 1=cm, 2=wr, 3=sg */
   int *k_mi;              /* !versioned: per class k: scope >=0, -1 none, -2 ML_ATTR, -3 fallback to call_target */
   int *k_cm;              /* !versioned && !elab_method_versions: per class k: cmethod scope >=0, -1 none */
+  struct CFSuperAt { int key, i; } *sup[2];   /* cf_super_targets: mi's and cmi's places by class, made at the first super */
 } CFByName;
 
 /* Immutable program-level tables shared across all three cf_solve walks in an_cls_facts */
@@ -155,6 +156,8 @@ typedef struct CF {
   int *ret_n, **ret_pos;                /* per scope: the arity every return of it has, 0 if none, -1 if they differ (cf_ret_arity); the values at each position */
   int *def_mi;                         /* DefNode -> scope */
   CFEntry *ent; int ent_cap, ent_n;     /* (key, name) slots */
+  CFEntry *elog; int nelog, celog;      /* the same slots in the order they were made */
+  int every_class;                      /* cf_every_class's set */
   int *own, *desc, *fam;                /* per class: {k + its singleton classes}, its subtree, its family key */
   unsigned char *mod;                   /* per class: a module */
   unsigned char *has_super;             /* per scope: a super in it, which hands the block on */
@@ -638,7 +641,8 @@ static int cf_mark(CF *f, unsigned long long key) {
   }
   size_t mask = f->ehcap - 1;
   size_t h = cf_eh_hash(key, mask);
-  while (f->eh[h]) { if (f->eh[h] == key) return 0; h = (h + 1) & mask; }
+  NT_WORK();
+  while (f->eh[h]) { NT_WORK(); if (f->eh[h] == key) return 0; h = (h + 1) & mask; }
   f->eh[h] = key; f->ehn++;
   return 1;
 }
@@ -865,6 +869,7 @@ static void cf_drain(CF *f) {
     f->sent[x] = sx ^ CF_EMPTY; f->sentp[x] = f->ptop[x];
     for (int i = 0; (dosets || nd) && i < f->nsucc[x]; i++) {
       int y = f->succ[x][i];
+      NT_WORK();
       if (dosets) {
         int u = cf_union(f, f->set[y], sx);
         if (u != f->set[y]) {
@@ -896,6 +901,7 @@ static void cf_drain(CF *f) {
 /* an edge src -> dst, once */
 static void cf_edge(CF *f, int src, int dst) {
   if (src < 0 || dst < 0 || src == dst) return;
+  NT_WORK();
   /* Edges incident to an o < 64 object's contents hub are deduplicated in O(1)
      via oe_out[src] / oe_in[dst] without hashing into f->eh. */
   if (f->cont_obj[dst]) {
@@ -1145,26 +1151,37 @@ static int cf_entry(CF *f, int cls, const char *name) {
   char *own = sp_xstrdup(name);
   f->ent[j].cls = cls; f->ent[j].hash = h; f->ent[j].name = own; f->ent[j].el = cf_new_el(f);
   f->ent_n++;
+  SP_VEC_ENSURE(f->elog, f->celog, f->nelog + 1, 256);
+  f->elog[f->nelog++] = f->ent[j];
   return f->ent[j].el;
 }
-/* is there a (key, name) slot already? */
-static int cf_entry_has(CF *f, int cls, const char *name) {
-  if (!name || !f->ent_cap) return 0;
+/* the index of the (key, name) slot there is already, or -1 */
+static int cf_entry_at(CF *f, int cls, const char *name) {
+  if (!name || !f->ent_cap) return -1;
   unsigned h = cf_ent_hash(cls, name);
   unsigned mask = (unsigned)(f->ent_cap - 1);
   unsigned j = h & mask;
   while (f->ent[j].name) {
     if (f->ent[j].hash == h && f->ent[j].cls == cls &&
-        (f->ent[j].name == name || sp_streq(f->ent[j].name, name))) return 1;
+        (f->ent[j].name == name || sp_streq(f->ent[j].name, name))) return (int)j;
     j = (j + 1) & mask;
   }
-  return 0;
+  return -1;
 }
+static int cf_entry_has(CF *f, int cls, const char *name) { return cf_entry_at(f, cls, name) >= 0; }
 #define CF_K_MAIN  (-1)
 #define CF_K_CVAR  (-2)
 #define CF_K_GVAR  (-3)
 #define CF_K_CONST (-4)
 #define CF_K_CONSTW (-5)   /* a constant the program writes (by its last segment) */
+/* (below each class's own key) what the calls that name no class read or write: the constants, an ivar's reads, its writes */
+#define CF_K_CGET   (INT_MIN)
+#define CF_K_IVGET  (INT_MIN + 1)
+#define CF_K_IVSET  (INT_MIN + 2)
+/* what the module functions of a name answer, and what their calls hand them (cf_modfn_bind) */
+#define CF_K_MODRET (INT_MIN + 3)
+#define CF_K_MODARG (INT_MIN + 4)
+#define CF_MODFN_ARGS 8
 
 /* a method the compiler supplies (builtins/ .rb files, spliced in and marked
    node_bi; a desugar's synthesized def): calls the desugars make reach it
@@ -1492,14 +1509,63 @@ static int cf_super_chain(CF *f, int k, int *ch, int cap) {
   }
   return n;
 }
-/* ...may that super reach method t: one of a class on the chain (ch, n long), or of what the tables may hold off it
-   (a module's own, a builtin class's reopening, a top-level def) */
-static int cf_super_reaches(CF *f, int t, const int *ch, int n) {
+/* ...the same for a super in a class method of k, a class or a module: the class methods of the name on k's chain, where
+   an extended module's stand as copies of the class that extends it */
+static int cf_super_chain_c(CF *f, int k, int *ch, int cap) {
   Compiler *c = f->c;
-  int k = c->scopes[t].class_id;
-  if (k < 0 || k >= c->nclasses || c->classes[k].is_builtin_const || f->mod[k]) return 1;
-  for (int i = 0; i < n; i++) if (ch[i] == k) return 1;
-  return 0;
+  if (k < 0 || k >= c->nclasses || comp_class_anonymous(c, k)) return 0;
+  if (!f->mod[k]) return cf_super_chain(f, k, ch, cap);
+  ch[0] = k;
+  return 1;
+}
+/* The class method t is reached through, or -1 for one that such a super reaches whatever its chain: what the tables
+   may hold off the chain (an instance method: a module's own; a builtin class's reopening, a top-level def) */
+static int cf_super_key(CF *f, int t, int cside) {
+  Compiler *c = f->c;
+  const Scope *s = &c->scopes[t];
+  int k = s->class_id;
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_builtin_const) return -1;
+  if (cside ? c->classes[k].is_singleton_of || s->is_module_function : f->mod[k]) return -1;
+  return k;
+}
+static int cf_super_at_cmp(const void *a, const void *b) {
+  const struct CFSuperAt *x = a, *y = b;
+  return x->key != y->key ? (x->key > y->key) - (x->key < y->key) : (x->i > y->i) - (x->i < y->i);
+}
+/* The methods of the name b lists on a side that a super may reach, as places in that list, in its order: those of the
+   classes on the chain (ch, nch long; on the class side the modules they extend too) and those with no key. */
+static int cf_super_targets(CF *f, CFByName *b, int cside, const int *ch, int nch, int **out) {
+  Compiler *c = f->c;
+  const int *mis = cside ? b->cmi : b->mi;
+  int nmis = cside ? b->ncm : b->n, n = 0, cap = 0, *v = NULL;
+  if (!b->sup[cside]) {
+    struct CFSuperAt *at = b->sup[cside] = sp_xmalloc(sizeof *at * (size_t)(nmis + 1));
+    for (int i = 0; i < nmis; i++) at[i] = (struct CFSuperAt){ cf_super_key(f, mis[i], cside), i };
+    if (nmis > 1) qsort(at, (size_t)nmis, sizeof *at, cf_super_at_cmp);
+  }
+  const struct CFSuperAt *at = b->sup[cside];
+  for (int q = -1; q < nch; q++) {
+    int next = q >= 0 && cside ? c->classes[ch[q]].nextended_mods : 0;
+    for (int e = -1; e < next; e++) {
+      int key = q < 0 ? -1 : e < 0 ? ch[q] : c->classes[ch[q]].extended_mods[e];
+      if (e >= 0 && (key < 0 || key >= c->nclasses || !f->mod[key])) continue;
+      int lo = 0, hi = nmis;
+      while (lo < hi) { int mid = (lo + hi) / 2; if (at[mid].key < key) lo = mid + 1; else hi = mid; }
+      for (; lo < nmis && at[lo].key == key; lo++) {
+        NT_WORK();
+        SP_VEC_ENSURE(v, cap, n + 1, 8);
+        v[n++] = at[lo].i;
+      }
+    }
+  }
+  if (n > 1) {
+    qsort(v, (size_t)n, sizeof *v, cf_int_cmp);
+    int m = 1;
+    for (int i = 1; i < n; i++) if (v[i] != v[m - 1]) v[m++] = v[i];
+    n = m;
+  }
+  *out = v;
+  return n;
 }
 static int cf_is_dyn(CF *f, const char *name) {
   if (f->dyn_all || f->ndsend) return 1;
@@ -5125,14 +5191,29 @@ static void cf_modfn_bind(CF *f, int v, const char *nm, const int *argv, int arg
     qsort(f->bn_names, (size_t)f->nbn_names, sizeof *f->bn_names, cf_bn_cmp);
   }
   if (!bsearch(&nm, f->bn_names, (size_t)f->nbn_names, sizeof *f->bn_names, cf_bn_cmp)) return;
+  /* (what they answer goes through one element for the name, and what a call hands each position through one for the
+     calls of as many plain arguments: n calls of n methods made n * n edges) */
+  int answered = cf_entry_has(f, CF_K_MODRET, nm), ret = cf_entry(f, CF_K_MODRET, nm);
+  int at[CF_MODFN_ARGS], joined = argc <= CF_MODFN_ARGS && strlen(nm) < 200, bound = argc == 0;
+  if (joined) joined = !nt_argv_has(f->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS | NT_ARG_FORWARDING);
+  for (int i = 0; joined && i < argc; i++) {
+    char key[224];
+    snprintf(key, sizeof key, "%d/%d %s", i, argc, nm);
+    bound = cf_entry_has(f, CF_K_MODARG, key);
+    at[i] = cf_entry(f, CF_K_MODARG, key);
+    cf_flow(f, argv[i], at[i]);
+  }
+  cf_flow(f, ret, v);
+  if (answered && joined && bound && blk < 0) return;
   CFByName *b = cf_byname(f, nm);
   for (int side = 0; side < 2; side++)
     for (int i = 0; i < (side ? b->ncm : b->n); i++) {
       int mi = side ? b->cmi[i] : b->mi[i];
       if (!c->scopes[mi].is_module_function && !f->byname[mi]) continue;
-      cf_bind_args(f, mi, argv, argc);
+      if (!joined) cf_bind_args(f, mi, argv, argc);
+      else if (!bound) cf_bind_args(f, mi, at, argc);
       cf_bind_block(f, mi, blk);
-      cf_flow(f, f->ret_el[mi], v);
+      if (!answered) cf_flow(f, f->ret_el[mi], ret);
     }
 }
 /* desugar_builtins gives each call of an Enumerable method a copy of the
@@ -5173,9 +5254,24 @@ static int cf_name_in(const char *nm, const char *const *names) {
    walk cannot follow hands out */
 static int cf_every_class(CF *f) {
   Compiler *c = f->c;
+  if (f->every_class >= 0) return f->every_class;
   int b = cf_tb(f, 0);
   for (int k = 0; k < c->nclasses; k++) cf_tb_bit(f, b, k + c->nclasses);
-  return cf_union(f, cf_pool_tb(f, b, 0, 0), cf_bv_set(f));
+  return f->every_class = cf_union(f, cf_pool_tb(f, b, 0, 0), cf_bv_set(f));
+}
+/* The element the slots a call reads by name flow to, one for all such calls: every constant's (const_get, iv NULL), or
+   the ivar iv's of every class of the program ("" for each ivar's). Each slot is joined once, when it is first seen. */
+static int cf_join_el(CF *f, const char *iv) {
+  const char *key = iv ? iv : "";
+  int cls = iv ? CF_K_IVGET : CF_K_CGET, el = cf_entry(f, cls, key), at = cf_entry_at(f, cls, key);
+  for (int i = f->ent[at].seen; i < f->nelog; i++) {
+    const CFEntry *e = &f->elog[i];
+    NT_WORK();
+    if (iv ? e->cls >= 0 && e->name[0] == '@' && e->name[1] != '@' && (!*iv || sp_streq(e->name, iv)) : e->cls == CF_K_CONST)
+      cf_flow(f, e->el, el);
+  }
+  f->ent[at].seen = f->nelog;
+  return el;
 }
 /* ...as the value of a reflection (superclass) and the elements of one that
    answers an Array of them (ancestors, subclasses; the undirected walk holds
@@ -5421,16 +5517,14 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
   }
   if (sp_streq(nm, "const_get")) {
     cf_add_set(f, v, every);
-    for (int i = 0; i < f->ent_cap; i++) if (f->ent[i].name && f->ent[i].cls == CF_K_CONST) cf_flow(f, f->ent[i].el, v);
+    cf_flow(f, cf_join_el(f, NULL), v);
     return;
   }
   if (sp_streq(nm, "instance_variable_get")) {
     cf_add_set(f, v, cf_bv_set(f));
     cf_edge(f, f->rtc, v);
     const char *lit = cf_ivar_lit(f, v);
-    for (int i = 0; i < f->ent_cap; i++)
-      if (f->ent[i].name && f->ent[i].cls >= 0 && f->ent[i].name[0] == '@' && f->ent[i].name[1] != '@' &&
-          (!lit || sp_streq(f->ent[i].name, lit))) cf_flow(f, f->ent[i].el, v);
+    cf_flow(f, cf_join_el(f, lit ? lit : ""), v);
     return;
   }
   if (cf_name_in(nm, execs)) {
@@ -6614,7 +6708,7 @@ static void cf_node(CF *f, int v) {
     /* the ancestors' methods of the name: by name, which is a superset, narrowed to the chain of a class's own
        method (cf_super_chain): n classes' supers of a name, a guarded mixin's arms, bound n * n methods */
     CFByName *b = cf_byname(f, s->name);
-    int ch[CF_SUPER_CHAIN], nch = s->is_cmethod ? 0 : cf_super_chain(f, s->class_id, ch, CF_SUPER_CHAIN);
+    int ch[CF_SUPER_CHAIN], nch = s->is_cmethod ? cf_super_chain_c(f, s->class_id, ch, CF_SUPER_CHAIN) : cf_super_chain(f, s->class_id, ch, CF_SUPER_CHAIN);
     int argv2[256], argc2 = 0;
     if (k == NK_SuperNode) {
       int a = nt_ref(nt, v, "arguments"), an = 0;
@@ -6623,9 +6717,11 @@ static void cf_node(CF *f, int v) {
     }
     const int *mis = s->is_cmethod ? b->cmi : b->mi;
     int nmis = s->is_cmethod ? b->ncm : b->n;
+    int *at = NULL;
+    if (nch) nmis = cf_super_targets(f, b, s->is_cmethod != 0, ch, nch, &at);
     for (int i = 0; i < nmis; i++) {
-      int t = mis[i];
-      if (t == mi || (nch && !cf_super_reaches(f, t, ch, nch))) continue;
+      int t = mis[nch ? at[i] : i];
+      if (t == mi) continue;
       cf_flow(f, f->ret_el[t], v);
       if (k == NK_SuperNode) cf_bind_args(f, t, argv2, argc2);
       else {
@@ -6642,6 +6738,7 @@ static void cf_node(CF *f, int v) {
         cf_add_set(f, f->yval_el[t], cf_bk_any(f));   /* (the child's block value is not read where it does not yield) */
       }
     }
+    free(at);
     /* The methods above are every method of the name, a superset of the
        ancestors'. When no ancestor of the program's own (the superclass
        chain, the modules the class includes) has the name, the super runs
@@ -7119,11 +7216,14 @@ static int cf_in_exec_block(CF *f, int v) {
    every class, the class-level ones and main's */
 static void cf_ivar_write_any(CF *f, const char *name, int v) {
   if (!name) return;
-  for (int k = 0; k < f->c->nclasses; k++) {
-    if (!f->mod[k]) cf_flow(f, v, cf_entry(f, f->fam[k], name));
-    cf_flow(f, v, cf_entry(f, -(k + 2), name));
+  /* (one element for the writes of the name, which the slots take once) */
+  int made = cf_entry_has(f, CF_K_IVSET, name), all = cf_entry(f, CF_K_IVSET, name);
+  cf_flow(f, v, all);
+  for (int k = 0; !made && k < f->c->nclasses; k++) {
+    if (!f->mod[k]) cf_flow(f, all, cf_entry(f, f->fam[k], name));
+    cf_flow(f, all, cf_entry(f, -(k + 2), name));
   }
-  cf_flow(f, v, cf_entry(f, CF_K_MAIN, name));
+  if (!made) cf_flow(f, all, cf_entry(f, CF_K_MAIN, name));
 }
 
 /* The scopes that hold a super that passes on the method's own block (a bare `super`, or one with arguments
@@ -7569,7 +7669,7 @@ static void cf_shared_free(CFShared *sh) {
     CFByName *e = sh->bn[k];
     free((char *)e->name); free(e->mi); free(e->cmi); free(e->rd); free(e->wr); free(e->sg);
     free(e->inst_mi); free(e->inst_rep); free(e->cm_rep); free(e->mod_mi); free(e->mod_rep);
-    free(e->k_flags); free(e->k_mi); free(e->k_cm);
+    free(e->k_flags); free(e->k_mi); free(e->k_cm); free(e->sup[0]); free(e->sup[1]);
     free(e);
   }
   free(sh->bn);
@@ -7582,7 +7682,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
   mtab_enter(c);   /* (the class facts ask every class, as the candidates do) */
   memset(&f, 0, sizeof f);
   f.sh = sh;
-  f.rt_obj = f.rtc = f.rvis = f.dynarg = f.throw_el = f.fwd_el = f.every = -1;   /* (made below, in directed mode: none until then) */
+  f.rt_obj = f.rtc = f.rvis = f.dynarg = f.throw_el = f.fwd_el = f.every = f.every_class = -1;   /* (made below, in directed mode: none until then) */
   f.all_data_hub = f.all_each_hub = f.all_user_each_hub = -1;
   f.directed = directed != 0;
   f.closed = directed == 1;
@@ -8019,7 +8119,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
   sp_strint_free_owned(&f.okey);
   free(f.def_mi); free(f.why); free(f.why_el); free(f.usz); free(f.uev); free(f.open); free(f.exec_esc); free(f.exec_blk); free(f.self_el); free(f.own); free(f.desc); free(f.ivr_cls); free(f.dyn); anh_free(&f.dyn_names); free(f.yval_used);
   for (int k = 0; k < f.ent_cap; k++) free((char *)f.ent[k].name);
-  free(f.ent);
+  free(f.ent); free(f.elog);
   free(f.data_hub); free(f.each_hub); free(f.pool_dh); free(f.pool_eh); free(f.pool_pr); free(f.pool_pr_e);
   if (flow_env) fprintf(stderr, "cls-flow-stats: elements %d objects %d edges %ld pts-adds %ld drain-visits %ld rounds %d\n", f.nel, f.nobj, f.st_edges, f.st_pts, f.st_drain, f.round + 1);
   if (directed) {
