@@ -2691,6 +2691,116 @@ int desugar_file_constants(Compiler *c) {
   return changed;
 }
 
+/* The defs a block run by instance_eval would put on the receiver: those of
+   its body and of the blocks in it, not those of a class, a module or a
+   class builder's block there. */
+static void ied_proc_defs(const NodeTable *nt, int n, int **out, int *cnt, int *cap) {
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) {
+    if (*cnt == *cap) *out = sp_xrealloc(*out, sizeof **out * (size_t)(*cap = *cap ? *cap * 2 : 8));
+    (*out)[(*cnt)++] = n;
+    return;
+  }
+  if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (nm && (is_new_name(nm) || sp_streq(nm, "define") || is_class_eval_family(nm) || is_instance_eval_family(nm))) return;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) ied_proc_defs(nt, ch, out, cnt, cap); }
+}
+/* Is def d's name used anywhere but in block blk: a call of it, or a Symbol
+   or String of it that a send or respond_to? may take? A name the runtime
+   calls by itself (to_s, ==) is used wherever it is defined. */
+static int ied_name_used_outside(Compiler *c, const int *par, int n0, int blk, int d) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, d, "name");
+  if (!nm || method_name_implicitly_invoked(nm)) return 1;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *v = k == NK_CallNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value")
+                  : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+    if (!v || !sp_streq(v, nm)) continue;
+    int p = id;
+    while (p >= 0 && p != blk) p = par[p];
+    if (p < 0) return 1;
+  }
+  return 0;
+}
+/* Does the Proc that `&x` of call id hands on come from a block whose def is
+   used outside it? x is the block parameter of the def around id (an
+   anonymous `&` too): the blocks are those the calls of that def give it,
+   followed through the defs that hand their own on. */
+static int ied_block_arg_defines(Compiler *c, const int *par, int n0, int id, unsigned char *seen) {
+  const NodeTable *nt = c->nt;
+  int x = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
+  int d = par[id];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode && !nt_is_class_or_mod_kind(nt_kind(nt, d))) d = par[d];
+  if (d < 0 || nt_kind(nt, d) != NK_DefNode || seen[d]) return 0;
+  int pm = nt_ref(nt, d, "parameters"), bp = pm >= 0 ? nt_ref(nt, pm, "block") : -1;
+  if (bp < 0) return 0;
+  const char *bn = nt_str(nt, bp, "name"), *xn = x >= 0 ? nt_str(nt, x, "name") : NULL;
+  if (x >= 0 && (nt_kind(nt, x) != NK_LocalVariableReadNode || !bn || !xn || !sp_streq(bn, xn))) return 0;
+  const char *dn = nt_str(nt, d, "name");
+  if (!dn) return 0;
+  if (sp_streq(dn, "initialize")) dn = "new";
+  seen[d] = 1;
+  for (int call = 0; call < n0; call++) {
+    if (nt_kind(nt, call) != NK_CallNode) continue;
+    const char *cn = nt_str(nt, call, "name");
+    int blk = nt_ref(nt, call, "block");
+    if (!cn || blk < 0 || !sp_streq(cn, dn)) continue;
+    if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
+      if (ied_block_arg_defines(c, par, n0, call, seen)) return 1;
+      continue;
+    }
+    int *defs = NULL, nd = 0, cap = 0, used = 0;
+    ied_proc_defs(nt, nt_ref(nt, blk, "body"), &defs, &nd, &cap);
+    for (int i = 0; i < nd && !used; i++) used = ied_name_used_outside(c, par, n0, blk, defs[i]);
+    free(defs);
+    if (used) return 1;
+  }
+  return 0;
+}
+/* Is self main where node id stands: at the top level, or in a def there? */
+static int ied_self_is_main(const NodeTable *nt, const int *par, int id) {
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_BlockNode) return 0;
+    if (k == NK_DefNode && nt_ref(nt, p, "receiver") >= 0) return 0;
+  }
+  return 1;
+}
+/* `recv.instance_eval(&b)` (and instance_exec, or either sent by name): CRuby
+   puts a def of the Proc's block on recv; spinel defines it where the block is
+   written. Refused where that shows. */
+static void refuse_instance_eval_proc_defs(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int n0 = nt->count;
+  const int *par = NULL;
+  unsigned char *seen = NULL;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block");
+    if (!nm || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+    if (is_send_family(nm)) nm = call_sent_name(nt, id, NULL);
+    if (!nm || !(sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec"))) continue;
+    if (!par) {
+      par = nt_parents(nt);
+      seen = sp_xmalloc((size_t)n0);
+    }
+    int recv = nt_ref(nt, id, "receiver");
+    if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && ied_self_is_main(nt, par, id)) continue;
+    memset(seen, 0, (size_t)n0);
+    if (ied_block_arg_defines(c, par, n0, id, seen))
+      unsupported_feature_collect(c, id, "a def in a block handed to instance_eval as `&b` is not supported: "
+                                         "it would not be the receiver's method. Pass the receiver to the block "
+                                         "and define the method on it (`def obj.m`)");
+  }
+  free(seen);
+}
+
 /* A def in an instance_eval or instance_exec block defines a singleton
    method of the receiver; the walk records it on the class's singleton
    (elab_def_definee) and the scope pass places it there. That holds for a
@@ -2702,6 +2812,7 @@ int refuse_instance_eval_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   if (program_defines_name(nt, n0, "instance_eval") || program_defines_name(nt, n0, "instance_exec")) return 0;
+  refuse_instance_eval_proc_defs(c);
   /* the class body a call is a direct statement of: its header */
   int *body_of = sp_xcalloc((size_t)n0 + 1, sizeof(int));
   for (int id = 0; id < n0; id++) {
