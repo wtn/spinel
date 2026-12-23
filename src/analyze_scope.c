@@ -13780,7 +13780,8 @@ int module_alias_def_source(Compiler *c, int mod_id, int an, const char *nw, con
   if (ndefs != 1) return -1;
   int dn = c->scopes[src].def_node;
   if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || dn > an || alias_def_names_itself(nt, dn)) return -1;
-  NT_FOREACH_KIND(nt, NK_ModuleNode, d) {
+  /* (Module is reopened as a class) */
+  NT_FOREACH_KIND(nt, mod_id == module_reopen_class(c) ? NK_ClassNode : NK_ModuleNode, d) {
     int b = nt_ref(nt, d, "body"), bn = 0;
     const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
     int sa = 0, sd = 0;
@@ -14410,6 +14411,9 @@ void register_extends(Compiler *c) {
   cell_writes_defer(c);
   extend_ancestry_cells(c);
   int cls_mod = comp_core_class(c, CORE_CLASS_REOPEN), mod_mod = module_reopen_class(c);
+  /* (an alias a Class or Module reopening makes is a method of each class or module, as the def it names is) */
+  if (mod_mod >= 0) ensure_module_alias_defs(c, mod_mod);
+  if (cls_mod >= 0) ensure_module_alias_defs(c, cls_mod);
   int nseen = 0, nuncond = 0, nseen_prep = 0, capseen = 8, capseen_prep = 8;
   int *seen = sp_xmalloc(sizeof(int) * (size_t)capseen);
   int *uncond_seen = sp_xmalloc(sizeof(int) * (size_t)capseen);

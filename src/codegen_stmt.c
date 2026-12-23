@@ -18138,6 +18138,17 @@ static int class_body_name_undefined(Compiler *c, const char *nm) {
   return !defined;
 }
 
+/* Does a reopening of a class each class is an instance of make an alias nm? */
+static int class_body_names_root_alias(Compiler *c, const char *nm) {
+  static const int cores[] = { CORE_CLASS_REOPEN, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (size_t i = 0; nm && i < sizeof cores / sizeof *cores; i++) {
+    int k = comp_core_class(c, cores[i]);
+    for (int a = 0; k >= 0 && a < c->classes[k].naliases; a++)
+      if (!c->classes[k].alias_sg[a] && c->classes[k].alias_new[a] && sp_streq(c->classes[k].alias_new[a], nm)) return 1;
+  }
+  return 0;
+}
+
 /* Run class-body removal checks and edits in argument order. */
 static void emit_class_removes(Compiler *c, int ci, int call, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
@@ -18289,6 +18300,10 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
                    cn, ci >= 0 && comp_class_is_module(c, &c->classes[ci]) ? "module" : "class", rn ? rn : "Object");
         continue;
       }
+      /* an alias a reopening of Class, Module, Object or Kernel makes is a
+         method of the class, not a declaration: one that resolved to no
+         method is refused where it runs */
+      if (!executable && class_body_names_root_alias(c, cn)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       if (!executable) {
         /* In `private def m`, the def runs before the visibility word.
            Retire any runtime edits just as for a standalone def. */

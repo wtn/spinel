@@ -1,0 +1,20 @@
+[M, :a, nil, nil]
+[2]
+[M, :b, [2], nil]
+3
+[M, :c, 3, 1]
+[C, :d, nil, 4]
+[C, :e, nil, nil]
+[C, :f, nil, nil]
+[5, 1, false]
+[6, 7, 8]
+[:h, 1, false]
+:shared
+[C, :g, nil, nil]
+[D, :g, nil, nil]
+[M, :i, nil, nil]
+[9, 1, false]
+true
+false
+[:own, :j]
+[:own, :k]
