@@ -16746,14 +16746,16 @@ int desugar_method_call_runtime_name(Compiler *c) {
     int cac; const int *cav = nt_call_args(nt, id, &cac);
     int *nv = (int *)malloc(sizeof(int) * (size_t)(cac + 1));
     if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    nv[0] = mav[0];
+    /* (a public_method's name is copied: the capture left behind may still be given a wrapper, whose name it takes) */
+    nv[0] = k0 == NK_SymbolNode && nt_int(nt, m, "public_capture", 0) ? nt_clone_subtree(nt, mav[0]) : mav[0];
     for (int i = 0; i < cac; i++) nv[i + 1] = cav[i];
     int na = ast_args(nt, nv, cac + 1);
     free(nv);
     comp_grow_node_arrays(c);
     c->nscope[na] = c->nscope[id];
     nt_node_set_ref(nt, id, "receiver", nt_ref(nt, m, "receiver"));
-    nt_node_set_str(nt, id, "name", "send");
+    /* (a public_method reaches only a public one: desugar_public_method) */
+    nt_node_set_str(nt, id, "name", nt_int(nt, m, "public_capture", 0) ? "public_send" : "send");
     nt_node_set_ref(nt, id, "arguments", na);
     nt_node_set_int(nt, id, "method_call", 1);
     changed = 1;

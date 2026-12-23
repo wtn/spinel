@@ -6569,6 +6569,32 @@ static void emit_class_value_eqq(Compiler *c, int recv, int arg, int clt, Buf *b
     buf_printf(b, "; %s; ", dflt);
   buf_puts(b, "})");
 }
+/* The arm of class k, the value in _t<tk>, whose class method `name` call id may not reach, being private or protected
+   (vis): CRuby's NoMethodError, with the receiver and the arguments (hoisted ahead of the switch) staged for it */
+static void emit_cls_value_vis_raise(Compiler *c, int id, int k, const char *name, int vis, int tk, int argc, const int *argv, Buf *b) {
+  int args = !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+  const char *cn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
+  /* (`o.public_method(:m).call`, made a public_send: the capture refuses it, by CRuby's NameError on the singleton
+     class; desugar_method_call_runtime_name) */
+  if (nt_int(c->nt, id, "method_call", 0) && nt_str(c->nt, id, "vis_enforce")) {
+    buf_printf(b, "sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(%d)})); sp_exc_stage_name(", k);
+    emit_str_literal(b, name);
+    buf_printf(b, "); sp_raise_cls(\"NameError\", (&(\"\\xff\" \"method '%s' for class '#<Class:%s>' is %s\")[1])); break;",
+               name, cn ? cn : "?",
+               vis == SP_VIS_PRIVATE ? "private" : "protected");
+    return;
+  }
+  buf_printf(b, "sp_raise_cls(\"NoMethodError\", %s((&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), sp_box_class(_t%d)",
+             args ? "sp_stage_recv_args_msg" : "sp_stage_recv_msg",
+             vis == SP_VIS_PRIVATE ? "private" : "protected", name,
+             comp_class_is_module(c, &c->classes[k]) ? "module" : "class", cn ? cn : "?", tk);
+  if (args) {
+    buf_printf(b, ", %d, (sp_RbVal[]){", argc);
+    for (int i = 0; i < argc; i++) { if (i) buf_puts(b, ", "); emit_boxed(c, argv[i], b); }
+    buf_puts(b, argc ? "}" : "sp_box_nil()}");
+  }
+  buf_puts(b, ")); break;");
+}
 
 int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* SomeClass.superclass -> the parent class as sp_Class value */
@@ -7250,6 +7276,16 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int *arm_k9 = NULL, *arm_mi9 = NULL;
       unsigned low9 = 0;
       int narm9 = ncand9 > 0 || nwrong9 > 0 ? cplan_cls_value_arms(c, id, name, argc, &arm_k9, &arm_mi9, &low9) : 0;
+      /* (an entry no reached call takes is not compiled: no value here is of its class, and an arm would name a
+         function that is not there) */
+      int kept9 = 0;
+      for (int i = 0; i < narm9; i++) {
+        if (c->scopes[arm_mi9[i]].entry != ENTRY_NONE && !comp_scope_may_run(c, arm_mi9[i]) &&
+            cplan_cls_arm_takes(c, id, arm_mi9[i], argc, splat9)) continue;
+        arm_k9[kept9] = arm_k9[i];
+        arm_mi9[kept9++] = arm_mi9[i];
+      }
+      narm9 = kept9;
       if (ncand9 > 0 || nwrong9 > 0) {
         /* Every candidate must accept exactly this call's positional args (no
            block/yield). Different candidates may declare different param
@@ -7332,6 +7368,8 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             snprintf(rraise9, sizeof rraise9, "sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d))))", wn9, tk9);
           free(wl9.p);
           int rdef9 = 0;
+          ClassValueVis vis9;
+          cplan_class_value_vis(c, id, name, &vis9);
           /* the arms the plan answers for the call (cplan_cls_value_arms): the classes that
              have one and the class method each calls */
           for (int ai9 = 0; ai9 < narm9; ai9++) {
@@ -7339,6 +7377,13 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             int rarm9 = emit_reopen_arm_test(c, kmi, name, rcls9, rraise9, b);
             if (!rarm9) buf_printf(b, " case %d: ", k);
             rdef9 |= rarm9 == 1;
+            /* a private or protected class method the call may not reach from here raises, as the boxed value's arm
+               does; one whose visibility a run of the call may find open keeps its call (cplan_class_value_closed) */
+            int closed9 = rarm9 ? SP_VIS_PUBLIC : cplan_class_value_closed(c, id, k, name, kmi, &vis9);
+            if (closed9 != SP_VIS_PUBLIC) {
+              emit_cls_value_vis_raise(c, id, k, name, closed9, tk9, argc, argv, b);
+              continue;
+            }
             /* A class whose method cannot take this many arguments gets the
                answer CRuby gives, rather than no arm (which would fall to the
                default's NoMethodError, naming the wrong failure). */
