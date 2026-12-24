@@ -276,6 +276,10 @@ void an_record_poly_builtin_ty(Compiler *c, int id, TyKind t);
 int an_ty_holds_nil(TyKind t);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_empty_container_kind(Compiler *c, int b);
+/* Does a nil held beside an empty Array there reach a use which reads it as
+   empty? (analyze_infer.c) */
+int an_nil_read_as_empty(Compiler *c, int node);
+int an_method_nil_read_as_empty(Compiler *c, Scope *s);
 int an_empty_operand_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);
 int an_literal_int_rows(Compiler *c, int arr);

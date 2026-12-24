@@ -15051,6 +15051,164 @@ static unsigned an_nested_empty_kinds(Compiler *c, int b, int depth) {
   return an_nested_empty_kinds(c, nt_ref(nt, b, "statements"), depth + 1) |
          an_nested_empty_kinds(c, nt_ref(nt, b, k == NK_UnlessNode ? "else_clause" : "subsequent"), depth + 1);
 }
+/* ---- Where does a value beside nil go? ----
+   A typed Array slot holds nil as NULL, which most uses read as nil and a few
+   as an empty Array: `each_with_index`, `lazy`, an enumerator with no block,
+   `&`, `|`, `+` and `puts`. The value is boxed only where it reaches one of
+   those; followed through variables, a method's value and a parameter, and
+   left typed past what is not followed. */
+typedef struct { Compiler *c; int *par; unsigned char *seen; int n; } NilFlow;
+static int nf_reaches(NilFlow *f, int node, int depth);
+static int nf_reads(NilFlow *f, NodeKind kind, const char *name, Scope *scope, int depth) {
+  const NodeTable *nt = f->c->nt;
+  NT_FOREACH_KIND(nt, kind, r) {
+    if (r >= f->n || !sp_streq(nt_str(nt, r, "name"), name)) continue;
+    if (scope && comp_scope_of(f->c, r) != scope) continue;
+    if (nf_reaches(f, r, depth + 1)) return 1;
+  }
+  return 0;
+}
+static int nf_calls(NilFlow *f, const char *name, int depth) {
+  const NodeTable *nt = f->c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, call)
+    if (call < f->n && sp_streq(nt_str(nt, call, "name"), name) && nf_reaches(f, call, depth + 1)) return 1;
+  return 0;
+}
+/* the value of the method whose body or `return` it is */
+static int nf_returned(NilFlow *f, int node, int depth) {
+  Scope *s = comp_scope_of(f->c, node);
+  return s && s->def_node >= 0 && s->name && nf_calls(f, s->name, depth);
+}
+/* the reads of parameter `at` of each method called `name` */
+static int nf_param(NilFlow *f, const char *name, int at, int depth) {
+  Compiler *c = f->c;
+  const NodeTable *nt = c->nt;
+  for (int m = 0; m < c->nscopes; m++) {
+    Scope *s = &c->scopes[m];
+    if (s->def_node < 0 || !s->name || !sp_streq(s->name, name)) continue;
+    int ps = nt_ref(nt, s->def_node, "parameters"), rn = 0;
+    const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+    if (at < rn && nt_str(nt, rq[at], "name") &&
+        nf_reads(f, NK_LocalVariableReadNode, nt_str(nt, rq[at], "name"), s, depth)) return 1;
+  }
+  return 0;
+}
+static int nf_reaches(NilFlow *f, int node, int depth) {
+  const NodeTable *nt = f->c->nt;
+  if (node < 0 || node >= f->n || depth > 24 || f->seen[node]) return 0;
+  f->seen[node] = 1;
+  int p = f->par[node];
+  if (p < 0) return 0;
+  switch (nt_kind(nt, p)) {
+    case NK_StatementsNode: {
+      int n = 0; const int *b = nt_arr(nt, p, "body", &n);
+      int q = f->par[p];
+      if (n == 0 || b[n - 1] != node || q < 0) return 0;
+      if (nt_kind(nt, q) == NK_DefNode) return nf_returned(f, node, depth);
+      return nf_reaches(f, p, depth);
+    }
+    case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode:
+      return nt_ref(nt, p, "predicate") != node && nf_reaches(f, p, depth);
+    case NK_ElseNode: case NK_WhenNode: case NK_InNode: case NK_BeginNode:
+    case NK_ParenthesesNode: case NK_AndNode: case NK_OrNode:
+      return nf_reaches(f, p, depth);
+    case NK_LocalVariableWriteNode:
+      return nf_reaches(f, p, depth) ||
+             nf_reads(f, NK_LocalVariableReadNode, nt_str(nt, p, "name"), comp_scope_of(f->c, p), depth);
+    case NK_InstanceVariableWriteNode: {
+      const char *iv = nt_str(nt, p, "name");
+      return nf_reaches(f, p, depth) || nf_reads(f, NK_InstanceVariableReadNode, iv, NULL, depth) ||
+             (iv && iv[0] == '@' && nf_calls(f, iv + 1, depth));
+    }
+    case NK_GlobalVariableWriteNode:
+      return nf_reaches(f, p, depth) || nf_reads(f, NK_GlobalVariableReadNode, nt_str(nt, p, "name"), NULL, depth);
+    case NK_ConstantWriteNode:
+      return nf_reaches(f, p, depth) || nf_reads(f, NK_ConstantReadNode, nt_str(nt, p, "name"), NULL, depth);
+    case NK_ReturnNode:
+      return nf_returned(f, p, depth);
+    case NK_ArgumentsNode: {
+      int call = f->par[p];
+      if (call < 0) return 0;
+      if (nt_kind(nt, call) == NK_ReturnNode) return nf_returned(f, call, depth);
+      if (nt_kind(nt, call) != NK_CallNode) return 0;
+      const char *m = nt_str(nt, call, "name");
+      int recv = nt_ref(nt, call, "receiver"), an = 0;
+      const int *av = nt_arr(nt, p, "arguments", &an);
+      if (recv < 0 && sp_streq(m, "puts")) return 1;
+      if (recv >= 0 && (sp_streq(m, "&") || sp_streq(m, "|") || sp_streq(m, "+"))) return 1;
+      for (int i = 0; i < an; i++)
+        if (av[i] == node) return nf_param(f, m, i, depth);
+      return 0;
+    }
+    case NK_CallNode: {
+      if (nt_ref(nt, p, "receiver") != node) return 0;
+      const char *m = nt_str(nt, p, "name");
+      if (sp_streq(m, "each_with_index") || sp_streq(m, "lazy") || sp_streq(m, "&") || sp_streq(m, "|")) return 1;
+      if ((sp_streq(m, "each") || sp_streq(m, "map") || sp_streq(m, "each_entry")) && nt_ref(nt, p, "block") < 0) return 1;
+      if (sp_streq(m, "dup") || sp_streq(m, "clone") || sp_streq(m, "freeze") || sp_streq(m, "itself"))
+        return nf_reaches(f, p, depth);
+      return 0;
+    }
+    default: return 0;
+  }
+}
+/* Does the value of `node`, or of a call of the method `method`, reach a use
+   which reads a NULL Array as an empty one? */
+static int nf_ask(Compiler *c, int node, const char *method) {
+  const NodeTable *nt = c->nt;
+  static Compiler *of; static int count; static int *par; static unsigned char *seen, *memo;
+  if (of != c || count != nt->count) {
+    of = c; count = nt->count;
+    par = sp_xrealloc(par, sizeof *par * (size_t)count);
+    seen = sp_xrealloc(seen, (size_t)count);
+    memo = sp_xrealloc(memo, (size_t)count);
+    for (int i = 0; i < count; i++) par[i] = -1;
+    memset(memo, 0, (size_t)count);
+    for (int i = 0; i < count; i++) {
+      int ch;
+      for (NtChildIter it = nt_children(nt, i); nt_child_next(nt, &it, &ch); ) if (ch >= 0 && ch < count) par[ch] = i;
+    }
+  }
+  if (node >= 0 && node < count && memo[node]) return memo[node] - 1;
+  NilFlow f = { c, par, seen, count };
+  memset(seen, 0, (size_t)count);
+  int r = method ? nf_calls(&f, method, 0) : nf_reaches(&f, node, 0);
+  if (node >= 0 && node < count) memo[node] = (unsigned char)(r + 1);
+  return r;
+}
+int an_nil_read_as_empty(Compiler *c, int node) { return nf_ask(c, node, NULL); }
+int an_method_nil_read_as_empty(Compiler *c, Scope *s) { return s->name && nf_ask(c, s->def_node, s->name); }
+
+/* Does the arm end in an empty `[]` / `{}` with no type of its own? */
+static int an_untyped_empty_arm(Compiler *c, int b) {
+  return b >= 0 && infer_type(c, b) == TY_UNKNOWN && an_empty_container_kind(c, b);
+}
+/* Is a `case` nothing but nil arms and empty containers, with one of each?
+   It is boxed then, as an if of the two is: a NULL container, which holds
+   the nil of a container slot, was read as an empty one. */
+static int an_case_nil_or_empty(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int nw = 0; const int *arms = nt_arr(nt, id, "conditions", &nw);
+  int else_c = nt_ref(nt, id, "else_clause");
+  int empty = 0, nil = else_c < 0;
+  for (int w = 0; w <= nw; w++) {
+    if (w == nw && else_c < 0) break;
+    int st = nt_ref(nt, w < nw ? arms[w] : else_c, "statements");
+    if (stmts_diverge(c, st)) continue;
+    if (an_untyped_empty_arm(c, st)) empty = 1;
+    else if (st < 0 || infer_type(c, st) == TY_NIL) nil = 1;
+    else return 0;
+  }
+  return empty && nil;
+}
+/* `([])` in an arm: a typed slot takes nil for it, so it is boxed whatever
+   the uses are */
+static int an_paren_arm(Compiler *c, int b) {
+  int n = 0;
+  const int *bb = b >= 0 && nt_kind(c->nt, b) == NK_StatementsNode ? nt_arr(c->nt, b, "body", &n) : NULL;
+  int last = n > 0 ? bb[n - 1] : b;
+  return last >= 0 && nt_kind(c->nt, last) == NK_ParenthesesNode;
+}
 static TyKind an_empty_arm_join(Compiler *c, int then_b, int else_b, TyKind tt, TyKind et) {
   int tk = an_empty_container_kind(c, then_b), ek = an_empty_container_kind(c, else_b);
   /* (an empty container a conditional nested in one arm ends in, beside another arm's settled type of no such
@@ -15060,12 +15218,17 @@ static TyKind an_empty_arm_join(Compiler *c, int then_b, int else_b, TyKind tt, 
       (tn & 2 && an_empty_container_disagrees(1, et)) || (tn & 4 && an_empty_container_disagrees(2, et)))
     return TY_POLY;
   if (tk && ek && tk != ek) return TY_POLY;
+  /* (and `f ? [] : nil`, the other order: an_branch_ty types that arm by its literal) */
+  if (tk && !ek && et == TY_NIL && an_untyped_empty_arm(c, then_b) &&
+      (an_paren_arm(c, then_b) || an_nil_read_as_empty(c, then_b))) return TY_POLY;
   if (!ek && an_empty_array_takes(c, then_b, et)) return et;
   if (!tk && an_empty_array_takes(c, else_b, tt)) return tt;
   if (tt == TY_UNKNOWN && tk && ek == 0 && an_empty_container_disagrees(tk, et)) return TY_POLY;
   if (et == TY_UNKNOWN && ek && tk == 0 && an_empty_container_disagrees(ek, tt)) return TY_POLY;
   /* (an_branch_ty opens no ElseNode: `f ? nil : []` boxes, as a NULL container would be read as an empty one) */
-  if (et == TY_UNKNOWN && ek && tt == TY_NIL) return TY_POLY;
+  /* (a Hash always: a typed one takes one kind of key) */
+  if (et == TY_UNKNOWN && ek && tt == TY_NIL)
+    return ek == 1 && !an_paren_arm(c, else_b) && !an_nil_read_as_empty(c, else_b) ? TY_POLY_ARRAY : TY_POLY;
   /* ...and against an arm that settles on no type at all (a call nothing
      answers raises), once the rounds are no longer optimistic, the empty
      literal is the value: `if q then Parser.new.parse(q) else [] end`
@@ -17320,6 +17483,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     }
     if (live == 1 && else_c >= 0) r = an_lone_arm_ty(c, lone);
     if (else_c < 0) r = ty_unify(r, TY_NIL);
+    if (an_case_nil_or_empty(c, id) && an_nil_read_as_empty(c, id)) r = TY_POLY;
     return r;
   }
   if (nk == NK_CaseMatchNode) {
@@ -17336,6 +17500,7 @@ TyKind infer_uncached(Compiler *c, int id) {
       int st = nt_ref(nt, else_c, "statements");
       if (!stmts_diverge(c, st)) r = ty_unify(r, an_branch_ty(c, st));
     }
+    if (an_case_nil_or_empty(c, id) && an_nil_read_as_empty(c, id)) r = TY_POLY;
     return r;
   }
   if (nt_is_cond_kind(nk)) return infer_if_unless(c, id, nk);

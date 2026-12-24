@@ -36775,7 +36775,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     int tk = empty_body ? 0 : an_empty_container_kind(c, sc->body);
     if (r == TY_UNKNOWN && an_empty_container_disagrees(tk, ret_acc)) r = TY_POLY;
     /* (beside nil, `return nil if c; []`: boxed, so that the nil stays one) */
-    if (r == TY_UNKNOWN && tk && ret_acc == TY_NIL) r = TY_POLY;
+    if (r == TY_UNKNOWN && tk && ret_acc == TY_NIL && (tk != 1 || an_method_nil_read_as_empty(c, sc))) r = TY_POLY;
     r = ty_unify(r, ret_acc);
     /* ...and where nothing else settles a type (`return [] if d == 0;
        m(d - 1) + [d]`, whose tail waits on the method's own value), once
@@ -36788,10 +36788,10 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
       r = ek == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH;
     /* ...and beside nil (`return [] if c; nil`) the value is that container
        or nil, which its slot holds as NULL: typed nil, the method answered
-       nil for the literal */
+       nil for the literal. Boxed where a use reads the NULL as empty. */
     int kinds = tk | ek;   /* (the tail's too: `return nil if c; []`) */
     if (r == TY_NIL && (kinds == 1 || kinds == 2))
-      r = kinds == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH;
+      r = an_method_nil_read_as_empty(c, sc) ? TY_POLY : kinds == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH;
   }
   if (has_ret && ret_empty &&
       (an_empty_container_disagrees(ret_empty & 1, r) ||
