@@ -48600,9 +48600,76 @@ static int cbv_const_placed(const NodeTable *nt, const int *par, int id) {
   }
   return 0;
 }
+/* The statement lists a `class << x` body takes its value from: its own, or with rescue clauses the begin's (its else
+   clause's where there is one) and each clause's */
+static int sclass_value_lists(const NodeTable *nt, int id, int *out, int cap) {
+  int b = nt_ref(nt, id, "body"), n = 0;
+  if (b < 0) return 0;
+  if (nt_kind(nt, b) == NK_StatementsNode) {
+    int bn = 0;
+    const int *st = nt_arr(nt, b, "body", &bn);
+    if (!bn || nt_kind(nt, st[bn - 1]) != NK_BeginNode || nt_ref(nt, st[bn - 1], "rescue_clause") < 0) { out[0] = b; return 1; }
+    b = st[bn - 1];
+  }
+  if (nt_kind(nt, b) != NK_BeginNode) return 0;
+  int e = nt_ref(nt, b, "else_clause"), m = nt_ref(nt, e >= 0 ? e : b, "statements");
+  if (m >= 0) out[n++] = m;
+  for (int r = nt_ref(nt, b, "rescue_clause"); r >= 0 && n < cap; r = nt_ref(nt, r, "subsequent"))
+    if ((m = nt_ref(nt, r, "statements")) >= 0) out[n++] = m;
+  return n;
+}
+/* Is the value of the list's last statement one the body cannot leave? A body without rescue clauses leaves what
+   cbv_valued follows, which no write is; one with them is compiled as a begin, which loses a write's value. */
+static int sclass_value_lost(const NodeTable *nt, int id, int list) {
+  int n = 0;
+  const int *st = nt_arr(nt, list, "body", &n);
+  if (!n) return 0;
+  int s = st[n - 1];
+  if (nt_ref(nt, id, "body") == list && cbv_valued(nt, id, 0)) return 0;
+  return nt_is_write_kind(nt_kind(nt, s));
+}
+/* Make each list whose value is lost leave one: the literal a write writes, or a NotImplementedError where it runs.
+   Returns whether a list changed; with `change` 0, whether one would. */
+static int sclass_value_leave(NodeTable *nt, int id, int change) {
+  int lists[16], nl = sclass_value_lists(nt, id, lists, 16), changed = 0;
+  for (int i = 0; i < nl; i++) {
+    if (!sclass_value_lost(nt, id, lists[i])) continue;
+    if (!change) return 1;
+    int n = 0;
+    const int *st = nt_arr(nt, lists[i], "body", &n);
+    int s = st[n - 1], w = nt_is_write_kind(nt_kind(nt, s)) ? nt_ref(nt, s, "value") : -1, base = nt->count;
+    NodeKind k = nt_kind(nt, s);
+    if (k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
+        k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableOperatorWriteNode ||
+        k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode || k == NK_GlobalVariableOperatorWriteNode ||
+        k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode || k == NK_ConstantOperatorWriteNode) w = -1;
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(n + 2)), m = n;
+    memcpy(nb, st, sizeof(int) * (size_t)n);
+    /* (a class variable write raises in CRuby here) */
+    if (k == NK_ClassVariableWriteNode) w = -1;
+    if (w >= 0 && nt_is_simple_literal_kind(nt_kind(nt, w))) nb[m++] = nt_clone_subtree(nt, w);
+    else {
+      int pair[2] = { ast_const_read(nt, "NotImplementedError"),
+                      ast_str(nt, "the value of this `class << self` body is not supported") };
+      int exc = ast_call(nt, pair[0], "new", ast_args(nt, &pair[1], 1));
+      nb[m++] = ast_call(nt, -1, "raise", ast_args(nt, &exc, 1));
+      nb[m++] = nt_new_node(nt, "NilNode");
+    }
+    for (int j = base; j < nt->count; j++) {
+      if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", nt_int(nt, s, "node_line", 0));
+      if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", nt_int(nt, s, "node_file", 0));
+    }
+    nt_node_set_arr(nt, lists[i], "body", nb, m);
+    free(nb);
+    changed = 1;
+  }
+  return changed;
+}
 int desugar_class_body_values_left(Compiler *c, LowerCtx *lc, int id) {
   const int *par = lower_parents(c, lc);
   const NodeTable *nt = c->nt;
+  if (par[id] >= 0 && nt_kind(nt, id) == NK_SingletonClassNode && sclass_value_leave((NodeTable *)nt, id, 0) &&
+      cbv_taken(c, par, id)) return 1;
   int b, s = par[id] >= 0 ? cbv_last(nt, id, &b) : -1;
   if (s >= 0 && cbv_const_last(nt, id, s) && !cbv_const_placed(nt, par, id)) return 0;
   return par[id] >= 0 && cbv_valued(nt, id, 0) && cbv_taken(c, par, id) && !cbv_hides_directive(nt, par[id], id);
@@ -48611,6 +48678,12 @@ int desugar_class_body_values_at(Compiler *c, LowerCtx *lc, int id) {
   if (!desugar_class_body_values_left(c, lc, id)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   const int *par = lower_parents(c, lc);
+  if (nt_kind(nt, id) == NK_SingletonClassNode && sclass_value_leave(nt, id, 1)) {
+    comp_grow_node_arrays(c);
+    /* (a body with rescue clauses leaves its value where it stands) */
+    if (!cbv_valued(nt, id, 0)) return 1;
+    par = lower_parents(c, lc);
+  }
   int p = par[id], v = cbv_value(c, par, id);
   if (nt_kind(nt, p) == NK_StatementsNode) cdef_insert_after(nt, p, id, v);
   else {
