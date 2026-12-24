@@ -40814,6 +40814,28 @@ static int mark_with_member_nullable(Compiler *c, int cid, const char *mn) {
   }
   return changed;
 }
+/* A `for` variable over an Integer or Float Array that may hold nil (a gap a write past the end fills) takes the
+   nil, as a block parameter does: `for x in a`, and x of `for x, y in a`. 1 when a mark changed. */
+static int mark_nullable_for_index(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_ForNode, id) {
+    int idx = nt_ref(nt, id, "index"), coll = nt_ref(nt, id, "collection");
+    if (idx < 0 || coll < 0 || !ty_is_num_array(infer_type(c, coll)) || !nullable_int_elem_array(c, coll)) continue;
+    if (nt_kind(nt, idx) == NK_MultiTargetNode) {
+      int ln = 0; const int *lefts = nt_arr(nt, idx, "lefts", &ln);
+      if (ln < 1) continue;
+      idx = lefts[0];
+    }
+    const char *vn = nt_str(nt, idx, "name");
+    Scope *sc = comp_scope_of(c, idx);
+    LocalVar *lv = vn && sc ? scope_local(sc, vn) : NULL;
+    if (!lv || !ty_is_int_or_float(lv->type) || lv->nullable_int) continue;
+    lv->nullable_int = 1; changed = 1;
+  }
+  return changed;
+}
+
 /* A Thread.new block's Integer or Float parameter takes the nil its argument
    can be: infer_block_params typed it from the argument, and the body
    unboxes a nullable one with its nil (emit_fiber_new_here). For
@@ -41636,6 +41658,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
   /* ... and a Thread.new block's Integer or Float parameter takes the nil
      its argument can be */
   changed |= mark_nullable_thread_params(c);
+  changed |= mark_nullable_for_index(c);
   bind_case_callable_subjects(c, 1, &changed);
   NT_FOREACH_KIND(nt, NK_SuperNode, id)
     changed |= mark_nullable_super_params(c, id, mark_nullable_params_of_call);

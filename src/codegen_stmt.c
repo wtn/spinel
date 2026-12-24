@@ -13505,7 +13505,11 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
       /* get the outer element as a poly value for inner destructuring */
       if (k) { /* typed array: box the element to poly */
         char el[96]; typed_elem_getf(el, sizeof el, ct, k, "_t%d, _t%d", ta, ti);
-        buf_printf(b, "sp_RbVal _t%d = sp_box_%s(%s);\n", tv, sp_streq(k,"Int")?"int":sp_streq(k,"Float")?"float":"str", el);
+        if (elem_nil_sentinel(c, coll, ct))
+          buf_printf(b, "sp_RbVal _t%d = sp_%sArray_box_elem(_t%d, _t%d);\n", tv, k, ta, ti);
+        else {
+          buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed_text(c, ty_array_elem(ct), el, b); buf_puts(b, ";\n");
+        }
       }
       else
         buf_printf(b, "sp_RbVal _t%d = sp_PolyArray_get(_t%d, _t%d);\n", tv, ta, ti);
@@ -13531,7 +13535,8 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
         char el2[96];
         typed_elem_getf(el2, sizeof el2, ct, k ? k : "Poly", "_t%d, _t%d", ta, ti);
         emit_local_ref(c, idx, vn, b); buf_puts(b, " = ");
-        emit_boxed_text(c, et2, el2, b);
+        if (elem_nil_sentinel(c, coll, ct)) buf_printf(b, "sp_%sArray_box_elem(_t%d, _t%d)", k, ta, ti);
+        else emit_boxed_text(c, et2, el2, b);
         buf_puts(b, ";\n");
       }
       /* (one representation: the element into the variable's face) */
@@ -13544,7 +13549,9 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
         free(lr.p);
       }
       else
-        { emit_local_ref(c, idx, vn, b); buf_printf(b, " = sp_%sArray_get(_t%d, _t%d);\n", k ? k : "Poly", ta, ti); }   /* (a String Array's is the branch above) */
+        { emit_local_ref(c, idx, vn, b);
+          if (target && target->nullable_int && ty_is_num_array(ct)) buf_printf(b, " = sp_%sArray_oget(_t%d, _t%d);\n", k, ta, ti);
+          else buf_printf(b, " = sp_%sArray_get(_t%d, _t%d);\n", k ? k : "Poly", ta, ti); }   /* (a String Array's is the branch above) */
     }
     emit_for_body(c, body, b, indent + 2, result);
     emit_indent(b, indent + 1); buf_puts(b, "}\n");
