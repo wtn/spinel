@@ -3788,7 +3788,7 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
   int yes = pm && pm->vis == FX_VIS_PUBLIC;
   if (!yes && !pm && !hidden)
     yes = fx_builtin_responds(r, mn) || fx_record_responds(r, mn) || fx_process_responds(r, mn) ||
-          fx_file_responds(r, mn) || fx_prelude_has(r, mn) || fx_rs_responds(r, mn);
+          fx_file_responds(r, mn) || (fx_is_load_path(r) && !strcmp(mn, "resolve_feature_path")) || fx_prelude_has(r, mn) || fx_rs_responds(r, mn);
   if (!yes && !pm && !hidden) {
     sp_RbVal key;
     yes = fx_ffi_attached(r, mn, &key) != 0;

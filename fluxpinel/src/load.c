@@ -1201,13 +1201,14 @@ static int fx_lib_in(const char *name, const char *const *list) {
    its packages in the table. */
 /* $LOAD_PATH for the feature name. One that is in Ruby itself is there without a look at the entries, so a bad one
    does not raise for it. */
-static sp_StrArray *fx_load_path_for(const char *name) {
+static int fx_load_path_own(const char *name) {
   static const char *const own[] = { "set", "set.rb", "thread", "thread.rb", "enumerator.so", "rational.so", "complex.so",
                                      "fiber.so", "ruby2_keywords.rb", NULL };
   for (int i = 0; own[i]; i++)
-    if (!strcmp(name, own[i])) return sp_get_load_path();
-  return fx_load_path();
+    if (!strcmp(name, own[i])) return 1;
+  return 0;
 }
+static sp_StrArray *fx_load_path_for(const char *name) { return fx_load_path_own(name) ? sp_get_load_path() : fx_load_path(); }
 static char *fx_load_path_find_as(const char *name, char **feature);
 static char *fx_load_path_find(const char *name) { return fx_load_path_find_as(name, NULL); }
 
@@ -1264,6 +1265,39 @@ static int fx_gem_version_cmp(const char *a, const char *b) {
     if (*b) b++;
   }
   return 0;
+}
+
+/* $LOAD_PATH.resolve_feature_path(name): the file that a require of the name reads, as [:rb, path], or nil */
+static int fx_load_path_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (!FX_IS("resolve_feature_path") || !fx_is_load_path(r)) return 0;
+  if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+  const char *arg = sp_poly_arg_path(argv[0]);
+  SP_GC_ROOT_STR(arg);
+  if (strlen(arg) != sp_str_byte_len(arg)) sp_raise_cls("ArgumentError", "path name contains null byte");
+  const size_t n = strlen(arg);
+  const int rb = n > 3 && !strcmp(arg + n - 3, ".rb");
+  char *feature = NULL, *real = NULL;
+  *out = sp_box_nil();
+  if (!n) return 1;
+  if (arg[0] == '/' || !strncmp(arg, "./", 2) || !strncmp(arg, "../", 3)) {
+    const char *full = sp_file_expand_path(sp_sprintf("%s%s", arg, rb ? "" : ".rb"), NULL);
+    SP_GC_ROOT_STR(full);
+    real = fx_real_path(full);
+    if (real) feature = strdup(full);
+  } else {
+    if (fx_load_path_own(arg)) return 1;
+    real = fx_load_path_find_as(arg, &feature);
+    if (!real) feature = real = fx_real_path(sp_sprintf("%s/%s%s", FX_LIB_DIR, arg, rb ? "" : ".rb"));
+    if (!real) feature = real = fx_real_path(sp_sprintf("%s/%.*s/%s%s", FX_PACKAGES_DIR, (int)strcspn(arg, "/."), arg, arg, rb ? "" : ".rb"));
+  }
+  struct stat st;
+  if (!real || (!fx_path_embedded(real) && (stat(real, &st) || !S_ISREG(st.st_mode)))) return 1;
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray_push(a, sp_box_sym(sp_sym_intern("rb")));
+  sp_PolyArray_push(a, sp_box_str_new(sp_file_expand_path(sp_str_dup_external(feature), NULL)));
+  *out = sp_box_poly_array(a);
+  return 1;
 }
 
 static const char *fx_gem_roots(void);

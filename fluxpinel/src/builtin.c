@@ -1463,6 +1463,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (fx_record_first(recv, name, argc, argv, blk, out)) return 1;
   if (fx_enum_core(recv, name, argc, argv, blk, out)) return 1;
   if (fx_env_core(recv, name, argc, argv, blk, out)) return 1;
+  if (fx_load_path_core(recv, name, argc, argv, out)) return 1;
   if (!fx_data_enum_to_h(recv, name) && fx_record_core(recv, name, argc, argv, blk, out)) return 1;
   if (fx_is_rt_proc(recv)) {
     /* a Proc that compiled code made answers through its Proc of the walker */

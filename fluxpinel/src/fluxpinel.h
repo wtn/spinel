@@ -748,6 +748,8 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
                             sp_RbVal *out);
 static int fx_record_enum(const char *name);
 static int fx_is_env(sp_RbVal r);
+static int fx_is_load_path(sp_RbVal v);   /* global.c */
+static int fx_load_path_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);   /* load.c */
 static sp_RbVal fx_env_hash(void);
 static int fx_data_enum_to_h(sp_RbVal r, const char *name);
 static int fx_record_own(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);

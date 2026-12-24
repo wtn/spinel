@@ -109,6 +109,11 @@ static sp_RbVal fx_load_path_array(void) {
   return v;
 }
 
+static int fx_is_load_path(sp_RbVal v) {
+  const FxConst *g = v.tag == SP_TAG_OBJ ? fx_gvar_slot(sp_sym_intern("$LOAD_PATH")) : NULL;
+  return g && g->value.v.p == v.v.p;
+}
+
 /* The directories of $LOAD_PATH for a require: the Strings of the runtime,
    brought to what the Array of the program holds now, an object by its
    to_path. */
