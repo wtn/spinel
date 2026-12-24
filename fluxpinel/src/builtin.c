@@ -2150,6 +2150,10 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
     *out = fx_global_names();
     return 1;
   }
+  if (!strcmp(name, "test")) {
+    *out = fx_kernel_test(argc, argv);
+    return 1;
+  }
   if (!strcmp(name, "open")) {
     *out = fx_kernel_open(argc, argv, NULL);
     return 1;

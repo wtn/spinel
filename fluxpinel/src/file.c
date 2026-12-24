@@ -72,6 +72,71 @@ static int fx_file_stat_of(sp_RbVal v, struct stat *st) {
   return stat(path, st) == 0;
 }
 
+/* The open(2) flags of a mode: nil, a number of flags, or a String */
+static int fx_mode_flags(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) return O_RDONLY;
+  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT || v.tag == SP_TAG_FLT) return (int)sp_poly_arg_int_chk(v);
+  const char *mode = sp_poly_arg_str_chk(v);
+  const int flags = sp_io_mode_open_flags(mode);
+  if (flags < 0) sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", mode));
+  return flags;
+}
+
+/* IO.sysopen(path, mode = "r", perm = 0666): the descriptor */
+static sp_int fx_io_sysopen(int argc, sp_RbVal *argv) {
+  if (argc < 1 || argc > 3) fx_arity_error(argc, 1, 2, 0);
+  const char *path = fx_path_arg(argv[0]);
+  SP_GC_ROOT_STR(path);
+  int fd;
+  const int flags = argc > 1 ? fx_mode_flags(argv[1]) : O_RDONLY;
+  const int perm = argc > 2 && argv[2].tag != SP_TAG_NIL ? (int)sp_poly_arg_int_chk(argv[2]) : 0666;
+  FX_UNLOCKED(fd = sp_open_fifo_aware(path, flags | O_CLOEXEC, perm));
+  if (fd < 0) sp_file_raise_errno("rb_sysopen", path);
+  return fd;
+}
+
+/* Kernel#test(cmd, file1[, file2]): the methods of File by a letter */
+static sp_RbVal fx_kernel_test(int argc, sp_RbVal *argv) {
+  static const struct { char cmd; const char *name; } rows[] = {
+    { 'e', "exist?" }, { 'f', "file?" }, { 'd', "directory?" }, { 'l', "symlink?" }, { 'S', "socket?" }, { 'p', "pipe?" },
+    { 'b', "blockdev?" }, { 'c', "chardev?" }, { 'r', "readable?" }, { 'R', "readable_real?" }, { 'w', "writable?" },
+    { 'W', "writable_real?" }, { 'x', "executable?" }, { 'X', "executable_real?" }, { 's', "size?" }, { 'z', "zero?" },
+    { 'u', "setuid?" }, { 'g', "setgid?" }, { 'k', "sticky?" }, { 'o', "owned?" }, { 'G', "grpowned?" }, { '-', "identical?" } };
+  if (argc < 2 || argc > 3) {
+    fx_arity_error(argc, 2, argc != 1, 0);
+  }
+  int cmd;
+  if (fx_is_string(argv[0]) && sp_str_byte_len(sp_poly_to_s(argv[0])) > 0) cmd = (signed char)sp_poly_to_s(argv[0])[0];
+  else cmd = (signed char)sp_poly_arg_int_chk(argv[0]);
+  const int two = cmd && strchr("-=<>", cmd) != NULL;
+  const char *name = NULL;
+  for (size_t i = 0; i < sizeof rows / sizeof *rows; i++)
+    if (rows[i].cmd == cmd) name = rows[i].name;
+  if (!name && !(cmd && strchr("AMCO=<>", cmd))) {
+    char text[16];
+    if (cmd == '\'' || cmd == '\\') snprintf(text, sizeof text, "'\\%c'", cmd);
+    else if (cmd >= 32 && cmd < 127) snprintf(text, sizeof text, "'%c'", cmd);
+    else snprintf(text, sizeof text, "\"\\x%02X\"", (unsigned)cmd);
+    sp_raise_cls("ArgumentError", sp_sprintf("unknown command %s", text));
+  }
+  if (argc != 2 + two) fx_arity_error(argc, 2 + two, 0, 0);
+  if (name || cmd == 'O') return fx_send(fx_class_box(fx_builtin("File")), name ? name : "owned?", argc - 1, argv + 1);
+  struct stat a, b;
+  if (two) {
+    const int found = fx_file_stat_of(argv[1], &a);
+    if (!fx_file_stat_of(argv[2], &b) || !found) return sp_box_bool(0);
+#ifdef __APPLE__
+    const struct timespec x = a.st_mtimespec, y = b.st_mtimespec;
+#else
+    const struct timespec x = a.st_mtim, y = b.st_mtim;
+#endif
+    const int order = x.tv_sec != y.tv_sec ? (x.tv_sec > y.tv_sec ? 1 : -1) : (x.tv_nsec > y.tv_nsec) - (x.tv_nsec < y.tv_nsec);
+    return sp_box_bool(order == (cmd == '>') - (cmd == '<'));
+  }
+  if (!fx_file_stat_of(argv[1], &a)) sp_file_raise_errno("rb_f_test", fx_path_arg(argv[1]));
+  return fx_send(fx_class_box(fx_builtin("File")), cmd == 'M' ? "mtime" : cmd == 'A' ? "atime" : "ctime", 1, argv + 1);
+}
+
 /* File.write(path, data[, offset]) and File.write(path, data, mode:,
    perm:): the count of the bytes that it writes. */
 static int fx_file_write(int argc, sp_RbVal *argv, sp_RbVal *out) {
@@ -1563,7 +1628,18 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
       sp_io_check_fd(fd);
       /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
          write-only descriptor would fail to open */
-      const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fd);
+      const char *mode = fx_fd_mode(fd);
+      if (n == 2 && argv[1].tag != SP_TAG_NIL) {
+        const int want = fx_mode_flags(argv[1]) & (O_ACCMODE | O_APPEND), has = fcntl(fd, F_GETFL) & O_ACCMODE;
+        if (has != O_RDWR && (want & O_ACCMODE) != has) sp_raise_cls("Errno::EINVAL", "Invalid argument");
+        if (fx_is_string(argv[1])) mode = sp_poly_to_s(argv[1]);
+        else {
+          static const char *const modes[] = { "r", "w", "r+", "r", "a", "a+" };
+          const int acc = want & O_ACCMODE;
+          mode = sp_str_dup(modes[(want & O_APPEND ? 3 : 0) + (acc == O_WRONLY ? 1 : acc == O_RDWR ? 2 : 0)]);
+        }
+      }
+      SP_GC_ROOT_STR(mode);
       sp_File *f;
       if (!autoclose) f = sp_io_for_fd(fd, mode, 0);
       else {
@@ -1592,6 +1668,10 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     *out = sp_box_int(fx_io_copy_stream(argc, argv));
     return 1;
   }
+  if (FX_IS("sysopen")) {
+    *out = sp_box_int(fx_io_sysopen(argc, argv));
+    return 1;
+  }
   if (k->name[0] == 'I') return 0;
   if ((FX_IS("open") || FX_IS("new")) && argc >= 1 && argc <= 4) {
     sp_File *f = fx_file_open(argc, argv);
@@ -1613,7 +1693,7 @@ static int fx_file_responds(sp_RbVal r, const char *name) {
                                        "socket?", "size", "size?", "zero?", "empty?", "basename", "dirname",
                                        "extname", "split", "readable?", "writable?", "executable?", "mtime", "atime",
                                        "ctime", "path", "stat", "lstat", "expand_path", "absolute_path",
-                                       "absolute_path?", "pipe", "select", "copy_stream", "owned?", "grpowned?", "setuid?",
+                                       "absolute_path?", "pipe", "select", "copy_stream", "sysopen", "owned?", "grpowned?", "setuid?",
                                        "setgid?", "sticky?", "world_readable?", "world_writable?", "readable_real?",
                                        "writable_real?", "executable_real?", NULL };
   FxClass *k = fx_class_value(r);

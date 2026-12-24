@@ -1398,7 +1398,7 @@ static int fx_kernel_drops_block(const char *name) {
   static const char *const names[] = {
     "Array", "Complex", "Float", "Hash", "Integer", "Rational", "String", "`", "abort", "exec", "exit", "exit!", "fail",
     "format", "gets", "p", "print", "printf", "putc", "puts", "raise", "rand", "readline", "readlines",
-    "sleep", "spawn", "sprintf", "srand", "system", "throw", "warn", NULL
+    "sleep", "spawn", "sprintf", "srand", "system", "test", "throw", "warn", NULL
   };
   for (int i = 0; names[i]; i++)
     if (!strcmp(name, names[i])) return 1;

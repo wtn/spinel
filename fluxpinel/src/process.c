@@ -449,10 +449,25 @@ static sp_RbVal fx_spawn_opts_keys(sp_RbVal opts) {
 /* The options array of sp_process_spawn: [in, out, err, pgroup,
    rlimit_cpu, rlimit_as, chdir, owned, env]. opts is the options Hash or
    nil, env the environment Hash or nil. */
+static void fx_env_check(sp_RbVal env) {
+  for (sp_int j = 0, n = fx_is_hash(env) ? sp_poly_length(env) : 0; j < n; j++) {
+    sp_RbVal key, value;
+    sp_poly_hash_pair(env, j, &key, &value);
+    const char *k = sp_poly_arg_str_chk(key), *v = value.tag == SP_TAG_NIL ? "" : sp_poly_arg_str_chk(value);
+    if (strlen(k) != sp_str_byte_len(k) || (value.tag != SP_TAG_NIL && strlen(v) != sp_str_byte_len(v)))
+      sp_raise_cls("ArgumentError", "string contains null byte");
+    if (strchr(k, '=')) sp_raise_cls("ArgumentError", sp_sprintf("environment name contains a equal : %s", k));
+  }
+}
+
 static sp_PolyArray *fx_spawn_opts(sp_RbVal opts, sp_RbVal env) {
   SP_GC_ROOT_RBVAL(opts);
   SP_GC_ROOT_RBVAL(env);
+  fx_env_check(env);
   if (opts.tag != SP_TAG_NIL) opts = fx_spawn_opts_keys(opts);
+  sp_RbVal dir = opts.tag != SP_TAG_NIL ? fx_opt_get(opts, "chdir") : sp_box_nil();
+  SP_GC_ROOT_RBVAL(dir);
+  if (dir.tag != SP_TAG_NIL) dir = sp_box_str_new(sp_str_dup(fx_path_arg(dir)));
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   int owned[3] = { -1, -1, -1 };
@@ -470,8 +485,7 @@ static sp_PolyArray *fx_spawn_opts(sp_RbVal opts, sp_RbVal env) {
     sp_PolyArray_push(a, v.tag == SP_TAG_INT ? v : sp_box_nil());
     v = fx_opt_get(opts, "rlimit_as");
     sp_PolyArray_push(a, v.tag == SP_TAG_INT ? v : sp_box_nil());
-    v = fx_opt_get(opts, "chdir");
-    sp_PolyArray_push(a, fx_is_string(v) ? v : sp_box_nil());
+    sp_PolyArray_push(a, dir);
   }
   sp_PolyArray_push(a, sp_box_int((owned[0] >= 0) | ((owned[1] >= 0) << 1) | ((owned[2] >= 0) << 2)));
   sp_PolyArray_push(a, env);
@@ -933,6 +947,7 @@ static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVa
   if (FX_IS("`") && argc == 1) {
     const char *cmd = sp_poly_arg_str_chk(argv[0]), *s;
     SP_GC_ROOT_STR(cmd);
+    if (strlen(cmd) != sp_str_byte_len(cmd)) sp_raise_cls("ArgumentError", "string contains null byte");
     FX_UNLOCKED_ROOT(s = sp_backtick(cmd), SP_GC_ROOT_STR(s));
     *out = sp_box_str_new(s);
     return 1;
@@ -951,6 +966,9 @@ static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     sp_PolyArray *args = sp_PolyArray_new();
     SP_GC_ROOT(args);
     for (int i = 1; i < argc; i++) sp_PolyArray_push(args, argv[i]);
+    for (int i = 0; i < argc; i++)
+      if (fx_is_string(argv[i]) && strlen(sp_poly_to_s(argv[i])) != sp_str_byte_len(sp_poly_to_s(argv[i])))
+        sp_raise_cls("ArgumentError", "string contains null byte");
     sp_PolyArray *o = fx_spawn_opts(opts, env);
     SP_GC_ROOT(o);
     fx_past_std_slot(o, opts);
