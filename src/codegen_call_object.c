@@ -3243,7 +3243,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
   {
     const char *enm = view_call_name(c, id);
     int erecv = nt_ref(nt, id, "receiver");
-    if (is_case_eq(enm) && erecv >= 0) {
+    /* (a `&.` guards first: the arm then delegates inside the guard) */
+    if (is_case_eq(enm) && erecv >= 0 && !(nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id)) {
       int eac = 0; call_args(nt, id, &eac);
       TyKind ert = repr_as_ty(c, erecv);
       if (eac == 1 && ty_is_object(ert) &&
