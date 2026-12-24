@@ -4088,6 +4088,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
       buf_puts(&ab, probe);
       buf_puts(&ab, "; (void)_kwf; ");
       if (pt == TY_POLY) buf_puts(&ab, "_kwv");
+      else if (pt == TY_BIGINT) buf_puts(&ab, "sp_poly_as_bigint_or_nil(_kwv)");
       else emit_unbox_repr(c, repr_rendered(c, pt, pt_h), "_kwv", &ab);
       buf_puts(&ab, "; })");
       continue;
@@ -4103,7 +4104,13 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
       buf_printf(&afill, "if (%s(%s).nil) %s; ", oint_unbox(pt), tn, set);
       continue;
     }
-    if (pt != TY_POLY) emit_unbox_repr(c, repr_rendered(c, pt, pt_h), tn, &ab);
+    /* (a Bignum member: a boxed nil stays nil, and the Bignum an Integer promotes to is held) */
+    if (pt == TY_BIGINT) {
+      int tb = ++g_tmp;
+      buf_printf(&pdpre, "sp_Bigint *_t%d = sp_poly_as_bigint_or_nil(%s); SP_GC_ROOT(_t%d); ", tb, tn, tb);
+      buf_printf(&ab, "_t%d", tb);
+    }
+    else if (pt != TY_POLY) emit_unbox_repr(c, repr_rendered(c, pt, pt_h), tn, &ab);
     else buf_puts(&ab, tn);
   }
   arg_layout_free(&L);

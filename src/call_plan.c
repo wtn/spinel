@@ -24125,6 +24125,8 @@ int cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
     TyKind pt0 = pv0 ? pv0->type : TY_UNKNOWN;
     TyKind at0 = atmp_ty[L->arg[a]];
     if (repr_of_slot(c, pv0).handle && ty_is_string(at0)) continue;
+    /* (an Integer is promoted into a bigint parameter at the arm) */
+    if (pt0 == TY_BIGINT && at0 == TY_INT) continue;
     /* a typed Array into a general Array parameter (an `Array[untyped]`
        signature) is rebuilt boxed at the arm, as a direct call rebuilds it */
     if (pt0 == TY_POLY_ARRAY && ty_is_prim_array(at0)) continue;

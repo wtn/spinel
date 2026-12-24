@@ -9002,6 +9002,7 @@ static ArmArgEffect emit_poly_kw_param(Compiler *c, Scope *ms, int a, const Poly
     /* a plain number into a keyword slot that holds its nil: lifted */
     else if (oint_kind(kpt) && kpv && slot_is_oint(kpv) && at == kpt) buf_printf(pa, "%s(%s)", oint_of(kpt), tn);
     else if (oint_kind(kpt) && kpv && slot_is_oint(kpv) && at == TY_NIL) buf_puts(pa, oint_nil(kpt));
+    else if (kpt == TY_BIGINT && at == TY_INT) buf_printf(pa, "sp_bigint_new_int(%s)", tn);
     /* a String keyword the arm holds as the shared handle */
     else if (at == TY_STRING && kpt_h)
       emit_poly_kw_handle(kw, e_found, tn, pa);
@@ -11472,6 +11473,8 @@ static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *
     if (oint_kind(pt) && !(pv && slot_is_oint(pv))) emit_unbox_text(c, pt, tn, pa);
     else emit_unbox_nilable_repr(c, repr_rendered(c, pt, pt_h), tn, pa);
   }
+  /* an Integer into a Bignum parameter: promoted */
+  else if (pt == TY_BIGINT && at == TY_INT) buf_printf(pa, "sp_bigint_new_int(%s)", tn);
   /* a plain number into a parameter slot that holds its nil: lifted */
   else if (oint_kind(pt) && pv && slot_is_oint(pv) && at == pt) buf_printf(pa, "%s(%s)", oint_of(pt), tn);
   else if (oint_kind(pt) && pv && slot_is_oint(pv) && at == TY_NIL) buf_puts(pa, oint_nil(pt));

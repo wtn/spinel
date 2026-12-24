@@ -15009,6 +15009,11 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
   /* (a parameter that holds its nil takes the box's oint, nil kept: #9398) */
   else if (from == TY_POLY && !ty_is_untyped(pt) && pto) emit_unbox_nilable_repr(c, repr_rendered(c, pt, pt_h), tn, b);
   else if (from == TY_POLY && !ty_is_untyped(pt)) emit_unbox_repr(c, repr_rendered(c, pt, pt_h), tn, b);
+  else if (pt == TY_BIGINT && from == TY_INT) {
+    /* (held across the other arguments' own promotions) */
+    if (from_o) buf_printf(b, "({ sp_Bigint *_b%d = %s.nil ? NULL : sp_bigint_new_int(%s.v); SP_GC_ROOT(_b%d); _b%d; })", atmp_id, tn, tn, atmp_id, atmp_id);
+    else buf_printf(b, "({ sp_Bigint *_b%d = sp_bigint_new_int(%s); SP_GC_ROOT(_b%d); _b%d; })", atmp_id, tn, atmp_id, atmp_id);
+  }
   else if (from == TY_STRING && pt == TY_STRING)
     buf_printf(b, "%s%s%s", str_face_conv_open(from_h, pt_h), tn, str_face_conv_close(from_h, pt_h));
   else buf_puts(b, tn);

@@ -21136,6 +21136,10 @@ static void emit_zsuper_arg(Compiler *c, Scope *s, LocalVar *dst, TyKind dt, con
     buf_printf(b, "%s(%s)", oint_arg(st), _bx.p);
   else if (oint_kind(st) && st == dt && src && dst && !slot_is_oint(src) && slot_is_oint(dst))
     buf_printf(b, "%s(%s)", oint_of(st), _bx.p);
+  /* an Integer into a parameter another call gives a Bignum */
+  else if (st == TY_INT && dt == TY_BIGINT) {
+    buf_puts(b, "sp_poly_as_bigint_or_nil("); emit_zsuper_boxed(c, src, st, _bx.p, b); buf_puts(b, ")");
+  }
   else if (st == TY_NIL && dst && slot_is_oint(dst)) buf_puts(b, oint_nil(dt));
   else if (st == TY_STRING && dt == TY_STRING && src && repr_of_slot(c, src).handle != dt_h)
     buf_printf(b, "%s(%s)", dt_h ? "sp_strface_h_bytes" : "sp_strbuf_read", _bx.p);

@@ -545,6 +545,16 @@ static void emit_poly_reader_arm(Compiler *c, const char *name, TyKind ret, int 
     str_read_handle(b, fld);
     pconv = PC_COPY;
   }
+  /* the dispatch is typed by another class's Bignum attribute */
+  else if (ret == TY_BIGINT && ivt == TY_INT) {
+    if (h.r.kind == RK_OPT) {
+      char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
+      char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
+      buf_printf(b, "(%s ? NULL : sp_bigint_new_int(%s))", bit, fld);
+    }
+    else buf_printf(b, "sp_bigint_new_int(%s)", fld);
+    pconv = PC_BOX;
+  }
   else plan_put_value(c, so, ret, ivt, fld, b);
   buf_puts(b, "; break;");
   if (g_plan_check) pa_observe(PA_READER, k, -1, ivt, pconv);

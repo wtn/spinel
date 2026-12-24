@@ -783,6 +783,13 @@ void emit_ctor_arm_param(Compiler *c, Scope *is, int j, const ArgLayout *L, cons
   if (pt == TY_POLY) buf_puts(out, at);
   /* a parameter slot that holds its nil takes the box with it */
   else if (oint_kind(pt) && pp && slot_is_oint(pp)) buf_printf(out, "%s(%s)", oint_unbox(pt), at);
+  /* (a boxed nil stays a Bignum parameter's nil; the Bignum an Integer promotes to is held across the other
+     arguments and the allocation) */
+  else if (pt == TY_BIGINT) {
+    int tb = ++g_tmp;
+    buf_printf(pdpre, "sp_Bigint *_t%d = sp_poly_as_bigint_or_nil(%s); SP_GC_ROOT(_t%d); ", tb, at, tb);
+    buf_printf(out, "_t%d", tb);
+  }
   else emit_unbox_repr(c, repr_rendered(c, pt, pt_h), at, out);
 }
 
@@ -841,6 +848,8 @@ static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, cons
     if (ty_is_object(ptc) && ty_is_object(atc) &&
         (upcast || (!comp_ty_value_obj(c, ptc) && !comp_ty_value_obj(c, atc))) &&
         is_descendant(c, ty_object_class(atc), ty_object_class(ptc))) continue;
+    /* (an Integer is promoted into a bigint parameter) */
+    if (ptc == TY_BIGINT && atc == TY_INT) continue;
     if (!ty_is_untyped(ptc) && !ty_is_untyped(atc) && ptc != atc)
       return 1;
   }
