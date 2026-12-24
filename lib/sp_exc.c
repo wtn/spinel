@@ -2380,37 +2380,64 @@ static void *sp_exc_recover_named(const char *cls, const char *msg) {
    follow it, as CRuby reports and as sp_exc_detailed_text writes: a lone
    final newline is replaced by the class, and the other lines keep their
    bytes, and the report ends with a newline of its own. */
+int (*sp_report_write_fn)(const char *, size_t);
+static SP_TLS FILE *sp_report_out;   /* the uncaught report being collected */
+#define SP_REPORT_OUT (sp_report_out ? sp_report_out : stderr)
+
+/* Where to print a report: stderr, or a file to hand to sp_report_write_fn */
+FILE *sp_report_open(void) {
+  FILE *f = sp_report_write_fn && sp_report_write_fn(NULL, 0) ? tmpfile() : NULL;
+  return f ? f : stderr;
+}
+void sp_report_close(FILE *f) {
+  if (f == stderr) return;
+  long n = ftell(f);
+  char *text = n > 0 ? malloc((size_t)n) : NULL;
+  rewind(f);
+  size_t got = text ? fread(text, 1, (size_t)n, f) : 0;
+  fclose(f);
+  if (got && !sp_report_write_fn(text, got)) fwrite(text, 1, got, stderr);
+  free(text);
+}
+
 static void sp_exc_print_uncaught_text(const char *cls, const char *msg, int class_only) {
   const char *shown = sp_exc_cls_display(cls);
   const char *text = (!class_only && msg && *msg) ? msg : shown;
-  if (class_only || sp_exc_cls_unnamed(shown)) { fprintf(stderr, "%s\n", text); return; }
+  if (class_only || sp_exc_cls_unnamed(shown)) { fprintf(SP_REPORT_OUT, "%s\n", text); return; }
   const char *nl = strchr(text, '\n');
-  if (!nl) { fprintf(stderr, "%s (%s)\n", text, shown); return; }
-  fprintf(stderr, "%.*s (%s)\n", (int)(nl - text), text, shown);
-  if (nl[1]) fprintf(stderr, "%s\n", nl + 1);
+  if (!nl) { fprintf(SP_REPORT_OUT, "%s (%s)\n", text, shown); return; }
+  fprintf(SP_REPORT_OUT, "%.*s (%s)\n", (int)(nl - text), text, shown);
+  if (nl[1]) fprintf(SP_REPORT_OUT, "%s\n", nl + 1);
 }
 static void sp_exc_print_uncaught_detail(const char *cls, const char *msg, int class_only, const char *detail) {
   if (!detail) { sp_exc_print_uncaught_text(cls, msg, class_only); return; }
-  fwrite(detail, 1, sp_str_byte_len(detail), stderr);
-  fputc('\n', stderr);
+  fwrite(detail, 1, sp_str_byte_len(detail), SP_REPORT_OUT);
+  fputc('\n', SP_REPORT_OUT);
 }
 /* detail: the whole text a program's detailed_message answered, or NULL */
-static void sp_exc_write_uncaught(const char *cls, const char *msg, sp_StrArray *bt, int class_only, const char *detail) {
+static void sp_exc_print_report(const char *cls, const char *msg, sp_StrArray *bt, int class_only, const char *detail) {
 #if SP_BT_AVAILABLE
   if (sp_bt_enabled && !bt && sp_bt_n > 0) bt = sp_bt_format(sp_bt_buf, sp_bt_n);
 #endif
   /* (a release build's: its raise point's frame, or the backtrace the
      exception was given) */
   if (bt && bt->len > 0) {
-    fprintf(stderr, "%s: ", sp_StrArray_get(bt, 0));
+    fprintf(SP_REPORT_OUT, "%s: ", sp_StrArray_get(bt, 0));
     sp_exc_print_uncaught_detail(cls, msg, class_only, detail);
     for (sp_int _i = 1; _i < bt->len; _i++)
-      fprintf(stderr, "\tfrom %s\n", sp_StrArray_get(bt, _i));
+      fprintf(SP_REPORT_OUT, "\tfrom %s\n", sp_StrArray_get(bt, _i));
     return;
   }
   sp_exc_print_uncaught_detail(cls, msg, class_only, detail);
 }
 /* (an embedder's own at_exit loop reports with it) */
+static void sp_exc_write_uncaught(const char *cls, const char *msg, sp_StrArray *bt, int class_only, const char *detail) {
+  FILE *to = sp_report_open();
+  sp_report_out = to;
+  sp_exc_print_report(cls, msg, bt, class_only, detail);
+  sp_report_out = NULL;
+  sp_report_close(to);
+}
 void sp_exc_print_uncaught(const char *cls, const char *msg, sp_StrArray *bt) {
   sp_exc_write_uncaught(cls, msg, bt, 0, NULL);
 }

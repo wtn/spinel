@@ -137,7 +137,10 @@ static void fx_fiber_body(sp_Fiber *f) {
     FX_TRY_LANDED(0);
     L.ctl = FX_CTL_NONE;
     FxCaught c = fx_caught();
-    if (d->kind == FX_FIB_THREAD) fx_lock_set_depth(0);
+    if (d->kind == FX_FIB_THREAD) {
+      fx_report_thread(&c);
+      fx_lock_set_depth(0);
+    }
     fx_reraise(c);
   }
   fs->depth = 0;

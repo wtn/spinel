@@ -848,7 +848,83 @@ static void fx_exc_copy_hook(void *from, void *to) {
   });
 }
 
+/* The uncaught and thread reports go to the write of the $stderr that the
+   program assigned, as CRuby's. */
+typedef struct { const char *text; size_t len; int done; } FxReport;
+
+static void fx_report_send(void *data) {
+  FxReport *r = data;
+  sp_RbVal to = fx_gvar_get("$stderr"), io;
+  SP_GC_ROOT_RBVAL(to);
+  if (!fx_const_lookup(L.object, sp_sym_intern("STDERR"), &io) || (io.tag == to.tag && io.v.p == to.v.p)) return;
+  if (r->text) {
+    sp_RbVal str = fx_new_string((const uint8_t *)r->text, r->len);
+    SP_GC_ROOT_RBVAL(str);
+    fx_send(to, "write", 1, &str);
+  }
+  r->done = 1;
+}
+
+static int fx_report_write(const char *text, size_t len) {
+  FxReport r = { text, len, 0 };
+  FX_HOOKED(sp_exc_protect(fx_report_send, &r));
+  return r.done;
+}
+
+/* The two writes of the report of a Thread that dies, `$!` being its
+   exception while they run. */
+static void fx_report_thread_write(sp_thread *t, sp_RbVal to, const FxCaught *c) {
+  if (sp_rescue_sp < SP_EXC_STACK_MAX) sp_exc_handling[sp_rescue_sp++] = c->obj;
+  const char *ins = sp_Thread_inspect(t);
+  SP_GC_ROOT_STR(ins);
+  sp_RbVal text = sp_box_str_new(sp_sprintf("%s terminated with exception (report_on_exception is true):\n", ins));
+  SP_GC_ROOT_RBVAL(text);
+  fx_send(to, "write", 1, &text);
+  const char *msg = sp_exc_msg_resolve(c->msg ? c->msg : "", c->obj);
+  SP_GC_ROOT_STR(msg);
+  const char *shown = sp_exc_cls_display(c->cls);
+  if (!msg || !*msg) msg = shown;
+  const char *nl = strchr(msg, '\n');
+  if (sp_exc_cls_unnamed(shown)) text = sp_box_str_new(sp_sprintf("%s\n", msg));
+  else if (!nl) text = sp_box_str_new(sp_sprintf("%s (%s)\n", msg, shown));
+  else text = sp_box_str_new(sp_sprintf("%.*s (%s)\n%s%s", (int)(nl - msg), msg, shown, nl + 1, nl[1] ? "\n" : ""));
+  fx_send(to, "write", 1, &text);
+}
+
+/* The report of a Thread that dies, to an assigned $stderr, written as the
+   last step of its body: the thread can still switch there, so the write may
+   sleep or wait, and join returns after it. A write that raises or throws
+   leaves the report to the runtime, on the process's stderr, and the
+   thread's exception as it was; one that kills or exits goes on doing so. */
+static void fx_report_thread(FxCaught *lc) {
+  const FxCaught c = *lc;
+  sp_thread *t = sp_Thread_current();
+  if (!t || !sp_Thread_get_report(t) || !c.cls || !strcmp(c.cls, "FiberKillSignal") ||
+      sp_exc_cls_matches(c.cls, "SystemExit")) return;
+  sp_RbVal to = fx_gvar_get("$stderr"), io;
+  SP_GC_ROOT_RBVAL(to);
+  if (!fx_const_lookup(L.object, sp_sym_intern("STDERR"), &io) || (io.tag == to.tag && io.v.p == to.v.p)) return;
+  /* one object for `$!` here and for what join raises */
+  if (!lc->obj) lc->obj = sp_exc_new(c.cls, c.msg ? c.msg : "");
+  SP_GC_ROOT(lc->obj);
+  const int depth = sp_rescue_sp, frames = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    fx_report_thread_write(t, to, lc);
+    sp_exc_top--;
+    t->reported = 1;
+  } else {
+    FX_TRY_LANDED(frames);
+    L.ctl = FX_CTL_NONE;
+    FxCaught failed = fx_caught();
+    if (failed.cls && (!strcmp(failed.cls, "FiberKillSignal") || sp_exc_cls_matches(failed.cls, "SystemExit")))
+      fx_reraise(failed);
+  }
+  sp_rescue_sp = depth;
+}
+
 static void fx_exc_hooks(void) {
+  sp_report_write_fn = fx_report_write;
   sp_user_exc_parent_fn = fx_exc_parent;
   sp_fiber_imask_match_fn = fx_exc_mask_match;
   sp_fiber_imask_key_fn = fx_exc_mask_key;

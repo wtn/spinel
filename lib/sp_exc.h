@@ -23,6 +23,7 @@
  *
  * 0 optcarrot uses for every function below.
  */
+#include <stdio.h>       /* FILE */
 #include "sp_types.h"   /* sp_int, sp_bool */
 #include "sp_gc.h"      /* sp_RbVal, sp_gc_alloc, sp_gc_mark, sp_mark_string */
 #include "sp_alloc.h"   /* sp_box_nil/int, sp_str_empty, sp_raise_cls, sp_sprintf */
@@ -259,6 +260,12 @@ extern const char *(*sp_user_exc_to_s_fn)(sp_Exception *);
 /* #message the same way (the program's sp_user_exc_message), for the report of
    an uncaught exception; NULL when no exception class overrides its text */
 extern const char *(*sp_user_exc_message_fn)(sp_Exception *);
+/* A host whose program can assign $stderr sets this: it writes a report's
+   bytes there and returns 1, or returns 0 for the process's stderr. With
+   NULL bytes it only returns which. */
+extern int (*sp_report_write_fn)(const char *, size_t);
+FILE *sp_report_open(void);
+void sp_report_close(FILE *f);
 /* The program's reopenings of builtin exception classes that define initialize
    (sp_user_exc_reinit): an error the runtime raises itself is built by the
    runtime, which CRuby builds through that initialize. Asked with the class

@@ -66,6 +66,7 @@ typedef struct sp_thread {
   const char       *exc_cls, *exc_msg;
   void             *exc_obj;
   unsigned char     report_on_exception;
+  unsigned char     reported;    /* a host wrote the report in the thread's body */
   unsigned char     abort_on_exception;
   unsigned char     off_cpu;     /* set by the worker once this thread has fully switched off its
                                     stack; a waker may only enqueue it once off_cpu, otherwise it

@@ -3344,7 +3344,7 @@ static void run_thread_once(sp_thread *t) { sp_gc_wb((void*)t);   /* PRE/POST: s
          with its status. Reporting it printed a scary line for an ordinary
          `exit` inside a thread. */
       int is_exit = ec && sp_exc_cls_matches(ec, "SystemExit");
-      do_report = SP_ATOMIC_LOAD(&t->report_on_exception, __ATOMIC_RELAXED) && !is_exit;
+      do_report = SP_ATOMIC_LOAD(&t->report_on_exception, __ATOMIC_RELAXED) && !is_exit && !t->reported;
       /* ... and it ends the program from any wait main is in, ensures and
          at_exit hooks included, as CRuby raises it in the main thread. Ahead
          of the joiners' wake, so a main joining t raises it once. */
@@ -6705,7 +6705,7 @@ static void sp_sched_fork_heir_end(int locked, int raised, const char *ec, const
   g_main_root = sp_fiber_current;
   if (raised) {
     /* the thread's own report first, as CRuby's thread still reports */
-    if (t->report_on_exception && !sp_exc_cls_matches(ec, "SystemExit")) {
+    if (t->report_on_exception && !t->reported && !sp_exc_cls_matches(ec, "SystemExit")) {
       t->has_exc = 1; t->exc_cls = ec; t->exc_msg = em; t->exc_obj = eo;
       sp_thread_report(t);
     }

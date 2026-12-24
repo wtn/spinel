@@ -823,6 +823,7 @@ static sp_PolyPolyHash *fx_hash_mut(sp_RbVal r, const char *name);
 static int fx_random_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_random_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all);
+static void fx_report_thread(FxCaught *lc);
 static int fx_responds_to_conv(sp_RbVal v, const char *name);
 static const char *fx_default_to_s(int cls_id, void *p);
 static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal));
