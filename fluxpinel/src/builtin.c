@@ -1887,7 +1887,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
       int singleton = 0;
       /* a singleton or reopened undef of the name hides the builtin method of Class too */
       if (fx_undef_hides(recv, fx_name_sym(name)) ||
-          (fx_undef_in(fx_class_of(recv), fx_name_sym(name), 0) && fx_rs_instance("Class", name))) {
+          (fx_undef_in(fx_class_of(recv), fx_name_sym(name), 0) && fx_rs_instance("Class", name) && !fx_own_smethod(k, name))) {
         if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
         fx_no_method_args(recv, name, argc, argv, FX_MISS_METHOD);
       }
@@ -1949,7 +1949,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
      have a class method of the name that Fluxpinel lacks (Time.at) */
   if (fx_object_fallback_ok(recv, name) &&
       (m = fx_find_method(L.object, fx_name_sym(name))) && m->kind != FX_M_UNDEF) {
-    if (recv.tag == SP_TAG_CLASS && fx_undef_in(fx_class_of(recv), fx_name_sym(name), 0)) {
+    if (recv.tag == SP_TAG_CLASS && fx_undef_in(fx_class_of(recv), fx_name_sym(name), 0) && !fx_own_smethod(fx_class_value(recv), name)) {
       if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
       fx_no_method(recv, name, FX_MISS_METHOD);
     }

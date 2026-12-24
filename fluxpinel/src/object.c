@@ -338,6 +338,8 @@ static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
       const FxMethod *m = fx_table_get(fx_entry_table(e), name);
       if (m) return m->kind == FX_M_UNDEF;
       if (e->mod->is_module && fx_builtin_entry_has(e->mod, name)) return 0;
+      /* (the new of a class that Struct.new made, ahead of an undef in Struct) */
+      if (e->mod->attached && e->mod->attached->record && !strcmp(sp_sym_to_s(name), "new")) return 0;
     }
     return 0;
   }
@@ -355,6 +357,21 @@ static int fx_builtin_anc_has(const FxClass *k, sp_sym name) {
   for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
     if (e->mod->is_module && fx_builtin_entry_has(e->mod, name)) return 1;
   return 0;
+}
+
+/* Whether the class k has a builtin singleton method of the name of its own or from a superclass, which comes ahead of
+   those of Class: Struct.new, String.new, and the new of the classes that Struct.new and Data.define make. */
+static int fx_own_smethod(const FxClass *k, const char *name) {
+  if (k && !strcmp(name, "new") && fx_record_of(k)) return 1;
+  while (k && k->cls_id >= FX_CLS_BASE) k = k->super;
+  return k && fx_row_singleton_only(k->name, name);
+}
+
+/* Whether an undef in Class or Module hides the builtin method of the name from the class k. */
+static int fx_undef_of_class(const FxClass *k, sp_sym name) {
+  if (!L.nundefs || !k || k->is_module) return 0;
+  const char *n = sp_sym_to_s(name);
+  return fx_undef_in(fx_builtin("Class"), name, 0) && fx_rs_instance("Class", n) && !fx_own_smethod(k, n);
 }
 
 static int fx_undef_hides(sp_RbVal recv, sp_sym name) {
@@ -3810,7 +3827,7 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
   sp_sym s = sp_sym_intern(mn);
   FxMethod *pm = r.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(r), s) : NULL;
   /* an undef of the name hides the builtin answers, and the hook still runs for it, as in CRuby */
-  const int hidden = !pm && fx_undef_hides(r, s);
+  const int hidden = !pm && (fx_undef_hides(r, s) || (r.tag == SP_TAG_CLASS && fx_undef_of_class(fx_class_value(r), s)));
   if (!pm && !hidden) pm = fx_find_method(fx_lookup_class(r), s);
   int yes = pm && pm->vis == FX_VIS_PUBLIC;
   if (!yes && !pm && !hidden)
@@ -4145,7 +4162,10 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     }
     /* method and public_method: a Method value (iter.c) */
     if (!strcmp(name, "method") || !strcmp(name, "public_method")) {
-      if (fx_method_value_new(r, a, name[0] == 'p', out)) return 1;
+      const FxClass *rk = r.tag == SP_TAG_CLASS ? fx_class_value(r) : NULL;
+      const sp_sym s = rk && L.nundefs ? sp_sym_intern(fx_name_arg(a)) : 0;
+      const int gone = rk && L.nundefs && !fx_find_smethod(rk, s) && fx_undef_of_class(rk, s);
+      if (!gone && fx_method_value_new(r, a, name[0] == 'p', out)) return 1;
       const char *on = r.tag == SP_TAG_CLASS ? sp_sprintf("#<Class:%s>", fx_class_value(r)->name)
                                             : fx_class_of(r)->name;
       sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for class '%s'", fx_name_arg(a), on));
