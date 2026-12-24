@@ -32,7 +32,30 @@ static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name) {
   return NULL;
 }
 
+/* A bit for each Symbol that an undef has had as its name, so that a lookup of any other name does not look for one */
+static unsigned char *fx_undef_syms;
+static size_t fx_undef_syms_n;
+
+static void fx_undef_note(sp_sym s) {
+  const size_t at = (size_t)s / 8;
+  if (at >= fx_undef_syms_n) {
+    const size_t n = (at + 1) * 2;
+    unsigned char *b = realloc(fx_undef_syms, n);
+    if (!b) sp_oom_die();
+    memset(b + fx_undef_syms_n, 0, n - fx_undef_syms_n);
+    fx_undef_syms = b;
+    fx_undef_syms_n = n;
+  }
+  fx_undef_syms[at] |= (unsigned char)(1 << (s % 8));
+}
+
+static int fx_undef_noted(sp_sym s) {
+  const size_t at = (size_t)s / 8;
+  return at < fx_undef_syms_n && (fx_undef_syms[at] >> (s % 8) & 1);
+}
+
 static void fx_table_put(FxMethodTable *t, FxMethod *m) {
+  if (m->kind == FX_M_UNDEF) fx_undef_note(m->name);
   fx_methods_gen++;
   static sp_sym const_added = -1;
   if (const_added < 0) const_added = sp_sym_intern("const_added");
@@ -302,7 +325,7 @@ static const FxMethodTable *fx_entry_table(const FxEntry *e);
 static int fx_entry_meta(const FxEntry *e);
 static int fx_builtin_entry_has(const FxClass *mod, sp_sym name);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
-  if (!L.nundefs) return 0;
+  if (!L.nundefs || !fx_undef_noted(name)) return 0;
   if (singleton) {
     /* the entries of the singleton class, as fx_find_smethod walks them: an
        undef in a module that a class extends is one of them */
@@ -1800,8 +1823,13 @@ static int fx_basic_only(sp_RbVal r, const char *name) {
                                        "singleton_method_removed", "singleton_method_undefined", NULL };
   if (!fx_is_fx_object(r) || fx_is_a(r, L.object)) return 0;
   for (int i = 0; basic[i]; i++) if (!strcmp(name, basic[i])) return 0;
-  /* (a class under BasicObject that includes Kernel has the methods of Kernel) */
-  return !fx_is_a(r, fx_builtin("Kernel")) || !(fx_object_method_name(name) || fx_kernel_private(name) || fx_rs_instance("Kernel", name));
+  /* (a class under BasicObject that includes Kernel, Comparable or Enumerable has the methods of the module) */
+  for (const FxEntry *e = fx_anc_first(fx_lookup_class(r)); e; e = fx_anc_next(e)) {
+    if (!e->mod->is_module || e->mod->cls_id >= FX_CLS_BASE) continue;
+    if (strcmp(e->mod->name, "Kernel") ? fx_rs_instance(e->mod->name, name)
+                                       : fx_object_method_name(name) || fx_kernel_private(name) || fx_rs_instance("Kernel", name)) return 0;
+  }
+  return 1;
 }
 
 /* Whether the builtin Kernel is after the module of m in the ancestors c:
@@ -4848,7 +4876,7 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   }
   if (!strcmp(name, "singleton_methods")) {
     /* (BasicObject.new and an instance of a class under it lack the method) */
-    if (r.tag == SP_TAG_OBJ && r.v.p && !fx_is_a(r, L.object)) return 0;
+    if (r.tag == SP_TAG_OBJ && r.v.p && !fx_is_a(r, L.object) && !fx_is_a(r, fx_builtin("Kernel"))) return 0;
     /* (a definition of the program takes its own arguments) */
     if (argc > 1 && !fx_find_hook(r, "singleton_methods")) fx_arity_error(argc, 0, 1, 0);
   }

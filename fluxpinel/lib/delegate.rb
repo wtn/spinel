@@ -1,27 +1,32 @@
 # delegate.rb -- Delegator, SimpleDelegator and DelegateClass, in Ruby.
 #
-# spinel has no package of this name. The library of CRuby makes Delegator
-# from BasicObject and a copy of Kernel with some methods taken out
-# (Kernel.dup, undef_method), which Fluxpinel does not run. This file gives
-# the same methods another way: Delegator is a class under Object, and it
-# defines the methods that the copy of Kernel does not have (to_s, inspect,
-# =~, !~, ===, <=>, hash) as calls of the target.
-#
-# The differences from CRuby: Delegator.superclass is Object, and a method
-# that Object has and Kernel does not have is not a call of the target.
+# The library of CRuby makes Delegator from BasicObject and a copy of Kernel
+# with some methods taken out (Kernel.dup, undef_method). Fluxpinel copies no
+# builtin module, so Delegator includes Kernel and takes the methods out of
+# itself. It defines to_s, inspect, !~, ===, <=> and hash as calls of the
+# target.
 
-class Delegator
+class Delegator < BasicObject
+  include ::Kernel
+
+  alias __raise__ raise
+  private :__raise__
+
+  def self.const_missing(name)
+    ::Object.const_get(name)
+  end
+
   def initialize(obj)
     __setobj__(obj)
   end
 
   # The target, or the value of the block when there is none.
   def __getobj__
-    raise ::NotImplementedError, "need to define '__getobj__'"
+    __raise__ ::NotImplementedError, "need to define '__getobj__'"
   end
 
   def __setobj__(obj)
-    raise ::NotImplementedError, "need to define '__setobj__'"
+    __raise__ ::NotImplementedError, "need to define '__setobj__'"
   end
 
   def method_missing(m, *args, &block)
@@ -29,6 +34,8 @@ class Delegator
     target = __getobj__ { has = false }
     if has && target.respond_to?(m)
       target.__send__(m, *args, &block)
+    elsif ::Kernel.method_defined?(m) || ::Kernel.private_method_defined?(m)
+      ::Kernel.instance_method(m).bind_call(self, *args, &block)
     else
       super(m, *args, &block)
     end
@@ -43,31 +50,27 @@ class Delegator
 
   # The methods that Kernel gives an object and that a delegator hands on.
   def to_s
-    __getobj__.to_s
+    method_missing(:to_s)
   end
 
   def inspect
-    __getobj__.inspect
-  end
-
-  def =~(other)
-    __getobj__ =~ other
+    method_missing(:inspect)
   end
 
   def !~(other)
-    !(__getobj__ =~ other)
+    method_missing(:!~, other)
   end
 
   def ===(other)
-    __getobj__ === other
+    method_missing(:===, other)
   end
 
   def <=>(other)
-    __getobj__ <=> other
+    method_missing(:<=>, other)
   end
 
   def hash
-    __getobj__.hash
+    method_missing(:hash)
   end
 
   def ==(obj)
@@ -141,6 +144,14 @@ class Delegator
   def self.public_api
     public_instance_methods
   end
+
+  # The private methods of Kernel go to method_missing, so a target with a
+  # method of the name gets the call. This comes last in the class: a call
+  # finds the methods above first.
+  own = instance_methods(false) + private_instance_methods(false)
+  (::Kernel.private_instance_methods - own).each do |m|
+    undef_method(m) unless /\Ainitialize|\Arespond_to_missing\?\z|\Ainstance_variable_|\Aobject_id\z/.match?(m.to_s)
+  end
 end
 
 # A delegator whose target is an instance variable.
@@ -152,7 +163,7 @@ end
 class SimpleDelegator < Delegator
   def __getobj__
     unless defined?(@delegate_sd_obj)
-      return yield if block_given?
+      return yield if defined?(yield)
       __raise__ ::ArgumentError, "not delegated"
     end
     @delegate_sd_obj
@@ -162,11 +173,6 @@ class SimpleDelegator < Delegator
     __raise__ ::ArgumentError, "cannot delegate to self" if equal?(obj)
     @delegate_sd_obj = obj
   end
-
-  def __raise__(*args)
-    ::Kernel.raise(*args)
-  end
-  private :__raise__
 end
 
 # A class of delegators for the instances of superclass: each public method
@@ -183,14 +189,14 @@ def DelegateClass(superclass, &block)
   klass.class_eval do
     def __getobj__
       unless defined?(@delegate_dc_obj)
-        return yield if block_given?
-        raise ::ArgumentError, "not delegated"
+        return yield if defined?(yield)
+        __raise__ ::ArgumentError, "not delegated"
       end
       @delegate_dc_obj
     end
 
     def __setobj__(obj)
-      raise ::ArgumentError, "cannot delegate to self" if equal?(obj)
+      __raise__ ::ArgumentError, "cannot delegate to self" if equal?(obj)
       @delegate_dc_obj = obj
     end
 
