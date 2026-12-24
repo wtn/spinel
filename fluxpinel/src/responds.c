@@ -392,6 +392,13 @@ static int fx_row_method(const char *cls, const char *name) {
   return 0;
 }
 
+/* The same for a method of the class itself: of cls or a superclass. */
+static int fx_row_singleton_only(const char *cls, const char *name) {
+  for (const FxRespondRow *row = fx_rs_row(cls); row; row = row->super ? fx_rs_row(row->super) : NULL)
+    if (fx_rs_in(row->sing, name) || fx_rs_in(row->feat_sing, name)) return 1;
+  return 0;
+}
+
 /* The same for a method of the class itself: of cls or a superclass, or of
    Class or Module. */
 static int fx_row_singleton(const char *cls, const char *name) {
