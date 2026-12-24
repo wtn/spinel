@@ -43706,6 +43706,30 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
   return 2;
 }
 
+/* `alias inspect message` (or to_s) in an exception class: the builtin's reader,
+   where the program defines the old name nowhere, becomes a forwarder def. */
+static int exc_alias_rewrite_stmt(NodeTable *nt, const char *cls, int s, int n0, int *repl) {
+  const char *nw = NULL, *od = NULL;
+  alias_pair_names(nt, s, &nw, &od);
+  if (!nw || !od || strchr(nw, '#') || sp_streq(nw, od) || !(sp_streq(od, "message") || sp_streq(od, "to_s"))) return 0;
+  const char *root = cls;
+  for (int hop = 0; root && !is_builtin_exception_name(root) && hop < 16; hop++) {
+    const char *sup = NULL;
+    for (int m = 0; m < n0 && !sup; m++) {
+      if (!class_def_is_class(nt, m)) continue;
+      const char *cn = class_def_name(nt, m);
+      int sc = class_def_super(nt, m);
+      if (cn && sp_streq(cn, root) && sc >= 0 && nt_kind(nt, sc) == NK_ConstantReadNode) sup = nt_str(nt, sc, "name");
+    }
+    root = sup;
+  }
+  if (!root) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), od)) return 0;
+  *repl = alias_builtin_forwarder(nt, s, nw, nt_name_hold(nt, od), 0, n0);
+  return 1;
+}
+
 /* The row: alias_rewrite_stmt / prim_alias_rewrite_stmt at one statement of
    a subclass's or reopened primitive's body. Rewrites both aliases written in
    the body and aliases the walk splices into a body later (e.g. a hook's
@@ -43746,6 +43770,7 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
   }
   int did = prim ? prim_alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl)
                  : alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl, &add);
+  if (!did) did = exc_alias_rewrite_stmt(nt, cls, id, nt->count, &repl);
   if (!did) return 0;
   int n = 0; const int *st = nt_arr(nt, lc->body, "body", &n);
   int *out = malloc(sizeof(int) * (size_t)(n + 1)), no = 0;

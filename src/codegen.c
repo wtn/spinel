@@ -18833,6 +18833,7 @@ static void emit_inspect_ivar_value(Compiler *c, TyKind t, const char *expr, con
     emit_marshal_box_ivar(c, t, expr, b);
     buf_puts(b, ")");
   }
+  else if (t == TY_EXCEPTION) buf_printf(b, "(%s ? sp_exc_inspect(%s) : SPL(\"nil\"))", expr, expr);
   else buf_puts(b, "\"#<?>\"");
 }
 /* Does the walk render an ivar of kind t through its class id? A plain
@@ -32542,7 +32543,9 @@ static void emit_exc_text_call(Compiler *c, int mi, const char *self, Buf *b) {
 /* sp_exc_inspect's hook: the #inspect of e's class where the program defines it */
 static void emit_exc_inspect_tail(Compiler *c, Buf *b) {
   if (!exc_has_user_inspect(c)) return;
-  buf_puts(b, "static const char *sp_user_exc_inspect(sp_Exception *e) {\n"
+  buf_puts(b, "static const char *sp_exc_inspect_text(sp_RbVal v) {\n"
+              "  return sp_rbval_is_string(v) ? sp_strface_b_box(v) : sp_poly_to_s(v);\n}\n"
+              "static const char *sp_user_exc_inspect(sp_Exception *e) {\n"
               "  SP_GC_ROOT(e); const char *cls = e->cls_name; (void)cls;\n");
   for (int i = 0; i < c->nclasses; i++) {
     if (!class_is_exc_subclass(c, i)) continue;
@@ -32554,7 +32557,7 @@ static void emit_exc_inspect_tail(Compiler *c, Buf *b) {
     if (!qn) continue;
     buf_printf(b, "  if (!strcmp(cls, \"%s\")", qn);
     if (cn && !sp_streq(qn, cn)) buf_printf(b, " || !strcmp(cls, \"%s\")", cn);
-    buf_puts(b, ") return sp_strface_b_box(");
+    buf_puts(b, ") return sp_exc_inspect_text(");
     char self[160];
     snprintf(self, sizeof self, "((sp_%s *)e)", c->classes[h.def_class].c_name);
     emit_exc_text_call(c, h.mi, self, b);
@@ -32566,7 +32569,7 @@ static void emit_exc_inspect_tail(Compiler *c, Buf *b) {
     buf_puts(b, "  { ");
     int pk = emit_exc_reopen_pick_head(c, xr, kept, "cls", b);
     for (int q = 0; q < kept; q++) {
-      buf_printf(b, " if (_xi%d == %d) return sp_strface_b_box(", pk, q);
+      buf_printf(b, " if (_xi%d == %d) return sp_exc_inspect_text(", pk, q);
       emit_exc_text_call(c, xr[q].mi, "e", b);
       buf_puts(b, ");");
     }
