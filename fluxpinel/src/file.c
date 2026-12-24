@@ -44,11 +44,39 @@ static int fx_kwargs_only(sp_RbVal kw, const char *const *keys) {
   return 1;
 }
 
+/* The path that v names, for a method of File, Dir or IO: a String, or an object with to_path, and an open File or
+   Dir by the path that it was opened with. One with a NUL raises, as the system would read it up to the NUL. */
+static const char *fx_path_arg(sp_RbVal v) {
+  const char *path;
+  if (fx_is_io(v) || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR)) {
+    path = fx_is_io(v) ? ((sp_File *)v.v.p)->path : ((sp_Dir *)v.v.p)->path;
+    if (!path) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+  } else {
+    path = sp_poly_arg_path(v);
+  }
+  if (path && strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "path name contains null byte");
+  return path;
+}
+
+/* The stat of an argument that CRuby takes by its descriptor when it is an open IO, or an object with to_io, and by its
+   path otherwise. Answers 0 for a file that is not there. */
+static int fx_file_stat_of(sp_RbVal v, struct stat *st) {
+  if (fx_is_fx_object(v) && fx_find_method(fx_lookup_class(v), sp_sym_intern("to_io"))) {
+    sp_RbVal io = fx_send(v, "to_io", 0, NULL);
+    if (fx_is_io(io)) v = io;
+  }
+  SP_GC_ROOT_RBVAL(v);
+  if (fx_is_io(v)) return fstat((int)sp_poly_arg_int_chk(fx_send(v, "fileno", 0, NULL)), st) == 0;
+  const char *path = fx_path_arg(v);
+  SP_GC_ROOT_STR(path);
+  return stat(path, st) == 0;
+}
+
 /* File.write(path, data[, offset]) and File.write(path, data, mode:,
    perm:): the count of the bytes that it writes. */
 static int fx_file_write(int argc, sp_RbVal *argv, sp_RbVal *out) {
   static const char *const keys[] = { "mode", "perm", NULL };
-  const char *path = sp_poly_arg_path(argv[0]);
+  const char *path = fx_path_arg(argv[0]);
   SP_GC_ROOT_STR(path);
   const char *data = sp_poly_to_s(argv[1]);
   SP_GC_ROOT_STR(data);
@@ -122,7 +150,7 @@ static sp_StrArray *fx_embed_lines(const char *path, const char *sep, sp_int lim
 
 /* File.read(path[, length[, offset]]): a nil length reads to the end. */
 static sp_RbVal fx_file_read(int bin, int argc, sp_RbVal *argv) {
-  const char *path = sp_poly_arg_path(argv[0]);
+  const char *path = fx_path_arg(argv[0]);
   SP_GC_ROOT_STR(path);
   const char *s;
   size_t elen;
@@ -157,7 +185,10 @@ static sp_RbVal fx_file_read(int bin, int argc, sp_RbVal *argv) {
 static sp_RbVal fx_file_delete(int argc, sp_RbVal *argv) {
   sp_PolyArray *paths = sp_PolyArray_new();
   SP_GC_ROOT(paths);
-  for (int i = 0; i < argc; i++) sp_PolyArray_push(paths, argv[i]);
+  for (int i = 0; i < argc; i++) {
+    fx_path_arg(argv[i]);
+    sp_PolyArray_push(paths, argv[i]);
+  }
   return sp_box_int(sp_file_delete_splat(sp_box_poly_array(paths)));
 }
 
@@ -166,20 +197,16 @@ static sp_RbVal fx_file_delete(int argc, sp_RbVal *argv) {
    the file on Linux, but on macOS its stat carries the device of the
    fdesc filesystem, not the file's. Answers 0 for a path that is not
    there, as a stat of it fails. */
-static int fx_identical_stat(sp_RbVal v, struct stat *st) {
-  if (fx_is_io(v)) return fstat((int)sp_poly_arg_int_chk(fx_send(v, "fileno", 0, NULL)), st) == 0;
-  const char *path = sp_poly_arg_path(v);
-  SP_GC_ROOT_STR(path);
-  return stat(path, st) == 0;
-}
+static int fx_identical_stat(sp_RbVal v, struct stat *st) { return fx_file_stat_of(v, st); }
 
 /* The size of the file that File.size?, File.zero? and File.empty? ask
    about: a path, or an open IO taken by its descriptor (fstat), or a path
    in the binary (FX_EMBED). Answers -1 for a file that is not there. */
 static long long fx_file_size_of(sp_RbVal v) {
   struct stat st;
-  if (fx_is_io(v)) return fstat((int)sp_poly_arg_int_chk(fx_send(v, "fileno", 0, NULL)), &st) == 0 ? (long long)st.st_size : -1;
-  const char *path = sp_poly_arg_path(v);
+  if (fx_is_io(v) || (fx_is_fx_object(v) && fx_find_method(fx_lookup_class(v), sp_sym_intern("to_io"))))
+    return fx_file_stat_of(v, &st) ? (long long)st.st_size : -1;
+  const char *path = fx_path_arg(v);
   SP_GC_ROOT_STR(path);
   sp_file_path_check(path);
   if (fx_path_embedded(path)) {
@@ -194,6 +221,11 @@ static long long fx_file_size_of(sp_RbVal v) {
 }
 
 static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (FX_IS("join")) {
+    for (int i = 0; i < argc; i++)
+      if (fx_is_string(argv[i]) && memchr(sp_rbval_string_bytes(argv[i]), 0, sp_str_byte_len(sp_rbval_string_bytes(argv[i]))))
+        sp_raise_cls("ArgumentError", "string contains null byte");
+  }
   if (FX_IS("join")) { *out = sp_box_str_new(sp_file_join_vals(argv, argc)); return 1; }
   /* File.readlines(path[, sep[, limit]], chomp:): the lines as IO#readlines
      reads them (sp_io_line_args) */
@@ -213,7 +245,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     sp_int limit;
     sp_io_line_args(rest, &sep, &limit, "readlines");
     SP_GC_ROOT_STR(sep);
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
     sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, 0, "readlines");
     if (lines) {
@@ -287,19 +319,21 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     SP_GC_ROOT_STR(pat);
     const char *path = sp_poly_arg_path(argv[1]);
     SP_GC_ROOT_STR(path);
+    if (strlen(pat) != sp_str_byte_len(pat) || strlen(path) != sp_str_byte_len(path))
+      sp_raise_cls("ArgumentError", "string contains null byte");
     *out = sp_box_bool(sp_file_fnmatch(pat, path, argc == 3 ? sp_poly_arg_int_chk(argv[2]) : 0));
     return 1;
   }
   if ((FX_IS("symlink") || FX_IS("link")) && argc == 2) {
-    const char *from = sp_poly_arg_path(argv[0]);
+    const char *from = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(from);
-    const char *to = sp_poly_arg_path(argv[1]);
+    const char *to = fx_path_arg(argv[1]);
     SP_GC_ROOT_STR(to);
     *out = sp_box_int(name[0] == 's' ? sp_file_do_symlink(from, to) : sp_file_do_link(from, to));
     return 1;
   }
   if ((FX_IS("readlink") || FX_IS("mkfifo")) && argc >= 1 && argc <= (FX_IS("mkfifo") ? 2 : 1)) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
     if (FX_IS("readlink")) *out = sp_box_str_new(sp_file_readlink(path));
     else *out = sp_box_int(sp_file_mkfifo(path, argc == 2 ? sp_poly_arg_int_chk(argv[1]) : 0666));
@@ -310,7 +344,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     sp_int a = argv[0].tag == SP_TAG_NIL ? -1 : sp_poly_arg_int_chk(argv[0]);
     sp_int b = np == 2 && argv[1].tag != SP_TAG_NIL ? sp_poly_arg_int_chk(argv[1]) : -1;
     for (int i = np; i < argc; i++) {
-      const char *path = sp_poly_arg_path(argv[i]);
+      const char *path = fx_path_arg(argv[i]);
       SP_GC_ROOT_STR(path);
       if (np == 1) sp_file_chmod(a, path);
       else sp_file_chown(path, a, b);
@@ -334,7 +368,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
       ms = fx_utime_arg(argv[1], &mn);
     }
     for (int i = 2; i < argc; i++) {
-      const char *path = sp_poly_arg_path(argv[i]);
+      const char *path = fx_path_arg(argv[i]);
       SP_GC_ROOT_STR(path);
       if (name[0] == 'l') sp_file_lutime_ns(as, an, ms, mn, path);
       else sp_file_utime_ns(as, an, ms, mn, path);
@@ -343,7 +377,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     return 1;
   }
   if (FX_IS("truncate") && argc == 2) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
     *out = sp_box_int(sp_file_truncate(path, sp_poly_arg_int_chk(argv[1])));
     return 1;
@@ -355,15 +389,59 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     else *out = sp_box_bool(n == 0);
     return 1;
   }
+  /* the mode and the owner of the file, by its stat */
+  static const char *const modes[] = { "owned?", "grpowned?", "setuid?", "setgid?", "sticky?", "world_readable?",
+                                       "world_writable?", NULL };
+  int is_mode = 0;
+  for (int i = 0; modes[i]; i++) is_mode |= FX_IS(modes[i]);
+  if (is_mode) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    struct stat st;
+    const int ok = fx_file_stat_of(argv[0], &st);
+    if (name[0] == 'w') {
+      const mode_t bit = FX_IS("world_readable?") ? S_IROTH : S_IWOTH;
+      *out = ok && (st.st_mode & bit) ? sp_box_int((sp_int)(st.st_mode & 0777)) : sp_box_nil();
+    } else {
+      int yes = ok && (FX_IS("owned?") ? st.st_uid == geteuid() : FX_IS("setuid?") ? (st.st_mode & S_ISUID) != 0
+                       : FX_IS("setgid?") ? (st.st_mode & S_ISGID) != 0 : FX_IS("sticky?") ? (st.st_mode & S_ISVTX) != 0
+                                                                                          : st.st_gid == getegid());
+      if (ok && !yes && FX_IS("grpowned?")) {
+        const int n = getgroups(0, NULL);
+        gid_t *g = n > 0 ? malloc(sizeof *g * (size_t)n) : NULL;
+        const int got = g ? getgroups(n, g) : 0;
+        for (int i = 0; i < got; i++) yes |= g[i] == st.st_gid;
+        free(g);
+      }
+      *out = sp_box_bool(yes);
+    }
+    return 1;
+  }
+  if ((FX_IS("readable_real?") || FX_IS("writable_real?") || FX_IS("executable_real?")) && argc == 1) {
+    const char *path = fx_path_arg(argv[0]);
+    *out = sp_box_bool(access(path, name[0] == 'r' ? R_OK : name[0] == 'w' ? W_OK : X_OK) == 0);
+    return 1;
+  }
+  /* those that CRuby answers for an open IO by its descriptor */
+  if (argc == 1 && (fx_is_io(argv[0]) || (fx_is_fx_object(argv[0]) && fx_find_method(fx_lookup_class(argv[0]), sp_sym_intern("to_io"))))) {
+    const int kind = FX_IS("exist?") ? -1 : FX_IS("directory?") ? S_IFDIR : FX_IS("file?") ? S_IFREG : FX_IS("chardev?") ? S_IFCHR
+                   : FX_IS("blockdev?") ? S_IFBLK : FX_IS("pipe?") ? S_IFIFO : FX_IS("socket?") ? S_IFSOCK : 0;
+    struct stat st;
+    if (kind) {
+      const int ok = fx_file_stat_of(argv[0], &st);
+      *out = sp_box_bool(ok && (kind == -1 || (st.st_mode & S_IFMT) == (mode_t)kind));
+      return 1;
+    }
+    if (FX_IS("size") && fx_file_stat_of(argv[0], &st)) { *out = sp_box_int((sp_int)st.st_size); return 1; }
+  }
   static const char *const one[] = { "exist?", "directory?", "file?", "symlink?", "size", "basename", "dirname",
-                                     "extname", "readable?", "writable?", "executable?", "mtime", "atime", "ctime",
+                                     "extname", "split", "readable?", "writable?", "executable?", "mtime", "atime", "ctime",
                                      "path", "stat", "lstat", "ftype", "chardev?", "blockdev?", "pipe?", "socket?",
                                      NULL };
   int is_one = 0;
   for (int i = 0; argc == 1 && one[i]; i++)
     if (FX_IS(one[i])) is_one = 1;
   if (is_one) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
     /* A path in the binary (the table of FX_EMBED, load.c): the table
        answers, and never the disk. A directory is a path with a file
@@ -399,6 +477,14 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     if (FX_IS("basename")) { *out = sp_box_str_new(sp_file_basename(path)); return 1; }
     if (FX_IS("dirname")) { *out = sp_box_str_new(sp_file_dirname(path)); return 1; }
     if (FX_IS("extname")) { *out = sp_box_str_new(sp_file_extname(path)); return 1; }
+    if (FX_IS("split")) {
+      sp_PolyArray *a = sp_PolyArray_new();
+      SP_GC_ROOT(a);
+      sp_PolyArray_push(a, sp_box_str_new(sp_file_dirname(path)));
+      sp_PolyArray_push(a, sp_box_str_new(sp_file_basename(path)));
+      *out = sp_box_poly_array(a);
+      return 1;
+    }
     /* File.path: the path of a String or of a value with to_path, as a new String */
     if (FX_IS("path")) { *out = sp_box_str_new(sp_str_dup(path)); return 1; }
     /* the times of a stat of the path (Errno::ENOENT for no file) */
@@ -417,26 +503,26 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   /* File.rename(from, to): 0, or the Errno of rename(2) */
   if (FX_IS("rename")) {
     if (argc != 2) fx_arity_error(argc, 2, 0, 0);
-    const char *from = sp_poly_arg_path(argv[0]);
+    const char *from = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(from);
-    sp_file_rename(from, sp_poly_arg_path(argv[1]));
+    sp_file_rename(from, fx_path_arg(argv[1]));
     *out = sp_box_int(0);
     return 1;
   }
   if (FX_IS("basename") && argc == 2) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
     *out = sp_box_str_new(sp_file_basename2(path, sp_poly_arg_str_chk(argv[1])));
     return 1;
   }
   if ((FX_IS("expand_path") || FX_IS("absolute_path")) && (argc == 1 || argc == 2)) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
-    *out = sp_box_str_new(sp_file_expand_path(path, argc == 2 ? sp_poly_arg_path(argv[1]) : NULL));
+    *out = sp_box_str_new(sp_file_expand_path(path, argc == 2 ? fx_path_arg(argv[1]) : NULL));
     return 1;
   }
   if (FX_IS("absolute_path?") && argc == 1) {
-    *out = sp_box_bool(sp_file_absolute_path_p(sp_poly_arg_path(argv[0])));
+    *out = sp_box_bool(sp_file_absolute_path_p(fx_path_arg(argv[0])));
     return 1;
   }
   /* File.realpath(path, dir) and File.realdirpath: the path with the links
@@ -444,10 +530,10 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
      from dir; realdirpath lets the last part be missing */
   if ((FX_IS("realpath") || FX_IS("realdirpath")) && (argc == 1 || argc == 2)) {
     extern const char *sp_file_realdirpath(const char *path);
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
     if (argc == 2 && argv[1].tag != SP_TAG_NIL && !sp_file_absolute_path_p(path)) {
-      const char *dir = sp_poly_arg_path(argv[1]);
+      const char *dir = fx_path_arg(argv[1]);
       SP_GC_ROOT_STR(dir);
       path = sp_sprintf("%s/%s", dir, path);
     }
@@ -473,7 +559,7 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
     kw = argv[--argc];
     if (!fx_kwargs_only(kw, keys)) return NULL;
   }
-  const char *path = sp_poly_arg_path(argv[0]);
+  const char *path = fx_path_arg(argv[0]);
   SP_GC_ROOT_STR(path);
   sp_RbVal mode = argc >= 2 ? argv[1] : sp_box_nil(), perm = argc >= 3 ? argv[2] : sp_box_nil();
   if (kw.tag != SP_TAG_NIL) {
@@ -607,7 +693,7 @@ static int fx_file_foreach(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVa
   sp_int limit;
   sp_io_line_args(rest, &sep, &limit, "foreach");
   SP_GC_ROOT_STR(sep);
-  const char *path = sp_poly_arg_path(argv[0]);
+  const char *path = fx_path_arg(argv[0]);
   SP_GC_ROOT_STR(path);
   /* a file in the binary: its lines are there before the first call of
      the block. A mode with "b" makes them binary, as the open of a file
@@ -690,7 +776,7 @@ static int fx_copy_path(sp_RbVal v) {
    and the copy asks the two functions below to read or write it. */
 static sp_RbVal fx_copy_end(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
-  if (fx_copy_path(v)) return sp_box_str_new(sp_poly_arg_path(v));
+  if (fx_copy_path(v)) return sp_box_str_new(fx_path_arg(v));
   if (fx_is_io(v)) return v;
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
@@ -913,6 +999,7 @@ static int fx_dir_glob(const char *name, int argc, sp_RbVal *argv, const FxBlock
     SP_GC_ROOT(one);
     const char *ps = sp_rbval_is_string(p) ? sp_poly_arg_str_chk(p) : NULL;
     const char *bs = sp_rbval_is_string(base) ? sp_poly_arg_str_chk(base) : NULL;
+    if (ps && memchr(ps, 0, sp_str_byte_len(ps))) sp_raise_cls("ArgumentError", "nul-separated glob pattern is deprecated");
     if (ps && (base.tag == SP_TAG_NIL || bs) &&
         (fx_path_embedded(ps) || (bs && fx_path_embedded(bs) && ps[0] != '/')))
       one = fx_embed_glob(ps, ps[0] == '/' ? NULL : bs, flags.tag == SP_TAG_INT ? sp_poly_to_i(flags) : 0);
@@ -1112,7 +1199,7 @@ static int fx_dir_class(const char *name, int argc, sp_RbVal *argv, const FxBloc
   SP_GC_ROOT_RBVAL(enc);
   if (argc < 1 || argc > 2 || (argc == 2 && !FX_IS("mkdir"))) return 0;
   if (blk && !each && !FX_IS("open") && !FX_IS("chdir")) return 0;
-  const char *path = sp_poly_arg_path(argv[0]);
+  const char *path = fx_path_arg(argv[0]);
   SP_GC_ROOT_STR(path);
   /* Dir.new and Dir.open: a handle; open with a block closes it after */
   if (FX_IS("new") || FX_IS("open")) {
@@ -1524,9 +1611,11 @@ static int fx_file_responds(sp_RbVal r, const char *name) {
                                        "write", "binwrite", "read", "binread",
                                        "exist?", "directory?", "file?", "symlink?", "chardev?", "blockdev?", "pipe?",
                                        "socket?", "size", "size?", "zero?", "empty?", "basename", "dirname",
-                                       "extname", "readable?", "writable?", "executable?", "mtime", "atime",
+                                       "extname", "split", "readable?", "writable?", "executable?", "mtime", "atime",
                                        "ctime", "path", "stat", "lstat", "expand_path", "absolute_path",
-                                       "absolute_path?", "pipe", "select", "copy_stream", NULL };
+                                       "absolute_path?", "pipe", "select", "copy_stream", "owned?", "grpowned?", "setuid?",
+                                       "setgid?", "sticky?", "world_readable?", "world_writable?", "readable_real?",
+                                       "writable_real?", "executable_real?", NULL };
   FxClass *k = fx_class_value(r);
   if (!k || k->cls_id >= 0) return 0;
   const char *const *list = !strcmp(k->name, "File") ? names : !strcmp(k->name, "Dir") ? fx_dir_names : NULL;
