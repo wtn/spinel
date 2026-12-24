@@ -19219,6 +19219,7 @@ int emit_builtin_arity_guard(Compiler *c, int id, Buf *b) {
 const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt) {
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
   const char *s = dn >= 0 ? nt_str(c->nt, dn, "bam_sym") : NULL;
+  if (!s && dn >= 0) s = nt_str(c->nt, dn, "twin_sym");
   return s ? s : dflt;
 }
 

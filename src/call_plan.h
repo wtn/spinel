@@ -3230,6 +3230,8 @@ int cplan_const_recv_class(Compiler *c, int id, int recv, int *core);
    (elab_self_at), asked in the plan's frame: a program class or module,
    -1 for main, below -1 for one it does not know */
 int cplan_self_class(Compiler *c, int id);
+/* The module whose method mi is Object's copy of, made for a bind (desugar_module_method_bind); -1 for another method */
+int cplan_twin_module(Compiler *c, int mi);
 /* The Ruby owner of a captured method, shared by the descriptor,
    Method#owner and a class-value arm. A builtin is named in *bname. */
 int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const char **bname);

@@ -15162,6 +15162,16 @@ static int method_owner_singleton(Compiler *c, int mi, int unbound) {
   return m->is_cmethod && !m->origin_module_ci && !m->is_cmethod_copy && m->class_id >= 0 && !unbound;
 }
 
+/* See call_plan.h. */
+int cplan_twin_module(Compiler *c, int mi) {
+  int dn = mi >= 0 && mi < c->nscopes ? c->scopes[mi].def_node : -1;
+  int src = dn >= 0 ? (int)nt_int(c->nt, dn, "twin_def", 0) - 1 : -1;
+  for (int s = 0; src >= 0 && s < c->nscopes; s++)
+    if (c->scopes[s].def_node == src && c->scopes[s].class_id >= 0 && comp_class_is_module(c, &c->classes[c->scopes[s].class_id]))
+      return c->scopes[s].class_id;
+  return -1;
+}
+
 /* Method#owner of method mi as node mn makes the Method (-1: none): the
    class an alias was made in (method_obj_alias_owner), else for a
    builtin's wrapper that reaches the program's def of the name instead (a
@@ -15183,6 +15193,7 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
     *bname = "Kernel";
     return -1;
   }
+  if ((h = cplan_twin_module(c, mi)) >= 0) return h;
   if ((h = bam_owner(c, mi, bname)) >= 0 || *bname) return h;
   /* (the method behind a guard's copies where a builtin's answers: the builtin's, cplan_arm_builtin) */
   if (cplan_arm_builtin(c, mi, bname, NULL)) return -1;

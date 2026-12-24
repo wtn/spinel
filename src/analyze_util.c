@@ -7941,6 +7941,8 @@ int name_is_synth_method(Compiler *c, const char *m) {
   /* `__bind x`: the method a bind_call of an attr accessor's
      instance_method calls (desugar_bind_attr_helpers), spaced as __noarg is */
   if (strncmp(m, "__bind ", 7) == 0) return 1;
+  /* `__twin 1 x`: Object's copy of a module's method that bind takes (desugar_module_method_bind), spaced too */
+  if (strncmp(m, "__twin ", 7) == 0) return 1;
   /* `__smiv x=`: a Struct's writer of the ivar beside member x, a
      multiple assignment's target in its methods (desugar_struct_member_ivars) */
   if (strncmp(m, "__smiv ", 7) == 0) return 1;

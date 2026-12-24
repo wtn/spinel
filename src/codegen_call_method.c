@@ -481,7 +481,7 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
     return;
   }
   const char *ow = "Object"; char sep = '#';
-  int om = m->origin_module_ci - 1, owci = om >= 0 ? om : m->class_id, rc = from >= 0 ? from : m->class_id;
+  int tw = cplan_twin_module(c, mi), om = tw >= 0 ? tw : m->origin_module_ci - 1, owci = om >= 0 ? om : m->class_id, rc = from >= 0 ? from : m->class_id;
   /* an alias of an inherited def is a method of its own class made of the
      def, whose owner (as CRuby renders it) is the def's class */
   int ali = 0;
@@ -489,6 +489,8 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
     int os = comp_def_oldest(c, m->def_node);
     if (os >= 0 && c->scopes[os].class_id >= 0) { owci = c->scopes[os].class_id; ali = 1; }
   }
+  /* (a module's copy for bind: CRuby writes the module alone, whatever is bound) */
+  if (tw >= 0) { sym = bam_builtin_sym(c, mi, sym); rc = -1; }
   int asg = 0, ah = mn >= 0 && !unbound ? method_obj_alias_owner(c, mn, &asg) : -1;
   const char *bo = NULL;
   if (cplan_arm_text_else(c, mi)) (void)cplan_arm_builtin(c, mi, &bo, NULL);
@@ -4134,7 +4136,7 @@ static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
   /* a synthesized __bam_N forwarder is an implementation detail: the name
      the UnboundMethod reports is the builtin's own, as Method#name does */
   const char *usym = method_sym_arg(c, id);
-  const char *udisp = usym && strncmp(usym, "__bam_", 6) == 0 ? bam_builtin_sym(c, umi, usym) : usym;
+  const char *udisp = usym && (strncmp(usym, "__bam_", 6) == 0 || cplan_twin_module(c, umi) >= 0) ? bam_builtin_sym(c, umi, usym) : usym;
   /* (a target no call reaches is not emitted, as for a bound Method's maker: the Method binds no address, and
      nothing can call it -- a class value's capture of a class no object of the program is an instance of) */
   int unemitted = !scope_is_emitted(c, umi);
@@ -4620,6 +4622,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     int mi = capture;
     if ((mi < 0 || method_obj_of_native_func(c, recv, sym)) &&
         emit_method_obj_on_constant(c, id, recv, sym, b)) return 1;
+    if (cplan_twin_module(c, mi) >= 0) sym = bam_builtin_sym(c, mi, sym);
     /* A poly receiver has no statically-known class, so method_obj_target_mi
        resolves nothing (mi < 0), there is no callable address to bind, and
        the boxed sp_RbVal is not a C pointer: the `(void *)(<expr>)` self slot

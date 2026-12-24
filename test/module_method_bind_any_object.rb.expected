@@ -1,0 +1,51 @@
+:cc
+:cc
+Mm
+"Mm#cc"
+"#cc("
+:cc
+:cc
+Mm
+5
+:cc
+"Mm#cc"
+1
+1
+[:two, 3, :two]
+[:two, 6, :two]
+[:two, 6, :two]
+[:two, nil, :two]
+[4, 1]
+21
+9
+[:two, 11, :two]
+[:@v]
+Integer
+String
+Symbol
+NilClass
+D
+Q
+undefined local variable or method 'other' for an instance of Integer
+false
+[]
+false
+Mm
+[:two, 3, :two]
+undefined method 'cc' for an instance of Integer
+FrozenError
+"su2"
+"7u3"
+"au2"
+"44"
+[6, 2]
+[]
+[]
+[5, "5", true]
+["s", "s", false]
+[:b, "b", false]
+:tag
+Comparable
+"h"
+"h"
+[5, "5", true]

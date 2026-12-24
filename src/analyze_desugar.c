@@ -57901,6 +57901,318 @@ static void brc_builtin_writes(const Compiler *c, const NodeTable *nt, const int
   }
   brc_path_writes(nt, cn, u);
 }
+/* ---- the self a module's method takes from bind ----
+   `M.instance_method(:x).bind(v)` binds any object, and the function compiled for M's own def takes its self as a
+   pointer to M's struct. The capture takes a copy of the def instead, a method of Object under a name of its own,
+   whose self is the boxed value: its calls, instance variables and `self` are then the bound object's. The copy's
+   def holds the program's name (twin_sym) and M's def (twin_def), which Method#name, #owner and #inspect read. */
+static int mtw_named(const NodeTable *nt, int n, const char *name) {
+  const char *s = nt_str(nt, n, "name");
+  return s && sp_streq(s, name);
+}
+/* The Module header path (`A::M`) of the module or class node def, by the headers around it */
+static int mtw_path(NodeTable *nt, int def, char *out, size_t cap) {
+  const int *par = nt_parents(nt);
+  out[0] = 0;
+  for (int n = def; par && n >= 0; n = par[n]) {
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_SingletonClassNode || k == NK_DefNode || k == NK_BlockNode) return 0;
+    if (k != NK_ModuleNode && k != NK_ClassNode) continue;
+    int cp = nt_ref(nt, n, "constant_path");
+    const char *cn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+    size_t l = strlen(out);
+    if (!cn || strlen(cn) + l + 3 > cap) return 0;
+    memmove(out + strlen(cn) + (l ? 2 : 0), out, l + 1);
+    memcpy(out, cn, strlen(cn));
+    if (l) memcpy(out + strlen(cn), "::", 2);
+  }
+  return out[0] != 0;
+}
+/* The nodes that may give a module its methods or constants, by the module's name and in node order: its headers, a
+   write of the constant, and a call on it that may open it */
+typedef struct { const char *name; int id; } MtwEnt;
+typedef struct { MtwEnt *v; int n, cap; } MtwIndex;
+static int mtw_ent_cmp(const void *a, const void *b) {
+  const MtwEnt *x = a, *y = b;
+  int d = strcmp(x->name, y->name);
+  return d ? d : (x->id > y->id) - (x->id < y->id);
+}
+static MtwIndex mtw_index(const NodeTable *nt) {
+  static const char *const opens[] = { "class_eval", "module_eval", "class_exec", "module_exec", "define_method", "alias_method",
+                                       "remove_method", "undef_method", "prepend", "send", "__send__", "refine", NULL };
+  MtwIndex ix = {0};
+  for (int m = 0; m < nt->count; m++) {
+    NodeKind k = nt_kind(nt, m);
+    const char *cn = NULL;
+    if (k == NK_ModuleNode || k == NK_ClassNode) cn = class_def_name(nt, m);
+    else if (k == NK_ConstantWriteNode) cn = nt_str(nt, m, "name");
+    else if (k == NK_CallNode && nt_ref(nt, m, "receiver") >= 0) {
+      int r = nt_ref(nt, m, "receiver");
+      if (nt_is_const_ref_kind(nt_kind(nt, r)) && nt_str(nt, m, "name") && str_in(nt_str(nt, m, "name"), opens)) cn = nt_str(nt, r, "name");
+    }
+    if (!cn) continue;
+    SP_VEC_ENSURE(ix.v, ix.cap, ix.n + 1, 32);
+    ix.v[ix.n++] = (MtwEnt){ cn, m };
+  }
+  if (ix.n) qsort(ix.v, (size_t)ix.n, sizeof *ix.v, mtw_ent_cmp);
+  return ix;
+}
+/* The first entry of name, whose others follow it (ix->n for none) */
+static int mtw_first(const MtwIndex *ix, const char *name) {
+  int lo = 0, hi = ix->n;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    if (strcmp(ix->v[mid].name, name) < 0) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+/* Does a statement of a body whose header path is `path` define constant cn? */
+static int mtw_body_defines(NodeTable *nt, const MtwIndex *ix, const char *path, const char *cn) {
+  char p[512];
+  const char *last = strrchr(path, ':');
+  last = last ? last + 1 : path;
+  for (int e = mtw_first(ix, last); e < ix->n && sp_streq(ix->v[e].name, last); e++) {
+    int m = ix->v[e].id;
+    NodeKind k = nt_kind(nt, m);
+    if ((k != NK_ModuleNode && k != NK_ClassNode) || !mtw_path(nt, m, p, sizeof p) || !sp_streq(p, path)) continue;
+    int b = nt_ref(nt, m, "body"), bn = 0;
+    const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      NodeKind sk = nt_kind(nt, bs[i]);
+      const char *dn = sk == NK_ConstantWriteNode ? nt_str(nt, bs[i], "name")
+                     : sk == NK_ModuleNode || sk == NK_ClassNode ? class_def_name(nt, bs[i]) : NULL;
+      if (dn && sp_streq(dn, cn)) return 1;
+    }
+  }
+  return 0;
+}
+/* The one def of sym in the bodies of the module named mod, and its header in *head: -1 where another statement may
+   give, replace or wrap the method (a second def, one under a condition, a Symbol of the name, a class_eval, a prepend),
+   or where mod may be another constant */
+static int mtw_module_def(NodeTable *nt, const MtwIndex *ix, const char *mod, const char *sym, int *head) {
+  int found = -1;
+  char path[512], p[512];
+  path[0] = 0;
+  for (int e = mtw_first(ix, mod); e < ix->n && sp_streq(ix->v[e].name, mod); e++) {
+    int m = ix->v[e].id;
+    NodeKind k = nt_kind(nt, m);
+    if (k != NK_ModuleNode && k != NK_ClassNode) return -1;
+    if (k == NK_ClassNode || !mtw_path(nt, m, p, sizeof p) || (path[0] && !sp_streq(path, p))) return -1;
+    memcpy(path, p, sizeof p);
+    int b = nt_ref(nt, m, "body"), bn = 0;
+    if (b < 0) continue;
+    if (nt_kind(nt, b) != NK_StatementsNode) return -1;
+    const int *bs = nt_arr(nt, b, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      int wd = nt_kind(nt, bs[i]) == NK_CallNode ? kr_worded_def(nt, bs[i]) : -1, st = wd >= 0 ? wd : bs[i];   /* `private def x` */
+      NodeKind sk = nt_kind(nt, st);
+      const char *dn = nt_str(nt, st, "name");
+      if (sk == NK_DefNode) {
+        if (nt_ref(nt, st, "receiver") >= 0 || !dn || !sp_streq(dn, sym)) continue;
+        if (found >= 0) return -1;
+        found = st;
+        *head = m;
+      }
+      else if (sk == NK_AliasMethodNode) {
+        int nn = nt_ref(nt, bs[i], "new_name");
+        const char *an = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+        if (!an || sp_streq(an, sym)) return -1;
+      }
+      else if (sk == NK_CallNode) {
+        int ac = 0; const int *av = nt_call_args(nt, bs[i], &ac);
+        if (dn && (sp_streq(dn, "prepend") || sp_streq(dn, "module_function") || sp_streq(dn, "define_method") ||
+                   sp_streq(dn, "refine"))) return -1;
+        if (dn && visibility_of_name(dn)) continue;
+        for (int q = 0; q < ac; q++) {
+          const char *v = nt_is_str_or_sym_kind(nt_kind(nt, av[q])) ? nt_str(nt, av[q], nt_kind(nt, av[q]) == NK_SymbolNode ? "value" : "content") : NULL;
+          if (v && sp_streq(v, sym)) return -1;
+        }
+      }
+      else if (sk != NK_ConstantWriteNode && sk != NK_ModuleNode && sk != NK_ClassNode) return -1;
+    }
+  }
+  return found;
+}
+/* Does a body of the module named mod define an instance method name? */
+static int mtw_module_has(const NodeTable *nt, const MtwIndex *ix, const char *mod, const char *name) {
+  for (int e = mtw_first(ix, mod); name && e < ix->n && sp_streq(ix->v[e].name, mod); e++) {
+    int m = ix->v[e].id;
+    if (nt_kind(nt, m) != NK_ModuleNode) continue;
+    int b = nt_ref(nt, m, "body"), bn = 0;
+    const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++)
+      if (nt_kind(nt, bs[i]) == NK_DefNode && nt_ref(nt, bs[i], "receiver") < 0 && mtw_named(nt, bs[i], name)) return 1;
+  }
+  return 0;
+}
+/* Does node n of a def in the builtin module mod (Comparable) call another def of mod on self, or read mod? A builtin
+   value has mod's methods, which a call on a boxed self does not find. */
+static int mtw_asks_own(const NodeTable *nt, const MtwIndex *ix, int n, const char *mod) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ConstantReadNode && mtw_named(nt, n, mod)) return 1;
+  if (k == NK_CallNode) {
+    int ac = 0; const int *av = nt_call_args(nt, n, &ac);
+    int r = nt_ref(nt, n, "receiver");
+    const char *cn = nt_str(nt, n, "name");
+    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && mtw_module_has(nt, ix, mod, cn)) return 1;
+    if (cn && ac > 0 && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send") || sp_streq(cn, "method")) &&
+        (nt_kind(nt, av[0]) != NK_SymbolNode || mtw_module_has(nt, ix, mod, nt_str(nt, av[0], "value")))) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (mtw_asks_own(nt, ix, ch, mod)) return 1;
+  return 0;
+}
+/* Can node n of a def in a body whose header path is `path` stand in Object? With `write` (n of a copy), its
+   constants are written by their paths. */
+static int mtw_fit(NodeTable *nt, const MtwIndex *ix, int n, const char *path, const char *sym, int write) {
+  if (n < 0) return 1;
+  switch (nt_kind(nt, n)) {
+  case NK_SuperNode: case NK_ForwardingSuperNode: case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode:
+  case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
+  case NK_ClassVariableTargetNode: case NK_DefNode: case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode:
+    return 0;
+  case NK_CallNode: {
+    const char *cn = nt_str(nt, n, "name");
+    /* (`self.class::X`, a call by now: on a boxed self that has no X it is a NoMethodError) */
+    if (cn && strncmp(cn, "__spinel_cg", 11) == 0) return 0;
+    if (!cn || nt_ref(nt, n, "receiver") >= 0) break;
+    if (sp_streq(cn, "binding") || sp_streq(cn, "eval")) return 0;
+    if ((sp_streq(cn, "__method__") || sp_streq(cn, "__callee__")) && nt_ref(nt, n, "arguments") < 0) {
+      if (!write) return 1;
+      nt_node_reset_keep_loc(nt, n, "SymbolNode");
+      nt_node_set_str(nt, n, "value", sym);
+      return 1;
+    }
+    break;
+  }
+  case NK_ConstantReadNode: {
+    const char *cn = nt_str(nt, n, "name");
+    char p[512];
+    snprintf(p, sizeof p, "%s", path);
+    for (;;) {
+      if (cn && mtw_body_defines(nt, ix, p, cn)) {
+        if (!write) return 1;
+        char nm[256];
+        snprintf(nm, sizeof nm, "%s", cn);
+        nt_node_reset_keep_loc(nt, n, "ConstantPathNode");
+        nt_node_set_str(nt, n, "name", nm);
+        int par = -1;
+        for (char *s = p; s; ) {
+          char *e = strstr(s, "::");
+          if (e) *e = 0;
+          int c1 = fwd_new_node_like(nt, n, par < 0 ? "ConstantReadNode" : "ConstantPathNode");
+          nt_node_set_str(nt, c1, "name", s);
+          if (par >= 0) nt_node_set_ref(nt, c1, "parent", par);
+          par = c1;
+          s = e ? e + 2 : NULL;
+        }
+        nt_node_set_ref(nt, n, "parent", par);
+        return 1;
+      }
+      char *e = strrchr(p, ':');
+      if (!e) break;
+      e[-1] = 0;
+    }
+    return 1;
+  }
+  default: break;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (!mtw_fit(nt, ix, ch, path, sym, write)) return 0;
+  return 1;
+}
+int desugar_module_method_bind(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, binds = 0, changed = 0, serial = 0;
+  for (int i = 0; i < n0 && !binds; i++)
+    binds = nt_kind(nt, i) == NK_CallNode && (mtw_named(nt, i, "bind") || mtw_named(nt, i, "bind_call"));
+  if (!binds) return 0;
+  /* (a method_added hook would be told of the copy) */
+  for (int i = 0; i < n0; i++) if (nt_kind(nt, i) == NK_DefNode && mtw_named(nt, i, "method_added")) return 0;
+  /* (top: the top-level statement the copy goes after, in list) */
+  struct { int top, list, node; char *name; } *tw = NULL;
+  int ntw = 0, ctw = 0, *of_def = sp_xcalloc((size_t)n0 + 1, sizeof(int));
+  MtwIndex ix = mtw_index(nt);
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !mtw_named(nt, id, "instance_method") || nt_ref(nt, id, "block") >= 0) continue;
+    int r = nt_ref(nt, id, "receiver"), ac = 0, head = -1;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) || ac != 1 || nt_kind(nt, av[0]) != NK_SymbolNode) continue;
+    const char *mod = nt_str(nt, r, "name"), *sym = nt_str(nt, av[0], "value");
+    if (!mod || !sym) continue;
+    int arg = av[0], up = nt_parents(nt) ? nt_parents(nt)[id] : -1;
+    /* (define_method's argument is that pass's) */
+    if (up >= 0 && nt_kind(nt, up) == NK_ArgumentsNode) {
+      int cl = nt_parents(nt)[up];
+      const char *un = cl >= 0 ? nt_str(nt, cl, "name") : NULL;
+      if (un && (sp_streq(un, "define_method") || sp_streq(un, "define_singleton_method") || sp_streq(un, "send"))) continue;
+    }
+    int d = mtw_module_def(nt, &ix, mod, sym, &head);
+    if (d < 0 || (is_builtin_module_name(mod) && mtw_asks_own(nt, &ix, d, mod))) continue;
+    int t = of_def[d] - 1;
+    if (t < 0) {
+      char path[512];
+      const int *par = nt_parents(nt);
+      int top = head;
+      while (par && par[top] >= 0 && nt_kind(nt, par[top]) != NK_ProgramNode &&
+             !(nt_kind(nt, par[top]) == NK_StatementsNode &&
+               (par[par[top]] < 0 || nt_kind(nt, par[par[top]]) == NK_ProgramNode))) top = par[top];
+      int list = par ? par[top] : -1;
+      if (list < 0 || nt_kind(nt, list) != NK_StatementsNode || !mtw_path(nt, head, path, sizeof path)) continue;
+      if (!mtw_fit(nt, &ix, nt_ref(nt, d, "parameters"), path, sym, 0) || !mtw_fit(nt, &ix, nt_ref(nt, d, "body"), path, sym, 0)) continue;
+      int cd = nt_clone_subtree(nt, d);
+      mtw_fit(nt, &ix, nt_ref(nt, cd, "parameters"), path, sym, 1);
+      mtw_fit(nt, &ix, nt_ref(nt, cd, "body"), path, sym, 1);
+      SP_VEC_ENSURE(tw, ctw, ntw + 1, 8);
+      t = ntw++;
+      of_def[d] = t + 1;
+      tw[t].top = top;
+      tw[t].list = list;
+      size_t nl0 = strlen(sym) + 24;
+      tw[t].name = sp_xmalloc(nl0);
+      snprintf(tw[t].name, nl0, "__twin %d %s", ++serial, sym);
+      nt_node_set_str(nt, cd, "name", tw[t].name);
+      nt_node_set_str(nt, cd, "twin_sym", sym);
+      nt_node_set_int(nt, cd, "twin_def", d + 1);
+      int oc = fwd_new_node_like(nt, d, "ClassNode"), ocp = fwd_new_node_like(nt, d, "ConstantReadNode");
+      nt_node_set_str(nt, ocp, "name", "Object");
+      nt_node_set_ref(nt, oc, "constant_path", ocp);
+      int ob = fwd_new_node_like(nt, d, "StatementsNode");
+      nt_node_set_arr(nt, ob, "body", &cd, 1);
+      nt_node_set_ref(nt, oc, "body", ob);
+      tw[t].node = oc;
+    }
+    int obj = fwd_new_node_like(nt, id, "ConstantReadNode");
+    nt_node_set_str(nt, obj, "name", "Object");
+    nt_node_set_ref(nt, id, "receiver", obj);
+    nt_node_set_str(nt, arg, "value", tw[t].name);
+    changed = 1;
+  }
+  /* (each list is rebuilt once: next[t] is another copy that goes after the same statement) */
+  int *next = sp_xmalloc(sizeof(int) * ((size_t)ntw + 1));
+  memset(of_def, 0, sizeof(int) * ((size_t)n0 + 1));
+  for (int t = 0; t < ntw; t++) { next[t] = of_def[tw[t].top] - 1; of_def[tw[t].top] = t + 1; }
+  for (int t = 0; t < ntw; t++) {
+    int list = tw[t].list, ln = 0, m = 0;
+    if (list < 0) continue;
+    const int *ls = nt_arr(nt, list, "body", &ln);
+    int *nl = sp_xmalloc(sizeof(int) * ((size_t)ln + (size_t)ntw + 1));
+    for (int i = 0; i < ln; i++) {
+      nl[m++] = ls[i];
+      for (int q = ls[i] < n0 ? of_def[ls[i]] - 1 : -1; q >= 0; q = next[q]) { nl[m++] = tw[q].node; tw[q].list = -1; }
+    }
+    nt_node_set_arr(nt, list, "body", nl, m);
+    free(nl);
+    tw[t].list = -1;
+  }
+  free(next); free(of_def); free(ix.v);
+  for (int t = 0; t < ntw; t++) free(tw[t].name);
+  free(tw);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* fill anc (at most 8) with the builtins above cn whose bodies, or a path
    write `Numeric::X = v`, may write a constant */
 static void brc_ancestors(const Compiler *c, const NodeTable *nt, const int *tb, int tn, const char *cn, BrcAnc *anc, int *nanc) {
