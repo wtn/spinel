@@ -142,7 +142,7 @@ static void fx_gvar_set(const char *name, sp_RbVal v) {
     sp_raise_cls("TypeError", sp_sprintf("%s must have write method, %s given", name,
                                          v.tag == SP_TAG_NIL ? "NilClass" : sp_poly_class_name(v)));
   if (FX_IS("$~")) { fx_re_set_last(v); return; }
-  if (FX_IS("$.")) { sp_last_lineno = sp_poly_arg_int_chk(v); return; }
+  if (FX_IS("$.")) { sp_last_lineno = sp_lineno_int(sp_poly_arg_int_chk(v)); return; }
   sp_sym s = sp_sym_intern(name);
   FxConst *g = fx_gvar_slot(s);
   if (g) { g->value = v; return; }
@@ -1160,7 +1160,7 @@ static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if (FX_IS("lineno") && argc == 0) { *out = sp_box_int(fx_argf.lineno); return 1; }
-  if (FX_IS("lineno=") && argc == 1) { sp_last_lineno = fx_argf.lineno = sp_poly_arg_int_chk(argv[0]); *out = argv[0]; return 1; }
+  if (FX_IS("lineno=") && argc == 1) { sp_last_lineno = fx_argf.lineno = sp_lineno_int(sp_poly_arg_int_chk(argv[0])); *out = argv[0]; return 1; }
   if (FX_IS("argv") && argc == 0) { fx_const_scoped(L.object, sp_sym_intern("ARGV"), out); return 1; }
   if ((FX_IS("to_s") || FX_IS("inspect")) && argc == 0) { *out = sp_box_str_new(sp_str_dup("ARGF")); return 1; }
   if ((FX_IS("close") || FX_IS("skip")) && argc == 0) {

@@ -4891,7 +4891,7 @@ static int fx_gvar_builtin(const char *g) {
   static const char *const names[] = { "$!", "$~", "$_", "$stdout", "$stderr", "$stdin", "$/", "$?", "$$",
                                        "$0", "$PROGRAM_NAME", "$*", "$LOAD_PATH", "$LOADED_FEATURES",
                                        "$VERBOSE", "$DEBUG", "$,", "$;", "$\\", "$@", "$&", "$`", "$'", "$+",
-                                       NULL };
+                                       "$.", NULL };
   for (int i = 0; names[i]; i++) if (!strcmp(g, names[i])) return 1;
   return 0;
 }

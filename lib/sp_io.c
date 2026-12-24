@@ -6698,6 +6698,7 @@ sp_int sp_File_tell(sp_File *f) {
 sp_int sp_File_rewind(sp_File *f) {
   SP_IO_OPEN(f);
   rewind(f->fp);
+  f->lineno = 0;
   return 0;
 }
 
@@ -7183,7 +7184,13 @@ void sp_File_set_binmode(sp_File *f) { SP_IO_OPEN(f); f->bin_flag = 1; f->ext_en
    #sync= keeps the flush a truthy value implies (#4229). */
 sp_int sp_last_lineno;
 sp_int sp_File_lineno(sp_File *f) { sp_io_check_readable(f); return f->lineno; }
-sp_int sp_File_set_lineno(sp_File *f, sp_int n) { SP_IO_OPEN(f); f->lineno = n; return n; }
+/* a line number is a C int, as CRuby's */
+sp_int sp_lineno_int(sp_int n) {
+  if (n < INT32_MIN || n > INT32_MAX)
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", (long long)n, n < 0 ? "small" : "big"));
+  return n;
+}
+sp_int sp_File_set_lineno(sp_File *f, sp_int n) { SP_IO_OPEN(f); f->lineno = sp_lineno_int(n); return n; }
 sp_bool sp_File_sync_p(sp_File *f) { SP_IO_OPEN(f); return (f->is_sock || f->sync_on) ? 1 : 0; }
 sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
   SP_IO_OPEN(f);
@@ -7830,6 +7837,5 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* and the sync too: the new mode carries none */
   if (mode && mode[0] && f->sync_on) sp_File_set_sync(f, 0);
   if (om != km) f->mode = om;
-  f->lineno = 0;
   return f;
 }

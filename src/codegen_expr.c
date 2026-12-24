@@ -4902,7 +4902,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
         if (!gn[2] && (sg == '!' || sg == '~' || sg == '0' || sg == '$' ||
                        sg == '?' || sg == ';' || sg == ',' || sg == '/' ||
                        sg == '\\' || sg == '*' || sg == '&' ||
-                       sg == '\'' || sg == '`' || sg == '+'))
+                       sg == '\'' || sg == '`' || sg == '+' || sg == '.'))
           res = "global-variable";
         else if (gn[2]) res = "global-variable";
       }
