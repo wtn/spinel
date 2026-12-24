@@ -28345,6 +28345,98 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
   return fail;
 }
 
+/* Is class k a superclass of cls, or one whose methods each object has? */
+static int lr_class_behind(Compiler *c, int cls, int k) {
+  if (k < 0 || k >= c->nclasses || c->classes[k].core_slot >= 0) return 1;
+  for (int a = lr_super(c, cls), n = 0; a >= 0 && n < lr_chain_bound(c); a = lr_super(c, a), n++) if (a == k) return 1;
+  return 0;
+}
+/* Does the record hold a `name` that a lookup from class cls may reach past cls's own: a class above it, a module mixed
+   into one of them, or the top level defines it at some point, or every object has it? (A module that extends one of
+   them counts too: an undef of the class is not dated beside it.) */
+static int lr_name_behind(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  if (builtin_object_method_known(name) || is_initialize_name(name) || core_method_vis("Object", name, 1, NULL) > 0) return 1;
+  const LrVers *x = lr_vers(r, name);
+  for (int h = x ? x->first : -1; h >= 0; h = r->hist[h].nlink) {
+    int k = r->hist[h].a;
+    if (r->hist[h].b || k == cls) continue;
+    if (k < 0 || k >= c->nclasses || !comp_class_is_module(c, &c->classes[k])) {
+      if (lr_class_behind(c, cls, k)) return 1;
+      continue;
+    }
+    lr_mixed_by(c);
+    if (r->mby_unknown || k + 2 > r->ncls + 1) return 1;
+    for (int i = r->mby_at[k + 1]; i < r->mby_at[k + 2]; i++) {
+      int by = r->mby[i] / 2 - 1;
+      if (by == cls || lr_class_behind(c, cls, by) || comp_class_is_module(c, &c->classes[by])) return 1;
+    }
+  }
+  return 0;
+}
+/* Is the version of cls's `name` that the remove at node takes a def, or one with no code of the program's between it
+   and the remove? (An undef of an accessor is not dated for a call that runs ahead of it on a boxed receiver.) */
+static int lr_removed_dated(Compiler *c, int cls, const char *name, int node, LoadPoint p) {
+  const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
+  const LrDef *was = NULL;
+  for (int j = 0; h && j < h->n && h->v[j].node != node; j++) if (lr_is_version(&h->v[j])) was = &h->v[j];
+  if (!was) return 0;
+  if (was->kind == LR_DEF || was->kind == LR_DEFINE_METHOD) return 1;
+  ElabWindow w = { elab_point_of(c, was->node), p, 1, 0, 0 };
+  const LrDef *d[4];
+  int idle = 0;
+  return w.from.region >= 0 && lr_span(c, cls, name, 0, &w, d, 4, &idle, 0) >= 0 && idle;
+}
+/* Does the remove_method at version v of class cls take the class's own methods, with nothing behind them? */
+static int lr_remove_leaves_none(Compiler *c, int cls, const LrDef *v) {
+  const NodeTable *nt = c->nt;
+  int node = v->node, n = 0;
+  if (v->body || v->unplaced || v->absent || nt_kind(nt, node) != NK_CallNode || nt_int(nt, node, "ordered_remove", 0) ||
+      nt_int(nt, node, "edit_dynamic", 0) || nt_int(nt, node, "edit_nested", 0) || comp_class_is_module(c, &c->classes[cls]) ||
+      !lr_edit_plain_chain(c, cls)) return 0;
+  const int *av = nt_call_args(nt, node, &n);
+  LoadPoint p = elab_point_of(c, node);
+  for (int i = 0; i < n; i++) {
+    const char *an = vis_arg_name(nt, av[i]);
+    if (!an || elab_own_method_bits_at(c, cls, an, p) <= 0 || lr_name_behind(c, cls, an) || !lr_removed_dated(c, cls, an, node, p)) return 0;
+  }
+  return n > 0;
+}
+/* A `remove_method :x` of a class body that takes the class's own method, with nothing behind it to answer the name,
+   is what `undef x` is to each reader: it is written as one, and the readers of an undef answer. (Each is asked before
+   the first is written: a write makes the next question read the program's points again.) */
+void elab_removes_as_undefs(Compiler *c) {
+  LoadRecord *r = c->lrec;
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!r || !r->recorded || an_scopes_named_first(c, "method_removed") >= 0) return;
+  int cap = 0, n = 0, *take = NULL;
+  for (int h = 0; h < r->nhist; h++)
+    for (int j = 0; j < r->hist[h].n; j++) {
+      const LrDef *v = &r->hist[h].v[j];
+      int cls = r->hist[h].a;
+      if (v->kind != LR_REMOVE || r->hist[h].b || cls < 0 || cls >= c->nclasses || !lr_remove_leaves_none(c, cls, v)) continue;
+      take = lr_grow(take, &cap, n, sizeof *take);
+      take[n++] = v->node;
+    }
+  if (!n) return;
+  unsigned char *made = sp_xcalloc((size_t)c->node_cap, 1);
+  for (int i = 0; i < n; i++) {
+    int node = take[i];
+    if (made[node]) continue;
+    nt_node_set_str(nt, node, "name", "undef_method");
+    if (desugar_literal_undef_method_at(c, NULL, node)) made[node] = 1;
+    else nt_node_set_str(nt, node, "name", "remove_method");
+  }
+  for (int h = 0; h < r->nhist; h++)
+    for (int j = 0; j < r->hist[h].n; j++) {
+      LrDef *v = &r->hist[h].v[j];
+      if (v->kind != LR_REMOVE || v->node < 0 || v->node >= c->node_cap || !made[v->node]) continue;
+      v->kind = LR_UNDEF;
+      if (!anh_has(&r->undef_names, r->hist[h].name)) anh_add(&r->undef_names, r->hist[h].name);
+    }
+  free(take); free(made);
+}
+
 /* A visibility change calls method_added only when it installs a new
    forwarding entry. Where a partial body or a generated class leaves
    ownership uncertain, keep the ordinary visibility check. */

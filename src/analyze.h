@@ -556,6 +556,7 @@ int elab_method_query_at(Compiler *c, int cls, const char *m, int mask, int inhe
 int elab_object_local_bits(Compiler *c, const char *name, LoadPoint p);
 /* Own method visibility bits at the query, 0 for absent, -1 if unknown. */
 int elab_own_method_bits_at(Compiler *c, int cls, const char *m, LoadPoint p);
+void elab_removes_as_undefs(Compiler *c);   /* a remove_method with nothing behind it, written as an undef once the load walk is over */
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is the class's original singleton entry still unshadowed at p? */
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);

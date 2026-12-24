@@ -1,0 +1,40 @@
+1
+1
+1
+true
+[1]
+1
+1
+1
+1
+[:other, 1]
+2
+undefined local variable or method 'x'
+undefined method 'x'
+undefined method 'x'
+false
+undefined local variable or method 'x'
+undefined method 'x'
+undefined local variable or method 'x'
+undefined method 'x'
+undefined method 'x'
+undefined method 'x'
+2
+false
+false
+undefined local variable or method 'a'
+undefined local variable or method 'b'
+1
+undefined local variable or method 'x'
+3
+:under
+:above
+:mixed
+:mixed
+1
+nil
+undefined method 'name'
+undefined method 'name'
+false
+true
+"b"
