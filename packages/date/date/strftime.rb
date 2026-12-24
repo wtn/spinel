@@ -354,6 +354,8 @@ class Date
       ms = ((@jd - 2440588) * 86400 - of_seconds +
             internal_hour * 3600 + internal_min * 60 + internal_sec) * 1000 +
            (sec_frac * 1000).floor
+      # CRuby drops the fraction of a fraction finer than a nanosecond, toward zero
+      ms += 1 if ms < 0 && (sec_frac * 1_000_000_000).denominator != 1
       pad_num(ms, width || 1, flags, zero: true)
     when 65  # 'A'
       fmt_str(DAYNAMES[wday], width, flags)
@@ -573,21 +575,27 @@ class Date
     digits << '0' * left
   end
 
+  # The whole seconds of the day: those of the day fraction, which a Date has
+  # after + and - of a part of a day.
+  def fraction_seconds
+    (day_fraction * 86400).floor
+  end
+
   # Helpers for DateTime override
   def internal_hour
-    0
+    @day_fraction ? fraction_seconds / 3600 : 0
   end
 
   def internal_min
-    0
+    @day_fraction ? fraction_seconds % 3600 / 60 : 0
   end
 
   def internal_sec
-    0
+    @day_fraction ? fraction_seconds % 60 : 0
   end
 
   def sec_frac
-    0r
+    @day_fraction ? Rational(day_fraction * 86400 - fraction_seconds) : 0r
   end
 
   def of_seconds
@@ -598,20 +606,25 @@ class Date
     '+00:00'
   end
 
-  # Time-component strings for the strftime fast paths. A Date has no time, so
-  # each is a fixed literal here; DateTime overrides them with the computed
-  # values. Keeping them as (overridable) methods lets each class supply its
-  # own without a per-call instance_of? test inside the formatter.
+  # Time-component strings for the strftime fast paths. A Date with no day
+  # fraction has no time, so each is a fixed literal here; DateTime overrides
+  # them with the computed values. Keeping them as (overridable) methods lets
+  # each class supply its own without a per-call instance_of? test inside the
+  # formatter.
   def strftime_hms   # %T, %X, %H:%M:%S
-    '00:00:00'
+    return '00:00:00' unless @day_fraction
+    format('%02d:%02d:%02d', internal_hour, internal_min, internal_sec)
   end
 
   def strftime_hm    # %R
-    '00:00'
+    return '00:00' unless @day_fraction
+    format('%02d:%02d', internal_hour, internal_min)
   end
 
   def strftime_r12   # %r
-    '12:00:00 AM'
+    return '12:00:00 AM' unless @day_fraction
+    h = internal_hour
+    format('%02d:%02d:%02d %s', (h + 11) % 12 + 1, internal_min, internal_sec, h < 12 ? 'AM' : 'PM')
   end
 
   def strftime_zoff  # %z (numeric +HHMM offset)

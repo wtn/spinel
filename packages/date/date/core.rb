@@ -1723,12 +1723,7 @@ class Date
     y = @year
     y_s = y >= 1000 ? y.to_s : (y >= 0 ? format('%04d', y) : format('-%04d', -y))
     w = (@jd + 1) % 7
-    if instance_of?(Date)
-      "#{ABBR_DAYNAMES[w]} #{ABBR_MONTHNAMES[@month]} #{d_s} 00:00:00 #{y_s}"
-    else
-      pad2 = Date.__send__(:sp_pad2)
-      "#{ABBR_DAYNAMES[w]} #{ABBR_MONTHNAMES[@month]} #{d_s} #{pad2[internal_hour]}:#{pad2[internal_min]}:#{pad2[internal_sec]} #{y_s}"
-    end
+    "#{ABBR_DAYNAMES[w]} #{ABBR_MONTHNAMES[@month]} #{d_s} #{strftime_hms} #{y_s}"
   end
   alias_method :ctime, :asctime
 
@@ -1741,7 +1736,7 @@ class Date
   #   Date.new(2001, 2, 3).rfc3339 # => "2001-02-03T00:00:00+00:00"
   #
   def rfc3339
-    to_s << 'T00:00:00+00:00'
+    to_s << 'T' << strftime_hms << '+00:00'
   end
 
   # call-seq:
@@ -1757,12 +1752,7 @@ class Date
     w = (@jd + 1) % 7
     y = @year
     y_s = y >= 1000 ? y.to_s : (y >= 0 ? format('%04d', y) : format('-%04d', -y))
-    if instance_of?(Date)
-      "#{ABBR_DAYNAMES[w]}, #{@day} #{ABBR_MONTHNAMES[@month]} #{y_s} 00:00:00 +0000"
-    else
-      pad2 = Date.__send__(:sp_pad2)
-      "#{ABBR_DAYNAMES[w]}, #{@day} #{ABBR_MONTHNAMES[@month]} #{y_s} #{pad2[internal_hour]}:#{pad2[internal_min]}:#{pad2[internal_sec]} #{strftime_zoff}"
-    end
+    "#{ABBR_DAYNAMES[w]}, #{@day} #{ABBR_MONTHNAMES[@month]} #{y_s} #{strftime_hms} #{strftime_zoff}"
   end
   alias_method :rfc822, :rfc2822
 
