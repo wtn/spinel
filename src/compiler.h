@@ -2979,6 +2979,8 @@ int is_socket_option_const(const NodeTable *nt, int recv);
 int const_alias_reads_as_class(Compiler *c, int id);
 int class_is_builtin_or_standin(Compiler *c, int ci);   /* a reopened builtin, or a stand-in class named as one (analyze_util.c) */
 int const_node_class_index(Compiler *c, int id);
+int library_class_absent(const char *cls);   /* a class of a library the program has not required */
+int const_read_sees_program_class(Compiler *c, int id);
 /* Does scope s call `super` in its body or its parameter defaults (analyze.c).
    Analysis and codegen both ask it. */
 int scope_calls_super(Compiler *c, int s);
@@ -3181,6 +3183,7 @@ int        const_defined_from(Compiler *c, int rk, const char *cgn);   /* ... an
 int        const_defined_own(Compiler *c, int rk, const char *cgn);
 int        class_below_object(Compiler *c, int k);   /* below BasicObject, or BasicObject itself: its constants reach no Object */    /* R.const_defined?(N, false): R's own, Object's builtin names too */
 int        const_seen_by_class(Compiler *c, int k, const char *cgn);
+int        toplevel_include_holds(Compiler *c, const char *cgn);
 LocalVar  *const_defined_slot(Compiler *c, int rk, const char *cgn);
 typedef struct {
   const LocalVar **lvs;

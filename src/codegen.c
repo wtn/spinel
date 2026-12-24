@@ -28474,6 +28474,20 @@ static int cstr_ptr_cmp(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
+/* Is CLS a class of a library the program has not required? (Set and Pathname are CRuby's own.) */
+int library_class_absent(const char *cls) {
+  static const struct { const char *cls, *feat; } LIB[] = {
+    {"StringIO","stringio"}, {"CSV","csv"}, {"JSON","json"}, {"StringScanner","strscan"}, {"Base64","base64"},
+    {"Digest","digest"}, {"ERB","erb"}, {"OptionParser","optparse"}, {"SecureRandom","securerandom"},
+    {"Tempfile","tempfile"}, {"CGI","cgi"}, {"Benchmark","benchmark"}, {"Shellwords","shellwords"},
+    {"Find","find"}, {"Addrinfo","socket"}, {NULL,NULL} };
+  for (int i = 0; LIB[i].cls; i++)
+    if (sp_streq(cls, LIB[i].cls)) return !sp_feature_required(LIB[i].feat);
+  const BuiltinClass *r = builtin_class_at(builtin_core_class_slot(cls));
+  return r && (((r->flags & BC_SOCKET) && !sp_feature_required("socket")) ||
+               ((r->flags & BC_OSTRUCT) && !sp_feature_required("ostruct")));
+}
+
 static void scan_prologue_features(Compiler *c) {
   const NodeTable *nt = c->nt;
   int *cpar = NULL;

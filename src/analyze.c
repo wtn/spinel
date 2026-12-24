@@ -53221,10 +53221,10 @@ static void desugar_literal_const_get(Compiler *c) {
     /* the prefix as a chain of reads; this node becomes the last segment */
     int par = -1;
     for (int i = 0; i < ns - 1 && ok; i++) {
-      int nn = nt_new_node(nt, i == 0 ? "ConstantReadNode" : "ConstantPathNode");
+      int nn = nt_new_node(nt, "ConstantPathNode");
       if (nn < 0) { ok = 0; break; }
       nt_node_set_str(nt, nn, "name", segs[i]);
-      if (i > 0) nt_node_set_ref(nt, nn, "parent", par);
+      nt_node_set_ref(nt, nn, "parent", par);   /* (none: `::A`, Object's, whatever the site's nesting) */
       nt_node_set_int(nt, nn, "const_get_read", 1);   /* (const_get reads a private constant: const_path_private) */
       nt_node_set_int(nt, nn, "node_line", line);
       nt_node_set_int(nt, nn, "node_file", file);
@@ -53233,9 +53233,9 @@ static void desugar_literal_const_get(Compiler *c) {
       par = nn;
     }
     if (!ok) continue;
-    nt_node_reset_keep_loc(nt, id, ns == 1 ? "ConstantReadNode" : "ConstantPathNode");
+    nt_node_reset_keep_loc(nt, id, "ConstantPathNode");
     nt_node_set_str(nt, id, "name", segs[ns - 1]);
-    if (ns > 1) nt_node_set_ref(nt, id, "parent", par);
+    nt_node_set_ref(nt, id, "parent", par);
     nt_node_set_int(nt, id, "const_get_read", 1);
   }
 }

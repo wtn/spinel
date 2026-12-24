@@ -4959,6 +4959,9 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
         emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
         return 1;
       }
+      /* (a library's class the program does not require is not there: only a namespace's own of that name is,
+         where the read sees it) */
+      if (cn && !cv && library_class_absent(cn) && !const_read_sees_program_class(c, v)) cn = NULL;
       if (cn) {
         if (cv || const_node_class_index(c, v) >= 0) res = "constant";
         if (!res && comp_is_wellknown_const(cn)) res = "constant";

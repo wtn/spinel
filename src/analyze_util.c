@@ -746,6 +746,11 @@ static int const_node_record_class(Compiler *c, int id, int *core) {
     return elab_header_class(c, hp, NULL, NULL);
   return elab_class_ref_at(c, id, core);
 }
+/* Does the read at id see a class of the program's where it stands? */
+int const_read_sees_program_class(Compiler *c, int id) {
+  int core = -1;
+  return const_node_record_class(c, id, &core) >= 0;
+}
 /* Is recv, typed t, ENV's value as a call's receiver: the constant, or a read
    of a variable that holds ENV and nothing else (TY_ENV)? The ENV arms answer
    from the environment and do not evaluate their receiver, so a receiver that
@@ -4086,6 +4091,13 @@ int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
   return 0;
 }
 
+/* Does a module the top level includes hold constant CGN? Object sees it then. */
+int toplevel_include_holds(Compiler *c, const char *cgn) {
+  for (int i = 0; i < c->ntoplevel_includes; i++)
+    if (const_seen_by_class(c, c->toplevel_includes[i], cgn)) return 1;
+  return 0;
+}
+
 /* What `R.const_get(:N)` reads. Like Ruby, R first and then each superclass,
    taking at each the value constant or the class it holds under N; past them
    the top-level constant or the class keyed N. Constants live in one flat
@@ -4183,6 +4195,9 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
   *cls = -1;
   if (!cg_flat_seen(c, rk, cgn)) return NULL;
   *cls = comp_class_at_ruby_path(c, cgn);
+  /* (a top-level `include M` mixes M's classes into Object) */
+  for (int i = c->ntoplevel_includes - 1; *cls < 0 && i >= 0; i--)
+    *cls = class_nested_leaf(c, c->toplevel_includes[i], cgn);
   if (*cls < 0 && (rk == CG_NONE || cg_is_untabled(rk)) && cgn && comp_class_c_name_exists(c, cgn)) {
     for (int j = 0; j < c->nclasses; j++)
       if (c->classes[j].name && sp_streq(c->classes[j].name, cgn)) { *cls = j; break; }
