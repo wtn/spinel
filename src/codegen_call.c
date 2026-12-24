@@ -25176,6 +25176,30 @@ static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, c
   free(head.p); free(mb.p);
   return 1;
 }
+/* Ahead of the raise of a dispatch no arm took (the receiver in _t<tv>, the arguments taken): a builtin whose method
+   of the name does not take the call's count raises CRuby's ArgumentError. Writes nothing where no class has one, or
+   where the program undefines the name, which leaves some receiver without the method. */
+void emit_poly_count_check(Compiler *c, int id, const char *nm, int tv, Buf *b) {
+  int argc, n = 0;
+  const int *argv = call_args(c->nt, id, &argc);
+  int blk = nt_ref(c->nt, id, "block");
+  if (!nm || (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) || !(g_arm.dsend || an_written_call(c, id)) ||
+      nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return;
+  for (int k = 0; gap_poly_classes[k]; k++) {
+    char eb[64];
+    const char *exp = gap_public(c, id, gap_poly_classes[k], nm) ?
+                      builtin_arity_expected(gap_poly_classes[k], nm, blk >= 0, argc, eb, sizeof eb) : NULL;
+    if (!exp) continue;
+    if (elab_name_has_undef(c, nm)) return;
+    if (!n++) {
+      buf_puts(b, " ");
+      if (program_has_arysub(c)) buf_printf(b, "if (sp_bsub_cls_of(_t%d) < 0) ", tv);
+      buf_printf(b, "(void)sp_poly_gap_check(_t%d, \"", tv);
+    }
+    buf_printf(b, "%s=%s\\0", gap_poly_classes[k], exp);
+  }
+  if (n) buf_printf(b, "\", \"%s\", %d);", c_lit_text(nm), argc);
+}
 typedef struct { int recv; TyKind grt; const char *nm; int value_gap, argc; const int *argv; const char *dflt; } GapMiss;
 static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const char *name, int value_gap,
                                int argc, const int *argv, const char *dflt, Buf *b);

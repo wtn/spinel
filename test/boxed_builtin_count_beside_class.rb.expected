@@ -1,0 +1,37 @@
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+13
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+NoMethodError: undefined method 'gcd' for an instance of Float
+[:shape, []]
+[:shape, [1, 2]]
+"XY"
+TypeError: no implicit conversion of Symbol into Integer
+TypeError: no implicit conversion of String into Integer
+[6, 1]
+NoMethodError: undefined method 'digits' for an instance of Float
+TypeError: no implicit conversion of Symbol into Integer
+TypeError: no implicit conversion of String into Integer
+NoMethodError: undefined method 'floor' for an instance of Symbol
+10
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+169
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+[:nil, [2]]
+[:nil, [2]]
+[:nil, [2]]
+[:nil, []]
+[:nil, [2]]
+[:nil, [1, 2]]
+NoMethodError: undefined method 'join' for an instance of Integer
+NoMethodError: undefined method 'join' for nil
+NoMethodError: undefined method 'join' for an instance of Symbol
+NoMethodError: undefined method 'join' for an instance of Hash
+NoMethodError: undefined method 'join' for an instance of Proc
+TypeError: no implicit conversion of Integer into String
+"1-2"
