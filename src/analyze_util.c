@@ -9222,6 +9222,44 @@ static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_builds_name(nt, _ch, depth + 1)) return 1; }
   return 0;
 }
+/* Does the value n, the elements of a container, hold a String a method made (`%w[a b].map { |x| x + x }`,
+   `.map(&:upcase)`), which no literal spells? The block of a method that hands its elements on (select, sort_by) and
+   a condition make no element. */
+static int subtree_makes_string(Compiler *c, int n, int depth) {
+  static const char *const same[] = { "to_s", "to_str", "dup", "clone", "freeze", "itself", "-@", "+@", "tap", NULL };
+  static const char *const joins[] = { "+", "*", "%", "sub", "gsub", "tr", "tr_s", "delete", "slice", "[]", "delete_prefix",
+    "delete_suffix", "center", "ljust", "rjust", "concat", NULL };
+  static const char *const hands_on[] = { "select", "filter", "reject", "sort_by", "sort", "min_by", "max_by", "uniq", "partition",
+    "take_while", "drop_while", "find", "detect", "find_all", "each", "each_with_index", "tap", "delete_if", "keep_if", NULL };
+  static const char *const made[] = { "upcase", "downcase", "capitalize", "swapcase", "reverse", "succ", "next", "strip", "lstrip",
+    "rstrip", "chomp", "chop", "squeeze", "join", "inspect", NULL };
+  const NodeTable *nt = c->nt;
+  if (n < 0 || depth > 64) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_LambdaNode || k == NK_DefNode) return 0;
+  int skip = k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode ? nt_ref(nt, n, "predicate") : -1;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    int r = nt_ref(nt, n, "receiver"), b = nt_ref(nt, n, "block");
+    if (!cn) return 0;
+    /* (two literals joined are one: subtree_builds_name) */
+    int xn = 0; const int *xv = nt_call_args(nt, n, &xn);
+    if (sp_streq(cn, "+") && xn == 1 && nt_kind(nt, r) == NK_StringNode && nt_kind(nt, xv[0]) == NK_StringNode) return 0;
+    if (r >= 0 && !str_in(cn, same)) {
+      /* (asked before a block's parameter has a type, where the method's name says what the call makes) */
+      TyKind t = infer_type(c, n), rt = infer_type(c, r);
+      int elem = sp_streq(cn, "[]") && xn == 1 && nt_kind(nt, xv[0]) != NK_RangeNode;
+      if (t == TY_STRING ? !node_is_container_read(nt, n) || rt == TY_STRING || (rt == TY_UNKNOWN && !elem)
+                         : t == TY_UNKNOWN && rt == TY_UNKNOWN && !elem && (str_in(cn, made) || str_in(cn, joins))) return 1;
+    }
+    int e = nt_kind(nt, b) == NK_BlockArgumentNode ? nt_ref(nt, b, "expression") : -1;
+    if (str_in(cn, hands_on)) skip = b;
+    else if (nt_kind(nt, e) == NK_SymbolNode && nt_str(nt, e, "value") && str_in(nt_str(nt, e, "value"), made)) return 1;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); )
+      if (_ch != skip && subtree_makes_string(c, _ch, depth + 1)) return 1; }
+  return 0;
+}
 /* Does node x name the same container as receiver r: a local of the same
    scope, an ivar of the same class, a constant of the same name? */
 static int container_same(Compiler *c, int r, int x) {
@@ -9332,7 +9370,7 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
     else { if (wi >= nw) break; wn = ws[wi++]; }
     if (container_same(c, r, wn)) {
       int wv = nt_ref(nt, wn, "value");
-      if (subtree_builds_name(nt, wv, 0)) return 1;
+      if (subtree_builds_name(nt, wv, 0) || (!node_is_container_read(nt, wv) && subtree_makes_string(c, wv, 0))) return 1;
       /* a local read out of a method's result (`pr = self.class.table[key]`, `pr = tbl(key)`,
          `pr = [M.tbl(key)].first`): the names are whatever that method's tables hold, built where this walk does
          not look */
@@ -9357,7 +9395,7 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
       int wr = nt_ref(nt, sc, "receiver");
       if (wr < 0 || !container_same(c, r, wr)) continue;
       int an; const int *av = nt_call_args(nt, sc, &an);
-      if (an >= 1 && subtree_builds_name(nt, av[an - 1], 0)) return 1;
+      if (an >= 1 && (subtree_builds_name(nt, av[an - 1], 0) || subtree_makes_string(c, av[an - 1], 0))) return 1;
     }
   return 0;
 }
@@ -9366,6 +9404,28 @@ static int container_read_holds_computed(Compiler *c, int arg) {
   int res = container_read_holds_computed_at(c, arg, 0);
   g_crh_seen_reset();
   return res;
+}
+/* Is local read `node` the parameter of a block that is handed the elements of a container holding such names
+   (`names.each { |m| o.send(m) }`)? */
+static int block_param_holds_computed(Compiler *c, int node, const char *vn) {
+  static const char *const hand[] = { "each", "map", "collect", "flat_map", "filter_map", "each_with_index", "each_with_object",
+    "select", "filter", "reject", "find", "detect", "any?", "all?", "none?", "count", "sum", "sort_by", "min_by", "max_by",
+    "group_by", "partition", "each_entry", "reverse_each", "to_h", "each_slice", "each_cons", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int b = node, up = par[node]; up >= 0 && nt_kind(nt, up) != NK_DefNode; b = up, up = par[up]) {
+    if (nt_kind(nt, b) != NK_BlockNode || nt_kind(nt, up) != NK_CallNode) continue;
+    int bp = nt_ref(nt, b, "parameters"), pn = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1, n = 0, has = 0;
+    const int *rq = pn >= 0 ? nt_arr(nt, pn, "requireds", &n) : NULL;
+    for (int i = 0; i < n; i++) has |= nt_str(nt, rq[i], "name") && sp_streq(nt_str(nt, rq[i], "name"), vn);
+    if (!has) continue;
+    const char *cn = nt_str(nt, up, "name");
+    int r = nt_ref(nt, up, "receiver");
+    if (r < 0 || !cn || !str_in(cn, hand)) return 0;
+    if (nt_is_const_ref_kind(nt_kind(nt, r)) || nt_is_lvar_or_ivar_read_kind(nt_kind(nt, r))) return container_read_holds_computed(c, up);
+    return subtree_builds_name(nt, r, 0) || subtree_makes_string(c, r, 0);
+  }
+  return 0;
 }
 /* Is value n a name no literal spells: computed itself, an element of a
    container holding such names, or a variable holding one. A conditional,
@@ -9520,7 +9580,7 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
       if (wn && sp_streq(wn, vn)) { first_w = id; break; }
     }
     /* a parameter no statement of the method rebinds: the names its callers hand it */
-    if (first_w < 0) return param_handed_computed_name(w, c, node, vn, depth) ? VO_STOP_1 : VO_STOP_0;
+    if (first_w < 0) return param_handed_computed_name(w, c, node, vn, depth) || block_param_holds_computed(c, node, vn) ? VO_STOP_1 : VO_STOP_0;
     VoFrame fr;
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
     if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
