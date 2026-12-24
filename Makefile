@@ -3720,6 +3720,9 @@ COND_DEFS_CPU_LIMIT ?= 6.5
 # N classes each with a method of one name that asks block_given? and is
 # reached by super (test/scale/yield_super_calls.sh), at N=200 and N=400.
 YIELD_SUPER_CALLS_LIMIT ?= 2.6
+# The same with a block, each called on a new object, by itself and through a
+# local (test/scale/block_call_receivers.sh), at N=200 and N=400.
+BLOCK_CALL_RECEIVERS_LIMIT ?= 2.4
 # A Base with N subclasses and 200 methods calling two methods on one of
 # them, at N=400 and N=800 (test/scale/face_landings.sh), by the work of
 # the pre-fixpoint phase: the face each class a call may land on asks
@@ -4264,6 +4267,8 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen yield_super_calls 200 ys2.rb; gen yield_super_calls 400 ys4.rb; \
 	ysa=$$(sw -c -o "$$tmp/ys2.c" "$$tmp/ys2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ysb=$$(sw -c -o "$$tmp/ys4.c" "$$tmp/ys4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen block_call_receivers 200 br2.rb; gen block_call_receivers 400 br4.rb; \
+	bra=$$(sw -c -o "$$tmp/br2.c" "$$tmp/br2.rb") && brb=$$(sw -c -o "$$tmp/br4.c" "$$tmp/br4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen class_macros 100 m1.rb; gen class_macros 200 m2.rb; \
 	ma=$$(sw -c -o "$$tmp/m1.c" "$$tmp/m1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	mb=$$(sw -c -o "$$tmp/m2.c" "$$tmp/m2.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4600,6 +4605,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$ysa" -v b="$$ysb" -v lim="$(YIELD_SUPER_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: yielding methods reached by super at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (each yielding method walked the calls of its name or the supers: see pf_calls_want and yvt_sup_index)"; exit 1; }; \
+	awk -v a="$$bra" -v b="$$brb" -v lim="$(BLOCK_CALL_RECEIVERS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: yielding methods called on new objects at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (each yielding method read each block call of its name: see yvt_file_sites)"; exit 1; }; \
 	awk -v a="$$qta" -v b="$$qtb" -v lim="$(COND_DEFS_CPU_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: open method history work at 4x the histories is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the open histories' asks or makes did work the count does not see once per history, such as a whole-program map: see ver_entries_build)"; exit 1; }; \

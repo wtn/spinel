@@ -1870,6 +1870,10 @@ struct YvtIndex {
      be reached by (always) */
   int *nm_head, *nm_next, *always;
   int nb, always_n;
+  /* the entries by call name and the topmost class above their receiver's, -1 where the program does not fix it, as
+     nm_head and nm_next have them by name alone (yvt_file_sites) */
+  int *cls_head, *cls_next;
+  unsigned cls_stamp[10], cls_ver;
   /* the alias-named entries by the names their alias may stand for: name t's
      are tg_ii[tg_off[t] .. tg_off[t + 1]), ascending (yvt_tg_build); the
      names are copies of their own (tg_owned) */

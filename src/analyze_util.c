@@ -5226,7 +5226,8 @@ static void yvt_build(Compiler *c) {
      may be reached by (no name, or an alias). A yielding method walked every
      entry to find those of its own name, per ask: (yielding methods x block
      calls), quadratic in a program of many same-shaped classes. */
-  free(y->nm_head); free(y->nm_next); free(y->always);
+  free(y->nm_head); free(y->nm_next); free(y->always); free(y->cls_head); free(y->cls_next);
+  y->cls_head = y->cls_next = NULL;
   y->nb = y->n > 0 ? y->n : 1;
   y->nm_head = sp_xmalloc(sizeof(int) * (size_t)y->nb);
   y->nm_next = sp_xmalloc(sizeof(int) * (size_t)(y->n > 0 ? y->n : 1));
@@ -5370,20 +5371,89 @@ void yvt_free(Compiler *c) {
   if (!y) return;
   free(y->ids); free(y->sup_ids); free(y->sup_key); free(y->alias_name); free(y->fwd);
   free(y->sup_head); free(y->sup_tail); free(y->sup_at); free(y->sup_next);
-  free(y->nm_head); free(y->nm_next); free(y->always);
+  free(y->nm_head); free(y->nm_next); free(y->always); free(y->cls_head); free(y->cls_next);
   anh_free(&y->tg_names);
   for (int i = 0; i < y->tg_nowned; i++) free(y->tg_owned[i]);
   free(y->tg_owned); free(y->tg_off); free(y->tg_ii);
   free(y);
   c->yvt = NULL;
 }
-enum { YVT_IT_NAMES = 4 };   /* the scope's name, m, m less its "#pf", and `new` */
-typedef struct { const YvtIndex *y; int s[YVT_IT_NAMES], tp[YVT_IT_NAMES], te[YVT_IT_NAMES]; int nn; int ai; int all; int next_all; int last; } YvtIt;
+enum { YVT_IT_NAMES = 8 };   /* the scope's name, m, m less its "#pf", and `new`, each for the method's topmost class and for none */
+typedef struct { const YvtIndex *y; const int *next; int root, s[YVT_IT_NAMES], tp[YVT_IT_NAMES], te[YVT_IT_NAMES]; int nn; int ai; int all; int next_all; int last; } YvtIt;
+const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
+/* The topmost class of the program above class k, -1 for a module, a core class or a class on a builtin one: a call on
+   an instance of a class under another never runs a method of k's */
+static int yvt_top_class(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k])) return -1;
+  for (int guard = 0; guard < c->nclasses; guard++) {
+    if (c->classes[k].core_slot >= 0 || class_builtin_superclass_name(c, k)) return -1;
+    int up = c->classes[k].parent;
+    if (up < 0 || c->classes[up].core_slot >= 0) return k;
+    k = up;
+  }
+  return -1;
+}
+static unsigned yvt_cls_bucket(const YvtIndex *y, const char *name, int root) {
+  return (sp_strhash(name) ^ (unsigned)(root + 1) * 2654435761u) % (unsigned)y->nb;
+}
+/* The class of `K.new`, or of a local whose one write is it, -1 for another receiver */
+static int yvt_new_class(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, r) == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, r, "name");
+    Scope *sc = comp_scope_of(c, r);
+    LocalVar *lv = sc && vn ? scope_local(sc, vn) : NULL;
+    int one = -1;
+    if (!lv || lv->is_param || lv->is_block_param) return -1;
+    for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
+      if (one >= 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode) return -1;
+      one = w;
+    }
+    r = one >= 0 ? nt_ref(nt, one, "value") : -1;
+  }
+  if (nt_kind(nt, r) != NK_CallNode || !nt_name_is(nt, r, SYM_NEW) || !nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, r, "receiver")))) return -1;
+  int k = const_node_class_index(c, nt_ref(nt, r, "receiver"));
+  return k >= 0 && call_target(c, r, k, "new", CT_CMETHOD, NULL) < 0 ? k : -1;
+}
+/* File the sites by name and the topmost class of the receiver, kept while the lookups keep their answers and the
+   table its names; 0 when the lookups do not */
+static int yvt_file_sites(Compiler *c, YvtIndex *y) {
+  unsigned now[COMP_LOOKUP_STAMP];
+  const NodeTable *nt = c->nt;
+  if (!y->nm_head || !comp_lookup_stamp(c, now)) return 0;
+  if (y->cls_head && y->cls_ver == nt->version && !memcmp(now, y->cls_stamp, sizeof now)) return 1;
+  y->cls_ver = nt->version;
+  free(y->cls_head); free(y->cls_next);
+  y->cls_head = sp_xmalloc(sizeof(int) * (size_t)y->nb);
+  y->cls_next = sp_xmalloc(sizeof(int) * (size_t)(y->n + 1));
+  for (int b = 0; b < y->nb; b++) y->cls_head[b] = -1;
+  for (int ii = y->n - 1; ii >= 0; ii--) {
+    const char *cn = nt_str(nt, y->ids[ii], "name");
+    y->cls_next[ii] = -1;
+    if (!cn) continue;
+    int root = yvt_top_class(c, yvt_new_class(c, nt_ref(nt, y->ids[ii], "receiver")));
+    unsigned b = yvt_cls_bucket(y, cn, root);
+    y->cls_next[ii] = y->cls_head[b]; y->cls_head[b] = ii;
+  }
+  /* (a lookup that moved what the answers rest on keeps none) */
+  unsigned after[COMP_LOOKUP_STAMP];
+  memcpy(y->cls_stamp, now, sizeof now);
+  if (!comp_lookup_stamp(c, after) || memcmp(now, after, sizeof now)) y->cls_stamp[0] = now[0] + 1;
+  return 1;
+}
 /* Add the entries named `name`, and with `aliases` those whose alias may stand for it */
 static void yvt_it_name(YvtIt *it, const char *name, int aliases) {
   const YvtIndex *y = it->y;
   int k = it->nn++;
-  it->s[k] = y->nm_head[sp_strhash(name) % (unsigned)y->nb];
+  if (it->root >= 0) {
+    it->s[k] = y->cls_head[yvt_cls_bucket(y, name, it->root)];
+    it->tp[k] = it->te[k] = 0;
+    k = it->nn++;
+    it->s[k] = y->cls_head[yvt_cls_bucket(y, name, -1)];
+  }
+  else it->s[k] = y->nm_head[sp_strhash(name) % (unsigned)y->nb];
   it->tp[k] = it->te[k] = 0;
   int t = aliases && y->tg_off ? anh_find(&y->tg_names, name) : -1;
   if (t >= 0 && t < y->tg_nn) { it->tp[k] = y->tg_off[t]; it->te[k] = y->tg_off[t + 1]; }
@@ -5396,7 +5466,12 @@ static void yvt_it_init(Compiler *c, YvtIt *it, int mi) {
   size_t ul = user ? strlen(user) : 0;
   it->all = !mn || !y->nm_head || (m->shadow == SHADOW_PREP && !user) || ul >= sizeof plain;
   it->next_all = 0; it->last = -1; it->ai = 0; it->nn = 0;
+  it->root = -1; it->next = y->nm_next;
   if (it->all) return;
+  if (!m->is_cmethod && (it->root = yvt_top_class(c, m->class_id)) >= 0) {
+    if (yvt_file_sites(c, c->yvt)) it->next = y->cls_next;
+    else it->root = -1;
+  }
   yvt_it_name(it, mn, 1);
   if (user) {
     yvt_it_name(it, user, 1);
@@ -5421,7 +5496,7 @@ static int yvt_it_next(YvtIt *it) {
     if (m < 0) return -1;
     if (it->ai < y->always_n && y->always[it->ai] == m) it->ai++;
     for (int k = 0; k < it->nn; k++) {
-      if (it->s[k] == m) it->s[k] = y->nm_next[m];
+      if (it->s[k] == m) it->s[k] = it->next[m];
       if (it->tp[k] < it->te[k] && y->tg_ii[it->tp[k]] == m) it->tp[k]++;
     }
     if (m > it->last) { it->last = m; return m; }
@@ -9387,7 +9462,6 @@ static int container_read_holds_computed(Compiler *c, int arg) {
    it raises TypeError (it is neither a Symbol nor a String) and names no
    method, so a caller's argument of that form makes no name computed
    (`build(Audit.new)` beside `build(:hello)`). */
-const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 static int node_builds_unnamed_object(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (n < 0 || nt_kind(nt, n) != NK_CallNode || !nt_name_is(nt, n, SYM_NEW)) return 0;
