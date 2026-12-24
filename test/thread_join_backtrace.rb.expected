@@ -1,0 +1,4 @@
+test/thread_join_backtrace.rb:3:in 'Object#boom'
+true
+test/thread_join_backtrace.rb:3:in 'Object#boom'
+test/thread_join_backtrace.rb:22:in 'block in <main>'

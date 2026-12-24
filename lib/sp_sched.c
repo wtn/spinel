@@ -3338,6 +3338,7 @@ static void run_thread_once(sp_thread *t) { sp_gc_wb((void*)t);   /* PRE/POST: s
     int do_report = 0;
     if (raised) {
       t->has_exc = 1; t->exc_cls = ec; t->exc_msg = em; t->exc_obj = eo;
+      t->exc_site = sp_raise_last_site;
       /* A SystemExit is not a thread dying badly, it is the program being
          asked to end: CRuby reports every other class here and stays silent
          for this one, then lets the exception surface at join and terminate
@@ -3895,6 +3896,8 @@ static void sp_thread_reraise_if_exc(sp_thread *t) {
      same exception: raised from the slot it goes once, and a later wait does
      not raise it again. A later join finds the slot empty and re-raises. */
   sp_fiber_fire_inject_if_pending();
+  /* (the thread's raise point: the joiner's rescue takes its backtrace from it) */
+  sp_raise_site = t->exc_site;
   sp_fiber_reraise(t->exc_cls, t->exc_msg, t->exc_obj);
 }
 
