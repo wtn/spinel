@@ -7557,17 +7557,28 @@ static void emit_call_value(Compiler *c, int id, Buf *b) {
   /* `blk.nil?` / `!blk` on an inlined method's own block parameter: the
      block is spliced, not a value, so the answer is whether this site has
      one (a forwarded real proc answers by its pointer). The read itself
-     would name lv_<blk>, which no inline site declares (#4477). */
+     would name lv_<blk>, which no inline site declares (#4477). So is its
+     arity, which a Hash's `map(&blk)` asks (fwd_arity_pick). */
   {
     const char *pn = key_name(c, id);
     int pr = nt_ref(nt, id, "receiver");
-    if (pn && (sp_streq(pn, "nil?") || sp_streq(pn, "!")) && pr >= 0 &&
+    int ar = pn && sp_streq(pn, "arity");
+    if (pn && (ar || sp_streq(pn, "nil?") || sp_streq(pn, "!")) && pr >= 0 &&
         nt_kind(nt, pr) == NK_LocalVariableReadNode) {
       int pan = 0; int paa = nt_ref(nt, id, "arguments");
       if (paa >= 0) nt_arr(nt, paa, "arguments", &pan);
       const char *rn = nt_str(nt, pr, "name");
       Scope *ps = rn ? comp_scope_of(c, pr) : NULL;
       if (pan == 0 && ps && ps->yields && ps->blk_param && rn && sp_streq(ps->blk_param, rn)) {
+        if (ar) {
+          Buf ab = {0};
+          if (g_cg.yield.block_id >= 0) buf_printf(&ab, "%dLL", block_literal_arity(c, g_cg.yield.block_id));
+          else buf_printf(&ab, "sp_proc_arity(%s)", g_cg.yield.proc_ref ? g_cg.yield.proc_ref : "NULL");
+          if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_INT, ab.p, b);
+          else buf_puts(b, ab.p);
+          free(ab.p);
+          return;
+        }
         if (g_cg.yield.block_id >= 0) buf_puts(b, "0");
         else if (g_cg.yield.proc_ref) buf_printf(b, "((%s) == NULL)", g_cg.yield.proc_ref);
         else buf_puts(b, "1");

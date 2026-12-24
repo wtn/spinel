@@ -12764,6 +12764,14 @@ static void emit_proc_parameter(void *data, const char *kind, const char *name) 
 static int proc_is_symbol_block(const NodeTable *nt, int create) {
   return nt_kind(nt, create) == NK_BlockNode && (nt_int(nt, create, "sym_proc_block", 0) || nt_int(nt, create, "stp_arity", 0));
 }
+static void skip_proc_parameter(void *data, const char *kind, const char *name) { (void)data; (void)kind; (void)name; }
+/* The arity a Proc made of block literal blk has (emit_proc_metadata's), for a block that is spliced and never made one */
+int block_literal_arity(Compiler *c, int blk) {
+  if (nt_int(c->nt, blk, "stp_arity", 0) || proc_is_symbol_block(c->nt, blk)) return -2;
+  int numbered = proc_numbered_params_node(c, blk), pn = proc_params_node(c, blk);
+  if (numbered >= 0) return (int)nt_int(c->nt, numbered, "maximum", 0);
+  return pn >= 0 ? an_each_parameter(c->nt, pn, 0, skip_proc_parameter, NULL) : (int)nt_int(c->nt, blk, "numbered_max", 0);
+}
 static void emit_proc_metadata(Compiler *c, int create, const char *pid, int lambda,
                                int numbered, ProcMetadata *m) {
   *m = (ProcMetadata){ .c = c, .pid = pid };
