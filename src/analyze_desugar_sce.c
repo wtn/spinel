@@ -5359,6 +5359,7 @@ static int bsc_walk(NodeTable *nt, int n, const char *cn, int keep_bare) {
     int r = nt_ref(nt, n, "receiver");
     if (bsc_self_class(nt, n) && !keep_bare) {
       bsc_to_const(nt, n, cn);
+      nt_node_set_int(nt, n, "was_self_class", 1);   /* (desugar_self_const_get: a `self.class::X` miss) */
       return 1;
     }
     if (keep_bare && is_new_name(nm) && bsc_self_class(nt, r) && !bsc_new_on_class_value(nt, n, cn)) {

@@ -50016,6 +50016,9 @@ static int scg_path_node(NodeTable *nt, int like, const char *from, const char *
    `from`, or lexically for NULL), 1 raises NameError; 2 and 3 are the
    `defined?` twin, `__spinel_cd_Name`, answering "constant" or nil; 4
    raises the NameError of a private constant `from` holds */
+/* The defs of each class body a getter was asked for, so that a getter is
+   looked for once (desugar_self_const_get clears it). */
+static SpStrSet scg_defs, scg_listed;
 static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like, int raising,
                              const char *from, const char *mname) {
   int body = class_def_body(nt, cls);
@@ -50026,9 +50029,19 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     body = nb;
   }
   int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
-  for (int k = 0; k < bn; k++)
-    if (nt_kind(nt, bs[k]) == NK_DefNode && nt_str(nt, bs[k], "name") &&
-        sp_streq(nt_str(nt, bs[k], "name"), mname)) return;
+  char key[300];
+  snprintf(key, sizeof key, "%d", cls);
+  if (!sp_strset_has(&scg_listed, key)) {
+    sp_strset_add_copy(&scg_listed, key, 64);
+    for (int k = 0; k < bn; k++)
+      if (nt_kind(nt, bs[k]) == NK_DefNode && nt_str(nt, bs[k], "name")) {
+        snprintf(key, sizeof key, "%d %s", cls, nt_str(nt, bs[k], "name"));
+        sp_strset_add_copy(&scg_defs, key, 64);
+      }
+  }
+  snprintf(key, sizeof key, "%d %s", cls, mname);
+  if (sp_strset_has(&scg_defs, key)) return;
+  sp_strset_add_copy(&scg_defs, key, 64);
   int d = fwd_new_node_like(nt, like, "DefNode");
   int db = fwd_new_node_like(nt, like, "StatementsNode");
   if (raising == 2) {
@@ -50054,6 +50067,35 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     nt_node_set_str(nt, cm, "name", "const_missing");
     nt_node_set_ref(nt, cm, "arguments", ra);
     nt_node_set_arr(nt, db, "body", &cm, 1);
+  }
+  else if (raising == 6) {
+    /* defined?(Owner::X) ? X : const_missing(:X) */
+    int iff = fwd_new_node_like(nt, like, "IfNode");
+    int def = fwd_new_node_like(nt, like, "DefinedNode");
+    int path = mm_path_node(nt, like, from);
+    int full = fwd_new_node_like(nt, like, "ConstantPathNode");
+    int yes = fwd_new_node_like(nt, like, "StatementsNode");
+    int read = fwd_new_node_like(nt, like, "ConstantReadNode");
+    int els = fwd_new_node_like(nt, like, "ElseNode");
+    int no = fwd_new_node_like(nt, like, "StatementsNode");
+    int cm = fwd_new_node_like(nt, like, "CallNode");
+    int ra = fwd_new_node_like(nt, like, "ArgumentsNode");
+    int sym = fwd_new_node_like(nt, like, "SymbolNode");
+    nt_node_set_str(nt, full, "name", cname);
+    nt_node_set_ref(nt, full, "parent", path);
+    nt_node_set_ref(nt, def, "value", full);
+    nt_node_set_str(nt, read, "name", cname);
+    nt_node_set_arr(nt, yes, "body", &read, 1);
+    nt_node_set_str(nt, sym, "value", cname);
+    nt_node_set_arr(nt, ra, "arguments", &sym, 1);
+    nt_node_set_str(nt, cm, "name", "const_missing");
+    nt_node_set_ref(nt, cm, "arguments", ra);
+    nt_node_set_arr(nt, no, "body", &cm, 1);
+    nt_node_set_ref(nt, els, "statements", no);
+    nt_node_set_ref(nt, iff, "predicate", def);
+    nt_node_set_ref(nt, iff, "statements", yes);
+    nt_node_set_ref(nt, iff, "subsequent", els);
+    nt_node_set_arr(nt, db, "body", &iff, 1);
   }
   else if (raising == 4) {
     /* raise NameError, "private constant K::X referenced"; nil -- K the
@@ -50286,6 +50328,7 @@ typedef struct {
   int *grp, *next;    /* its group, and the next node of the group or -1 */
   int *head;          /* each group's first node */
   ANameHash names;    /* the groups' names */
+  signed char *hook;  /* each group's scg_calls_const_missing, plus 1; 0 not asked */
 } ScgQual;
 
 static void scg_qual_build(const NodeTable *nt, const int *parent, int n0, ScgQual *q) {
@@ -50313,6 +50356,7 @@ static void scg_qual_build(const NodeTable *nt, const int *parent, int n0, ScgQu
 static void scg_qual_free(ScgQual *q, int n0) {
   if (q->qn) for (int k = 0; k < n0; k++) free(q->qn[k]);
   free(q->qn); free(q->grp); free(q->next); free(q->head);
+  free(q->hook);
   anh_free(&q->names);
 }
 
@@ -50412,7 +50456,7 @@ static int scg_qual_reaches(const NodeTable *nt, const int *parent, const ScgQua
 }
 
 /* Is a `def self.const_missing` written on group `g` or a superclass? */
-static int scg_calls_const_missing(const NodeTable *nt, const int *parent, const ScgQual *q, int g) {
+static int scg_hook_of(const NodeTable *nt, const int *parent, const ScgQual *q, int g) {
   for (int i = 0; g >= 0 && i < 64; i++, g = scg_qual_super(nt, parent, q, g))
     for (int x = q->head[g]; x >= 0; x = q->next[x]) {
       int body = class_def_body(nt, x), n = 0;
@@ -50421,10 +50465,20 @@ static int scg_calls_const_missing(const NodeTable *nt, const int *parent, const
         if (nt_kind(nt, st[k]) != NK_DefNode || !nt_str(nt, st[k], "name") ||
             !sp_streq(nt_str(nt, st[k], "name"), "const_missing")) continue;
         int r = nt_ref(nt, st[k], "receiver");
-        if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) return 1;
+        if (r < 0 || nt_kind(nt, r) != NK_SelfNode) continue;
+        /* (2: the hook calls super, whose default reads a private constant's
+           miss as an undefined one) */
+        int b = nt_ref(nt, st[k], "body");
+        return b >= 0 && (nt_subtree_has_kind(nt, b, NK_SuperNode) || nt_subtree_has_kind(nt, b, NK_ForwardingSuperNode)) ? 2 : 1;
       }
     }
   return 0;
+}
+static int scg_calls_const_missing(const NodeTable *nt, const int *parent, ScgQual *q, int g) {
+  if (g < 0) return 0;
+  if (!q->hook) q->hook = sp_xcalloc((size_t)(q->names.n > 0 ? q->names.n : 1), 1);
+  if (!q->hook[g]) q->hook[g] = (signed char)(scg_hook_of(nt, parent, q, g) + 1);
+  return q->hook[g] - 1;
 }
 /* The class or module body, or the program, that node id is a statement of;
    -1 for any other place: a block, a def, a condition */
@@ -50435,6 +50489,30 @@ static int scg_statement_of(const NodeTable *nt, const int *parent, int id) {
   if (p < 0) return -1;
   NodeKind k = nt_kind(nt, p);
   return k == NK_ProgramNode || k == NK_ClassNode || k == NK_ModuleNode ? p : -1;
+}
+/* Does the program write a constant of this name anywhere? The names are
+   collected at the first ask. */
+static int scg_name_written(const NodeTable *nt, SpStrSet *written, int *built, const char *cname, int n0) {
+  for (int id = 0; !*built && id < n0; id++) {
+    const char *ty = nt_type(nt, id), *nm = nt_str(nt, id, "name");
+    if (ty && strncmp(ty, "Constant", 8) == 0 && nt_kind(nt, id) != NK_ConstantReadNode &&
+        nt_kind(nt, id) != NK_ConstantPathNode && nm) sp_strset_add_copy(written, nm, 64);
+    /* (a class or module body names its constant too) */
+    int cp = nt_kind(nt, id) == NK_ClassNode || nt_kind(nt, id) == NK_ModuleNode ? nt_ref(nt, id, "constant_path") : -1;
+    if (cp >= 0 && nt_str(nt, cp, "name")) sp_strset_add_copy(written, nt_str(nt, cp, "name"), 64);
+  }
+  *built = 1;
+  return sp_strset_has(written, cname);
+}
+/* Is `cname` written by the class group g only in a later reopening of it,
+   so that a read before that body runs misses? */
+static int scg_written_later(const NodeTable *nt, const ScgQual *q, int g, const char *cname) {
+  int first = -1, later = 0;
+  for (int x = q->head[g]; x >= 0; x = q->next[x])
+    if (first < 0 || x < first) first = x;
+  for (int x = q->head[g]; x >= 0; x = q->next[x])
+    if (x != first && scg_body_defines(nt, x, cname)) later = 1;
+  return later && !scg_body_defines(nt, first, cname);
 }
 /* The constant names whose classes' own constants the lookups above may not
    read in full, so a miss of theirs is not one for const_missing to take.
@@ -50514,6 +50592,10 @@ int desugar_self_const_get(Compiler *c) {
   ScgQual q; memset(&q, 0, sizeof q);
   char *seen = NULL;
   SpStrSet unlisted = {0};
+  SpStrSet written = {0};
+  int written_built = 0;
+  sp_strset_free_owned(&scg_defs);
+  sp_strset_free_owned(&scg_listed);
   int listing = -1;   /* (scg_unlisted_names's answer, once asked) */
   for (int id = 0; id < n0; id++) {
     /* `self::NAME` in a class method, `self.class::NAME` in an instance
@@ -50526,6 +50608,14 @@ int desugar_self_const_get(Compiler *c) {
       if (nt_kind(nt, par) == NK_SelfNode) cpath = 1;
       else if (nt_kind(nt, par) == NK_CallNode && nt_name_is(nt, par, SYM_CLASS) && nt_ref(nt, par, "arguments") < 0 &&
                nt_ref(nt, par, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, par, "receiver")) == NK_SelfNode) {
+        cpath = 2; cls_recv = par;
+      }
+      /* (a reopened builtin's `self.class::X` is the builtin's path by now:
+         one the program never writes is still a miss for its hook) */
+      else if (nt_int(nt, par, "was_self_class", 0) && nt_str(nt, id, "name") &&
+               !scg_name_written(nt, &written, &written_built, nt_str(nt, id, "name"), n0) &&
+               /* (the builtin's own constant, `self.class::INFINITY`) */
+               builtin_scoped_const_type(c, -1, nt_str(nt, par, "name"), nt_str(nt, id, "name")) == TY_UNKNOWN) {
         cpath = 2; cls_recv = par;
       }
       else continue;
@@ -50594,15 +50684,31 @@ int desugar_self_const_get(Compiler *c) {
     int listed = listing && cpath && !of_object && dnode < 0 && !sp_strset_has(&unlisted, cname) &&
                  builtin_owners_of_const(c, cname, bo, bt, 1, &brt) == 0 && !is_builtin_toplevel_const(cname);
     if (listed) snprintf(mname, sizeof mname, "__spinel_cgm_%s", cname);
+    /* (a listed name written nowhere has no definer to look for: its miss
+       goes straight to the owner's hook) */
+    if (listed && class_def_is_class(nt, owner) && !scg_name_written(nt, &written, &written_built, cname, n0) &&
+        scg_calls_const_missing(nt, parent, &q, q.grp[owner])) {
+      scg_add_def_body(nt, owner, cname, id, 5, NULL, mname);
+      goto rewrite;
+    }
+    int found = scg_ancestor_lookup(nt, owner, cname, n0, honor);
+    /* (a name only a later reopening of the class writes is a miss until that
+       body has run: one getter asks, ahead of the read) */
+    int later = listed && dnode < 0 && q.qn[owner] && q.grp[owner] >= 0 && scg_written_later(nt, &q, q.grp[owner], cname) &&
+                scg_calls_const_missing(nt, parent, &q, q.grp[owner]) &&
+                /* (the hook's super keeps the raise a private constant has) */
+                !(scg_calls_const_missing(nt, parent, &q, q.grp[owner]) == 2 && found < 0);
     /* every class body that defines the name */
     int others = 0;
     for (int m = 0; m < n0; m++) {
       if (!class_def_opens_cref(nt, m) || m == owner) continue;
-      if (!scg_body_defines(nt, m, cname)) continue;
+      if (!scg_body_defines(nt, m, cname) || (later && q.grp[m] == q.grp[owner])) continue;
       const char *mn = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
       ScgSeen mseen = {{0}, 0};
       int priv = honor && mn && scg_named_lookup(nt, mn, cname, n0, 1, &mseen) < 0;
       if (dnode >= 0) scg_add_def_body(nt, m, cname, id, priv ? 3 : 2, NULL, dname);
+      else if (priv && listed && q.grp[m] >= 0 && scg_calls_const_missing(nt, parent, &q, q.grp[m]) == 1)
+        scg_add_def_body(nt, m, cname, id, 5, NULL, mname);
       else scg_add_def_body(nt, m, cname, id, priv ? 4 : 0, priv ? scg_private_holder(nt, parent, &q, q.grp[m], cname, seen) : NULL, mname);
       others = 1;
     }
@@ -50661,7 +50767,6 @@ int desugar_self_const_get(Compiler *c) {
        inherits, from a superclass or an included module, is not one it
        leaves: the lookup finds it there. One whose nearest definition is
        private raises for `self::NAME`, while const_get reads it. */
-    int found = scg_ancestor_lookup(nt, owner, cname, n0, honor);
     /* (a reopened builtin class's own constant, `self::EPSILON` in Float's: the builtin's, read by its path,
        where no class body of the program defines the name) */
     const char *own = cpath == 1 && dnode < 0 && !others && found <= 0 ? scg_const_name(nt, nt_ref(nt, owner, "constant_path")) : NULL;
@@ -50686,8 +50791,14 @@ int desugar_self_const_get(Compiler *c) {
       snprintf(mname, sizeof mname, "__spinel_cgt_%s", cname);
       scg_add_def_body(nt, owner, cname, id, 0, q.qn[owner], mname);
     }
+    else if (later)
+      scg_add_def_body(nt, owner, cname, id, 6, q.qn[owner], mname);
+    /* (a private constant read through a scope goes to const_missing too) */
+    else if (listed && holder && scg_calls_const_missing(nt, parent, &q, q.grp[owner]) == 1)
+      scg_add_def_body(nt, owner, cname, id, 5, NULL, mname);
     else if (found > 0 || (!others && found == 0)) scg_add_def(nt, owner, cname, id, mname);
     else scg_add_def_body(nt, owner, cname, id, holder ? 4 : 1, holder, mname);
+  rewrite:
     if (cpath) {
       int line = (int)nt_int(nt, id, "node_line", 0);
       int file = (int)nt_int(nt, id, "node_file", 0);
@@ -50702,6 +50813,9 @@ int desugar_self_const_get(Compiler *c) {
   }
   if (parent) scg_qual_free(&q, n0);
   sp_strset_free_refs(&unlisted);
+  sp_strset_free_owned(&written);
+  sp_strset_free_owned(&scg_defs);
+  sp_strset_free_owned(&scg_listed);
   free(seen);
   free(parent);
   if (changed) comp_grow_node_arrays(c);
