@@ -43855,17 +43855,24 @@ static int alias_builtin_forwarder(NodeTable *nt, int s, const char *nw, const c
    forwarder (prim_alias_rewrite_stmt): the primitives, and Hash and Array,
    whose values reach a reopening's methods by the same dispatch on class */
 static int alias_fwd_builtin(const char *cls) {
-  static const char *const names[] = {"Symbol", "String", "Integer", "Float", "Hash", "Array"};
+  static const char *const names[] = {"Symbol", "String", "Integer", "Float", "Hash", "Array", "Range"};
   for (size_t i = 0; cls && i < sizeof names / sizeof names[0]; i++)
     if (sp_streq(cls, names[i])) return 1;
   return 0;
+}
+/* Enumerable's arity for a Range's alias of a method it takes from there.
+   select, find_all and each_entry are left out: their forwarder does not
+   build, or answers another value. */
+static int range_alias_enum_arity(const char *cls, const char *od, int *ar) {
+  return sp_streq(cls, "Range") && !sp_streq(od, "select") && !sp_streq(od, "find_all") &&
+         !sp_streq(od, "each_entry") && builtin_enumerable_owns(cls, od) && builtin_enumerable_arity(od, ar);
 }
 static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, int s, int n0, int *repl) {
   const char *nw = NULL, *od = NULL;
   alias_pair_names(nt, s, &nw, &od);
   if (!nw || !od || strchr(nw, '#') || sp_streq(nw, od)) return 0;
   int ar = 0;
-  if (!builtin_method_arity(cls, od, &ar)) {
+  if (!builtin_method_arity(cls, od, &ar) && !range_alias_enum_arity(cls, od, &ar)) {
     /* (or Object's, which the class inherits where its own table has none, Array's dup: its count where that is fixed) */
     const SpAritySpec *orow = builtin_arity_spec_find("Object", od, 0, 0);
     if (!orow || orow->min < 0 || orow->min != orow->max) return 0;
