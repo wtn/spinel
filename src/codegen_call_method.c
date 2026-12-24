@@ -1310,6 +1310,22 @@ int emit_op_proc_parameters(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
+/* Does a Method captured on self run override t for its class, the capture's own being base? A module's
+   copy does where it is emitted (a class the program never makes has none) and each of its parameters is boxed or
+   of base's kind: a copy no call typed for what base takes keeps base */
+static int method_arm_taken(Compiler *c, int t, int base) {
+  const Scope *s = &c->scopes[t];
+  if (s->entry || !(s->is_include_copy || s->is_prepend_copy || s->origin_module_ci > 0)) return 1;
+  if (!scope_is_emitted(c, t)) return 0;
+  if (base < 0) return 1;
+  Scope *bs = &c->scopes[base];
+  for (int i = 0; i < c->scopes[t].nparams && i < bs->nparams; i++) {
+    LocalVar *a = scope_local(&c->scopes[t], c->scopes[t].pnames[i]), *b = scope_local(bs, bs->pnames[i]);
+    if (a && b && a->type != TY_POLY && a->type != b->type) return 0;
+  }
+  return 1;
+}
+
 /* Proc#source_location: [file, line] of the proc's literal. The receiver is
    the literal itself, or a local whose every same-scope write is one proc
    literal -- then that literal's definition site answers (#2649, #2720). */
@@ -2146,6 +2162,7 @@ static int method_held_targets(Compiler *c, int id, int mi, int mn, int *to) {
      dispatcher. Keep the static capture last for the default arm. */
   for (int i = 0; i <= nf && n <= cap; i++) {
     int t = i < nf ? fm[i] : mi;
+    if (i < nf && !method_arm_taken(c, t, mi)) continue;
     int targets[2 * (VER_MAX_ARMS + 1)] = { t };
     int count = c->scopes[t].entry ? cplan_method_held(c, t, mn, targets) : 1;
     for (int k = 0; k < count; k++) {
@@ -5389,6 +5406,7 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     buf_printf(b, "); switch (%s ? (int)%s->cls_id : -1) { ", obj, obj);
   }
   for (int i = 0; i < nf && ok; i++) {
+    if (!method_arm_taken(c, fm[i], method_obj_target_mi(c, id))) continue;
     buf_printf(b, "case %d: _t%d = ", fc[i], tr);
     if (c->scopes[fm[i]].entry) {
       CallPlan plan = cplan_method_target_plan(c, id, id, fm[i]);

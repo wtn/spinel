@@ -12307,7 +12307,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     else if (dst_name == inc_shadow) comp_scope_set_shadow(c, dst_idx, src->shadow && !viasuper ? src->shadow : SHADOW_INC, comp_scope_user_name(src));
     else comp_scope_copy_shadow(c, dst_idx, ms, NULL);
     if (captured && !comp_capture_def_scope(c, dst_idx)) elab_mark_capture_def(c, dst_idx);
-    { dst->origin_module_ci = src->class_id + 1; comp_touch_scope(dst->idx); }  /* #owner names it (#3662) */
+    { dst->origin_module_ci = src->is_include_copy && src->origin_module_ci ? src->origin_module_ci : src->class_id + 1; comp_touch_scope(dst->idx); }  /* #owner names it (#3662) */
     dst->is_include_copy = 1;
     /* ...but a module_function original keeps its module-side spelling:
        `Rt.peek` is a real call whoever also includes Rt, so the source is

@@ -8323,6 +8323,19 @@ int method_obj_target_mi(Compiler *c, int node) {
   return pf >= 0 ? pf : mi;
 }
 
+/* Does the program unbind or bind a method? A module's copy takes its includer as self, so a Method holding
+   one is not to be bound to another object. Read once. */
+static int prog_rebinds_methods(Compiler *c) {
+  if (!c->rebind_state) {
+    c->rebind_state = 1;
+    NT_FOREACH_KIND(c->nt, NK_CallNode, q) {
+      const char *qn = nt_str(c->nt, q, "name");
+      if (qn && (sp_streq(qn, "unbind") || sp_streq(qn, "bind") || sp_streq(qn, "bind_call"))) { c->rebind_state = 2; break; }
+    }
+  }
+  return c->rebind_state == 2;
+}
+
 /* See analyze.h. */
 int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
   const NodeTable *nt = c->nt;
@@ -8351,6 +8364,7 @@ int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
   /* (self an object of the program's, whose head carries its class id) */
   if (comp_class_is_module(c, ki) || ki->is_value_type || is_builtin_reopen(ki->name)) return 0;
   int base = method_obj_target_mi(c, node), n = 0, kept = 0;
+  int rebinds = prog_rebinds_methods(c);
   CplanClassArm *arms = cplan_capture_class_arms(c, node, sym, &n);
   int *cls = sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1)), *mis = sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1));
   for (int i = 0; i < n; i++) {
@@ -8366,8 +8380,8 @@ int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
     if (ami == base || comp_scope_is_private_helper(c, ami)) continue;
     /* (an override an included or prepended module copies in keeps the capture's own path: its function takes
        the includer as self, which a bind of the Method to an object of another class would not hand it) */
-    if (c->scopes[arms[i].mi].origin_module_ci > 0 || c->scopes[arms[i].mi].is_include_copy ||
-        c->scopes[arms[i].mi].is_prepend_copy) continue;
+    if ((c->scopes[arms[i].mi].origin_module_ci > 0 || c->scopes[arms[i].mi].is_include_copy ||
+         c->scopes[arms[i].mi].is_prepend_copy) && rebinds) continue;
     cls[kept] = k; mis[kept] = ami; kept++;
   }
   free(arms);

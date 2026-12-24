@@ -2001,6 +2001,7 @@ typedef struct {
   int uses_blk_conv;
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
   int uses_re_conv;
+  int rebind_state;   /* prog_rebinds_methods: 0 unread, 1 no, 2 yes */
   /* the program calls Kernel#Rational and defines #to_r or #to_int: the bridge carries the #to_r row (8) and the
      #to_int one (0) a program object converts through (sp_poly_kernel_rational) */
   int uses_rat_conv;
