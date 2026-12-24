@@ -12931,6 +12931,10 @@ static int is_poly_exc_boxed_call(Compiler *c, int id, const char *name, int arg
   return (argc == 0 && is_poly_exc_boxed_accessor(c, id, name)) || (argc <= 1 && sp_streq(name, "exception"));
 }
 
+static int call_has_splat(const NodeTable *nt, int id) {
+  int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+  return nt_argv_has_splat(nt, argv, argc);
+}
 /* A push, unshift, prepend or insert onto a typed Array a builtin call just built
    (`s.scan(/\d+/) << 99`, `str.split << x`), given an element of another kind the typed Array cannot
    hold: no variable holds the Array to widen, so the push answers the general
@@ -12955,7 +12959,9 @@ int an_push_widens_fresh(Compiler *c, int id) {
     if (cnt < 1 || !stmts) break;
     recv = stmts[cnt - 1];
   }
-  if (nt_kind(nt, recv) != NK_CallNode) return 0;
+  /* (a literal given plain values is widened where it is built; a splat gives its values only at run time) */
+  if (nt_kind(nt, recv) != NK_CallNode &&
+      !(nt_kind(nt, recv) == NK_ArrayNode && call_has_splat(nt, id))) return 0;
   if (!ty_is_prim_array(rt)) return 0;
   /* a program's own Array#push (or <<) answers what it answers */
   if (!cplan_builtin_call(c, id) && array_hash_reopen_owner(c, id, rt, nm) >= 0) return 0;
@@ -12999,6 +13005,8 @@ int an_push_widens_fresh(Compiler *c, int id) {
                  at == TY_BIGINT;
     /* (an Integer beside Floats stays an Integer, as CRuby keeps it) */
     if (scalar && at != elem) return 1;
+    /* (nor does a typed Array hold a container or an object) */
+    if (ty_is_array(at) || ty_is_hash(at) || ty_is_object(at) || at == TY_RANGE) return 1;
   }
   return 0;
 }

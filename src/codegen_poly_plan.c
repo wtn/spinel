@@ -3252,9 +3252,6 @@ void poly_specials_n_splat(Compiler *c, const int *argv, PolySpecialsN *s, int *
       nspl++;
     }
     (*splat_last) = nspl == 1 && (*splat_a) == pos_argc - 1;
-    /* unshift inserts each value at its own index: after a splat that is
-       the run time's */
-    if (!(*splat_last)) s->unshift = 0;
     /* the builtin arms below read their argument temps one value each,
        but push and unshift, which spread the splat's temp themselves */
     s->index = s->fetch = s->include = s->intersect = s->arr_index = 0;

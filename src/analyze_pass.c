@@ -14860,17 +14860,12 @@ int is_fresh_array(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   v = value_node_or_self(nt, v);   /* `(a; [1])` builds the literal */
   if (v < 0) return 0;
-  if (nt_kind(nt, v) == NK_ArrayNode) {
-    int en = 0; const int *ev = nt_arr(nt, v, "elements", &en);
-    for (int k = 0; k < en; k++)
-      if (nt_kind(nt, ev[k]) == NK_SplatNode) return 0;
-    return 1;
-  }
+  if (nt_kind(nt, v) == NK_ArrayNode) return 1;
   if (nt_kind(nt, v) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, v, "name");
   int r = nt_ref(nt, v, "receiver");
   if (!nm || r < 0 || !ty_is_array(infer_type(c, v))) return 0;
-  if (nt_kind(nt, r) == NK_ConstantReadNode) {
+  if (nt_kind(nt, r) == NK_ConstantReadNode && !ty_is_array(infer_type(c, r))) {
     const char *rn = nt_str(nt, r, "name");
     /* (Dir's listings build a new Array of Strings each call) */
     int fresh = (sp_streq(nm, "new") && sp_streq(rn, "Array")) ||
@@ -14909,6 +14904,8 @@ int is_fresh_array(Compiler *c, int v) {
      may hold elsewhere, not a fresh one */
   if (cplan_user_fresh(c, v).mi >= 0) return 0;
   if (is_to_a_name(nm)) return !ty_is_array(rt);
+  /* a push answers its receiver, held by nothing else where that was fresh */
+  if (ty_is_array(rt) && is_push_alias(nm)) return is_fresh_array(c, r);
   return fresh_array_builtin_name(nm);
 }
 
