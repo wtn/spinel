@@ -14352,6 +14352,80 @@ static int desugar_builtin_new_init_args(Compiler *c) {
    the same name shadows it; a bare call needs at least one argument (the Math
    functions are all n-ary), so a receiverless niladic call is never touched. */
 
+/* The functions of the core Process that a plain program calls */
+static int is_plain_process_function(const char *nm) {
+  static const char *const fns[] = { "exit", "exit!", "abort", "pid", "ppid", "uid", "gid", "euid", "egid", "groups",
+    "clock_gettime", "times", "wait", "wait2", "waitpid", "waitall", "spawn", "exec", "fork", "kill", "detach",
+    "getpgid", "getpgrp", "setpgid", "setsid", "getrlimit", "setrlimit", "maxgroups", "last_status", "argv0",
+    "setproctitle", "daemon", "getpriority", "setpriority", NULL };
+  for (int i = 0; nm && fns[i]; i++)
+    if (sp_streq(nm, fns[i])) return 1;
+  return 0;
+}
+/* Does the program use the name Process for nothing but the builtin? It
+   stands only as the receiver of one of those functions or ahead of `::` in
+   a read, and no literal spells it. */
+static int process_name_is_plain(const NodeTable *nt) {
+  unsigned char *ok = calloc((size_t)nt->count, 1);
+  if (!ok) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && is_plain_process_function(nt_str(nt, id, "name"))) ok[recv] = 1;
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) {
+    int up = nt_ref(nt, id, "parent");
+    if (up >= 0) ok[up] = 1;
+  }
+  int plain = 1;
+  for (int id = 0; id < nt->count && plain; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = k == NK_StringNode ? nt_str(nt, id, "content") : k == NK_SymbolNode ? nt_str(nt, id, "value") :
+                     k == NK_CallNode ? NULL : nt_str(nt, id, "name");
+    /* (a builtins/ file the parser spliced is the compiler's own) */
+    if (nm && sp_streq(nm, "Process") && !ext_def_in_builtins(nt, id)) plain = nt_is_const_ref_kind(k) && ok[id];
+  }
+  free(ok);
+  return plain;
+}
+/* Does the program call extend or prepend, which may put its own method over
+   Kernel's? */
+static int program_mixes_late(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && (sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) return 1;
+  }
+  return 0;
+}
+
+/* Process.exit, exit! and abort are Kernel's: the call loses its receiver, as
+   `Kernel.exit` does, in a program that leaves the name Process alone. */
+static int desugar_process_exit(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  /* (each read off the whole program, so once: -1 until then) */
+  static const char *const names[] = { "exit", "exit!", "abort" };
+  int mixes = -1, reach[] = { -1, -1, -1 };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int at = !nm ? -1 : sp_streq(nm, names[0]) ? 0 : sp_streq(nm, names[1]) ? 1 : sp_streq(nm, names[2]) ? 2 : -1;
+    if (at < 0) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+    /* (the core Process: not a module or class of the program's by that name) */
+    int ref = const_node_class_ref(c, recv);
+    if (!CLASS_REF_IS_CORE(ref) || CLASS_REF_TO_CORE(ref) != CORE_PROCESS || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
+    if (!c->process_plain) continue;
+    if (mixes < 0) mixes = program_mixes_late(nt);
+    if (mixes && reach[at] < 0) reach[at] = ct_method_defined(nt, names[at]);
+    if (mixes && reach[at]) continue;
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_int(nt, id, "kernel_recv", 1);
+    nt_mark_builtin_call(nt, id);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* Once user overrides have their own dispatch arms, lower Kernel's fork
    to the Ruby dispatcher. Explicit Kernel calls and the fallback of a
    subclass split are both marked kernel_recv. */
@@ -53592,6 +53666,7 @@ static void an_phase_desugar_register(Compiler *c) {
   { top->body = nt_ref(c->nt, c->nt->root_id, "statements"); comp_touch_scope(top->idx); }
   prog_file_scopes(c);   /* and each required file's */
   desugar_builtin_subclasses_include(c); /* Object.subclasses.include?(K), from K's declaration */
+  c->process_plain = process_name_is_plain(c->nt);   /* read off the program as written */
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
   AN_STEP_V("refine_literal_target_raises", refine_literal_target_raises(c));   /* refine 1 do: TypeError */
   AN_STEP_V("rf_drop_unactivated", rf_drop_unactivated(c));   /* a refine no using activates: no effect */
@@ -53788,6 +53863,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_CONST_ATTR_OP_ASSIGN);       /* Klass.a op= v -> Klass.a = Klass.a op v (a class-level accessor) */
                 /* `extend self` -> a def self.m twin per def */
   AN_STEP_V("desugar_iter_block_vis_words", desugar_iter_block_vis_words(c));  /* class C; 1.times { private :m } -> a flag, then `private :m if flag` */
+  AN_STEP_V("desugar_process_exit", desugar_process_exit(c));              /* Process.exit / abort are Kernel's */
   AN_STEP_V("desugar_kernel_reopen", desugar_kernel_reopen(c));              /* module Kernel; def m -> a top-level def m */
   AN_STEP_V("desugar_top_public_object", desugar_top_public_object(c));      /* public self-reading / subclass-widened top-level def -> Object */
   AN_STEP_V("desugar_ffi_library_functions", desugar_ffi_library_functions(c));   /* attach_function :f -> def self.f (the ffi gem) */

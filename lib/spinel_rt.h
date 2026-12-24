@@ -12520,7 +12520,8 @@ SP_NORETURN SP_COLD static void sp_exit_raise(int status) {
 /* abort whose message the caller has written, to a $stderr of the program */
 SP_NORETURN SP_COLD static void sp_abort_raise_written(const char *msg) {
   if (sp_exc_top > 0 || sp_at_exit_armed) {
-    sp_Exception *e = sp_exc_new("SystemExit", msg ? msg : "exit");
+    /* (an empty message stays empty, and one with a NUL whole) */
+    sp_Exception *e = sp_exc_new("SystemExit", msg ? sp_exc_msg_given(msg) : "exit");
     SP_GC_ROOT(e);
     e->result = sp_box_int((sp_int)1);
     sp_raise_exc((volatile sp_Exception *)e);
@@ -12530,7 +12531,11 @@ SP_NORETURN SP_COLD static void sp_abort_raise_written(const char *msg) {
   exit(st);
 }
 SP_NORETURN SP_COLD static void sp_abort_raise(const char *msg) {
-  if (msg) { fputs(msg, stderr); fputc('\n', stderr); }
+  if (msg) {   /* (as warn: no newline after one that ends the message) */
+    size_t n = sp_str_byte_len(msg);
+    fwrite(msg, 1, n, stderr);
+    if (!n || msg[n - 1] != '\n') fputc('\n', stderr);
+  }
   sp_abort_raise_written(msg);
 }
 /* The TypeError a raise makes when its operands are not an exception: it is

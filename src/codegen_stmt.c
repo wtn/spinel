@@ -1167,6 +1167,25 @@ int emit_io_frozen(Compiler *c) {
 /* abort, `msg` the node of its message or -1. The message goes where warn
    writes: into the StringIO or onto the IO that $stderr holds. An object with
    a write of its own keeps the standard stderr. */
+/* exit, exit! and abort take one argument at most: the arguments run, then the
+   ArgumentError. 0 where the count is fine or known only at run time. */
+int emit_exit_extra_args(Compiler *c, int argc, const int *argv, Buf *b) {
+  if (argc < 2 || nt_argv_has_splat(c->nt, argv, argc)) return 0;
+  /* a `**h` adds no argument where h is empty */
+  if (nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode) {
+    int n = 0, only = 1;
+    const int *el = nt_arr(c->nt, argv[argc - 1], "elements", &n);
+    for (int i = 0; i < n; i++) only &= nt_kind(c->nt, el[i]) == NK_AssocSplatNode;
+    if (only) return 0;
+  }
+  buf_puts(b, "({ ");
+  for (int i = 0; i < argc; i++) { buf_puts(b, "(void)("); emit_expr(c, argv[i], b); buf_puts(b, "); "); }
+  char given[16];
+  snprintf(given, sizeof given, "%d", argc);
+  emit_arity_raise(b, given, 0, 1, NULL);
+  buf_puts(b, "; })");
+  return 1;
+}
 void emit_abort_call(Compiler *c, int msg, Buf *b) {
   if (msg < 0) { buf_puts(b, "sp_abort_raise((const char *)0)"); return; }
   Buf m = {0, 0, 0};
@@ -1377,12 +1396,21 @@ else {
     return 1;
   }
 
+  if ((is_exit_name(name) || sp_streq(name, "abort")) && argc >= 2) {
+    Buf x = {0, 0, 0};
+    if (emit_exit_extra_args(c, argc, argv, &x)) {
+      emit_indent(b, indent);
+      buf_printf(b, "%s;\n", x.p);
+      free(x.p);
+      return 1;
+    }
+  }
   if (is_exit_name(name)) {
     /* exit raises a rescuable SystemExit (#2761); exit! terminates directly.
        A boolean status maps true -> 0, false -> 1, as in CRuby. */
     const char *xfn = sp_streq(name, "exit!") ? "exit" : "sp_exit_raise";
     emit_indent(b, indent);
-    if (argc == 0) buf_printf(b, "%s(0);\n", xfn);
+    if (argc == 0) buf_printf(b, "%s(%d);\n", xfn, sp_streq(name, "exit!"));
     else {
       /* a poly status (e.g. a widened attr read or poly-hash get) must be
          unboxed -- (int)(sp_RbVal) is a struct cast, a cc error. */

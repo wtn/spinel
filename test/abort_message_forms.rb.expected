@@ -1,0 +1,18 @@
+"two\n"
+"one\n"
+"\n"
+"n\u0000ul\n"
+"pa\n"
+["", 1]
+["n\u0000ul", 1]
+#<ArgumentError: wrong number of arguments (given 2, expected 0..1)>
+#<ArgumentError: wrong number of arguments (given 2, expected 0..1)>
+#<ArgumentError: wrong number of arguments (given 2, expected 0..1)>
+["ka", 1]
+["pa", 1]
+["exit", 1]
+["exit", 3]
+["exit", 1]
+"from a class"
+4
+own abort
