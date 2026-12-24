@@ -28156,7 +28156,7 @@ static int mixin_copy_versions(Compiler *c, int mi, int from, int *to, ElabVersi
         !k->name || !sp_streq(k->name, m->name)) continue;
     ns += !k->entry;
     for (int i = 0; i < nv; i++)
-      if ((at[i] < 0 || s < at[i]) && cv[i].v->kind == LR_DEF && k->def_node == cv[i].v->node) at[i] = s;
+      if ((at[i] < 0 || s < at[i]) && ct_def_by_node(cv[i].v) && k->def_node == cv[i].v->node) at[i] = s;
   }
   for (int i = 0; i < nv; i++) {
     /* (a module included again lists its versions again: one copy each) */
