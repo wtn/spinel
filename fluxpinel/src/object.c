@@ -5679,10 +5679,9 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     const char *cn = fx_name_arg(argv[0]);
     if (!isupper((unsigned char)cn[0]))
       sp_raise_cls("NameError", sp_sprintf("autoload must be constant name: %s", cn));
-    if (!fx_is_string(argv[1]))
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                           argv[1].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[1])));
-    const char *path = sp_poly_recv_s(argv[1], name);
+    const char *path = sp_poly_arg_path(argv[1]);
+    SP_GC_ROOT_STR(path);
+    if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "path name contains null byte");
     if (!path[0]) sp_raise_cls("ArgumentError", "empty feature name");
     sp_sym sym = sp_sym_intern(cn);
     if (fx_autoload_set(kc, sym, path)) fx_const_added(kc, sym, sp_box_nil());

@@ -740,14 +740,44 @@ static const char *fx_hook_to_path_u(int cls_id, void *p) {
   if (!m) return NULL;
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal s = fx_invoke(m, v, 0, NULL);
-  if (!fx_is_string(s)) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", fx_conv_name(s)));
-  return sp_poly_recv_s(s, "to_path");
+  SP_GC_ROOT_RBVAL(s);
+  return sp_poly_arg_str_chk(s);
 }
 
 static const char *fx_hook_to_path(int cls_id, void *p) {
   if (fx_kernel_cls(cls_id) && fx_kernel_hooks.to_path) return fx_kernel_hooks.to_path(cls_id, p);
   const char *r;
   FX_HOOKED(r = fx_hook_to_path_u(cls_id, p));
+  return r;
+}
+
+/* The conversion of a builtin value (sp_root_conv_fn): 0 to_int, 1 to_str, 2 to_path, by a method of the program in a
+   builtin class or of the object alone. An open File and a Dir have a to_path of their own. */
+static sp_RbVal fx_hook_root_conv_u(int which, sp_RbVal v, int *found) {
+  static const char *const names[] = { "to_int", "to_str", "to_path" };
+  FxClass *k = fx_lookup_class(v);
+  FxMethod *m = k ? fx_find_method(k, sp_sym_intern(names[which])) : NULL;
+  *found = 1;
+  if (m) {
+    SP_GC_ROOT_RBVAL(v);
+    return fx_invoke(m, v, 0, NULL);
+  }
+  /* (a File::Stat has the box of an IO) */
+  if (which == 2 && fx_is_io(v) && !sp_poly_io_is_stat(v) && ((sp_File *)v.v.p)->path) return sp_box_str_new(sp_str_dup(((sp_File *)v.v.p)->path));
+  if (which == 2 && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR && ((sp_Dir *)v.v.p)->path)
+    return sp_box_str_new(sp_str_dup(((sp_Dir *)v.v.p)->path));
+  *found = 0;
+  return sp_box_nil();
+}
+
+static sp_RbVal fx_hook_root_conv(int which, sp_RbVal v, int *found) {
+  *found = 0;
+  if (fx_kernel_hooks.root_conv) {
+    sp_RbVal k = fx_kernel_hooks.root_conv(which, v, found);
+    if (*found) return k;
+  }
+  sp_RbVal r;
+  FX_HOOKED(r = fx_hook_root_conv_u(which, v, found));
   return r;
 }
 
@@ -792,6 +822,7 @@ static void fx_array_init(void) {
   sp_class_user_inspect_fn = fx_hook_class_inspect;
   sp_class_cmp_fn = fx_hook_class_cmp;
   sp_obj_to_path_fn = fx_hook_to_path;
+  sp_root_conv_fn = fx_hook_root_conv;
   sp_bm_desc_fn = fx_method_desc_hook;
 }
 

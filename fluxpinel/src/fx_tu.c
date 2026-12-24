@@ -38,6 +38,7 @@ static struct {
   sp_int (*to_int)(int cls_id, void *p, int *ok);
   sp_RbVal (*to_str)(int cls_id, void *p, int *found);
   const char *(*to_path)(int cls_id, void *p);
+  sp_RbVal (*root_conv)(int which, sp_RbVal v, int *found);
   sp_user_binop_fn binop;
   sp_user_coerce_fn coerce;
   sp_obj_cmp_fn cmp;
@@ -432,6 +433,7 @@ void fx_tu_hooks(void) {
   fx_kernel_hooks.to_int = sp_obj_to_int_fn;
   fx_kernel_hooks.to_str = sp_obj_to_str_fn;
   fx_kernel_hooks.to_path = sp_obj_to_path_fn;
+  fx_kernel_hooks.root_conv = sp_root_conv_fn;
   fx_kernel_hooks.binop = sp_user_binop_hook;
   fx_kernel_hooks.coerce = sp_user_coerce_hook;
   fx_kernel_hooks.cmp = sp_obj_cmp_hook;
