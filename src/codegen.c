@@ -11634,6 +11634,7 @@ int fiber_body_uses_self(Compiler *c, int id) {
       ty_k == NK_InstanceVariableOperatorWriteNode ||
       ty_k == NK_InstanceVariableOrWriteNode || ty_k == NK_InstanceVariableAndWriteNode ||
       ty_k == NK_SelfNode) return 1;
+  if (nt_is_super_kind(ty_k)) return 1;
   if (ty_k == NK_CallNode && nt_ref(c->nt, id, "receiver") < 0) return 1;
   if (ty_k == NK_CallNode && dedit_site_reads_self(c, id)) return 1;
   /* A nested block is not skipped: its locals are its own, but its self is
@@ -11902,6 +11903,39 @@ static void emit_fiber_full_bind(Compiler *c, FiberParams *f, Scope *encl, NameS
   }
 }
 
+static int subtree_has_block_given(Compiler *c, int id, int depth) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || depth > 200 || nt_kind(nt, id) == NK_DefNode) return 0;
+  if (nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 &&
+      sp_streq(nt_str(nt, id, "name"), "block_given?")) return 1;
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++)
+    if (subtree_has_block_given(c, nt_ref_at(nt, id, i), depth + 1)) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (subtree_has_block_given(c, ids[j], depth + 1)) return 1;
+  }
+  return 0;
+}
+/* A `super` of a Fiber, Thread or Enumerator body passes no block on (the body is a function of its own and holds
+   none): is there one, with no block of its own, whose method reads its block? */
+static int fiber_super_drops_block(Compiler *c, int id, int depth) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || depth > 200 || nt_kind(nt, id) == NK_DefNode) return 0;
+  if (nt_is_super_kind(nt_kind(nt, id)) && nt_ref(nt, id, "block") < 0) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = cplan_super_target(c, id, comp_scope_of(c, id), &ml);
+    if (mi >= 0 && (c->scopes[mi].yields || c->scopes[mi].blk_param ||
+                    subtree_has_block_given(c, c->scopes[mi].body, 0))) return 1;
+  }
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++)
+    if (fiber_super_drops_block(c, nt_ref_at(nt, id, i), depth + 1)) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (fiber_super_drops_block(c, ids[j], depth + 1)) return 1;
+  }
+  return 0;
+}
+
 static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int size_node);
 void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node) {
   /* a generator standing for a blockless Enumerable call on an object with no each
@@ -11948,6 +11982,8 @@ static int fiber_tail_str_handle(Compiler *c, int last, Buf *pre, Buf *ref) {
 
 static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int size_node) {
   nd_stamp(nt_ref(c->nt, id, "block"), ND_BLOCK_PROC);   /* the body is a function of its own */
+  if (fiber_super_drops_block(c, nt_ref(c->nt, id, "block"), 0))
+    unsupported(c, id, "super in a Fiber, Thread or Enumerator body to a method which reads its block");
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   /* Fiber.new(&x) / Thread.new(&x): x is read once, now, and kept in the
