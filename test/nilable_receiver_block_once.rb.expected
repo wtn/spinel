@@ -1,0 +1,28 @@
+1
+[:a, :arg]
+[0, 1]
+[:a, :arg]
+1
+[:a]
+1
+[:if]
+1
+[:a]
+1.5
+[:a]
+1.5
+[:a]
+[0, 1.5]
+[:a]
+[2.0, 1.5]
+[:a]
+1
+[:a]
+"undefined method 'floor' for nil"
+[:a, :arg]
+"undefined method 'abs' for nil"
+[:a]
+"undefined method 'divmod' for nil"
+[:arg]
+"undefined method 'floor' for nil"
+[:arg]

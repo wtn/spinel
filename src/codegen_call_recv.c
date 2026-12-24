@@ -9874,6 +9874,10 @@ int emit_str_split_boxed(Compiler *c, int id, int recv, int argc, const int *arg
   return str_arms_poly_pattern(c, id, b, c->nt, "split", recv, argc, argv, r);
 }
 
+/* A rendering that is not used leaves its prelude behind: take it out of the statement's, back to `mark`. */
+static void pre_drop_to(size_t mark) {
+  if (g_pre && g_pre->p && g_pre->len > mark) { g_pre->len = mark; g_pre->p[mark] = 0; }
+}
 /* A String, Integer or Float receiver, evaluated once into rs and spliced into each arm (emit_scalar_call_arms's arms, in their order) */
 /* Does the prelude text added since `mark` name the temp `_t<id>` (a whole
    token, not a prefix of a longer one)? */
@@ -9952,6 +9956,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     emit_strbuf_read_ref(c, recv, &rs);
   /* a receiver that can be nil is rendered as its unwrapped oint, never as
      the checked plain read: the `$N` arms take the oint back out of it */
+  size_t rs_mark = g_pre ? g_pre->len : 0;
   if (!rs.p && (ty_is_int_or_float(rt)) && repr_opt_producer(c, recv)) {
     buf_printf(&rs, "%s(", oint_arg(rt)); emit_oint_expr(c, recv, rt, &rs); buf_puts(&rs, ")");
   }
@@ -9992,6 +9997,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         sp_streq(name, "&") || sp_streq(name, "|") || sp_streq(name, "^") ||
         sp_streq(name, "to_a") || sp_streq(name, "to_h") || sp_streq(name, "<=>") ||
         sp_streq(name, "<") || sp_streq(name, ">") || sp_streq(name, "<=") || sp_streq(name, ">="))) {
+    pre_drop_to(rs_mark);
     emit_oint_expr(c, recv, TY_FLOAT, &rfo);
     buf_printf(&rfg, "sp_ofloat_val(%s, \"%s\")", rfo.p ? rfo.p : "", name);
     r = rfg.p;
@@ -10000,6 +10006,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
            (is_numeric_conversion(name)) && argc == 0) {
     /* nil answers these itself: nil.to_i is 0, nil.to_f is 0.0 */
     int tfr = ++g_tmp;
+    pre_drop_to(rs_mark);
     buf_printf(b, "({ sp_ofloat _t%d = ", tfr); emit_oint_expr(c, recv, TY_FLOAT, b);
     if (sp_streq(name, "to_i"))
       if (repr_of(c, id).kind == RK_BOXED)
@@ -10088,6 +10095,8 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (g_conv.hold) g_conv.hold->guarded = 1;
     }
   }
+  /* the Integer guard renders the receiver again: what the first rendering put in the prelude goes, or it runs twice */
+  if (g_outer_b && rt == TY_INT) { pre_drop_to(rs_mark); g_pre_mark = rs_mark; }
   int handled = 1;
 
   if (rt == TY_STRING) {
@@ -10434,9 +10443,31 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         if (!g_noguard) buf_printf(b, "if (!_t%d) sp_nil_recv_raise(\"%s\"); ", g_tmpid, name);
       }
       else {
-        buf_printf(b, "({ sp_int _t%d = ", g_tmpid);
-        emit_oint_unwrap_ck(c, recv, TY_INT, name, b);
-        buf_puts(b, "; ");
+        /* CRuby runs the arguments before a nil receiver raises: where one runs code, the check stands in a branch
+           which runs them first */
+        int runs = 0;
+        for (int ai = 0; ai < argc && !g_noguard; ai++) runs |= order_runs_code(c, argv[ai]);
+        if (runs) {
+          int to = ++g_tmp;
+          buf_printf(b, "({ sp_oint _t%d = ", to); emit_oint_expr(c, recv, TY_INT, b);
+          buf_printf(b, "; if (_t%d.nil) { ", to);
+          for (int ai = 0; ai < argc; ai++) {
+            int an = nt_kind(nt, argv[ai]) == NK_SplatNode ? nt_ref(nt, argv[ai], "expression") : argv[ai];
+            if (an < 0) continue;
+            Buf pre = {0}, ex = {0};
+            Buf *sv = cg_pre_capture(&pre);
+            emit_expr(c, an, &ex);
+            cg_pre_restore(sv);
+            buf_printf(b, "%s(void)(%s); ", pre.p ? pre.p : "", ex.p ? ex.p : "0");
+            free(pre.p); free(ex.p);
+          }
+          buf_printf(b, "(void)sp_oint_val(_t%d, \"%s\"); } sp_int _t%d = _t%d.v; ", to, name, g_tmpid, to);
+        }
+        else {
+          buf_printf(b, "({ sp_int _t%d = ", g_tmpid);
+          emit_oint_unwrap_ck(c, recv, TY_INT, name, b);
+          buf_puts(b, "; ");
+        }
       }
       /* a nil arm that left the test to this guard (emit_nil_target_own)
          learns it was written */
