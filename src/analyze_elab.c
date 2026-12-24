@@ -28402,6 +28402,48 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
   return fail;
 }
 
+/* May a mixin of class k (a prepend alone, where only) bring a method `name` at some point of the program? */
+static int lr_mixin_may_bring(Compiler *c, int k, const char *name, int prepends, int depth) {
+  LrClass *kc = lr_class(c->lrec, k);
+  for (int i = 0; kc && i < kc->nmix; i++) {
+    LrMixin *m = &kc->mix[i];
+    if (elab_mix_on_singleton(m->kind) || (prepends && m->kind != LR_PREPEND) || lr_mixin_lacks(c, m, name)) continue;
+    int mc = lr_mixin_class(c, m);
+    if (mc < 0 || mc >= c->nclasses || depth > 8 || lr_hist(c->lrec, mc, 0, name, 0) || lr_opaque_may_define(c, mc) ||
+        lr_mixin_may_bring(c, mc, name, 0, depth + 1)) return 1;
+  }
+  return lr_opaque_may_define(c, k);
+}
+/* Is the statement one that only defines: a class or module header, a def, an alias, an undef, or a call of an attr_*,
+   a visibility word or an undef_method? (An implicit call, `puts obj`, may run a to_s where the record counts no run.) */
+static int lr_defining_stmt(const NodeTable *nt, int node) {
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
+  const char *nm = k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 ? nt_str(nt, node, "name") : NULL;
+  return nm && (visibility_of_name(nm) || is_undef_method_name(nm) || is_attr_name(nm));
+}
+/* See analyze.h. */
+int elab_undef_ends_super(Compiler *c, int cls, const char *name, int def) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name || cls < 0 || def < 0 || lr_mixin_may_bring(c, cls, name, 0, 0)) return 0;
+  for (int k = lr_super(c, cls), n = 0; k >= 0 && k < c->nclasses && n < lr_chain_bound(c); k = lr_super(c, k), n++) {
+    const LrHist *h = lr_hist(r, k, 0, name, 0);
+    if (!h || !h->n) {
+      if (lr_mixin_may_bring(c, k, name, 0, 0)) return 0;
+      continue;
+    }
+    const LrDef *u = &h->v[h->n - 1];
+    for (int j = 0; j < h->n; j++) if (h->v[j].may || h->v[j].body || h->v[j].unplaced || h->v[j].absent) return 0;
+    if (u->kind != LR_UNDEF || lr_mixin_may_bring(c, k, name, 1, 0)) return 0;
+    LoadPoint at = elab_point_of(c, def), end = elab_point_of(c, u->node);
+    if (at.region != 0 || end.region != 0 || lr_may_not_have_run(c, u, (LoadPoint){ 0, r->rend[0], -1 })) return 0;
+    if (end.seq > at.seq && lr_runs_in(r, at.seq, end.seq)) return 0;
+    for (int i = at.seq + 1; i < end.seq; i++) if (!lr_defining_stmt(c->nt, r->st[i].node)) return 0;
+    return 1;
+  }
+  return 0;
+}
+
 /* A visibility change calls method_added only when it installs a new
    forwarding entry. Where a partial body or a generated class leaves
    ownership uncertain, keep the ordinary visibility check. */

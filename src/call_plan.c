@@ -2537,6 +2537,13 @@ static int exc_super_method(Compiler *c, int id, const Scope *s, const char *nam
 }
 
 static int super_undefined(Compiler *c, int id, int par, const char *uname);
+static int cplan_enclosing_def(Compiler *c, int site);
+/* (an undef above class cls ends super id's lookup of uname, whichever call reaches it) */
+static int super_ended(Compiler *c, int id, int cls, const char *uname) {
+  if (!elab_name_has_undef(c, uname) || cls < 0 || is_method_missing_name(uname)) return 0;
+  int def = cplan_enclosing_def(c, id);
+  return def >= 0 && elab_undef_ends_super(c, cls, uname, def);
+}
 static int undef_ahead_of_supers(Compiler *c, int cls, const char *uname);
 /* Does scope mi's class undefine uname and have a prepended module's copy of it? */
 static int prepend_over_undef(Compiler *c, int mi, const char *uname) {
@@ -2588,6 +2595,11 @@ int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
     return -1;
   }
   int mi = cplan_super_chain_mi(c, id, s, par, uname, ml);
+  /* (an undef on the superclass chain ends the lookup, a builtin's method behind it too) */
+  if (id >= 0 && par >= 0 && !s->is_cmethod && !comp_class_is_module(c, &c->classes[s->class_id]) && super_ended(c, id, s->class_id, uname)) {
+    *ml = (MethodLookup){ .kind = ML_NONE, .def_class = -1, .from = par };
+    return -1;
+  }
   /* (a guarded copy the chain reaches: its entry for a super, whose miss raises super's own NoMethodError) */
   int e = mi >= 0 && id >= 0 && c->ver_built ? super_guard_entry(c, id, c->scopes[mi].entry == ENTRY_TABLE && c->scopes[mi].mixin_guarded ? c->scopes[mi].guard_behind : mi) : -1;
   if (e >= 0) { ml->kind = ML_ENTRY; ml->why = 0; return e; }
@@ -4349,6 +4361,8 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
   if (ct_send_shadow(c, id, name) || (cmeth && cplan_before_record_alias(c, id, ci, name))) return;
   /* (a remove_method the record proves has run at the call: the record's none, ct_removed_at) */
   if (!cmeth && ct_removed_at(c, id, ci, name, 0)) return;
+  /* (an undef that ends a super's lookup: cplan_super_target's none) */
+  if (!cmeth && nt_is_super_kind(nt_kind(c->nt, id)) && super_ended(c, id, comp_scope_of(c, id)->class_id, name)) return;
   int own = cmeth ? comp_cmethod_in_chain(c, ci, name, NULL) : comp_method_in_chain(c, ci, name, NULL);
   NodeKind k = nt_kind(c->nt, id);
   /* (a super an undef stops: the plan records that it has no method, cplan_resolve_super) */

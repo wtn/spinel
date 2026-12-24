@@ -1,0 +1,15 @@
+["super: no superclass method 'x' for an instance", :x, [], Child]
+["super: no superclass method 'y' for an instance", :y, [3, 5], Child]
+["super: no superclass method 'z' for an instance", :z, [], Child]
+[4, 1]
+["super: no superclass method 'kept' for an instance", :kept, [], Below]
+4
+[6, 7]
+:mixed
+["super: no superclass method 'to_s' for an instance", :to_s, [], Text]
+[:x, []]
+[1, 2]
+text #<EarlyChild:
+1
+:brought
+1
