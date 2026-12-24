@@ -15,7 +15,7 @@
 
 #include "fluxpinel.h"
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_is(name, (s)))
 
 /* The bytes of a String to change: FrozenError for a frozen one. */
 static const char *fx_str_mut(sp_RbVal r, const char *name) {

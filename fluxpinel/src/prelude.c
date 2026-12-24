@@ -95,7 +95,7 @@ static const FxMethod *fx_prelude_find(sp_RbVal r, const char *name) {
 /* `__fx_gap__ "what"`: the prelude stops at a case that it does not
    write. It is out of line, as fx_prelude_call is. */
 static __attribute__((noinline, cold)) void fx_prelude_gap(const char *name, int argc, sp_RbVal *argv) {
-  if (argc == 1 && !strcmp(name, "__fx_gap__")) fx_gap(sp_poly_arg_str_chk(argv[0]));
+  if (argc == 1 && fx_name_is(name, "__fx_gap__")) fx_gap(sp_poly_arg_str_chk(argv[0]));
 }
 
 /* Whether the prelude has the method name for r, for respond_to?. */

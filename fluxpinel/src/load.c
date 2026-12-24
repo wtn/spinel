@@ -26,7 +26,7 @@
 #define FX_LIB_DIR "lib"
 #endif
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_far(name, (s)))
 
 /* The libraries in the binary (make EMBED=1). The Ruby files of the three
    directories are a table of the build (tools/embed_gen.rb), under paths
@@ -1446,7 +1446,7 @@ static int fx_gem_known(const char *name) {
   for (int i = 0; fx_gem_names[i]; i++)
     if (!strcmp(fx_gem_names[i], name)) return 1;
   /* the package that Fluxpinel has in place of the gem (lib/sqlite3) */
-  if (!strcmp(name, "sqlite3")) return 1;
+  if (fx_name_far(name, "sqlite3")) return 1;
   /* a gem that is on $LOAD_PATH already, from its directory gems/NAME-VERSION */
   size_t n = strlen(name);
   sp_StrArray *lp = sp_get_load_path();
@@ -1533,15 +1533,15 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     int ran = fx_load_once_as(real, NULL, has_extra ? extra : NULL, name);
     /* pty: PTY.open and the block form of PTY.spawn, which the package
        leaves out for the typing of a compiled program (lib/fluxpinel/pty.rb) */
-    if (ran && !strcmp(name, "pty")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pty.rb"), NULL);
+    if (ran && fx_name_far(name, "pty")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pty.rb"), NULL);
     /* etc: Etc.nprocessors, which the package does not have (lib/fluxpinel/etc.rb) */
-    if (ran && !strcmp(name, "etc")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/etc.rb"), NULL);
+    if (ran && fx_name_far(name, "etc")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/etc.rb"), NULL);
     /* pp: #pretty_print on the core classes and Object (lib/fluxpinel/pp.rb) */
     if (ran && nl == 2 && !strncmp(name, "pp", 2)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pp.rb"), NULL);
     /* strscan: StringScanner::Version and Id (lib/fluxpinel/strscan.rb) */
-    if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/strscan.rb"), NULL);
+    if (ran && fx_name_far(name, "strscan")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/strscan.rb"), NULL);
     /* openssl: OpenSSL::KDF.pbkdf2_hmac with its loop in C (lib/fluxpinel/openssl.rb) */
-    if (ran && !strcmp(name, "openssl")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/openssl.rb"), NULL);
+    if (ran && fx_name_far(name, "openssl")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/openssl.rb"), NULL);
     /* json, strscan: the error classes the runtime raises by name, as constants of the package's module */
     if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_pkg_exc_consts("JSON", (const char *const[]){ "JSONError", "ParserError", "GeneratorError", "NestingError", NULL });
     if (ran && nl == 7 && !strncmp(name, "strscan", 7)) fx_pkg_exc_consts("StringScanner", (const char *const[]){ "Error", NULL });
@@ -1562,7 +1562,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
        CRuby requires rbconfig, so a later require of either answers false.
        RbConfig.ruby is this binary after the load, as after the autoload
        (fx_autoload_ran, which fx_const_load calls). */
-    if (!fx_gems && (!strcmp(name, "rbconfig") || !strcmp(name, "rubygems"))) {
+    if (!fx_gems && (fx_name_far(name, "rbconfig") || fx_name_far(name, "rubygems"))) {
       char *real = fx_real_path(FX_BUILTINS_DIR "/rbconfig.rb");
       if (!real) sp_raise_load_error(name);
       int ran = fx_load_once(real, NULL);
@@ -1576,11 +1576,11 @@ static sp_RbVal fx_require_lib_run(const char *name) {
       if (!ran) return sp_box_bool(0);
       return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
     }
-    if (!strcmp(name, "io/console")) fx_console_loaded = 1;
-    if (!strcmp(name, "ostruct")) fx_ostruct_loaded = 1;
+    if (fx_name_far(name, "io/console")) fx_console_loaded = 1;
+    if (fx_name_far(name, "ostruct")) fx_ostruct_loaded = 1;
     /* fcntl is the one feature a require makes here (the Fcntl module,
        fx_builtin), so its first require answers true, as CRuby's does */
-    if (!strcmp(name, "fcntl")) {
+    if (fx_name_far(name, "fcntl")) {
       int first = !fx_fcntl_loaded;
       fx_fcntl_loaded = 1;
       return sp_box_bool(first);

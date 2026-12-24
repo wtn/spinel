@@ -40,7 +40,7 @@ static int fx_host_builtin_name(const char *name) {
   /* the autoloads of Object (fx_global_init, which runs after this) */
   static const char *const autoloads[] = { "Set", "RbConfig", "Gem", "ThreadGroup", "ObjectSpace", "MonitorMixin" };
   for (size_t i = 0; i < sizeof autoloads / sizeof autoloads[0]; i++)
-    if (!strcmp(name, autoloads[i])) return 1;
+    if (fx_name_is(name, autoloads[i])) return 1;
   return fx_builtin_id(name) != 0 || sp_exc_parent_of_name(name) != NULL;
 }
 

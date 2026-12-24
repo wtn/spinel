@@ -13,7 +13,7 @@
 
 #include "fluxpinel.h"
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_far(name, (s)))
 
 enum { FX_FIB_FIBER, FX_FIB_THREAD, FX_FIB_GEN, FX_FIB_TOENUM };
 
@@ -571,13 +571,13 @@ static int fx_toenum_chained(const FxFiberData *d) {
    call, so that a block given to it later reaches the method as CRuby's does. with_object is taken only
    over a method which reads what the block answers */
 static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (!strcmp(name, "with_index") ? argc > 1 || (argc == 1 && argv[0].tag != SP_TAG_INT)
-      : !strcmp(name, "with_object") ? argc != 1
-      : strcmp(name, "each_with_index") || argc)
+  if (fx_name_far(name, "with_index") ? argc > 1 || (argc == 1 && argv[0].tag != SP_TAG_INT)
+      : fx_name_far(name, "with_object") ? argc != 1
+      : !fx_name_far(name, "each_with_index") || argc)
     return 0;
   const FxFiberData *d = fx_toenum_data(r);
   if (!fx_toenum_chained(d)) return 0;
-  if (argc && !strcmp(name, "with_object")) {
+  if (argc && fx_name_far(name, "with_object")) {
     while (d && strcmp(d->meth, "each_with_object")) d = fx_toenum_data(d->recv);
     if (d) return 0;
   }
@@ -836,7 +836,7 @@ static int fx_enum_name(const char *name) {
     "slice_before", "slice_when", "sort", "sort_by", "sum", "take", "take_while", "tally", "to_a", "to_h",
     "to_set", "uniq", "zip", NULL };
   for (int i = 0; names[i]; i++)
-    if (!strcmp(name, names[i])) return 1;
+    if (fx_name_far(name, names[i])) return 1;
   return 0;
 }
 
@@ -881,7 +881,7 @@ static int fx_native_own(const char *name) {
     "equal?", "!", "!=", "itself", "display", "define_singleton_method", "public_method", "singleton_method", "=~",
     "===", "to_enum", "enum_for", NULL };
   for (int i = 0; own[i]; i++)
-    if (!strcmp(name, own[i])) return 1;
+    if (fx_name_far(name, own[i])) return 1;
   return 0;
 }
 
@@ -894,9 +894,9 @@ static int fx_native_hit(int kind, const char *name) {
                                          "mon_locked?", "mon_owned?", "mon_check_owner", "wait_for_cond", NULL };
   static const char *const mutex[] = { "lock", "unlock", "try_lock", "locked?", "owned?", "synchronize", "sleep", NULL };
   const char *const *names = kind == 4 ? fx_fibersub_names : kind == 5 ? monitor : kind == 8 ? mutex : queue;
-  if (kind == 6 || kind == 7) return !fx_native_own(name) && strcmp(name, "initialize");
+  if (kind == 6 || kind == 7) return !fx_native_own(name) && !fx_name_far(name, "initialize");
   for (int i = 0; names[i]; i++)
-    if (!strcmp(name, names[i])) return 1;
+    if (fx_name_far(name, names[i])) return 1;
   return 0;
 }
 
@@ -911,14 +911,14 @@ static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal
   int fib = kind == 4;
   /* a copy of a held instance has no initialize_copy: CRuby's NoMethodError
      for a Queue or a Fiber, a Monitor copies */
-  if (kind <= 4 && (!strcmp(name, "dup") || !strcmp(name, "clone"))) {
+  if (kind <= 4 && (fx_name_far(name, "dup") || fx_name_far(name, "clone"))) {
     sp_RbVal st = self;
     fx_no_method_args(st, "initialize_copy", 0, NULL, FX_MISS_METHOD);
   }
   /* (an OpenStruct's != is the negation of its ==; an Enumerator's == is the object's identity) */
-  int ne = kind == 6 && argc == 1 && !strcmp(name, "!=");
+  int ne = kind == 6 && argc == 1 && fx_name_far(name, "!=");
   if (ne) name = "==";
-  if (kind == 7 && (!strcmp(name, "==") || !strcmp(name, "eql?") || !strcmp(name, "hash"))) return 0;
+  if (kind == 7 && (fx_name_far(name, "==") || fx_name_far(name, "eql?") || fx_name_far(name, "hash"))) return 0;
   if (!ne && !fx_native_hit(kind, name)) return 0;
   SP_GC_ROOT_RBVAL(self);
   sp_RbVal in = kind == 7 && fx_enum_name(name) && fx_find_method(fx_lookup_class(self), sp_sym_intern("each"))
@@ -926,7 +926,7 @@ static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal
   SP_GC_ROOT_RBVAL(in);
   /* an argument that is itself such an object compares by what it holds */
   sp_RbVal other = argc == 1 ? argv[0] : sp_box_nil();
-  if (kind == 6 && argc == 1 && (!strcmp(name, "==") || !strcmp(name, "eql?")) && fx_is_fx_object(other) &&
+  if (kind == 6 && argc == 1 && (fx_name_far(name, "==") || fx_name_far(name, "eql?")) && fx_is_fx_object(other) &&
       fx_class_by_id(other.cls_id)->qkind == 6) {
     SP_GC_ROOT_RBVAL(other);
     other = fx_queue_inner(other);
@@ -936,25 +936,25 @@ static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal
   if (!fx_builtin_call(in, name, argc, argv, blk, out)) return 0;
   if (ne) { *out = sp_box_bool(!sp_poly_truthy(*out)); return 1; }
   /* (each with a block of a generator returns what the generator's block did) */
-  if (kind == 7 && blk && !argc && !strcmp(name, "each") && ((sp_Enumerator *)in.v.p)->gen) {
+  if (kind == 7 && blk && !argc && fx_name_far(name, "each") && ((sp_Enumerator *)in.v.p)->gen) {
     *out = ((sp_Enumerator *)in.v.p)->gen_result;
     return 1;
   }
   /* "#<Fiber:0x..." under the name of the class of the instance */
-  if (fib && (!strcmp(name, "inspect") || !strcmp(name, "to_s"))) {
+  if (fib && (fx_name_far(name, "inspect") || fx_name_far(name, "to_s"))) {
     const char *s = sp_poly_recv_s(*out, name);
     if (!strncmp(s, "#<Fiber:", 8)) *out = sp_box_str_new(sp_sprintf("#<%s:%s", ck->name, s + 8));
     return 1;
   }
   if (out->tag == SP_TAG_OBJ && out->v.p == in.v.p) *out = self;
   /* (and so does an Enumerator's) */
-  if (kind == 7 && (!strcmp(name, "inspect") || !strcmp(name, "to_s")) && fx_is_string(*out)) {
+  if (kind == 7 && (fx_name_far(name, "inspect") || fx_name_far(name, "to_s")) && fx_is_string(*out)) {
     const char *t = sp_poly_recv_s(*out, name);
     if (!strncmp(t, "#<Enumerator: ", 14))
       *out = sp_box_str_new(sp_sprintf("#<%s: %s", fx_class_of(self)->name, t + 14));
   }
   /* the text of an OpenStruct names the class of the object */
-  if (kind == 6 && (!strcmp(name, "inspect") || !strcmp(name, "to_s")) && fx_is_string(*out)) {
+  if (kind == 6 && (fx_name_far(name, "inspect") || fx_name_far(name, "to_s")) && fx_is_string(*out)) {
     const char *t = sp_poly_recv_s(*out, name);
     if (!strncmp(t, "#<OpenStruct", 12))
       *out = sp_box_str_new(sp_sprintf("#<%s%s", fx_class_of(self)->name, t + 12));

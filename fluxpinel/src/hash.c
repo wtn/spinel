@@ -12,7 +12,7 @@
 
 #include "fluxpinel.h"
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_far(name, (s)))
 
 static sp_PolyPolyHash *fx_hash_mut(sp_RbVal r, const char *name) {
   if (r.cls_id != SP_BUILTIN_POLY_POLY_HASH) fx_gap(sp_sprintf("Hash#%s on a typed Hash", name));

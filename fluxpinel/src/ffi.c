@@ -21,7 +21,7 @@
 
 #include "fluxpinel.h"
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_far(name, (s)))
 
 #if FX_FFI
 #include <dlfcn.h>

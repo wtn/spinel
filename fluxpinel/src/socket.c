@@ -9,7 +9,7 @@
    runtime calls, from a boxed receiver. A wait of the runtime (accept)
    gives the walker lock up for its time, as a read does. */
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_far(name, (s)))
 
 /* The kind of sp_sock_for_fd for a class name: 0 for Socket. */
 static int fx_sock_kind(const char *cls) {

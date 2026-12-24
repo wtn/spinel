@@ -131,7 +131,7 @@ static int fx_binding_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
                              sp_RbVal *out) {
   if (blk) return 0;
   FxBinding *b = (FxBinding *)r.v.p;
-  if (!strcmp(name, "eval")) {
+  if (fx_name_far(name, "eval")) {
     if (argc < 1 || argc > 3) fx_arity_error(argc, 1, 2, 0);
     const char *src = sp_poly_arg_str_chk(argv[0]);
     const char *path = argc >= 2 && argv[1].tag != SP_TAG_NIL ? sp_poly_arg_str_chk(argv[1]) : NULL;
@@ -139,22 +139,22 @@ static int fx_binding_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     *out = fx_binding_eval(r, src, path, line);
     return 1;
   }
-  if (argc == 0 && !strcmp(name, "local_variables")) {
+  if (argc == 0 && fx_name_far(name, "local_variables")) {
     *out = fx_binding_locals(b);
     return 1;
   }
-  if (argc == 1 && !strcmp(name, "local_variable_get")) {
+  if (argc == 1 && fx_name_far(name, "local_variable_get")) {
     sp_sym s = sp_sym_intern(fx_name_arg(argv[0]));
     sp_RbVal *slot = fx_binding_slot(b, s);
     if (!slot) fx_binding_no_local(r, s);
     *out = *slot;
     return 1;
   }
-  if (argc == 1 && !strcmp(name, "local_variable_defined?")) {
+  if (argc == 1 && fx_name_far(name, "local_variable_defined?")) {
     *out = sp_box_bool(fx_binding_slot(b, sp_sym_intern(fx_name_arg(argv[0]))) != NULL);
     return 1;
   }
-  if (argc == 2 && !strcmp(name, "local_variable_set")) {
+  if (argc == 2 && fx_name_far(name, "local_variable_set")) {
     sp_sym s = sp_sym_intern(fx_name_arg(argv[0]));
     sp_RbVal *slot = fx_binding_slot(b, s);
     if (slot) *slot = argv[1];
@@ -162,11 +162,11 @@ static int fx_binding_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     *out = argv[1];
     return 1;
   }
-  if (argc == 0 && !strcmp(name, "receiver")) {
+  if (argc == 0 && fx_name_far(name, "receiver")) {
     *out = b->base->self;
     return 1;
   }
-  if (argc == 0 && !strcmp(name, "source_location")) {
+  if (argc == 0 && fx_name_far(name, "source_location")) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     sp_PolyArray_push(a, fx_new_string((const uint8_t *)b->path, strlen(b->path)));
@@ -174,7 +174,7 @@ static int fx_binding_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     *out = sp_box_poly_array(a);
     return 1;
   }
-  if (argc == 0 && (!strcmp(name, "dup") || !strcmp(name, "clone"))) {
+  if (argc == 0 && (fx_name_far(name, "dup") || fx_name_far(name, "clone"))) {
     *out = fx_binding_copy(b);
     return 1;
   }
@@ -186,6 +186,6 @@ static int fx_binding_responds(const char *name) {
                                        "local_variable_defined?", "receiver", "source_location", "dup", "clone",
                                        NULL };
   for (int i = 0; names[i]; i++)
-    if (!strcmp(name, names[i])) return 1;
+    if (fx_name_far(name, names[i])) return 1;
   return 0;
 }

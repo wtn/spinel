@@ -9,7 +9,7 @@
 
 #include "fluxpinel.h"
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_far(name, (s)))
 
 /* the names and aliases of the encodings, and the encoding each names */
 static const char *const fx_enc_names[][2] = {

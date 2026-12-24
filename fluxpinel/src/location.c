@@ -38,7 +38,7 @@ static void fx_location_init(void) {
 /* A Location is made only by the runtime: new and allocate of it, and of a subclass, refuse */
 static int fx_location_class(const FxClass *k, const char *name, sp_RbVal *out) {
   (void)out;
-  if (!fx_location_cls || (strcmp(name, "new") && strcmp(name, "allocate")) ||
+  if (!fx_location_cls || (!fx_name_far(name, "new") && !fx_name_far(name, "allocate")) ||
       !fx_class_inherits((FxClass *)k, fx_location_cls))
     return 0;
   if (name[0] == 'n') sp_raise_nomethod(sp_nomethod_msg(name, fx_class_box(k)));
@@ -194,21 +194,21 @@ static int fx_location_core(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   if (argc != 0) return 0;
   FxLocation *l = (FxLocation *)r.v.p;
   SP_GC_ROOT(l);
-  if (!strcmp(name, "path")) { *out = fx_location_str(l->path); return 1; }
+  if (fx_name_far(name, "path")) { *out = fx_location_str(l->path); return 1; }
   /* the real path of a loaded file, which a require through a link names
      by the link in path; the main program's path, as given, from the
      working directory */
-  if (!strcmp(name, "absolute_path")) {
+  if (fx_name_far(name, "absolute_path")) {
     if (l->real) { *out = fx_location_str(l->real); return 1; }
     const char *s = sp_file_expand_path(l->path, NULL);
     SP_GC_ROOT_STR(s);
     *out = fx_location_str(s);
     return 1;
   }
-  if (!strcmp(name, "lineno")) { *out = sp_box_int(l->line); return 1; }
-  if (!strcmp(name, "label")) { *out = fx_location_str(l->label); return 1; }
-  if (!strcmp(name, "base_label")) { *out = fx_location_str(l->base_label); return 1; }
-  if (!strcmp(name, "to_s") || !strcmp(name, "inspect")) {
+  if (fx_name_far(name, "lineno")) { *out = sp_box_int(l->line); return 1; }
+  if (fx_name_far(name, "label")) { *out = fx_location_str(l->label); return 1; }
+  if (fx_name_far(name, "base_label")) { *out = fx_location_str(l->base_label); return 1; }
+  if (fx_name_far(name, "to_s") || fx_name_far(name, "inspect")) {
     const char *s = l->line ? sp_sprintf("%s:%d:in '%s'", l->path, l->line, l->label)
                             : sp_sprintf("%s:in '%s'", l->path, l->label);
     SP_GC_ROOT_STR(s);
@@ -223,6 +223,6 @@ static int fx_location_responds(const char *name) {
   static const char *const names[] = { "path", "absolute_path", "lineno", "label", "base_label", "to_s", "inspect",
                                        NULL };
   for (int i = 0; names[i]; i++)
-    if (!strcmp(name, names[i])) return 1;
+    if (fx_name_far(name, names[i])) return 1;
   return 0;
 }

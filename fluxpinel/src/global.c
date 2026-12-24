@@ -20,7 +20,7 @@
 #include <sys/ioctl.h>
 #include <termios.h>
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_far(name, (s)))
 
 /* The name that an alias stands for: the aliases of CRuby, then those of
    the program (alias $new $old). */

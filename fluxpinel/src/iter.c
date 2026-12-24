@@ -268,7 +268,7 @@ static void fx_array_replace(sp_RbVal r, sp_PolyArray *src) {
 
 /* ---- the methods ---- */
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_far(name, (s)))
 #define FX_STOP() do { if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; } } while (0)
 
 /* The collectors: the methods that run the block on each element and
@@ -1551,8 +1551,8 @@ static int fx_enum_blockless_enumerator(const char *name, int argc) {
     "reverse_each", "map", "collect", "flat_map", "collect_concat", "select", "filter", "find_all", "filter_map",
     "reject", "partition", "group_by", "min_by", "max_by", "minmax_by", "sort_by", "take_while", "drop_while", "find",
     "detect", "chunk", "cycle", "uniq_by", NULL };
-  if (!strcmp(name, "find_index")) return argc == 0;
-  for (int i = 0; names[i]; i++) if (!strcmp(name, names[i])) return 1;
+  if (fx_name_far(name, "find_index")) return argc == 0;
+  for (int i = 0; names[i]; i++) if (fx_name_far(name, names[i])) return 1;
   return 0;
 }
 static int fx_enum_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,

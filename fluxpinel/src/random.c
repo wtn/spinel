@@ -8,7 +8,7 @@
 
 #include "fluxpinel.h"
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_far(name, (s)))
 
 static sp_RbVal fx_random_box(sp_Random *r) { return sp_box_obj(r, SP_BUILTIN_RANDOM); }
 

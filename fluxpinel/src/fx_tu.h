@@ -8,6 +8,17 @@
 #endif
 #include "spinel_rt.h"
 
+/* !strcmp(name, s), with the first characters compared before the call: a method name is tested against a
+   chain of names, and most differ from it there */
+static inline int fx_name_is(const char *name, const char *s) {
+  return *name == *s && !strcmp(name, s);
+}
+/* The same out of line, for a file whose tests would widen the frames a Ruby recursion stacks: inline there, the
+   recursion a Thread has room for is shallower */
+static __attribute__((noinline, unused)) int fx_name_far(const char *name, const char *s) {
+  return fx_name_is(name, s);
+}
+
 /* Fluxpinel class ids start here, far above the ids that spinel codegen gives
    the classes of an AOT program (0, 1, ...). In the host build, an id from
    0 up to this one is a class of the kernel. */

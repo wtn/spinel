@@ -8,7 +8,7 @@
 
 #include "fluxpinel.h"
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_is(name, (s)))
 
 /* The keyword `in:` of the call: answers 1, sets *zone and takes the
    keyword hash off *argc. Answers 0 when the call gives no keywords, and

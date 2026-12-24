@@ -16,7 +16,7 @@
 #include <sys/syscall.h>
 #endif
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_far(name, (s)))
 
 static int fx_is_kwargs(sp_RbVal v) { return fx_is_hash(v) && v.v.p == L.kwhash; }
 static int64_t fx_utime_arg(sp_RbVal v, int32_t *nsec);

@@ -12,7 +12,7 @@
 
 #include "fluxpinel.h"
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_is(name, (s)))
 
 static sp_marshal_vt fx_marshal_kernel;   /* the vtable of the kernel, or zero */
 

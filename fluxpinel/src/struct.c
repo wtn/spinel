@@ -13,7 +13,7 @@
 
 #include "fluxpinel.h"
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_is(name, (s)))
 #define FX_STOP() do { if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; } } while (0)
 
 static int fx_const_path_p(const char *s);
@@ -505,7 +505,7 @@ static int fx_record_enum(const char *name) {
                                        "entries", "each_slice", "each_cons", "take_while", "drop_while", "uniq",
                                        "minmax", "to_set", "chunk_while", "slice_when", NULL };
   for (int i = 0; names[i]; i++)
-    if (!strcmp(names[i], name)) return 1;
+    if (fx_name_is(name, names[i])) return 1;
   return 0;
 }
 
@@ -684,7 +684,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
 
 static int fx_data_enum_to_h(sp_RbVal r, const char *name) {
   const FxClass *rk = fx_record_class(r);
-  return rk && fx_record_kind(rk) == FX_REC_DATA && !strcmp(name, "to_h") && fx_is_a(r, fx_builtin("Enumerable"));
+  return rk && fx_record_kind(rk) == FX_REC_DATA && fx_name_is(name, "to_h") && fx_is_a(r, fx_builtin("Enumerable"));
 }
 
 /* fx_record_core for a call on self, bare or by super, in a method of a
@@ -693,7 +693,7 @@ static int fx_data_enum_to_h(sp_RbVal r, const char *name) {
    class has one, as CRuby's Enumerable does (select and filter are
    Struct's own). */
 static int fx_record_own(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
-  if (fx_record_enum(name) && strcmp(name, "select") && strcmp(name, "filter") &&
+  if (fx_record_enum(name) && !fx_name_is(name, "select") && !fx_name_is(name, "filter") &&
       fx_find_method(fx_lookup_class(r), sp_sym_intern("each")))
     return 0;
   if (fx_data_enum_to_h(r, name)) return 0;
@@ -705,7 +705,7 @@ static int fx_record_own(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
    dig, size, ...) reads the members, whatever each the program gives the
    class. The names of Enumerable alone go through that each. */
 static int fx_record_first(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
-  if (fx_record_enum(name) && strcmp(name, "select") && strcmp(name, "filter")) return 0;
+  if (fx_record_enum(name) && !fx_name_is(name, "select") && !fx_name_is(name, "filter")) return 0;
   /* a Data that includes Enumerable: Enumerable#to_h comes before Data#to_h
      (a Struct includes Enumerable itself, below its own methods) */
   if (fx_data_enum_to_h(r, name)) return 0;

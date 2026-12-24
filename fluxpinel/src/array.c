@@ -14,7 +14,7 @@
 
 #include "fluxpinel.h"
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_is(name, (s)))
 
 /* An Integer or nil argument, as the nullable Integer of the runtime */
 static int fx_is_int_or_nil(sp_RbVal v) { return v.tag == SP_TAG_INT || v.tag == SP_TAG_NIL; }

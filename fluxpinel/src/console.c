@@ -121,7 +121,7 @@ static int fx_session_state(FxSession *s, const char **msg) {
     size_t at = (size_t)(d->location.start - p.start);
     const char *name = pm_diagnostic_id_human(d->diag_id);
     if (at >= n || fx_wants_more(name)) more = 1;
-    if (at < n && (!strcmp(name, "unexpected_token_ignore") || !strcmp(name, "expect_eol_after_statement")))
+    if (at < n && (fx_name_is(name, "unexpected_token_ignore") || fx_name_is(name, "expect_eol_after_statement")))
       stray = 1;
   }
   int state = 0;

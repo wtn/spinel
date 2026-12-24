@@ -8,7 +8,7 @@
 
 #include "fluxpinel.h"
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_far(name, (s)))
 
 /* Kernel#Complex(a) and Complex(a, b), as codegen gives a boxed argument:
    a Complex combines as a + b*i, a String parses whole, and a real number

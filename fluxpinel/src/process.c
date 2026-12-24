@@ -16,7 +16,7 @@
 
 static sp_int fx_fork_pid(void);
 
-#define FX_IS(s) (!strcmp(name, (s)))
+#define FX_IS(s) (fx_name_far(name, (s)))
 
 static int fx_process_wait(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
