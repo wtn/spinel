@@ -3634,19 +3634,29 @@ static sp_RbVal fx_hook_eql_user(const char *op, sp_RbVal a, sp_RbVal b, sp_bool
 static sp_RbVal fx_hook_coerce_u(const char *op, sp_RbVal num, sp_RbVal obj, sp_bool *handled) {
   SP_GC_ROOT_RBVAL(num);
   SP_GC_ROOT_RBVAL(obj);
-  FxMethod *m = fx_find_method(fx_lookup_class(obj), sp_sym_intern("coerce"));
-  if (!m) return sp_box_nil();
-  sp_RbVal pair = fx_invoke(m, obj, 1, &num);
+  const sp_sym coerce = sp_sym_intern("coerce");
+  FxMethod *m = fx_find_method(fx_lookup_class(obj), coerce);
+  const int cmp = sp_coerce_cmp_op_p(op);
+  if (!m && !(cmp && fx_undef_hides(obj, coerce))) return sp_box_nil();
+  sp_RbVal pair = m ? fx_invoke(m, obj, 1, &num) : sp_box_nil();
   SP_GC_ROOT_RBVAL(pair);
-  /* a comparison goes on with a nil answer, as CRuby's does */
-  if (pair.tag == SP_TAG_NIL && sp_coerce_cmp_op_p(op)) return sp_box_nil();
+  /* with no pair, <=> is nil and the other comparisons raise */
+  if (pair.tag == SP_TAG_NIL && cmp) {
+    if (strcmp(op, "<=>")) sp_poly_cmp_fail(num, obj);
+    *handled = TRUE;
+    return sp_box_nil();
+  }
   if (!(pair.tag == SP_TAG_OBJ && sp_poly_is_array_kind(pair.cls_id)) || sp_poly_length(pair) != 2)
     sp_raise_cls("TypeError", "coerce must return [x, y]");
   sp_RbVal x = sp_poly_arr_get(pair, 0), y = sp_poly_arr_get(pair, 1);
   SP_GC_ROOT_RBVAL(x);
   SP_GC_ROOT_RBVAL(y);
   *handled = TRUE;
-  return fx_send(x, op, 1, &y);
+  if (!op[1] && strchr("&|^", op[0]) && !fx_responds(x, op))
+    sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into %s", fx_class_of(obj)->name, fx_class_of(num)->name));
+  sp_RbVal r = fx_send(x, op, 1, &y);
+  if (cmp && r.tag == SP_TAG_NIL && strcmp(op, "<=>")) sp_poly_cmp_fail(num, obj);
+  return r;
 }
 
 static sp_RbVal fx_hook_coerce(const char *op, sp_RbVal num, sp_RbVal obj, sp_bool *handled) {

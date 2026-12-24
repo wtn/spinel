@@ -982,6 +982,7 @@ static void fx_lit_mark(void);
 static int fx_str_interned(sp_RbVal v);
 static int fx_singleton_frozen(sp_RbVal v);
 static int fx_is_regexp(sp_RbVal v);   /* re.c */
+static int fx_responds(sp_RbVal v, const char *name);   /* time.c */
 static int fx_exc_is(sp_RbVal v, const char *name);   /* exc.c */
 
 /* object.c */
