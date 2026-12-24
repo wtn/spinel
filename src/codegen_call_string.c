@@ -653,6 +653,8 @@ no_gsub_enum:
            (its name) when it holds a Symbol, nil when it holds nil (NilClass#=~ is
            always nil); any other tag has no =~ (Object#=~ was removed) ->
            NoMethodError naming its class, matching CRuby. */
+        /* (where a class of the program defines `=~`, the boxed dispatch has its arm) */
+        if (rpoly && an_user_defines_method(c, "=~")) return 0;
         if (rpoly) {
           /* Self-contained statement-expression: this can appear in a pure
              expression position (an `if`/ternary condition) where a g_pre prelude
@@ -669,6 +671,7 @@ no_gsub_enum:
         /* poly receiver `poly !~ /re/`: nil !~ is always true, a string tests the
            negated match; any other tag has no =~ so !~ raises NoMethodError. A
            non-poly (string) receiver keeps the direct negated-match emit. */
+        if (rpoly && (an_user_defines_method(c, "=~") || an_user_defines_method(c, "!~"))) return 0;
         if (rpoly) {
           emit_poly_ne_tilde(c, id, re_pat_name(are), recv, 0, b);
           return 1;
@@ -943,7 +946,7 @@ no_gsub_enum:
                runtime (e.g. an element read out of an array that widened to poly);
                any other tag has no =~ (Object#=~ was removed) -> NoMethodError,
                matching CRuby. */
-            if (rt == TY_POLY) {
+            if (rt == TY_POLY && !an_user_defines_method(c, "=~")) {
               int tv = ++g_tmp;
               emit_indent(g_pre, g_indent);
               buf_printf(g_pre, "sp_RbVal _t%d = ", tv); emit_expr(c, recv, g_pre); buf_puts(g_pre, ";\n");
@@ -959,7 +962,7 @@ no_gsub_enum:
                  nil !~ is true, a String or a Symbol tests the negated match,
                  any other class has no =~. Read raw, the box went into
                  sp_re_match's const char * slot. */
-              if (rt == TY_POLY) {
+              if (rt == TY_POLY && !an_user_defines_method(c, "=~") && !an_user_defines_method(c, "!~")) {
                 emit_poly_ne_tilde(c, id, rp.p, recv, 1, b);
                 free(rp.p); return 1;
               }

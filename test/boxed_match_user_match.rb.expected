@@ -1,0 +1,42 @@
+Foo =~ int: 7
+Foo =~ re: 7
+Foo =~ str: 7
+Foo !~ int: false
+Foo !~ re: false
+Foo !~ str: false
+Bar =~ int: NoMethodError undefined method '=~' for an instance of Bar
+Bar =~ re: NoMethodError undefined method '=~' for an instance of Bar
+Bar =~ str: NoMethodError undefined method '=~' for an instance of Bar
+Bar !~ int: NoMethodError undefined method '=~' for an instance of Bar
+Bar !~ re: NoMethodError undefined method '=~' for an instance of Bar
+Bar !~ str: NoMethodError undefined method '=~' for an instance of Bar
+Integer =~ int: NoMethodError undefined method '=~' for an instance of Integer
+Integer =~ re: NoMethodError undefined method '=~' for an instance of Integer
+Integer =~ str: NoMethodError undefined method '=~' for an instance of Integer
+Integer !~ int: NoMethodError undefined method '=~' for an instance of Integer
+Integer !~ re: NoMethodError undefined method '=~' for an instance of Integer
+Integer !~ str: NoMethodError undefined method '=~' for an instance of Integer
+String =~ int: NoMethodError undefined method '=~' for an instance of Integer
+String =~ re: 0
+String =~ str: TypeError type mismatch: String given
+String !~ int: NoMethodError undefined method '=~' for an instance of Integer
+String !~ re: false
+String !~ str: TypeError type mismatch: String given
+Symbol =~ int: NoMethodError undefined method '=~' for an instance of Integer
+Symbol =~ re: 0
+Symbol =~ str: TypeError type mismatch: String given
+Symbol !~ int: NoMethodError undefined method '=~' for an instance of Integer
+Symbol !~ re: false
+Symbol !~ str: TypeError type mismatch: String given
+NilClass =~ int: nil
+NilClass =~ re: nil
+NilClass =~ str: nil
+NilClass !~ int: true
+NilClass !~ re: true
+NilClass !~ str: true
+Array =~ int: NoMethodError undefined method '=~' for an instance of Array
+Array =~ re: NoMethodError undefined method '=~' for an instance of Array
+Array =~ str: NoMethodError undefined method '=~' for an instance of Array
+Array !~ int: NoMethodError undefined method '=~' for an instance of Array
+Array !~ re: NoMethodError undefined method '=~' for an instance of Array
+Array !~ str: NoMethodError undefined method '=~' for an instance of Array
