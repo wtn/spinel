@@ -13807,6 +13807,8 @@ static void emit_proc_required(Compiler *c, Scope *bs, int create, const char *p
     char ref[48];
     g_cgp.needs_proc_poly_argslot = 1;
     buf_printf(pb, "(argc > %d) ? sp_poly_as_bigint_or_nil(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
+    rooted = 1;   /* (one made of an Integer here is held by nothing else) */
+    buf_printf(pb, "    SP_GC_ROOT(lv_%s);\n", p);
   }
   else if (proc_slot_is_ptr(pt)) {
     buf_printf(pb, "(argc > %d) ? (", k); emit_ctype(c, pt, pb);

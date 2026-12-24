@@ -3076,24 +3076,22 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
       buf_printf(&pb3, "({ sp_RbVal _t%d = ", tp3);
       { Buf rb3; memset(&rb3, 0, sizeof rb3); emit_boxed(c, pr, &rb3);
         buf_puts(&pb3, rb3.p ? rb3.p : "sp_box_nil()"); free(rb3.p); }
-      buf_printf(&pb3, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC ? ", tp3, tp3);
-      { Buf ab3; memset(&ab3, 0, sizeof ab3);
-        emit_boxed(c, pv[0], &ab3);
-        /* A by-value struct's box is held for the Proc it is handed to. The
-           holder is declared in the Proc's arm: a Method and a pattern that
-           is no callable take the arms below as they did. */
-        Buf hb3; memset(&hb3, 0, sizeof hb3);
-        int th3 = proc_arg_box_hold(c, repr_as_ty(c, pv[0]), &hb3, 0);
-        if (th3 >= 0) {
-          buf_puts(&pb3, "({ "); buf_puts(&pb3, hb3.p);
-          buf_printf(&pb3, "_t%d = ", th3); buf_puts(&pb3, ab3.p ? ab3.p : "sp_box_nil()");
-          buf_printf(&pb3, "; sp_penum_call1((sp_Proc *)_t%d.v.p, _t%d); }", tp3, th3);
-        }
-        else {
-          buf_printf(&pb3, "sp_penum_call1((sp_Proc *)_t%d.v.p, ", tp3);
-          buf_puts(&pb3, ab3.p ? ab3.p : "sp_box_nil()");
-        }
-        free(hb3.p);
+      Buf ab3; memset(&ab3, 0, sizeof ab3);
+      emit_boxed(c, pv[0], &ab3);
+      /* The value is held for the call: a Proc's body allocates before it reads its parameter, and nothing else holds
+         `f === "a" * 3`. The pattern is held while the value is made. */
+      TyKind at3 = repr_as_ty(c, pv[0]);
+      if (repr_of(c, pv[0]).kind == RK_BOXED || needs_root(at3) || comp_ty_value_obj(c, at3)) {
+        int ta3 = ++g_tmp;
+        char an3[24]; snprintf(an3, sizeof an3, "_t%d", ta3);
+        buf_printf(&pb3, "; SP_GC_ROOT_RBVAL(_t%d); ", tp3);
+        emit_root_rbval(&pb3, ta3, ab3.p ? ab3.p : "sp_box_nil()", " ");
+        ab3.len = 0; buf_puts(&ab3, an3);
+        buf_printf(&pb3, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC ? ", tp3, tp3);
+      }
+      else buf_printf(&pb3, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC ? ", tp3, tp3);
+      { buf_printf(&pb3, "sp_penum_call1((sp_Proc *)_t%d.v.p, ", tp3);
+        buf_puts(&pb3, ab3.p ? ab3.p : "sp_box_nil()");
         /* Method#=== calls the method too, as its `[]` does: compared, a
            Method read out of a container answered false (#6179) */
         if (repr_of(c, pr).kind == RK_BOXED) {
