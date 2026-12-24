@@ -1702,7 +1702,8 @@ general categories are the thirty two-letter ones (`\p{Lu}` .. `\p{Cn}`) and
 the first letter alone for a group (`\p{L}`, `\p{M}`, `\p{N}`, `\p{P}`,
 `\p{S}`, `\p{Z}`, `\p{C}`); the emoji properties are `Emoji`,
 `Emoji_Presentation` and `Extended_Pictographic`; `XID_Start` and
-`XID_Continue` are the identifier properties. Names match as CRuby
+`XID_Continue` are the identifier properties, with `ID_Start`,
+`ID_Continue` and the short names of the four. Names match as CRuby
 matches them: case, `_`, `-` and spaces make no difference. Under `/i` a
 property folds as the class of its members would (`/\p{Lu}/i` holds "e"), and
 a negated one follows CRuby: `\P{Lu}` under `/i` holds no cased letter, while

@@ -1,0 +1,17 @@
+["ID_Start", 12522, 434756071, 0]
+["XID_Start", 12499, 433553187, 0]
+["ID_Continue", 14336, 461059737, 0]
+["XID_Continue", 14317, 459995128, 0]
+["XIDS", ["ab"]]
+["XIDC", ["9ab_1"]]
+["IDS", ["ab"]]
+["IDC", ["9ab_1"]]
+["xid_start", ["ab"]]
+["XID-Start", ["ab"]]
+["^XID_Start", ["9"]]
+["let", "naïve_1", "λx", "_y2"]
+["-"]
+["B"]
+"1"
+"A"
+RegexpError

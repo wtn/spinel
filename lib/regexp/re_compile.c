@@ -1716,8 +1716,9 @@ prop_gc_mask(const char *code, size_t n)
 #endif
 
 #ifdef RE_UNICODE_CTYPE
-/* XID_Start and XID_Continue are the categories below, plus `add` and less
-   `del` (Unicode 17.0.0 DerivedCoreProperties). Both lists ascend. */
+/* XID_Start, XID_Continue, ID_Start and ID_Continue are the categories
+   below, plus `add` and less `del` (Unicode 17.0.0 DerivedCoreProperties).
+   Both lists ascend. */
 typedef struct { uint32_t lo, hi; } prop_span;
 static const prop_span xid_start_add[] = {
   {0x1885, 0x1886}, {0x2118, 0x2118}, {0x212E, 0x212E}
@@ -1738,6 +1739,18 @@ static const prop_span xid_continue_del[] = {
   {0xFE70, 0xFE70}, {0xFE72, 0xFE72}, {0xFE74, 0xFE74}, {0xFE76, 0xFE76},
   {0xFE78, 0xFE78}, {0xFE7A, 0xFE7A}, {0xFE7C, 0xFE7C}, {0xFE7E, 0xFE7E}
 };
+static const prop_span id_start_add[] = {
+  {0x1885, 0x1886}, {0x2118, 0x2118}, {0x212E, 0x212E}, {0x309B, 0x309C}
+};
+static const prop_span id_continue_add[] = {
+  {0x00B7, 0x00B7}, {0x0387, 0x0387}, {0x1369, 0x1371}, {0x19DA, 0x19DA},
+  {0x200C, 0x200D}, {0x2118, 0x2118}, {0x212E, 0x212E}, {0x309B, 0x309C},
+  {0x30FB, 0x30FB}, {0xFF65, 0xFF65}
+};
+static const prop_span id_del[] = { {0x2E2F, 0x2E2F} };
+/* the names, in the order of prop_xid, long and short */
+static const char prop_xid_names[] =
+  "xidstart\0xidcontinue\0idstart\0idcontinue\0xids\0xidc\0ids\0idc\0";
 #define PROP_SPANS(a) a, (sizeof(a) / sizeof((a)[0]))
 static const struct {
   const char *gc;        /* two letters a category, or one for its group */
@@ -1746,6 +1759,8 @@ static const struct {
 } prop_xid[] = {
   { "L Nl", PROP_SPANS(xid_start_add), PROP_SPANS(xid_start_del) },
   { "L NlMnMcNdPc", PROP_SPANS(xid_continue_add), PROP_SPANS(xid_continue_del) },
+  { "L Nl", PROP_SPANS(id_start_add), PROP_SPANS(id_del) },
+  { "L NlMnMcNdPc", PROP_SPANS(id_continue_add), PROP_SPANS(id_del) },
 };
 #endif
 
@@ -1786,8 +1801,9 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
     *want = prop_gc_long_masks[idx];
     return RE_PROP_GC;
   }
-  if (strcmp(norm, "xidstart") == 0 || strcmp(norm, "xidcontinue") == 0) {
-    *want = norm[3] == 'c';
+  idx = prop_find_name(prop_xid_names, norm);
+  if (idx >= 0) {
+    *want = (uint32_t)idx & 3;
     return RE_PROP_XID;
   }
   idx = prop_find_name(re_prop_emoji_names, norm);
