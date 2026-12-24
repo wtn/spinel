@@ -232,9 +232,10 @@ static int ivar_nil_guard_policy_of(Compiler *c, int id, int recv, int *recv_out
   const char *ivn = nt_str(nt, recv, "name");
   /* A debug build (-g, --debug) guards every such slot, whatever fills it
      (#5960): a `reset` or `setup` method that has not run yet leaves it
-     NULL too, and the release build cannot afford the test in front of
-     every hot call through one (optcarrot lost 10-20%), so it keeps the
-     memoized slots alone. */
+     NULL too. A release build tests here the memoized slots alone: a test
+     of every slot cost optcarrot 10-20%. An object in a slot the nil fact
+     cannot show set is tested by the call plan (cplan_nil_unset_object),
+     one compare a call: optcarrot's instruction count moves by 0.1%. */
   if (cid < 0 || !ivn) return 0;
   /* ...and the slots a write of the program's own leaves nil (the nil fact
      of the read, as a local's call is tested, #9347): the call on one of

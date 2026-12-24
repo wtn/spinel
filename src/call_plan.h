@@ -2464,7 +2464,8 @@ void pa_report(void);
    (analyze_nil.c) alone; pure. A receiver qualifies when it is a typed
    pointer of a String, an Array, a Hash, an IO or a Method, and the fact says it may
    be nil from a nil the program writes (NFW_NIL, NFW_NO_ELSE,
-   NFW_SAFE_NAV, NFW_UNSET). An ivar keeps ivar_nil_recv_guard's policy;
+   NFW_SAFE_NAV, NFW_UNSET). An ivar keeps ivar_nil_recv_guard's policy,
+   but for an object in one that may be unset (cplan_nil_unset_object);
    a local or a global qualifies when its slot holds the pointer or a
    shared String's handle, where the test reads it. Inside the call's own
    emission the receiver is seen as tested (Repr.nil_tested, a view), so

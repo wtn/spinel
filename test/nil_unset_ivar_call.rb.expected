@@ -1,0 +1,39 @@
+NoMethodError: undefined method 'num' for nil
+NoMethodError: undefined method 'x' for nil
+NoMethodError: undefined method 'x=' for nil
+NoMethodError: undefined method 'add' for nil
+NoMethodError: undefined method '+' for nil
+NoMethodError: undefined method '[]' for nil
+NoMethodError: undefined method 'each_twice' for nil
+NoMethodError: undefined method 'num' for nil
+nil
+:none
+:unset
+NoMethodError: undefined method 'num' for nil
+3
+NoMethodError: undefined method 'num' for nil
+NoMethodError: undefined method 'num' for nil
+NoMethodError: undefined method 'num' for nil
+NoMethodError: undefined method 'num' for nil
+NoMethodError: undefined method 'x' for nil
+NoMethodError: undefined method 'num' for nil
+3
+4
+9
+3
+101
+8
+3
+:done
+3
+3
+3
+3
+3
+6
+3
+3
+3
+5
+NoMethodError: undefined method 'num' for nil
+2

@@ -26528,9 +26528,9 @@ static int cplan_nil_arg_converts(Compiler *c, int id) {
   return 0;
 }
 
-/* Is receiver r an object read through a reader, or a local, out of an ivar
-   that may be unset: one no initialize sets first, or that
-   instance_variable_set may write? The object's method would run on the nil,
+/* Is receiver r an object read out of an ivar that may be unset -- one no
+   initialize sets first, or that instance_variable_set may write -- itself
+   or through a reader or a local? The object's method would run on the nil,
    so call `nm` is tested, except where only nil has a method of the name. */
 static int cplan_nil_unset_object(Compiler *c, int id, int r, TyKind rt, const char *nm) {
   if (!ty_is_object(rt)) return 0;
@@ -26540,7 +26540,8 @@ static int cplan_nil_unset_object(Compiler *c, int id, int r, TyKind rt, const c
 }
 
 /* An ivar read the plan tests, where the release build's policy leaves
-   the others to their arms: an Array in one that no class's initialize
+   the others to their arms: an object in one that may be unset
+   (cplan_nil_unset_object), an Array in one that no class's initialize
    sets first (NFW_IVAR), or a String there that call `nm` changes. The
    Array arms read a NULL receiver as an empty Array or read through it
    (`@stops[1]` answered nil, `@stops.first(2)` crashed), and a String
@@ -26572,6 +26573,7 @@ static int cplan_nil_ivar_tested(Compiler *c, int id, int r, TyKind rt, const ch
        slot ahead of them) */
     return an > 0 || (cplan_nil_thread_kind(rt) && ncid >= 0 && call_target(c, id, ncid, nm, 0, NULL) >= 0);
   }
+  if (cplan_nil_unset_object(c, id, r, rt, nm)) return 1;
   return (ty_is_array(rt) || ty_is_obj_array(rt) || (rt == TY_STRING && an_str_mutator_name(nm))) &&
          nil_fact_why(c, r) == NFW_IVAR;
 }
@@ -26758,10 +26760,9 @@ int cplan_nil(Compiler *c, int id) {
   if (!(cplan_nil_family(rt) || exc_text) || comp_ntype(c, r) != rt) return CN_NONE;
   Repr rr = repr_of(c, r);
   if (rr.kind != RK_PTR || !rr.may_nil || view_nil_tested(c, r)) return CN_NONE;
-  /* an ivar keeps the release build's policy (ivar_nil_recv_guard, #5960):
-     a hot path reads one that a reset or a setup fills, and a test in front
-     of every call through it is not paid for; a class variable's arms write
-     back into it */
+  /* an ivar keeps the release build's policy (ivar_nil_recv_guard, #5960),
+     but for an object in one that may be unset (cplan_nil_unset_object); a
+     class variable's arms write back into it */
   /* ...but not on a String call with an argument it converts
      (cplan_nil_arg_converts): the arm or the runtime tests the receiver
      after it has converted the argument, and the argument's TypeError came
