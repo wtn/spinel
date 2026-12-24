@@ -43324,6 +43324,19 @@ static int user_block_values(Compiler *c, int id) {
   return n >= 2 && n <= 8 ? n : 0;
 }
 
+/* Is receiver `recv` boxed, with a program class's own `nm` among the methods it may run that passes its
+   block other than the two values a comparator takes? Its `&:m` stays the Symbol's proc, which calls m with
+   what it is passed */
+static int boxed_user_one_value(Compiler *c, int recv, const char *nm) {
+  if (recv < 0 || infer_type(c, recv) != TY_POLY) return 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id >= 0 && !sc->is_cmethod && sc->reachable && sc->name && sp_streq(sc->name, nm) &&
+        method_block_values(c, s, 0) != 2) return 1;
+  }
+  return 0;
+}
+
 /* How many values the call `id` passes a Symbol's block, when it is more
    than one, so that the block sends the rest to the first, as Symbol#to_proc
    does; 0 otherwise. A method of the program passes what its body yields, or
@@ -43352,7 +43365,7 @@ int sym_block_values(Compiler *c, int id) {
   if (is_reduce_alias(nm) || sp_streq(nm, "sort") ||
       sp_streq(nm, "sort!") || sp_streq(nm, "min") || sp_streq(nm, "max") || sp_streq(nm, "minmax") ||
       sp_streq(nm, "chunk_while") || sp_streq(nm, "slice_when"))
-    return 2;
+    return (is_minmax_query(nm) || sp_streq(nm, "minmax") || sp_streq(nm, "sort")) && boxed_user_one_value(c, recv, nm) ? 0 : 2;
   TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
   if (ty_is_hash(rt) && sp_streq(nm, "to_h") && argc == 0) return 2;
   TyKind elem; int hash_pair;
