@@ -1649,7 +1649,7 @@ class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
 /* Room for the longest name looked up, once normalized. */
 #define RE_PROP_NAME_MAX 24
 
-enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT };
+enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_ID };
 
 #ifdef RE_UNICODE_CTYPE
 /* Look up `norm` in a flat NUL-separated string table (terminated by an empty
@@ -1715,13 +1715,35 @@ prop_gc_mask(const char *code, size_t n)
 }
 #endif
 
+#ifdef RE_UNICODE_CTYPE
+/* The characters of an identifier, of Unicode 17.0.0: the letters and the
+   letter numbers, and past the first character the marks, the digits and the
+   connectors too. The long names, then the short ones in the same order. */
+static const char prop_id_names[] =
+  "idstart\0xidstart\0idcontinue\0xidcontinue\0ids\0xids\0idc\0xidc\0";
+#define RE_PROP_ID_START_MASK 0x0000021Fu   /* Lu..Lo, Nl */
+#define RE_PROP_ID_MORE_MASK 0x00000960u    /* Mn, Mc, Nd, Pc */
+
+/* What the categories do not say: `add` and `drop` hold a bit for each of the
+   four properties, by its number. */
+static const struct { uint32_t lo, hi; uint8_t add, drop; } prop_id_except[] = {
+  {0x00B7, 0x00B7, 12, 0}, {0x037A, 0x037A, 0, 10}, {0x0387, 0x0387, 12, 0}, {0x0E33, 0x0E33, 0, 2},
+  {0x0EB3, 0x0EB3, 0, 2}, {0x1369, 0x1371, 12, 0}, {0x1885, 0x1886, 15, 0}, {0x19DA, 0x19DA, 12, 0},
+  {0x200C, 0x200D, 12, 0}, {0x2118, 0x2118, 15, 0}, {0x212E, 0x212E, 15, 0}, {0x2E2F, 0x2E2F, 0, 15},
+  {0x309B, 0x309C, 5, 0}, {0x30FB, 0x30FB, 12, 0}, {0xFC5E, 0xFC63, 0, 10}, {0xFDFA, 0xFDFB, 0, 10},
+  {0xFE70, 0xFE70, 0, 10}, {0xFE72, 0xFE72, 0, 10}, {0xFE74, 0xFE74, 0, 10}, {0xFE76, 0xFE76, 0, 10},
+  {0xFE78, 0xFE78, 0, 10}, {0xFE7A, 0xFE7A, 0, 10}, {0xFE7C, 0xFE7C, 0, 10}, {0xFE7E, 0xFE7E, 0, 10},
+  {0xFF65, 0xFF65, 12, 0}, {0xFF9E, 0xFF9F, 0, 2},
+};
+#endif
+
 /* What the property `name` is: CRuby reads one without regard to case or to
    '_', '-' and ' ', and so does this. For a category the members are `*want`
    as a mask of the categories it holds, a letter standing for every category
    it begins and a long name for the ones prop_gc_long_names lists; for an
    emoji property they are its bit, for Regional_Indicator RE_PROP_RANGE, and
    for a script its number in re_script.h, by its long name or a 4-character
-   short one. */
+   short one. For ID_Start and its kin it is the number in prop_id_names. */
 static int
 prop_lookup(const char *name, size_t len, uint32_t *want)
 {
@@ -1756,6 +1778,11 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
   if (idx >= 0) {
     *want = (uint32_t)1 << idx;
     return RE_PROP_EMOJI;
+  }
+  idx = prop_find_name(prop_id_names, norm);
+  if (idx >= 0) {
+    *want = (uint32_t)idx & 3;
+    return RE_PROP_ID;
   }
   if (strcmp(norm, "ri") == 0 || strcmp(norm, "regionalindicator") == 0) {
     return RE_PROP_RANGE;
@@ -1897,6 +1924,22 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
     return;
   }
 #ifdef RE_UNICODE_CTYPE
+  if (kind == RE_PROP_ID) {
+    /* the complement takes the characters that are left out */
+    uint16_t tmp = add_class(c);
+    re_charclass *set = &c->pat->classes[tmp];
+    class_add_packed_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_SIZE, RE_PROP_GC_BITS,
+                          want < 2 ? RE_PROP_ID_START_MASK : RE_PROP_ID_START_MASK | RE_PROP_ID_MORE_MASK, RE_PROP_GC);
+    for (size_t i = 0; i < sizeof(prop_id_except) / sizeof(prop_id_except[0]); i++)
+      if ((prop_id_except[i].add >> want) & 1) class_add_span(c, set, prop_id_except[i].lo, prop_id_except[i].hi);
+    class_complement(c, set);
+    for (size_t i = 0; i < sizeof(prop_id_except) / sizeof(prop_id_except[0]); i++)
+      if ((prop_id_except[i].drop >> want) & 1) class_add_span(c, set, prop_id_except[i].lo, prop_id_except[i].hi);
+    if (!neg) class_complement(c, set);
+    class_union(c, &c->pat->classes[id], set);
+    drop_class(c, tmp);
+    return;
+  }
   if (kind != RE_PROP_NONE) {
     uint16_t tmp = neg ? add_class(c) : id;
     re_charclass *set = &c->pat->classes[tmp];
