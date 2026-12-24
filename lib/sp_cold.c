@@ -4254,7 +4254,7 @@ sp_RbVal sp_File_ungetc(sp_File *f, sp_RbVal v) {
 }
 sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
   SP_IO_OPEN(f);
-  fseek(f->fp, (long)off, whence == 1 ? SEEK_CUR : whence == 2 ? SEEK_END : SEEK_SET);
+  sp_io_seek(f, (off_t)off, whence == 1 ? SEEK_CUR : whence == 2 ? SEEK_END : SEEK_SET);
   return (sp_int)ftell(f->fp);
 }
 /* A blocking flock may be waiting on another thread of this program,

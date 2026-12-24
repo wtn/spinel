@@ -281,7 +281,9 @@ class Tempfile
   # The IO surface, each method forwarded to the File with the arguments
   # it was given, answering what the File answers.
   def read(*args) = @tmpfile.read(*args)
-  def readpartial(maxlen) = @tmpfile.readpartial(maxlen)
+  def readpartial(maxlen, outbuf = nil)
+    outbuf ? @tmpfile.readpartial(maxlen, outbuf) : @tmpfile.readpartial(maxlen)
+  end
   def gets(*args, **opts) = @tmpfile.gets(*args, **opts)
   def readline(*args, **opts) = @tmpfile.readline(*args, **opts)
   def readlines(*args, **opts) = @tmpfile.readlines(*args, **opts)
@@ -329,8 +331,26 @@ class Tempfile
   def binmode = @tmpfile.binmode
   def binmode? = @tmpfile.binmode?
   def external_encoding = @tmpfile.external_encoding
+  # An option (`invalid:`, `undef:`) is taken and has no effect: spinel
+  # converts nothing between the file and the String.
+  def set_encoding(external, internal = nil, **opts)
+    @tmpfile.set_encoding(external, internal)
+  end
+  def fdatasync = @tmpfile.fdatasync
+  def flock(operation) = @tmpfile.flock(operation)
+  def sysread(maxlen, outbuf = nil)
+    outbuf ? @tmpfile.sysread(maxlen, outbuf) : @tmpfile.sysread(maxlen)
+  end
+  def syswrite(object) = @tmpfile.syswrite(object)
+  def pread(length, offset) = @tmpfile.pread(length, offset)
+  def pwrite(object, offset) = @tmpfile.pwrite(object, offset)
+  def isatty = @tmpfile.isatty
+  def tty? = @tmpfile.tty?
   def truncate(length) = @tmpfile.truncate(length)
   def stat = @tmpfile.stat
   def chmod(mode) = @tmpfile.chmod(mode)
+  def lstat = @tmpfile.lstat
+  def atime = @tmpfile.atime
+  def ctime = @tmpfile.ctime
   def mtime = @tmpfile.mtime
 end
