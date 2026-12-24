@@ -16031,6 +16031,42 @@ static int face_fill_in_place(Compiler *c, int id) {
    rooted temp (named in `bx`) when `hold`, is asked of the runtime's own
    predicate `ok`, and a refusal raises the NoMethodError with the empty args.
    Answers the receiver text the unboxing then reads. */
+/* A part of an interpolation that runs no code: a literal, or a local holding
+   a String, an Integer or a Symbol. */
+static int interp_quiet(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_StringNode || k == NK_IntegerNode) return 1;
+  if (k == NK_LocalVariableReadNode) {
+    TyKind t = repr_as_ty(c, n);
+    return t == TY_STRING || t == TY_INT || t == TY_SYMBOL;
+  }
+  if (k == NK_EmbeddedStatementsNode) {
+    int body = nt_ref(nt, n, "statements"), bn = 0;
+    const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    return bn == 0 || (bn == 1 && interp_quiet(c, bs[0]));
+  }
+  if (k != NK_InterpolatedRegularExpressionNode) return 0;
+  int pn = 0;
+  const int *parts = nt_arr(nt, n, "parts", &pn);
+  for (int i = 0; i < pn; i++) if (!interp_quiet(c, parts[i])) return 0;
+  return 1;
+}
+
+/* Must an interpolated pattern and its call's arguments run ahead of the
+   receiver check? Where each is quiet, the order cannot be told apart. */
+static int pattern_args_stage(Compiler *c, const int *argv, int argc) {
+  int pattern = 0, quiet = 1;
+  for (int i = 0; i < argc; i++) {
+    if (nt_kind(c->nt, argv[i]) == NK_InterpolatedRegularExpressionNode) {
+      pattern = 1;
+      quiet &= interp_quiet(c, argv[i]);
+    }
+    else quiet &= face_arg_plain(c, argv[i]);
+  }
+  return pattern && !quiet;
+}
+
 /* An argument whose reading runs nothing and cannot raise: a literal or a variable's read */
 int face_arg_plain(Compiler *c, int a) {
   switch (nt_kind(c->nt, a)) {
@@ -16165,15 +16201,32 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   /* A call whose arguments are each a literal or a variable's read raises the same way with them (NoMethodError#args):
      reading them ahead of the re-entered call, which reads them again, runs nothing twice. */
   Buf zab; memset(&zab, 0, sizeof zab);
-  int zargc = 0;
+  int zargc = 0, argov_mark = g_argov.n;
   { const int *zargv = call_args(nt, id, &zargc);
-    int plain = zargc > 0 && zargc <= 4 && nt_ref(nt, id, "block") < 0;
+    int plain = zargc > 0 && zargc <= 4 && !has_blk;
     for (int i = 0; plain && i < zargc; i++) plain = face_arg_plain(c, zargv[i]);
-    if ((zargc == 0 || plain) && !in_switch) {
+    int positional = kind == PF_STRING && !in_switch && !has_blk && zargc <= 4 && g_argov.n + zargc <= MAX_ARG_OVERRIDE;
+    for (int i = 0; positional && i < zargc; i++) {
+      NodeKind ak = nt_kind(nt, zargv[i]);
+      positional = !nt_is_nonpos_arg_kind(ak);
+    }
+    int stage = positional && pattern_args_stage(c, zargv, zargc);
+    if (stage) {
+      /* Interpolation can reassign the receiver before its kind is checked. */
+      if (!box && !arg_ran_first(recv, 0)) {
+        int th = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        emit_root_rbval(g_pre, th, rs, "\n");
+        snprintf(bx, sizeof bx, "_t%d", th);
+        rs = bx;
+      }
+      emit_args_run(c, zargv, zargc);
+    }
+    if ((zargc == 0 || plain || stage) && !in_switch) {
       zok = kind == PF_STRING ? "sp_poly_face_str_ok" : kind == PF_ARRAY ? "sp_poly_face_array_ok" :
             kind == PF_HASH ? "sp_poly_face_hash_ok" : kind == PF_ENUM ? "sp_poly_face_enum_ok" : NULL;
       NodeKind rk = nt_kind(nt, recv);
-      zhold = !box && !arg_ran_first(recv, 0) &&
+      zhold = rs != bx && !arg_ran_first(recv, 0) &&
               !((nt_is_lvar_or_ivar_read_kind(rk)) && repr_of(c, recv).kind == RK_BOXED);
       for (int i = 0; zok && i < zargc; i++) {
         if (i) buf_puts(&zab, ", ");
@@ -16187,7 +16240,6 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      argument's NameError, not FrozenError. An argument that does nothing is
      read where the row reads it; otherwise every one runs first, after the
      receiver is held. */
-  int argov0 = -1;
   if ((kind == PF_HASH || (kind == PF_ARRAY && !live_read)) && (flags & PF_MUT)) {
     int margc = 0;
     const int *margv = call_args(nt, id, &margc);
@@ -16201,7 +16253,6 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
         snprintf(bx, sizeof bx, "_t%d", th);
         rs = bx;
       }
-      argov0 = g_argov.n;
       emit_args_in_source_order(c, margv, margc, g_pre);
     }
   }
@@ -16427,7 +16478,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   if (nv >= 0) view_pop(c, nv);
   view_pop(c, fv);
   if (sv_shadow >= 0) view_pop(c, sv_shadow);
-  view_unbind(argov0 >= 0 ? argov0 : g_argov.n - 1);
+  view_unbind(argov_mark);
   const char *call = cb.p ? cb.p : "0";
   /* A typed emitter that declines the call's argument shape answers the
      unresolved gate's raise token, a poly value that never returns: hand it
@@ -21829,14 +21880,35 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
         (pty == TY_POLY && (!repr_hash_is(repr_of(c, argv[1]), TY_STRING, TY_STRING) ||
                             repr_of(c, argv[1]).kind != RK_BOXED))) {
       Buf rb; memset(&rb, 0, sizeof rb);
-      buf_puts(&rb, "sp_poly_recv_s(");
-      emit_expr(c, recv, &rb);
-      buf_printf(&rb, ", \"%s\")", name);
+      int mark = g_argov.n;
+      if (pnk == NK_InterpolatedRegularExpressionNode && g_pre && mark + argc < MAX_ARG_OVERRIDE &&
+          !nt_is_nonpos_arg_kind(nt_kind(nt, argv[1])) && pattern_args_stage(c, argv, argc)) {
+        int tr = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
+        /* compiled once, here: the arms below read the temp */
+        if (!arg_ran_first(argv[0], 0)) {
+          Buf pb; memset(&pb, 0, sizeof pb);
+          emit_regex_pat_to_buf(c, argv[0], &pb);
+          view_bind_temp(argv[0], atoi(pb.p + 2));
+          free(pb.p);
+        }
+        emit_args_run(c, argv, argc);
+        emit_face_miss_args(c, "sp_poly_face_str_ok", name, tr, argc, argv);
+        int ts = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "const char *_t%d = sp_poly_recv_s(_t%d, \"%s\"); SP_GC_ROOT(_t%d);\n", ts, tr, name, ts);
+        buf_printf(&rb, "_t%d", ts);
+      }
+      else {
+        buf_puts(&rb, "sp_poly_recv_s(");
+        emit_expr(c, recv, &rb);
+        buf_printf(&rb, ", \"%s\")", name);
+      }
       int boxed = repr_of(c, id).as_ty == TY_POLY;
       if (boxed) buf_puts(b, "sp_box_str_new(");
       str_arms_pattern(c, id, b, nt, name, argc, argv, rb.p);
       if (boxed) buf_puts(b, ")");
       free(rb.p);
+      view_unbind(mark);
       return 1;
     }
   }
