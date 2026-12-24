@@ -1,0 +1,20 @@
+1
+2
+3
+nil
+"mm value"
+"undefined method 'value' for nil"
+"undefined method 'value' for an instance of Integer"
+"undefined method 'value' for an instance of Float"
+"undefined method 'value' for an instance of String"
+"undefined method 'value' for an instance of Symbol"
+"undefined method 'value' for an instance of Array"
+"undefined method 'value' for an instance of Hash"
+"undefined method 'value' for an instance of Range"
+"undefined method 'value' for true"
+"undefined method 'value' for an instance of Object"
+"undefined method 'value' for an instance of Integer"
+"undefined method 'value' for an instance of Rational"
+"undefined method 'value' for class Node"
+"undefined method 'value' for an instance of Time"
+"undefined method 'value' for an instance of Proc"

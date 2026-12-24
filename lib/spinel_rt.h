@@ -11556,6 +11556,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_sample(sp_RbVal v) {
    result; join runs it and returns the thread (self). A non-Fiber poly returns
    nil, matching the NoMethodError gate for an unknown poly method. */
 sp_RbVal sp_poly_fiber_value(sp_RbVal v);
+sp_RbVal sp_poly_fiber_value_hooked(sp_RbVal v);
 /* Forward declarations for sp_sched.c functions used by codegen. The
    codegen emits direct symbol references (sp_Thread_join_timeout) so
    the signatures must be visible here. */

@@ -192,12 +192,27 @@ static void emit_poly_sync_ret(Compiler *c, int id, const char *expr, int is_boo
   else emit_unbox_text(c, wr.as_ty, expr, b);
 }
 
+/* Has each object a method_missing of the program's (Object's, Kernel's,
+   BasicObject's, or of a module one of them includes)? */
+static int poly_root_missing(Compiler *c) {
+  for (int i = 1; i < c->nscopes; i++)   /* (a top-level def is Object's) */
+    if (c->scopes[i].class_id < 0 && c->scopes[i].name && sp_streq(c->scopes[i].name, "method_missing")) return 1;
+  static const char *const roots[] = { "Object", "Kernel", "BasicObject" };
+  for (int i = 0; i < 3; i++) {
+    int k = comp_class_at_ruby_path(c, roots[i]);
+    if (k >= 0 && cplan_mm_owner(c, -1, k, 0).hook >= 0) return 1;
+  }
+  return 0;
+}
 static int emit_poly_zero_direct(Compiler *c, int id, int recv, int argc, const PolyBuiltinRow *row, Buf *b) {
   if (argc != 0 || poly_ostruct_member_call(c, id)) return 0;
   Repr wr = repr_of(c, id);
   int is_bool = (row->flags & PBMF_BOOL) != 0;
   if (is_bool && wr.kind == RK_BOXED) buf_puts(b, "sp_box_bool(");
-  buf_printf(b, "%s(", row->fn); emit_expr(c, recv, b); buf_puts(b, ")");
+  const char *fn = row->fn;
+  /* (`value`'s NoMethodError would pass over the program's hook, which this fallback cannot run) */
+  if (sp_streq(fn, "sp_poly_fiber_value") && poly_root_missing(c)) fn = "sp_poly_fiber_value_hooked";
+  buf_printf(b, "%s(", fn); emit_expr(c, recv, b); buf_puts(b, ")");
   if (is_bool && wr.kind == RK_BOXED) buf_puts(b, ")");
   return 1;
 }

@@ -25410,6 +25410,17 @@ sp_RbVal sp_poly_fiber_value(sp_RbVal v) {
      any other exception fails there as the call does */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)) && v.v.p)
     return sp_exc_throw_value_acc((sp_Exception *)v.v.p);
+  sp_raise_nomethod(sp_nomethod_msg_args("value", v, 0, NULL));
+  return sp_box_nil();
+}
+
+/* The same where the program has a method_missing for each object: a
+   receiver with no `value` of its own answers nil, and nil still raises. */
+sp_RbVal sp_poly_fiber_value_hooked(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL ||
+      (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_THREAD || v.cls_id == SP_BUILTIN_FIBER ||
+                               v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))))
+    return sp_poly_fiber_value(v);
   return sp_box_nil();
 }
 
