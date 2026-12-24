@@ -714,6 +714,7 @@ static const char *sp_poly_time_display(sp_RbVal v, int inspect, size_t *length)
 }
 /* the hooks the generated unit installs for this unit (SP_INSTALL_HOOK) */
 sp_user_binop_fn sp_user_binop_hook_lib;
+int sp_prim_eqq_open;
 sp_user_binop_fn sp_user_eql_hook_lib;
 sp_user_coerce_fn sp_user_coerce_hook_lib;
 sp_obj_cmp_fn sp_obj_cmp_hook_lib;

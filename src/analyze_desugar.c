@@ -18751,6 +18751,32 @@ static int interp_to_s_of(Compiler *c, NodeTable *nt, int expr) {
   c->nscope[tsc] = c->nscope[expr];
   return tsc;
 }
+static int nil_def_in_place(Compiler *c, const char *cls, const char *name);
+/* "#{nil}" where a reopening of NilClass defines to_s: the call is written ahead of the load record, which tells whether
+   it may run before the def. */
+int desugar_interp_nil_to_s(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count, reopened = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, id) {
+    int cp = nt_ref(nt, id, "constant_path");
+    reopened |= cp >= 0 && nt_str(nt, cp, "name") && sp_streq(nt_str(nt, cp, "name"), "NilClass");
+  }
+  if (!reopened || !nil_def_in_place(c, "NilClass", "to_s")) return 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_EmbeddedStatementsNode) continue;
+    int st = nt_ref(nt, id, "statements"), bn = 0;
+    const int *body = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
+    if (bn < 1 || nt_kind(nt, body[bn - 1]) != NK_NilNode) continue;
+    int *nb = sp_xmalloc(sizeof *nb * (size_t)bn);
+    memcpy(nb, body, sizeof *nb * (size_t)bn);
+    nb[bn - 1] = fwd_new_call(nt, body[bn - 1], "to_s", -1);
+    nt_node_set_arr(nt, st, "body", nb, bn);
+    free(nb);
+    changed = 1;
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 int desugar_interp_reopened_to_s(Compiler *c) {
   if (g_infer_optimistic) return 0;
   int own[NOWN];
@@ -66411,10 +66437,102 @@ int desugar_eval_block_self_param(Compiler *c) {
   }
   return changed;
 }
+/* The statement of a file's top level the reopening of cls (a class body, a class_eval's block) around node def is,
+   -1 where def is in none; *direct: def is a statement of that body, and the reopening one of the top level */
+static int nil_reopening_of(Compiler *c, const char *cls, int def, int *direct) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int p = par && def < nt->count ? par[def] : -1, body = p;
+  for (; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    int at = -1, of = -1;
+    if (k == NK_ClassNode) { at = p; of = nt_ref(nt, p, "constant_path"); }
+    else if (k == NK_BlockNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode && is_class_eval_family(nt_str(nt, par[p], "name"))) {
+      at = par[p]; of = nt_ref(nt, at, "receiver");
+    }
+    else if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return -1;
+    if (at < 0) continue;
+    if (of < 0 || !nt_str(nt, of, "name") || !sp_streq(nt_str(nt, of, "name"), cls)) return -1;
+    *direct = nt_ref(nt, p, "body") == body && par[at] >= 0 && par[par[at]] >= 0 && nt_kind(nt, par[par[at]]) == NK_ProgramNode;
+    return at;
+  }
+  return -1;
+}
+/* The method name statement st defines: a def's, a literal define_method's or an alias's; NULL for another */
+static const char *bce_defined_name(const NodeTable *nt, int st) {
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode) return nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+  if (k == NK_AliasMethodNode) return vis_arg_name(nt, nt_ref(nt, st, "new_name"));
+  int an = 0; const int *av = k == NK_CallNode ? nt_call_args(nt, st, &an) : NULL;
+  const char *nm = an ? nt_str(nt, st, "name") : NULL;
+  return is_define_method_name(nm) || is_alias_method_name(nm) ? vis_arg_name(nt, av[0]) : NULL;
+}
+/* Is name a builtin method of nil, or true's or false's == or ===, that the program gives cls by definitions which each stand in a reopening at the
+   top level, and which nothing takes away? Whether such a one has run is told at run time (lr_nil_timed). */
+static int nil_def_in_place_walk(Compiler *c, const char *cls, const char *name) {
+  static const NodeKind kinds[] = { NK_DefNode, NK_AliasMethodNode, NK_CallNode };
+  const NodeTable *nt = c->nt;
+  int found = 0;
+  NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+    int n = 0; const int *v = nt_arr(nt, id, "names", &n);
+    for (int i = 0; i < n; i++) { const char *g = vis_arg_name(nt, v[i]); if (!g || sp_streq(g, name)) return 0; }
+  }
+  for (size_t k = 0; k < sizeof kinds / sizeof *kinds; k++)
+    NT_FOREACH_KIND(nt, kinds[k], id) {
+      const char *nm = kinds[k] == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+      if (nm && (is_undef_method_name(nm) || is_remove_method_name(nm) || is_send_family(nm))) {
+        int n = 0, i = 0; const int *v = nt_call_args(nt, id, &n);
+        if (is_send_family(nm)) {
+          const char *sent = n ? vis_arg_name(nt, v[0]) : NULL;
+          if (!is_undef_method_name(sent) && !is_remove_method_name(sent)) continue;
+          i = 1;
+        }
+        for (; i < n; i++) { const char *g = vis_arg_name(nt, v[i]); if (!g || sp_streq(g, name)) return 0; }
+        continue;
+      }
+      const char *dn = bce_defined_name(nt, id);
+      int direct = 0;
+      if (!dn || !sp_streq(dn, name) || nil_reopening_of(c, cls, id, &direct) < 0) continue;
+      if (!direct) return 0;
+      found = 1;
+    }
+  return found;
+}
+/* nil_def_in_place_walk's results for the names one pass has asked about; n is -1 outside such a pass */
+static struct { int n; char cls[64][12], name[64][40]; signed char in_place[64]; } nil_places = { .n = -1 };
+static int nil_def_in_place(Compiler *c, const char *cls, const char *name) {
+  int n = nil_places.n, lo, hi;
+  if (sp_streq(cls, "NilClass") ? !nil_builtin_arity(name, &lo, &hi) : !sp_streq(name, "==") && !sp_streq(name, "===")) return 0;
+  for (int i = 0; i < n; i++)
+    if (sp_streq(nil_places.name[i], name) && sp_streq(nil_places.cls[i], cls)) return nil_places.in_place[i];
+  int in_place = nil_def_in_place_walk(c, cls, name);
+  if (n >= 0 && n < 64 && strlen(cls) < sizeof nil_places.cls[0] && strlen(name) < sizeof nil_places.name[0]) {
+    strcpy(nil_places.cls[n], cls);
+    strcpy(nil_places.name[n], name);
+    nil_places.in_place[n] = (signed char)in_place;
+    nil_places.n++;
+  }
+  return in_place;
+}
+/* Is st a `NilClass.class_eval { }` (or TrueClass's or FalseClass's) at the top level whose block holds such definitions alone? */
+static int bce_nil_in_place(Compiler *c, int st) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, st, "receiver"), blk = nt_ref(nt, st, "block"), n = 0;
+  const char *cls = recv >= 0 ? nt_str(nt, recv, "name") : NULL;
+  if (blk < 0 || !cls || (!sp_streq(cls, "NilClass") && !is_boolean_class_name(cls))) return 0;
+  int body = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    const char *dn = bce_defined_name(nt, bb[i]);
+    if (!dn || !nil_def_in_place(c, cls, dn)) return 0;
+  }
+  return n > 0;
+}
 int desugar_builtin_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   changed |= bce_unwrap_defs(c, n0);
+  nil_places.n = 0;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_ProgramNode) continue;
     int stmts = nt_ref(nt, id, "statements"), bn = 0;
@@ -66437,6 +66555,7 @@ int desugar_builtin_class_eval(Compiler *c) {
       for (int q = 0; q < ncalls; q++) {
         int st = calls[q], is_mod = 0, an = 0, blk = nt_ref(nt, st, "block");
         if (nt_kind(nt, st) != NK_CallNode || gone[st] || nt_safe_nav(nt, st)) continue;
+        if (bce_nil_in_place(c, st)) continue;   /* (its file's own turn rewrites it where it stands) */
         (void)nt_call_args(nt, st, &an);
         if (an || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0 || an_block_captures(nt, blk, 0)) continue;
         int recv = nt_ref(nt, st, "receiver");
@@ -66473,6 +66592,7 @@ int desugar_builtin_class_eval(Compiler *c) {
         snprintf(dn, sizeof dn, "%s", nt_str(nt, bb2[bn2 - 1], "name"));
         nt_node_reset_keep_loc(nt, st, "SymbolNode");
         nt_node_set_str(nt, st, "value", dn);
+        for (int i = 0; i < bn2; i++) nt_node_set_int(nt, bb2[i], "bce_hoisted", 1);
         hoist[nh++] = rn;
         changed = 1;
       }
@@ -66495,6 +66615,7 @@ int desugar_builtin_class_eval(Compiler *c) {
     }
   }
   if (changed) comp_grow_node_arrays(c);
+  nil_places.n = -1;
   return changed;
 }
 

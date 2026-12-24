@@ -4702,7 +4702,9 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
 /* Emit `<value-node> === _t<scrut>`, for a value whose === is ==, as a C
    boolean, dispatching on the scrutinee's static type (poly: rb_equal with
    the value boxed). The value is the receiver, so it is the left operand. */
+static int emit_reopened_eqq_test(Compiler *c, int node, int t, TyKind pt, const char *fn, Buf *b);
 static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
+  if (emit_reopened_eqq_test(c, valnode, t, pt, "sp_poly_case_eq", b)) return;
   /* Object#=== is rb_equal: a pin holding the very object the subject holds
      matches before its == runs. A Float's === is its ==, so a NaN pin still
      matches no NaN (the _nan_apart form) */
@@ -5360,6 +5362,7 @@ static int case_oint_labels_typed(Compiler *c, const int *whens, int nw) {
     for (int j = 0; j < wc; j++) {
       int n = conds[j];
       NodeKind k = nt_kind(nt, n);
+      if (k == NK_NilNode && const_eqq_reopened(c, n)) return 0;
       if (k == NK_NilNode || case_int_label(nt, n)) continue;
       if (k != NK_RangeNode || repr_of(c, n).as_ty != TY_RANGE) return 0;
       int lo = nt_ref(nt, n, "left"), hi = nt_ref(nt, n, "right");
@@ -5398,6 +5401,46 @@ static int g_pm_sentinel_t = -1;
 static int case_subject_oint(int t, TyKind pt, char *oref, size_t cap) {
   if (!oint_kind(pt) || (t != g_pm_sentinel_t && t != g_case_scrut_oint)) return 0;
   snprintf(oref, cap, "_o%d", t);
+  return 1;
+}
+
+/* `_t<t>` (the subject, or a pattern's element) boxed, its nil flag read */
+static void emit_case_subject_boxed(Compiler *c, int t, TyKind pt, Buf *b) {
+  char ref[24]; snprintf(ref, sizeof ref, "_t%d", t);
+  if (case_subject_oint(t, pt, ref, sizeof ref)) buf_printf(b, "%s(%s)", oint_box(pt), ref);
+  else if (pt == TY_POLY) buf_puts(b, ref);
+  else if (pt == TY_NIL) buf_puts(b, "sp_box_nil()");
+  else emit_boxed_text(c, pt, ref, b);
+}
+/* A nil, true or false as the pattern of `_t<t>`, beside an == the program gives its class: that == is asked. fn is the
+   run-time test, sp_poly_case_eq_lit for a label of a `case` of literals alone. */
+static int emit_reopened_eqq_test(Compiler *c, int node, int t, TyKind pt, const char *fn, Buf *b) {
+  if (!const_eqq_reopened(c, node)) return 0;
+  buf_printf(b, "%s(", fn); emit_boxed(c, node, b);
+  buf_puts(b, ", "); emit_case_subject_boxed(c, t, pt, b); buf_puts(b, ")");
+  return 1;
+}
+/* Are the labels of the `case` being emitted all literals CRuby looks up in a table? (case_table_labels) */
+static int g_case_table;
+static int case_table_labels(Compiler *c, const int *whens, int nw) {
+  const NodeTable *nt = c->nt;
+  if (!prim_reopened_eq(c, TY_NIL, -1) && !prim_reopened_eq(c, TY_BOOL, -1)) return 0;
+  /* (an === of the program on one of the classes turns the table off) */
+  static const int cores[] = { CORE_NILCLASS, CORE_TRUECLASS, CORE_FALSECLASS, CORE_INTEGER, CORE_FLOAT, CORE_SYMBOL, CORE_STRING };
+  for (size_t i = 0; i < sizeof cores / sizeof *cores; i++) {
+    int k = comp_core_class(c, cores[i]);
+    MethodLookup ml = { .def_class = -1 };
+    if (k >= 0 && call_target(c, -1, k, "===", CT_METHODS, &ml) >= 0 && ml.def_class == k) return 0;
+  }
+  for (int w = 0; w < nw; w++) {
+    int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
+    for (int j = 0; j < wc; j++)
+      switch (nt_kind(nt, conds[j])) {
+        case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode:
+        case NK_SymbolNode: case NK_StringNode: break;
+        default: return 0;
+      }
+  }
   return 1;
 }
 
@@ -6093,6 +6136,7 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
     }
   }
   /* nil / true / false literal patterns */
+  if ((pk == NK_NilNode || pk == NK_TrueNode || pk == NK_FalseNode) && emit_reopened_eqq_test(c, pat, t, pt, "sp_poly_case_eq", b)) return 1;
   if (pk == NK_NilNode) {
     if (pt == TY_POLY) buf_printf(b, "(_t%d.tag == SP_TAG_NIL)", t);
     else if (t == g_pm_sentinel_t) {
@@ -9327,6 +9371,7 @@ static void when_pre_close(WhenPre *wp, Buf *b) {
   free(wp->pre.p);
 }
 static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
+  if (emit_reopened_eqq_test(c, cond, t, pt, g_case_table ? "sp_poly_case_eq_lit" : "sp_poly_case_eq", b)) return 1;
   int reidx = re_lit_index(c, cond);
   /* A when expression known to return nil still runs for its effects.
      Compare the subject's nil flag or sentinel, never its value with 0. */
@@ -9612,9 +9657,9 @@ static void case_arm_stmts(Compiler *c, int stmts, Buf *b, int indent, int tail)
   if (tail) emit_stmts_tail(c, stmts, b, indent); else emit_stmts(c, stmts, b, indent);
 }
 static void emit_case_as(Compiler *c, int id, Buf *b, int indent, int tail) {
-  int sso = g_case_scrut_oint;
+  int sso = g_case_scrut_oint, st = g_case_table;
   emit_case_in(c, id, b, indent, tail);
-  g_case_scrut_oint = sso;
+  g_case_scrut_oint = sso; g_case_table = st;
 }
 static void emit_case(Compiler *c, int id, Buf *b, int indent) {
   emit_case_as(c, id, b, indent, 0);
@@ -9624,6 +9669,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
   int pred = nt_ref(nt, id, "predicate");
   int nw = 0;
   const int *whens = nt_arr(nt, id, "conditions", &nw);
+  g_case_table = case_table_labels(c, whens, nw);
   int else_clause = nt_ref(nt, id, "else_clause");
 
   int t = -1, th = -1;
@@ -10149,9 +10195,9 @@ static void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int res_oi
 void emit_case_expr(Compiler *c, int id, Buf *b);
 static void emit_case_expr_in(Compiler *c, int id, Buf *b);
 void emit_case_expr(Compiler *c, int id, Buf *b) {
-  int sso = g_case_scrut_oint;
+  int sso = g_case_scrut_oint, st = g_case_table;
   emit_case_expr_in(c, id, b);
-  g_case_scrut_oint = sso;
+  g_case_scrut_oint = sso; g_case_table = st;
 }
 static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -10164,6 +10210,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
   int pred = nt_ref(nt, id, "predicate");
   int nw = 0;
   const int *whens = nt_arr(nt, id, "conditions", &nw);
+  g_case_table = case_table_labels(c, whens, nw);
   int else_c = nt_ref(nt, id, "else_clause");
   int cr = ++g_tmp;
   int res_o = cond_res_oint(c, id, rt);

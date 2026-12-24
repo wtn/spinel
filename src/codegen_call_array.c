@@ -3739,6 +3739,22 @@ static int emit_rangesub_set(Compiler *c, int id, TyKind rt, Buf *b) {
   return 1;
 }
 
+/* `x == y` on an Array or Hash subclass instance that may be nil, beside a NilClass#== of the program: the boxed pair is
+   asked, as != asks it (emit_case_eq_call) */
+static int emit_arysub_nil_eq(Compiler *c, int id, int recv, TyKind rt, Buf *b) {
+  int argc = 0;
+  const int *argv = nt_call_args(c->nt, id, &argc);
+  if (argc != 1 || !ty_is_object(rt) || !nt_name_is(c->nt, id, SYM_EQ) || nt_safe_nav(c->nt, id) || cplan_builtin_call(c, id) ||
+      nt_ref(c->nt, id, "block") >= 0 || nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  Repr rr = repr_of(c, recv);
+  if (rr.kind == RK_BOXED || !rr.may_nil || view_nil_tested(c, recv) || !comp_ary_kind(c, ty_object_class(rt)) || !prim_reopened_eq(c, TY_NIL, -1) ||
+      !elab_prim_eqq_plain(c, CORE_NILCLASS)) return 0;
+  int ta = ++g_tmp, tb = ++g_tmp;
+  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, ta, " ", b);
+  buf_printf(b, "sp_RbVal _t%d = ", tb); emit_boxed(c, argv[0], b);
+  buf_printf(b, repr_of(c, id).kind == RK_BOXED ? "; sp_poly_eq_value(_t%d, _t%d, 0); })" : "; sp_poly_eq_op(_t%d, _t%d); })", ta, tb);
+  return 1;
+}
 int emit_arysub_call(Compiler *c, int id, Buf *b) {
   if (!c->has_arysub) return 0;
   if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) return 0;
@@ -3746,6 +3762,7 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
   if (ka >= 0 && comp_ty_arysub_array(c, repr_as_ty(c, ka))) { emit_expr(c, ka, b); return 1; }
   int recv = nt_ref(c->nt, id, "receiver");
   TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
+  if (emit_arysub_nil_eq(c, id, recv, rt, b)) return 1;
   if (emit_strsub_self_class(c, id, recv, rt, b)) return 1;
   /* the view below retypes the call as the Array's own: a name that answers
      its oint there (last, pop, ...) is plain to the consumer outside the

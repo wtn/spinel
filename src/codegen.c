@@ -24237,11 +24237,16 @@ static int root_guard_any_op(Compiler *c) {
   for (const char *const *op = guard_cmp_ops(); *op; op++) if (root_guard_marked(c, *op)) return 1;
   return 0;
 }
+/* Does the operator table ask op of a primitive's class k: ==, and nil's, true's and false's === (sp_poly_case_eq)? */
+static int prim_hook_op(Compiler *c, int k, const char *op) {
+  const char *kn = c->classes[k].name;
+  return sp_streq(op, "==") || (sp_streq(op, "===") && (sp_streq(kn, "NilClass") || is_boolean_class_name(kn)));
+}
 static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uops,
                                const char *bcase, const char *bself, int str_reopen, int prim) {
   for (int u = 0; uops[u]; u++) {
     if (str_reopen && !sp_streq(uops[u], "<<") && !sp_streq(uops[u], "==")) continue;
-    if (prim && !sp_streq(uops[u], "==")) continue;
+    if (prim && !prim_hook_op(c, k, uops[u])) continue;
     int defcls = -1;
     int mi = user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen && sp_streq(uops[u], "<<"), &defcls);
     if (mi < 0) continue;
@@ -24346,7 +24351,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     int any = 0;
     for (int u = 0; uops[u] && !any; u++) {
       if (str_reopen && !sp_streq(uops[u], "<<") && !sp_streq(uops[u], "==")) continue;
-      if (prim && !sp_streq(uops[u], "==")) continue;
+      if (prim && !prim_hook_op(c, k, uops[u])) continue;
       if (user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen && sp_streq(uops[u], "<<"), NULL) >= 0) any = 1;
     }
     if (!any && derive_eq && !bcase && user_op_derive_eq_scope(c, k, NULL, NULL, NULL) >= 0) any = 1;
@@ -25525,6 +25530,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   emit_cmp_exc_open(c, b);
   if (g_cgp.has_user_binop)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_binop_hook, sp_user_binop_dispatch);\n");
+    int eqq = (elab_prim_eqq_plain(c, CORE_NILCLASS) ? 1 : 0) | (elab_prim_eqq_plain(c, CORE_TRUECLASS) ? 2 : 0) | (elab_prim_eqq_plain(c, CORE_FALSECLASS) ? 4 : 0);
+    if (eqq) buf_printf(b, "  sp_prim_eqq_open = %d;\n", eqq);
   if (program_has_user_eql(c))
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_eql_hook, sp_user_eql_dispatch);\n");
   if (g_cgp.has_user_aset)
@@ -33393,6 +33400,15 @@ int ne_negates_reopened_eq(Compiler *c, int id, int recv, TyKind rt) {
   Repr rr = repr_of(c, recv);
   if (rt == TY_NIL || rr.kind == RK_BOXED || !(rr.may_nil || repr_has_opt(c, recv))) return 0;
   return prim_reopened_eq(c, TY_NIL, id) && (ty_is_object(rt) || cplan_user(c, id).mi < 0);
+}
+/* Is node, a nil, true or false as the pattern of an ===, one whose === runs the == of the program's NilClass,
+   TrueClass or FalseClass (sp_poly_case_eq)? */
+int const_eqq_reopened(Compiler *c, int node) {
+  NodeKind k = nt_kind(c->nt, node);
+  Repr r = repr_of(c, node);
+  if (r.kind == RK_BOXED) return 0;
+  TyKind t = k == NK_NilNode || r.as_ty == TY_NIL ? TY_NIL : r.as_ty == TY_BOOL ? TY_BOOL : TY_UNKNOWN;
+  return t != TY_UNKNOWN && prim_reopened_eq(c, t, -1);
 }
 static int class_has_user_binop(Compiler *c, int k) {
   /* a reopened Time, Range or String is instantiated by the runtime itself, and

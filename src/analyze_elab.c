@@ -13384,10 +13384,42 @@ static int lr_core_own_known(Compiler *c, int a, const char *n) {
   if (!cn || is_object_base_name(cn) || sp_streq(cn, "Module") || sp_streq(cn, "Class")) return 0;
   return builtin_method_known(cn, n) && !builtin_object_method_known(n);
 }
+/* Is h the history of a builtin method of nil (NilClass's own, or Object's ==) whose versions are each made by a
+   def, a define_method or an alias that surely runs at one point of the load? Such a one is late as a core class's own
+   is; a name a condition or a body gives, or that is taken away, is not */
+static int lr_nil_timed(Compiler *c, const LrHist *h) {
+  int lo, hi, n = 0;
+  if (h->b || h->a < 0 || h->a != comp_core_class(c, CORE_NILCLASS) || !nil_builtin_arity(h->name, &lo, &hi)) return 0;
+  for (int j = 0; j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->kind == LR_VIS) continue;
+    if ((v->kind != LR_DEF && v->kind != LR_DEFINE_METHOD && v->kind != LR_ALIAS) || v->may || v->body || v->unplaced) return 0;
+    n++;
+  }
+  return n > 0;
+}
+int elab_prim_eqq_plain(Compiler *c, int core) {
+  static const char *const names[] = { "==", "===" };
+  int k = comp_core_class(c, core), n = 0;
+  for (int i = 0; k >= 0 && i < 2; i++) {
+    const LrHist *h = lr_hist(elab_fresh(c), k, 0, names[i], 0);
+    for (int j = 0; h && j < h->n; j++) {
+      const LrDef *v = &h->v[j];
+      if ((v->kind != LR_DEF && v->kind != LR_DEFINE_METHOD) || v->may || v->body || v->unplaced || nt_int(c->nt, v->node, "bce_hoisted", 0)) return 0;
+      n++;
+    }
+  }
+  return n > 0;
+}
+int elab_nil_timed(Compiler *c, const char *name) {
+  int k = comp_core_class(c, CORE_NILCLASS);
+  const LrHist *h = k >= 0 ? lr_hist(elab_fresh(c), k, 0, name, 0) : NULL;
+  return h && lr_nil_timed(c, h);
+}
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
-  int str_reader = !cside && h->a >= 0 && ((h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name)) || lr_core_own_known(c, h->a, x->name));
+  int str_reader = !cside && h->a >= 0 && ((h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name)) || lr_core_own_known(c, h->a, x->name) || lr_nil_timed(c, h));
   const LrDef *fv = lr_first_version(h);
   if (!fv) return 0;
   /* (a class side's body word: a reader of the name reads its cells or bars the word, lr_cside_unfollowed, so a

@@ -13666,6 +13666,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     }
   }
   { TyKind kr; if (infer_kernel_row(c, id, name, argc, argv, &kr)) return kr; }
+  /* (boxed beside a NilClass#== of another type, on an Array or Hash subclass too) */
+  if (c->has_arysub && recv >= 0 && argc == 1 && sp_streq(name, "==") && elab_prim_eqq_plain(c, CORE_NILCLASS)) {
+    TyKind nrt = infer_type(c, recv), nbt;
+    if (cplan_nil_object_eq_boxed(c, id, name, nrt) && infer_nil_scalar_call(c, id, nt, name, recv, nrt, &nbt)) return nbt;
+  }
   { TyKind ar; if (infer_arysub_call(c, id, &ar)) return ar; }   /* Array's, on an Array subclass (#7449) */
 
   /* Array#to_a and #to_ary answer the receiver itself, and a boxed typed

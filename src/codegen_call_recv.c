@@ -2669,7 +2669,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       snprintf(idx, sizeof idx, "_t%d", ti);
       snprintf(arr, sizeof arr, "_t%d", ta);
       /* a literal nil is only there where the array ever held one */
-      int nil_guard = cat == TY_NIL && elem_nil_sentinel(c, recv, rt);
+      int nil_guard = cat == TY_NIL && elem_nil_sentinel(c, recv, rt) && (sp_streq(name, "count") || !const_eqq_reopened(c, argv[0]));
       if (nil_guard) buf_printf(b, " if (sp_%sArray_may_nil(_t%d)) {", k, ta);
       buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++)", ti, ti, k, ta, ti);
       if (sp_streq(name, "count")) {

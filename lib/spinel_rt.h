@@ -14749,6 +14749,7 @@ sp_bool sp_range_cover_val(sp_Range *r, sp_RbVal x);
    sp_tu_init when the program carries it); Regexp matches a String; a Range
    covers numerics; everything else is value equality. */
 static sp_RbVal sp_poly_case_eq_callable(sp_RbVal pat, sp_RbVal e);   /* defined below */
+extern int sp_prim_eqq_open;   /* 1 nil, 2 true, 4 false: the class's == and === of the program are asked where the value is a pattern (codegen_program) */
 static SP_O0_INLINE sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
   /* a Proc, a Method or a curried Proc is called with the value */
   if (pat.tag == SP_TAG_OBJ && pat.v.p &&
@@ -14793,6 +14794,16 @@ static SP_O0_INLINE sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
     sp_RbVal r = sp_user_binop_hook("===", upat, e, &h);
     if (h) return sp_poly_truthy(r);
   }
+  /* (nil's, true's and false's === is the program's own, else identity and the == it gives their class) */
+  if (SP_UNLIKELY(pat.tag == SP_TAG_NIL || pat.tag == SP_TAG_BOOL) && sp_user_binop_hook &&
+      (sp_prim_eqq_open & (pat.tag == SP_TAG_NIL ? 1 : pat.v.b ? 2 : 4))) {
+    sp_RbVal pa = pat;
+    pa.cls_id = pat.tag == SP_TAG_NIL ? SP_PRIM_CID_NIL : pat.v.b ? SP_PRIM_CID_TRUE : SP_PRIM_CID_FALSE;
+    sp_bool h = FALSE;
+    sp_RbVal r = sp_user_binop_hook("===", pa, e, &h);
+    if (h) return sp_poly_truthy(r);
+    return sp_poly_eq(pat, e) || sp_poly_eq_op(pat, e);
+  }
   /* Equality reads String handles directly; a program's == keeps its
      original argument when Object#=== calls it. */
   return sp_poly_rb_equal_nan_apart(pat, e);
@@ -14825,6 +14836,11 @@ static SP_O0_INLINE sp_bool sp_poly_case_eq_match(sp_RbVal pat, sp_RbVal e) {
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX)
     return sp_re_case_eq((mrb_regexp_pattern *)pat.v.p, e);
   return sp_poly_case_eq(pat, e);
+}
+/* a nil, true or false label of a `case` whose labels are all literals: CRuby looks a String, a Symbol, a number, nil,
+   true or false up in a table of the labels, and asks === of another subject alone */
+static SP_O0_INLINE SP_UNUSED sp_bool sp_poly_case_eq_lit(sp_RbVal pat, sp_RbVal e) {
+  return e.tag != SP_TAG_OBJ && e.tag != SP_TAG_CLASS ? sp_poly_eq(pat, e) : !sp_rbval_is_string(e) && sp_poly_case_eq(pat, e);
 }
 static SP_O0_INLINE sp_PolyArray *sp_poly_slice_groups(sp_RbVal arr, sp_RbVal pat, int after) {
   /* The pattern is read on every element while the loop below allocates a

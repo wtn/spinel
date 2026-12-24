@@ -160,6 +160,7 @@ int builtin_method_fixed_any(const char *m);
 const char *builtin_method_params(const char *owner, const char *m, int *in_c);
 int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,
                              const char **lo_exp, const char **hi_exp);
+int nil_builtin_arity(const char *m, int *min, int *max);   /* the counts nil's builtin method m takes: NilClass's own, or Object's ==; 0 for another name */
 int builtin_class_arity_spec_blk(const char *cls, const char *m, int *min, int *max,
                                  const char **lo_exp, const char **hi_exp);
 int builtin_class_arity_unproved(const char *cls, const char *m);

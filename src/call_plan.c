@@ -1122,6 +1122,12 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
   int in_clo = cplan_root_keeps_builtin(c, call, cls, name);
   int rci = comp_core_class(c, root);
   int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1;
+  /* NilClass's version entry tells at run time whether the def has run */
+  if (mi >= 0 && root == CORE_NILCLASS && c->scopes[mi].class_id == rci && c->scopes[mi].entry == ENTRY_DISPATCH &&
+      elab_nil_timed(c, name)) {
+    cplan_set(p, mi, rci, UC_REOPEN, CP_DIRECT);
+    return;
+  }
   /* (...but not where the record proves the root's def, or an alias of a method to the name, the one version the call
      meets wherever it runs (cplan_window_version): a closure made once it has run, which nothing removes, runs after
      it. A def of
@@ -13764,6 +13770,9 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
         int ici = comp_core_class(c, CORE_IO);
         if (ici >= 0 && ici != bci) ct_class_and_descendants(c, id, nm, ici, 0, fn, arg);
       }
+      /* (a value that may be nil runs NilClass's) */
+      int nlc = comp_core_class(c, CORE_NILCLASS);
+      if (nlc >= 0 && nlc != bci) fn(c, id, nm, nlc, 0, arg);
     }
   }
   else {
@@ -27695,7 +27704,8 @@ static int ver_range_each(Compiler *c, int cls, int sg, const char *name) {
    arguments, by CRuby's arity table? */
 static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, int ar) {
   const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL;
-  int a = 0;
+  int a = 0, lo, hi;
+  if (root && sp_streq(root, "NilClass") && elab_nil_timed(c, name)) return nil_builtin_arity(name, &lo, &hi) && ar >= lo && ar <= hi;
   if (!root || is_object_base_name(root) || !builtin_method_arity(root, name, &a)) return 0;
   return a == ar || (a < 0 && ar >= -a - 1);
 }
@@ -32083,7 +32093,8 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
       const char *kn = c->classes[k].name;
       int breopen = kn && is_builtin_reopen(kn);
       if (breopen && !is_range_or_time_class(kn) && !sp_streq(kn, "MatchData") && !(is_string_class_name(kn) && sp_streq(op, "<<")) &&
-          !((sp_streq(kn, "Hash") || sp_streq(kn, "Array")) && sp_streq(op, "<=>"))) continue;
+          !((sp_streq(kn, "Hash") || sp_streq(kn, "Array")) && sp_streq(op, "<=>")) &&
+          !((sp_streq(kn, "NilClass") || is_boolean_class_name(kn)) && (sp_streq(op, "==") || sp_streq(op, "===")))) continue;
       int nv = hook_versions(c, k, op, vs, VER_MAX_ARMS);
       if (nv < 1) continue;
       int ns = elab_instance_span(c, k, op, ds, VER_MAX_ARMS);
