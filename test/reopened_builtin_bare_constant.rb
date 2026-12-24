@@ -143,3 +143,13 @@ class Socket
 end
 p Process.uptime_raw == (defined?(Process::CLOCK_UPTIME_RAW) ? Process::CLOCK_UPTIME_RAW : 7)
 p Socket.ccitt == (defined?(Socket::AF_CCITT) ? Socket::AF_CCITT : 8)
+
+# the builtin's own where the system has the name, whatever the program writes at the top
+CLOCK_REALTIME = "mine"
+CLOCK_UPTIME_RAW_APPROX = "mine too"
+module Process
+  def self.realtime = CLOCK_REALTIME.class
+  def self.approx = [CLOCK_UPTIME_RAW_APPROX, defined?(CLOCK_UPTIME_RAW_APPROX)]
+end
+p Process.realtime
+p Process.approx == [defined?(Process::CLOCK_UPTIME_RAW_APPROX) ? Process::CLOCK_UPTIME_RAW_APPROX : "mine too", "constant"]

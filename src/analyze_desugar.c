@@ -24799,6 +24799,36 @@ static void rbc_gather_writes(const NodeTable *nt, const int *par, SpStrSet *nam
    write of the program can reach the read: one of the name in a scope the
    lexical lookup reaches first, a qualified one, or one whose name or text is
    not known. */
+/* `NM` in a reopened Process or Socket, where the program writes NM too: read becomes
+   `defined?(Own::NM) ? Own::NM : NM`, for a system that lacks Own's. 0 where no node was made. */
+static int rbc_either_read(NodeTable *nt, int read, const char *own) {
+  int path[2], recv[2];
+  for (int k = 0; k < 2; k++) {
+    recv[k] = fwd_new_node_like(nt, read, "ConstantReadNode");
+    path[k] = fwd_new_node_like(nt, read, "ConstantPathNode");
+  }
+  int bare = fwd_new_node_like(nt, read, "ConstantReadNode"), pred = fwd_new_node_like(nt, read, "DefinedNode");
+  int then = fwd_new_node_like(nt, read, "StatementsNode"), other = fwd_new_node_like(nt, read, "StatementsNode");
+  int els = fwd_new_node_like(nt, read, "ElseNode");
+  if (els < 0) return 0;
+  for (int k = 0; k < 2; k++) {
+    nt_node_set_str(nt, recv[k], "name", own);
+    nt_node_set_int(nt, recv[k], "root_anchored", 1);
+    nt_node_set_str(nt, path[k], "name", nt_str(nt, read, "name"));
+    nt_node_set_ref(nt, path[k], "parent", recv[k]);
+  }
+  nt_node_set_str(nt, bare, "name", nt_str(nt, read, "name"));
+  nt_node_set_ref(nt, pred, "value", path[0]);
+  nt_node_set_arr(nt, then, "body", &path[1], 1);
+  nt_node_set_arr(nt, other, "body", &bare, 1);
+  nt_node_set_ref(nt, els, "statements", other);
+  nt_node_set_type(nt, read, "IfNode");
+  nt_node_set_ref(nt, read, "predicate", pred);
+  nt_node_set_ref(nt, read, "statements", then);
+  nt_node_set_ref(nt, read, "subsequent", els);
+  return 1;
+}
+
 void desugar_reopened_builtin_constants(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -24810,6 +24840,7 @@ void desugar_reopened_builtin_constants(Compiler *c) {
   int *reads = sp_xmalloc(sizeof(int) * (size_t)n0);
   const char **owns = sp_xmalloc(sizeof(char *) * (size_t)n0);
   int nr = 0;
+  unsigned char *either = sp_xcalloc((size_t)n0, 1);
   NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || nt_int(nt, id, "root_anchored", 0) || sp_strset_has(&set, nm)) continue;
@@ -24828,8 +24859,15 @@ void desugar_reopened_builtin_constants(Compiler *c) {
           !is_builtin_module_name(q) && !is_builtin_exception_name(q) &&
           !(sp_streq(own, "Socket") && sp_feature_required("socket") && rbc_socket_name(nm)))
         continue;
-      /* (where this system may not have it, CRuby reads the program's own of that name) */
-      if (rbc_header_owner(own) && sp_strset_has(&names, nm)) break;
+      /* (where this system may not have it, CRuby reads the program's own of that name: Process's and Socket's
+         are asked at run time) */
+      if (rbc_header_owner(own) && sp_strset_has(&names, nm)) {
+        int up = par[id];
+        if (!(sp_streq(own, "Process") || sp_streq(own, "Socket")) || up < 0 || nt_kind(nt, up) == NK_DefinedNode ||
+            nt_kind(nt, up) == NK_ConstantPathNode || nt_kind(nt, up) == NK_ClassNode)
+          break;
+        either[nr] = 1;
+      }
       reads[nr] = id;
       owns[nr++] = own;
       break;
@@ -24837,6 +24875,7 @@ void desugar_reopened_builtin_constants(Compiler *c) {
   }
   /* rewritten after the walk: a new node moves the parent map */
   for (int i = 0; i < nr; i++) {
+    if (either[i]) { rbc_either_read(nt, reads[i], owns[i]); continue; }
     int recv = fwd_new_node_like(nt, reads[i], "ConstantReadNode");
     if (recv < 0) break;
     nt_node_set_str(nt, recv, "name", owns[i]);
@@ -24846,6 +24885,7 @@ void desugar_reopened_builtin_constants(Compiler *c) {
   }
   free(reads);
   free(owns);
+  free(either);
   sp_strset_free_owned(&set);
   sp_strset_free_owned(&names);
   sp_strset_free_owned(&scopes);
