@@ -143,7 +143,7 @@ static FxClass *fx_record_define(FxFrame *f, int kind, FxClass *super, int argc,
     const char *msg = sp_str_concat3(SPL("identifier "), cn, SPL(" needs to be constant"));
     SP_GC_ROOT_STR(msg);
     free(members);
-    sp_raise_cls("NameError", sp_exc_msg_given(msg));
+    fx_name_error(fx_class_box(super), cn, 1, sp_exc_msg_given(msg));
   }
   if (cn && super->frozen) {
     free(members);
@@ -467,7 +467,7 @@ static const char *fx_record_inspect(sp_RbVal self) {
 }
 
 /* The member that s[key] names: an index, a Symbol or a String. */
-static int fx_record_key(const FxClass *rk, sp_RbVal key) {
+static int fx_record_key(sp_RbVal self, const FxClass *rk, sp_RbVal key) {
   if (key.tag == SP_TAG_INT) {
     sp_int i = key.v.i, n = rk->nmembers;
     if (i < -n)
@@ -480,7 +480,7 @@ static int fx_record_key(const FxClass *rk, sp_RbVal key) {
                                                                                           : NULL;
   if (!s) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(key)));
   int i = fx_rec_index(rk, sp_sym_intern(s));
-  if (i < 0) sp_raise_cls("NameError", sp_sprintf("no member '%s' in struct", s));
+  if (i < 0) fx_name_error(self, s, key.tag != SP_TAG_SYM, sp_sprintf("no member '%s' in struct", s));
   return i;
 }
 
@@ -595,7 +595,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   /* dig answers nil for a member that does not exist */
   if (FX_IS("dig") && argc >= 1 && !data) {
     sp_RbVal k0 = argv[0];
-    if (k0.tag != SP_TAG_INT && k0.tag != SP_TAG_SYM && !fx_is_string(k0)) fx_record_key(rk, k0);   /* raises */
+    if (k0.tag != SP_TAG_INT && k0.tag != SP_TAG_SYM && !fx_is_string(k0)) fx_record_key(r, rk, k0);   /* raises */
     int i = fx_record_find(rk, k0);
     v = i < 0 ? sp_box_nil() : fx_rec_get(r, rk, i);
     *out = argc == 1 || v.tag == SP_TAG_NIL ? v : fx_send(v, "dig", argc - 1, argv + 1);
@@ -622,9 +622,9 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     return 1;
   }
   if (data) return 0;
-  if (argc == 1 && FX_IS("[]")) { *out = fx_rec_get(r, rk, fx_record_key(rk, argv[0])); return 1; }
+  if (argc == 1 && FX_IS("[]")) { *out = fx_rec_get(r, rk, fx_record_key(r, rk, argv[0])); return 1; }
   if (argc == 2 && FX_IS("[]=")) {
-    fx_rec_set(r, rk, fx_record_key(rk, argv[0]), argv[1]);
+    fx_rec_set(r, rk, fx_record_key(r, rk, argv[0]), argv[1]);
     *out = argv[1];
     return 1;
   }
@@ -664,7 +664,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       }
       if (argv[i].tag != SP_TAG_INT)
         sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(argv[i])));
-      sp_PolyArray_push(a, fx_rec_get(r, rk, fx_record_key(rk, argv[i])));
+      sp_PolyArray_push(a, fx_rec_get(r, rk, fx_record_key(r, rk, argv[i])));
     }
     *out = sp_box_poly_array(a);
     return 1;

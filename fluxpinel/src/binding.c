@@ -122,8 +122,9 @@ static sp_RbVal fx_binding_copy(FxBinding *b) {
 }
 
 static __attribute__((noreturn)) void fx_binding_no_local(sp_RbVal bv, sp_sym name) {
-  sp_raise_cls("NameError", sp_sprintf("local variable '%s' is not defined for %s", sp_sym_to_s(name),
-                                       sp_poly_inspect(bv)));
+  const char *n = sp_sym_to_s(name);
+  const int local = islower((unsigned char)n[0]) || n[0] == '_' || (unsigned char)n[0] >= 0x80;
+  fx_name_error(bv, n, 0, sp_sprintf(local ? "local variable '%s' is not defined for %s" : "wrong local variable name '%s' for %s", n, sp_poly_inspect(bv)));
 }
 
 /* The methods of a Binding. Answers 0 for any other call. */

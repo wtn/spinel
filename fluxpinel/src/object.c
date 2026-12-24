@@ -192,6 +192,14 @@ static unsigned char fx_data_to_h_choice(const FxClass *k, int singleton, const 
   return fx_class_includes_mod(k, fx_builtin("Enumerable")) ? FX_DATA_TO_H_ENUM : FX_DATA_TO_H_DATA;
 }
 
+/* A NameError with its receiver and its name, a String when str is set */
+static __attribute__((noreturn)) void fx_name_error(sp_RbVal recv, const char *name, int str, const char *msg) {
+  sp_exc_stage_recv(recv);
+  if (str) sp_exc_stage_name_str(name);
+  else sp_exc_stage_name(name);
+  sp_raise_cls("NameError", msg);
+}
+
 static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   FxMethod *m = singleton ? fx_find_smethod(k, from) : fx_find_method(k, from);
   FxMethod *c;
@@ -203,8 +211,7 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   } else {
     const char *n = sp_sym_to_s(from);
     if (!singleton && fx_no_builtin_method(k, n))
-      sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n,
-                                           k->is_module ? "module" : "class", k->name));
+      fx_name_error(fx_class_box(k), n, 0, sp_sprintf("undefined method '%s' for %s '%s'", n, k->is_module ? "module" : "class", k->name));
     c = fx_method_new(FX_M_BUILTIN, to, NULL, 0, k);
     c->builtin = from;
     /* (a module function of Kernel, on Kernel itself, is public) */
@@ -256,8 +263,8 @@ static void fx_undef(FxClass *k, int singleton, sp_sym name) {
                     : !m && (fx_undef_in(k, name, singleton) ||
                              ((singleton ? strcmp(n, "const_added") != 0 || hidden : fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n)));
   if (missing)
-    sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n,
-                                         k->is_module ? "module" : "class", k->name));
+    fx_name_error(fx_class_box(k), n, 1,
+                  sp_sprintf("undefined method '%s' for %s '%s'", n, k->is_module ? "module" : "class", k->name));
   fx_table_put(singleton ? &k->smethods : &k->methods, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
   L.nundefs++;
   if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;
@@ -281,7 +288,8 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
   int i = 0;
   while (i < t->n && (t->items[i]->name != name || t->items[i]->kind == FX_M_UNDEF)) i++;
   if (i == t->n)
-    sp_raise_cls("NameError", sp_sprintf("method '%s' not defined in %s", sp_sym_to_s(name), k->name));
+    fx_name_error(singleton ? fx_class_box(fx_meta_of(k)) : fx_class_box(k), sp_sym_to_s(name), 0,
+                  sp_sprintf(singleton ? "method '%s' not defined in #<Class:%s>" : "method '%s' not defined in %s", sp_sym_to_s(name), k->name));
   for (; i + 1 < t->n; i++) t->items[i] = t->items[i + 1];
   t->n--;
   fx_methods_gen++;
@@ -2145,15 +2153,15 @@ static FxClass *fx_cvar_base(const FxFrame *f) {
   return n->klass;
 }
 
-static void fx_cvar_check_name(const char *n) {
+static void fx_cvar_check_name(const FxClass *k, sp_RbVal v, const char *n) {
   if (!(n[0] == '@' && n[1] == '@' && n[2] && !isdigit((unsigned char)n[2])))
-    sp_raise_cls("NameError", sp_sprintf("'%s' is not allowed as a class variable name", n));
+    fx_name_error(fx_class_box((FxClass *)k), n, fx_is_string(v), sp_sprintf("'%s' is not allowed as a class variable name", n));
 }
 
 static sp_RbVal fx_cvar_get(FxClass *c, sp_sym name) {
   FxConst *v = fx_cvar_find(c, name, NULL);
   if (!v)
-    sp_raise_cls("NameError", sp_sprintf("uninitialized class variable %s in %s", sp_sym_to_s(name), c->name));
+    fx_name_error(fx_class_box(c), sp_sym_to_s(name), 0, sp_sprintf("uninitialized class variable %s in %s", sp_sym_to_s(name), c->name));
   return v->value;
 }
 
@@ -4158,8 +4166,12 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       a = sp_box_sym(sp_sym_intern(fx_name_arg(a)));
       if (fx_method_value_new(r, a, name[0] == 'p', out)) return 1;
       const char *on = r.tag == SP_TAG_CLASS ? sp_sprintf("#<Class:%s>", fx_class_value(r)->name)
-                                            : fx_class_of(r)->name;
-      sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for class '%s'", sp_sym_to_s((sp_sym)a.v.i), on));
+                                            : fx_class_of(r)->name, *mn = sp_sym_to_s((sp_sym)a.v.i);
+      const sp_RbVal of = fx_class_box(r.tag == SP_TAG_CLASS ? fx_meta_of(fx_class_value(r)) : fx_class_of(r));
+      const FxMethod *m = r.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(r), (sp_sym)a.v.i) : fx_find_method(fx_lookup_class(r), (sp_sym)a.v.i);
+      if (m && name[0] == 'p' && m->vis != FX_VIS_PUBLIC)
+        fx_name_error(of, mn, 0, sp_sprintf("method '%s' for class '%s' is %s", mn, on, m->vis == FX_VIS_PRIVATE ? "private" : "protected"));
+      fx_name_error(of, mn, 0, sp_sprintf("undefined method '%s' for class '%s'", mn, on));
     }
     if (!strcmp(name, "instance_variable_get")) {
       *out = fx_ivar_get(r, fx_ivar_name(r, a));
@@ -4367,8 +4379,7 @@ static void fx_set_vis(FxClass *k, int singleton, int vis, sp_sym name) {
   }
   const char *n = sp_sym_to_s(name);
   if (!singleton && fx_no_builtin_method(k, n))
-    sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n, k->is_module ? "module" : "class",
-                                         k->name));
+    fx_name_error(fx_class_box(k), n, 0, sp_sprintf("undefined method '%s' for %s '%s'", n, k->is_module ? "module" : "class", k->name));
   int via;
   /* (a builtin class can lack a method here that CRuby has) */
   if (check && k->by_program && !fx_library_class(k) &&
@@ -4378,7 +4389,7 @@ static void fx_set_vis(FxClass *k, int singleton, int vis, sp_sym name) {
        (!k->is_module && (!strcmp(n, "module_function") || !strcmp(n, "refine") || !strcmp(n, "append_features") ||
                           !strcmp(n, "prepend_features") || !strcmp(n, "extend_object")))) &&
       strcmp(n, "singleton_method_added") && strcmp(n, "gem_original_require"))
-    sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for class '#<Class:%s>'", n, k->name));
+    fx_name_error(fx_class_box(fx_meta_of(k)), n, 0, sp_sprintf("undefined method '%s' for class '#<Class:%s>'", n, k->name));
   fx_define_vis(k, fx_method_new(FX_M_BUILTIN, name, NULL, 0, k), singleton, vis);
 }
 
@@ -5371,8 +5382,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       if (!m) {
         m = sing ? fx_find_smethod(k, s) : fx_find_method(k, s);
         if (!m)
-          sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", sp_sym_to_s(s),
-                                               k->is_module ? "module" : "class", k->name));
+          fx_name_error(sing ? fx_class_box(fx_meta_of(k)) : fx_class_box(k), sp_sym_to_s(s), 0,
+                        sp_sprintf("undefined method '%s' for %s '%s'", sp_sym_to_s(s), k->is_module ? "module" : "class", k->name));
         why = "can only set in method defining module";
       } else if (!fx_r2k_eligible(m)) {
         why = "method accepts keywords or post arguments or method does not accept argument splat";
@@ -5399,7 +5410,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       FxMethod *m = fx_find_method(k, s);
       /* an undef in the module or its ancestors ends the search */
       if (!m && fx_undef_hit(k, s))
-        sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for module '%s'", sp_sym_to_s(s), k->name));
+        fx_name_error(fx_class_box(k), sp_sym_to_s(s), 0, sp_sprintf("undefined method '%s' for module '%s'", sp_sym_to_s(s), k->name));
       if (!m || m->kind == FX_M_UNDEF) {
         /* a module's ancestors are searched, then Object, so a method of
            the program on Object or a method of Kernel is found too */
@@ -5428,7 +5439,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
             builtin |= d != 0 || fx_rs_private(e->mod->name, sp_sym_to_s(s));
           }
         if (builtin) continue;
-        sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for module '%s'", sp_sym_to_s(s), k->name));
+        fx_name_error(fx_class_box(k), sp_sym_to_s(s), 0, sp_sprintf("undefined method '%s' for module '%s'", sp_sym_to_s(s), k->name));
       }
       fx_define_method(k, fx_method_copy(m, FX_VIS_PUBLIC), 1);
       /* the instance method turns private; an inherited one that is not
@@ -5495,7 +5506,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if (argc == 1 && (!strcmp(name, "class_variable_get") || !strcmp(name, "class_variable_defined?") ||
                     !strcmp(name, "remove_class_variable"))) {
     const char *cn = fx_name_arg(argv[0]);
-    fx_cvar_check_name(cn);
+    fx_cvar_check_name(k, argv[0], cn);
     sp_sym s = sp_sym_intern(cn);
     if (!strcmp(name, "class_variable_defined?")) { *out = sp_box_bool(fx_cvar_find(k, s, NULL) != NULL); return 1; }
     if (!strcmp(name, "class_variable_get")) { *out = fx_cvar_get(k, s); return 1; }
@@ -5506,11 +5517,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
         k->ncvars--;
         return 1;
       }
-    sp_raise_cls("NameError", sp_sprintf("class variable %s not defined for %s", cn, k->name));
+    fx_name_error(fx_class_box(k), cn, 0, sp_sprintf("class variable %s not defined for %s", cn, k->name));
   }
   if (argc == 2 && !strcmp(name, "class_variable_set")) {
     const char *cn = fx_name_arg(argv[0]);
-    fx_cvar_check_name(cn);
+    fx_cvar_check_name(k, argv[0], cn);
     fx_cvar_set(k, sp_sym_intern(cn), argv[1]);
     *out = argv[1];
     return 1;
@@ -5627,7 +5638,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       fx_gone_consts[fx_ngone_consts++] = (struct FxGoneConst){ kc, sp_sym_intern(cn) };
       if (!c) { *out = fx_class_box(b); return 1; }
     }
-    if (!c) sp_raise_cls("NameError", sp_sprintf("constant %s::%s not defined", kc->name, cn));
+    if (!c) fx_name_error(fx_class_box(kc), cn, 0, sp_sprintf("constant %s::%s not defined", kc->name, cn));
     *out = c->autoload ? sp_box_nil() : c->value;
     free((char *)c->autoload);
     memmove(c, c + 1, sizeof *c * (size_t)(&kc->consts[kc->nconsts] - (c + 1)));
@@ -5639,7 +5650,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if (argc >= 1 && !strcmp(name, "deprecate_constant")) {
     for (int i = 0; i < argc; i++) {
       sp_sym s = sp_sym_intern(fx_name_arg(argv[i]));
-      if (!fx_const_own(kc, s)) sp_raise_cls("NameError", sp_sprintf("constant %s not defined", fx_const_full(kc, s)));
+      if (!fx_const_own(kc, s)) fx_name_error(fx_class_box(kc), sp_sym_to_s(s), 0, sp_sprintf("constant %s not defined", fx_const_full(kc, s)));
     }
     *out = r;
     return 1;
@@ -5655,13 +5666,13 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     const FxMethod *m = meta ? fx_find_smethod(k, s) : fx_find_method(k, s);
     const char *what = k->is_module ? "module" : "class";
     if (m && name[0] == 'p' && m->vis != FX_VIS_PUBLIC)
-      sp_raise_cls("NameError", sp_sprintf("method '%s' for %s '%s' is %s", mn, what, k->name,
-                                           m->vis == FX_VIS_PRIVATE ? "private" : "protected"));
+      fx_name_error(fx_class_box(meta ? kc : k), mn, 0, sp_sprintf("method '%s' for %s '%s' is %s", mn, what, k->name,
+                                                                   m->vis == FX_VIS_PRIVATE ? "private" : "protected"));
     int priv_ok = name[0] != 'p' &&
                   ((!k->is_module && fx_basic_private(mn)) ||
                    ((fx_class_inherits(k, L.object) || !strcmp(k->name, "Kernel")) && fx_kernel_private(mn)));
     if (!m && (fx_undef_in(k, s, meta ? 1 : 0) || (fx_rs_defined(k, mn, 1) != 1 && !priv_ok)))
-      sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", mn, what, k->name));
+      fx_name_error(fx_class_box(meta ? kc : k), mn, 0, meta ? sp_sprintf("undefined method '%s' for class '#<Class:%s>'", mn, k->name) : sp_sprintf("undefined method '%s' for %s '%s'", mn, what, k->name));
     *out = fx_method_value_make(sp_box_nil(), m, s, k, 1);
     return 1;
   }

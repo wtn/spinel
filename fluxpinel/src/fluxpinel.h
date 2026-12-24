@@ -971,6 +971,8 @@ static sp_RbVal fx_new_string(const uint8_t *p, size_t len);
 static void fx_lit_mark(void);
 static int fx_str_interned(sp_RbVal v);
 static int fx_singleton_frozen(sp_RbVal v);
+static __attribute__((noreturn)) void fx_name_error(sp_RbVal recv, const char *name, int str, const char *msg);   /* object.c */
+static FxClass *fx_meta_of(FxClass *k);
 static int fx_is_regexp(sp_RbVal v);   /* re.c */
 
 /* object.c */
