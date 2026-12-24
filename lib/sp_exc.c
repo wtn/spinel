@@ -1616,8 +1616,10 @@ const char *sp_exc_detailed_highlight(volatile sp_Exception *ve, const char *msg
   memcpy(r, s->data, (size_t)s->len);
   return r;
 }
-const char *sp_exc_inspect(void *p) {
-  sp_Exception *e = (sp_Exception *)p;
+const char *(*sp_user_exc_inspect_fn)(sp_Exception *) = NULL;
+
+/* Exception#inspect itself: a super in a program's #inspect */
+const char *sp_exc_inspect_default(sp_Exception *e) {
   if (!e) return SPL("nil");
   SP_GC_ROOT(e);
   const char *msg = sp_exc_to_s_text(e);
@@ -1634,6 +1636,12 @@ const char *sp_exc_inspect(void *p) {
     return sp_exc_cat(5, SPL("#<"), cn, SPL(":"), q, SPL(">"));
   }
   return sp_exc_cat(5, SPL("#<"), cn, SPL(": "), msg, SPL(">"));
+}
+const char *sp_exc_inspect(void *p) {
+  sp_Exception *e = (sp_Exception *)p;
+  SP_GC_ROOT(e);
+  const char *own = e && sp_user_exc_inspect_fn ? sp_user_exc_inspect_fn(e) : NULL;
+  return own ? own : sp_exc_inspect_default(e);
 }
 
 const char *(*sp_user_exc_to_s_fn)(sp_Exception *) = NULL;

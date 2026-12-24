@@ -3068,7 +3068,7 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   /* (a reopening's own method above takes what it declares) */
   const char *exp;
   if (cplan_super_count_fails(c, id, s, uname, bowner, &exp) >= 0) return BSUP_ARITY;
-  if (exc && is_exception_message(uname)) return BSUP_EXC_TEXT;
+  if (exc && (is_exception_message(uname) || (sp_streq(uname, "inspect") && cplan_super_argc(c, id, s) <= 0))) return BSUP_EXC_TEXT;
   switch (object_super_arm(uname)) {
   case OSA_RESPOND_TO: if (cplan_super_arm_takes(c, id, s, uname, bowner, unread)) return BSUP_RESPOND_TO; break;
   case OSA_FREEZE: return BSUP_FREEZE;
@@ -35546,6 +35546,13 @@ CplanClassHook cplan_exc_text_hook(Compiler *c, int i, int want_message) {
   if (want_message && mi_msg >= 0) return (CplanClassHook){ mi_msg, ml_msg.def_class };
   if (mi_tos >= 0) return (CplanClassHook){ mi_tos, ml_tos.def_class };
   return (CplanClassHook){ -1, -1 };
+}
+
+CplanClassHook cplan_exc_inspect_hook(Compiler *c, int i) {
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, i, "inspect", CT_METHODS, &ml);
+  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].nrequired > 0) return (CplanClassHook){ -1, -1 };
+  return (CplanClassHook){ mi, ml.def_class };
 }
 
 int cplan_struct_default_cmethod(Compiler *c, int cid, const char *name) {

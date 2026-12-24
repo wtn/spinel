@@ -22090,7 +22090,8 @@ static const char *super_exception_reader(Compiler *c, int id, const char *uname
    nearest builtin ancestor, including any reopening on that class. */
 static void emit_super_exception(Compiler *c, int id, Scope *s, const char *uname, BsuperArm arm, Buf *b) {
   int reopen = arm == BSUP_EXC_REOPEN;
-  int text = !reopen || is_exception_message(uname);
+  int inspect = sp_streq(uname, "inspect");
+  int text = !reopen || inspect || is_exception_message(uname);
   int unbox = text && repr_of(c, id).kind != RK_BOXED;
   int xn = 0, pk = -1;
   CplanExcArm *xr = NULL;
@@ -22110,7 +22111,8 @@ static void emit_super_exception(Compiler *c, int id, Scope *s, const char *unam
       buf_puts(b, handle ? "sp_poly_as_strbuf(" : "sp_poly_unbox_s(");
     }
     if (reopen) buf_printf(b, "_xi%d < 0 ? ", pk);
-    buf_printf(b, "%s((sp_Exception *)%s)", super_exception_reader(c, id, uname), g_cg.self.self);
+    if (inspect) buf_printf(b, "sp_box_str_new(sp_exc_inspect_default((sp_Exception *)%s))", g_cg.self.self);
+    else buf_printf(b, "%s((sp_Exception *)%s)", super_exception_reader(c, id, uname), g_cg.self.self);
     if (reopen) buf_puts(b, " : ");
   }
   else {
@@ -25395,6 +25397,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_cmeth_eqq_hook = sp_cmeth_eqq_dispatch;\n");
   if (exc_has_user_msg_override(c))
     buf_puts(b, "  sp_user_exc_to_s_fn = sp_user_exc_to_s;\n  sp_user_exc_message_fn = sp_user_exc_message;\n");
+  if (exc_has_user_inspect(c))
+    buf_puts(b, "  sp_user_exc_inspect_fn = sp_user_exc_inspect;\n");
   if (exc_has_reopen_initialize(c))
     buf_puts(b, "  sp_user_exc_reinit_fn = sp_user_exc_reinit;\n  sp_user_exc_new_fn = sp_user_exc_new;\n");
   if (prog_super_names_class(c)) buf_puts(b, "  sp_exc_super_text_fn = sp_super_nomethod_text;\n");
@@ -32535,6 +32539,43 @@ static void emit_exc_text_call(Compiler *c, int mi, const char *self, Buf *b) {
   emit_zero_arg_boxed_call(c, fn, self, b);
 }
 
+/* sp_exc_inspect's hook: the #inspect of e's class where the program defines it */
+static void emit_exc_inspect_tail(Compiler *c, Buf *b) {
+  if (!exc_has_user_inspect(c)) return;
+  buf_puts(b, "static const char *sp_user_exc_inspect(sp_Exception *e) {\n"
+              "  SP_GC_ROOT(e); const char *cls = e->cls_name; (void)cls;\n");
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!class_is_exc_subclass(c, i)) continue;
+    CplanClassHook h = cplan_exc_inspect_hook(c, i);
+    if (h.mi < 0 || class_is_exc_reopen(c, h.def_class)) continue;
+    const char *cn = c->classes[i].name;
+    const char *qn = class_ruby_name(c, i);
+    if (!qn) qn = cn;
+    if (!qn) continue;
+    buf_printf(b, "  if (!strcmp(cls, \"%s\")", qn);
+    if (cn && !sp_streq(qn, cn)) buf_printf(b, " || !strcmp(cls, \"%s\")", cn);
+    buf_puts(b, ") return sp_strface_b_box(");
+    char self[160];
+    snprintf(self, sizeof self, "((sp_%s *)e)", c->classes[h.def_class].c_name);
+    emit_exc_text_call(c, h.mi, self, b);
+    buf_puts(b, ");\n");
+  }
+  int kept;
+  CplanExcArm *xr = cplan_exc_arms(c, -1, "inspect", EXC_TEXT, -1, &kept);
+  if (kept) {
+    buf_puts(b, "  { ");
+    int pk = emit_exc_reopen_pick_head(c, xr, kept, "cls", b);
+    for (int q = 0; q < kept; q++) {
+      buf_printf(b, " if (_xi%d == %d) return sp_strface_b_box(", pk, q);
+      emit_exc_text_call(c, xr[q].mi, "e", b);
+      buf_puts(b, ");");
+    }
+    buf_puts(b, " }\n");
+  }
+  free(xr);
+  buf_puts(b, "  return NULL;\n}\n");
+}
+
 /* Ruby reads the override's actual value. Library reporting reads its
    text once at the archive boundary. Defaults can refer to program globals,
    so define this pair after the globals and method prototypes. */
@@ -32695,6 +32736,8 @@ static void emit_user_exc_dispatch(Compiler *c, Buf *b) {
                 "static const char *sp_user_exc_message(sp_Exception *);\n"
                 "static const char *sp_user_exc_to_s(sp_Exception *);\n");
   }
+  if (exc_has_user_inspect(c))
+    buf_puts(b, "static const char *sp_user_exc_inspect(sp_Exception *);\n");
   if (exc_has_reopen_initialize(c))
     buf_puts(b, "static void *sp_user_exc_reinit(const char *, const char *, void *);\n"
                 "static void *sp_user_exc_new(const char *, sp_int, const sp_RbVal *);\n");
@@ -33925,6 +33968,7 @@ static void emit_late_hooks(Compiler *c, Buf *hooks) {
   if (!g_ext_init_name) emit_builtin_display_hook(c, hooks);
   emit_super_nomethod_text(c, hooks);
   emit_exc_text_tail(c, hooks);
+  emit_exc_inspect_tail(c, hooks);
   emit_exc_reinit_dispatch(c, hooks);
   emit_exc_new_dispatch(c, hooks);
   emit_dsend_table(c, hooks);

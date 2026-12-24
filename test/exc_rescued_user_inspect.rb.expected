@@ -1,0 +1,23 @@
+I-Sub
+I-Sub
+I-Sub
+[I-Sub]
+I-Sub
+{k: I-Sub}
+I-Shows
+I-Shows
+I-Keyed:k
+[I-Keyed:k]
+#<Plain: q>
+[#<Plain: q>]
+#<ArgumentError: a>
+"I-Sub"
+"1"
+I-Sub
+I-Sub
+I(#<Wrapped: m>)
+I(#<Wrapped: m>)
+I(#<Wrapped: n>)
+[I(#<Wrapped: o>)]
+I(#<Wrapped2: Wrapped2>)!
+I(#<Wrapped2: w>)!

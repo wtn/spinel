@@ -250,6 +250,8 @@ void sp_exc_set_msg(sp_Exception *e, const char *msg);
 /* #to_s as #inspect renders it: a user override (the generated program's
    sp_user_exc_to_s, installed in the hook) else the stored message */
 extern const char *(*sp_user_exc_to_s_fn)(sp_Exception *);
+/* the program's own #inspect for e's class, NULL where it has none */
+extern const char *(*sp_user_exc_inspect_fn)(sp_Exception *);
 /* #message the same way (the program's sp_user_exc_message), for the report of
    an uncaught exception; NULL when no exception class overrides its text */
 extern const char *(*sp_user_exc_message_fn)(sp_Exception *);
@@ -270,6 +272,7 @@ extern void *(*sp_user_exc_new_fn)(const char *cls, sp_int argc, const sp_RbVal 
 extern SP_TLS int sp_exc_user_raise;   /* set by the raise a program wrote (sp_raise_cls_u / sp_raise_u) */
 const char *sp_exc_to_s_fallback(sp_Exception *e);
 const char *sp_exc_to_s_text(sp_Exception *e);
+const char *sp_exc_inspect_default(sp_Exception *e);
 const char *sp_exc_inspect(void *p);   /* #<Cls: msg>, for the inspect dispatch */
 sp_Exception *sp_exc_cause(volatile sp_Exception *ve);
 sp_RbVal sp_exc_result(volatile sp_Exception *ve);
