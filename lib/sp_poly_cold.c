@@ -8283,8 +8283,8 @@ sp_bool sp_poly_eq_deep(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_
   if (sp_poly_is_array_kind(a.cls_id)) {
     sp_int n = sp_poly_length(a);
     r = (n == sp_poly_length(b));
-    for (sp_int i = 0; r && i < n; i++)
-      r = sp_poly_rb_equal(sp_poly_arr_get(a, i), sp_poly_arr_get(b, i));
+    for (sp_int i = 0; r && i < sp_poly_length(a); i++)
+      r = sp_poly_rb_equal(sp_poly_arr_get(a, i), sp_poly_arr_get(b, i)) && sp_poly_length(a) == sp_poly_length(b);
   }
   else if (sp_poly_is_hash_kind(a.cls_id)) {
     /* The same dispatch the caller had, only guarded. Two hashes of DIFFERENT
@@ -19373,7 +19373,8 @@ sp_bool sp_PolyArray_eq(sp_PolyArray *a, sp_PolyArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a, b);
   sp_bool r = TRUE;
-  for (sp_int i = 0; r && i < a->len; i++) r = sp_poly_rb_equal(a->data[i], b->data[i]);
+  /* (an element's == may change a length: unequal then, as in CRuby) */
+  for (sp_int i = 0; r && i < a->len; i++) r = sp_poly_rb_equal(a->data[i], b->data[i]) && a->len == b->len;
   sp_poly_recur_pop(mark);
   return r;
 }

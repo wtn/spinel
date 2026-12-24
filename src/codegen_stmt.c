@@ -9326,6 +9326,17 @@ static void when_pre_close(WhenPre *wp, Buf *b) {
   }
   free(wp->pre.p);
 }
+/* Is a `when` value of type vt never equal to a subject of type pt, a builtin
+   which is no String, Symbol or container? */
+static int when_never_equal(TyKind pt, TyKind vt) {
+  int number = pt == TY_RATIONAL || pt == TY_COMPLEX || pt == TY_BIGINT;
+  int ref = pt == TY_TIME || pt == TY_PROC || pt == TY_EXCEPTION || pt == TY_REGEX;
+  if (!number && !ref) return 0;
+  if (pt == TY_COMPLEX && vt == TY_BIGINT) return 1;
+  if (vt == TY_STRING || vt == TY_SYMBOL || vt == TY_BOOL || ty_is_array(vt) || ty_is_hash(vt)) return 1;
+  return ref && (vt == TY_INT || vt == TY_FLOAT);
+}
+
 static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   int reidx = re_lit_index(c, cond);
   /* A when expression known to return nil still runs for its effects.
@@ -9513,6 +9524,13 @@ static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
   else if (nt_kind(c->nt, cond) == NK_SplatNode) {
     /* `when *arr`: membership via value equality (see the int-path arm) */
     emit_when_splat_test(c, cond, t, pt, b);
+  }
+  else if (when_never_equal(pt, repr_of(c, cond).as_ty)) {
+    /* (a C == between these types does not build) */
+    buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, cond, b); buf_puts(b, "), 0)");
+  }
+  else if (pt == TY_BIGINT && repr_of(c, cond).as_ty == TY_FLOAT) {
+    buf_printf(b, "sp_bigint_eq_f(_t%d, ", t); emit_expr(c, cond, b); buf_puts(b, ")");
   }
   else if (pt == TY_BIGINT && repr_of(c, cond).as_ty == TY_BIGINT) {
     buf_printf(b, "(sp_bigint_cmp(_t%d, ", t); emit_expr(c, cond, b); buf_puts(b, ") == 0)");
