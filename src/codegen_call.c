@@ -10754,7 +10754,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   }
   /* the re-entered emission can land on Object's own method, which may
      answer nothing (void): run it for its effect */
-  int void_obj = object_mi >= 0 && method_is_void(&c->scopes[object_mi]) &&
+  int object_pf = object_mi >= 0 && c->scopes[object_mi].yields ? scope_proc_form_of(c, object_mi) : -1;
+  int void_obj = object_mi >= 0 && method_is_void(&c->scopes[object_pf >= 0 ? object_pf : object_mi]) &&
                  strncmp(ib.p, "sp_Object_", 10) == 0;
   const char *lb = label ? " default:" : "";
   if (arm_pre) buf_printf(b, "%s { %s", lb, arm_pre);
@@ -31910,6 +31911,31 @@ static int hands_block_container(Compiler *c, const Scope *m, int id, int strict
   }
   return 0;
 }
+/* Does a yield, or a call of the method's block parameter, under `id` hand over more than one value, or a splat? A
+   call that passes the block on is asked of the method it runs, and taken to where that method is not known. */
+static int hands_block_several(Compiler *c, const Scope *m, int id, int depth) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  int call = nt_kind(nt, id) == NK_CallNode, recv = call ? nt_ref(nt, id, "receiver") : -1;
+  if (nt_kind(nt, id) == NK_YieldNode ||
+      (recv >= 0 && m->blk_param && is_call_or_yield(nt_str(nt, id, "name")) &&
+       nt_kind(nt, recv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, recv, "name"), m->blk_param))) {
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an > 1 || (an == 1 && nt_kind(nt, av[0]) == NK_SplatNode)) return 1;
+  }
+  if (m->blk_param && call && nt_call_block_arg(nt, id) >= 0) {
+    int t = (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && m->class_id >= 0 ? call_target(c, id, m->class_id, nt_str(nt, id, "name"), 0, NULL) : -1;
+    if (t < 0 || depth > 4 || hands_block_several(c, &c->scopes[t], c->scopes[t].body, depth + 1)) return 1;
+  }
+  int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
+  for (int i = 0; i < nr; i++) if (hands_block_several(c, m, nt_ref_at(nt, id, i), depth)) return 1;
+  for (int i = 0; i < na; i++) {
+    int n = 0;
+    const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (hands_block_several(c, m, ids[j], depth)) return 1;
+  }
+  return 0;
+}
 /* A method that hands its block a container stays off the receiver-default
    route, whatever its defaults are: the proc form takes its arguments boxed
    and yields the container as a boxed value, which a block typed for the
@@ -32024,19 +32050,14 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
        c->scopes[mi].class_id == comp_core_class(c, CORE_FALSECLASS)) &&
       return_in_lambda(c, id) && vp_first_jump(c->nt, nt_ref(nt, id, "block"), elab_return_jumps(c)) >= 0)
     unsupported_feature(c, id, "a `return` in a block given to a TrueClass's or FalseClass's yielding method, inside a lambda, is not supported by AOT compilation");
-  /* A Random's, Float's, Symbol's, Range's, Time's or NilClass's method
-     that yields a container is not called: a block that widens the
-     container's element kind reads the boxed one as garbage (the same
-     widening is wrong for a top-level method). Only a value known to be a
-     container counts: a boxed one (an Integer under --int-overflow=promote,
-     a poly value) reaches a block typed for a boxed value, which reads it
-     as it is. The method has no function of its own, so the call is
-     refused here rather than named and left to the C compiler. */
-  int pci = c->scopes[mi].class_id;
-  if (reopen_pf_raw_self(c, pci) && pci != comp_core_class(c, CORE_FIBER) && pci != comp_core_class(c, CORE_THREAD) &&
-      pci != comp_core_class(c, CORE_MATCHDATA) &&
-      reopen_yields_known_container(c, &c->scopes[mi]))
-    unsupported_feature(c, id, "a yielding method of a reopened Integer, Float, Symbol, Random, Range, Time or NilClass that hands its block an Array or Hash is not supported by AOT compilation");
+  /* (a Symbol's proc drops the values after the first, where CRuby gives them to the method it calls) */
+  int blk = nt_ref(nt, id, "block");
+  TyKind rkt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
+  if (blk >= 0 && (nt_int(nt, blk, "sym_proc_block", 0) || nt_str(nt, blk, "sym_proc")) &&
+      ((reopen_pf_raw_self(c, c->scopes[mi].class_id) && reopen_yields_known_container(c, &c->scopes[mi])) ||
+       (object_fallback_class_of_type(rkt) >= 0 && !builtin_class_of_type(rkt))) &&
+      hands_block_several(c, &c->scopes[mi], c->scopes[mi].body, 0))
+    unsupported_feature(c, id, "a Symbol's block given to a yielding method of a reopened builtin class that hands it several values is not supported by AOT compilation");
   if (reopen_self_defaults(c, mi) || reopen_call_leaves_self_default(c, id, mi)) {
     emit_reopen_pf_call(c, id, recv, pf, NULL, box_fn, b);
     return 1;

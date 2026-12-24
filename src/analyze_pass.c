@@ -32750,6 +32750,18 @@ static int block_bind_plan(Compiler *c, int id, int block, int mi, int ym, int y
   return kept;
 }
 
+/* The scope whose yields type the block of a call that runs method mi. A
+   yielding method of a reopened builtin class runs as its proc form, which
+   takes its parameters boxed: a container it yields may hold other elements
+   than the method's own types say (`yield [a, 2]` an Array of any). */
+static int reopen_block_scope(Compiler *c, int mi) {
+  if (mi < 0 || !c->scopes[mi].yields || c->scopes[mi].class_id < 0) return mi;
+  int k = c->scopes[mi].class_id;
+  if (!is_builtin_reopen(c->classes[k].name) && c->classes[k].core_slot < 0) return mi;
+  int pf = scope_proc_form_of(c, mi);
+  return pf >= 0 && reopen_yields_known_container(c, &c->scopes[mi]) ? pf : mi;
+}
+
 /* Every value that binds parameter `at` (or the rest's elements,
    block_site_values) of `holder`'s block -- a call's or a super's literal
    block, or a proc or lambda literal -- as far as the sites that bind it
@@ -32810,6 +32822,12 @@ int block_param_values(Compiler *c, int holder, int at, int rix, BlockValueVisit
       if (y < 0 || seen[y]) continue;
       block_own_sites(c, holder, arms[j], y, 0, bpv_site, &x);
       block_reach(c, y, seen, 0, 0, bpv_site, &x);
+      /* (a reopened builtin's method runs as its proc form, whose body is a copy) */
+      int pf = reopen_block_scope(c, y);
+      if (pf != y && !seen[pf]) {
+        block_own_sites(c, holder, pf, pf, 0, bpv_site, &x);
+        block_reach(c, pf, seen, 0, 0, bpv_site, &x);
+      }
     }
   }
   free(seen);
@@ -34163,6 +34181,49 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
   return changed;
 }
 
+/* A block given to a reopened builtin's method takes the Array the method's proc form yields boxed, and may write a
+   value of another kind to it: each Array literal that call id's method mi yields, or one it hands the block on to,
+   is built as the general Array. */
+static int general_yield_site(Compiler *c, int site, const int *argv, int argc, void *ctx) {
+  (void)site;
+  for (int i = 0; i < argc; i++) {
+    int a = nt_paren_single(c->nt, argv[i]);
+    if (a < 0 || a >= c->node_cap || nt_kind(c->nt, a) != NK_ArrayNode || c->arr_want[a] == TY_POLY_ARRAY) continue;
+    comp_set_arr_want(c, a, TY_POLY_ARRAY);
+    *(int *)ctx = 1;
+  }
+  return 0;
+}
+static int reopen_yields_general(Compiler *c, int id, int mi, int depth);
+/* ...and of the methods of self's class that a call under node n of method src hands a block on to */
+static int reopen_forwards_general(Compiler *c, int id, int src, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_CallNode && nt_call_block_arg(nt, n) >= 0) {
+    int r = nt_ref(nt, n, "receiver");
+    int t = r < 0 || nt_kind(nt, r) == NK_SelfNode ? call_target(c, n, c->scopes[src].class_id, nt_str(nt, n, "name"), 0, NULL) : -1;
+    if (t >= 0 && t != src) changed |= reopen_yields_general(c, id, t, depth + 1);
+  }
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) changed |= reopen_forwards_general(c, id, src, nt_ref_at(nt, n, i), depth);
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int k = 0;
+    const int *ids = nt_arr_at(nt, n, i, &k);
+    for (int j = 0; j < k; j++) changed |= reopen_forwards_general(c, id, src, ids[j], depth);
+  }
+  return changed;
+}
+static int reopen_yields_general(Compiler *c, int id, int mi, int depth) {
+  int changed = 0, src = c->scopes[mi].is_proc_form ? c->scopes[mi].pf_source - 1 : mi;
+  if (!c->arr_want || depth > 4) return 0;
+  int ym[2] = { src, scope_proc_form_of(c, src) };
+  for (int i = 0; i < 2; i++)
+    if (ym[i] >= 0) block_own_sites(c, id, ym[i], ym[i], 0, general_yield_site, &changed);
+  if (c->scopes[src].blk_param && c->scopes[src].class_id >= 0)
+    changed |= reopen_forwards_general(c, id, src, c->scopes[src].body, depth);
+  return changed;
+}
+
 /* infer_block_params's per-call arms ahead of the receiver's type: a
    forwarded &method into a yielding method, a proc literal, Array.new(n) {
    |i| }, File.open / IO.open, a Struct's to_h, the __enum_ rewrites onto
@@ -34211,6 +34272,17 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
     int ymi = -1, io_block = 0;
     if (ntgt > 0) {
       TyKind rt = recv < 0 ? TY_UNKNOWN : infer_type(c, recv);
+      /* (a boxed receiver: each method that the dispatch may run) */
+      if (rt == TY_POLY) {
+        int nr, bound = 0; const int *rp = comp_name_responders(c, name, 0, &nr);
+        for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
+          int km = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
+          if (km < 0 || cplan_forwarded_yield_target(c, km) < 0) continue;
+          for (int j = 0; j < ntgt; j++) changed |= bind_method_obj_block_sites(c, reopen_block_scope(c, km), bmns[j], id);
+          bound = 1;
+        }
+        if (bound) { free(bmns); return changed | 2; }
+      }
       if (recv < 0) ymi = comp_self_call_mi(c, id, name);
       else if (rt == TY_IO) io_block = cplan_io_block(c, id, name).takes;
       else if (rt == TY_STRING) ymi = cplan_user_fresh(c, id).mi;
@@ -34219,7 +34291,13 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
         if (cid >= 0) ymi = cplan_hook_target(c, id, cid, "initialize", NULL);
       }
       else if (ty_is_object(rt)) ymi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
-      else ymi = const_recv_cmethod_mi(c, id, recv, name);
+      else {
+        ymi = const_recv_cmethod_mi(c, id, recv, name);
+        if (ymi < 0) {
+          const CallPlan rp = cplan_user_fresh(c, id);
+          if (rp.via == UC_REOPEN) ymi = reopen_block_scope(c, rp.mi);
+        }
+      }
     }
     if (io_block || (ymi >= 0 && cplan_forwarded_yield_target(c, ymi) >= 0)) {
       for (int j = 0; j < ntgt; j++) changed |= bind_method_obj_block_sites(c, ymi, bmns[j], id);
@@ -34395,10 +34473,9 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       if (rt0 == TY_IO && cplan_io_block(c, id, name).yields)
         return changed | block_params_box(c, block) | 2;
       if (rt0 == TY_STRING || rt0 == TY_RANDOM || rt0 == TY_FLOAT || rt0 == TY_SYMBOL || rt0 == TY_NIL) {
-        mi = cplan_user_fresh(c, id).mi;
-        /* a Random, Float or Symbol method that hands its block a container is
-           not called through its proc form either (reopen_yields_known_container) */
-        if (mi > 0 && !ty_is_string(rt0) && reopen_yields_known_container(c, &c->scopes[mi])) mi = -1;
+        const CallPlan rp = cplan_user_fresh(c, id);
+        if (rt0 != TY_STRING && rp.via == UC_REOPEN && rp.mi >= 0) changed |= reopen_yields_general(c, id, rp.mi, 0);
+        mi = rp.via == UC_REOPEN ? reopen_block_scope(c, rp.mi) : rp.mi;
       }
       /* an Array's or a Hash's reopened method the plan binds the call to
          (a yielding one of a name the builtin surface lacks): the block is
@@ -34411,7 +34488,24 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
         if (rp.mi >= 0 && rp.via == UC_REOPEN &&
             rp.owner_ci == comp_core_class(c, ty_is_hash(rt0) ? CORE_HASH : CORE_ARRAY) &&
             c->scopes[rp.mi].yields)
-          mi = rp.mi;
+          mi = reopen_block_scope(c, rp.mi);
+      }
+      /* (and any other builtin's reopened method, whose yields a block that writes to its parameter does not tell) */
+      else if (!ty_is_untyped(rt0) && !ty_is_object(rt0) && rt0 != TY_INT && rt0 != TY_IO) {
+        const CallPlan rp = cplan_user_fresh(c, id);
+        if (rp.mi >= 0 && rp.via == UC_REOPEN && (c->scopes[rp.mi].yields || c->scopes[rp.mi].blk_param)) {
+          changed |= reopen_yields_general(c, id, rp.mi, 0);
+          /* (true and false have one type: the call may run the other's method, whose yields may differ) */
+          int both = 0;
+          for (int k = 0; rt0 == TY_BOOL && k < 2; k++) {
+            int bc = comp_core_class(c, k ? CORE_FALSECLASS : CORE_TRUECLASS), om = bc >= 0 ? call_target(c, id, bc, name, 0, NULL) : -1;
+            if (om < 0 || om == rp.mi) continue;
+            changed |= reopen_yields_general(c, id, om, 0);
+            both = 1;
+          }
+          if (both) return changed | block_params_box(c, block) | 2;
+          mi = reopen_block_scope(c, rp.mi);
+        }
       }
       if (ty_is_object(rt0)) mi = call_target(c, id, ty_object_class(rt0), name, 0, NULL);
       /* ...and a yielding method an Object reopen gives the class, which
@@ -34419,7 +34513,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
          yields bind the block as they do on any receiver */
       if (mi < 0 && ty_is_object(rt0)) {
         const CallPlan rp = cplan_user_fresh(c, id);
-        if (rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields) mi = rp.mi;
+        if (rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields) mi = reopen_block_scope(c, rp.mi);
       }
       /* A receiver typed a class whose chain lacks the name, below which a
          class defines it: the call switches on the class and runs that
@@ -34490,11 +34584,15 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
           if (km < 0) continue;
           if (cplan_forwarded_yield_target(c, km) < 0) continue;
           ndef++; found = km;
+          static const char *const scalar[] = { "TrueClass", "FalseClass", "NilClass", "Float", "Symbol", "Random", "Time", "Range", NULL };
+          int kc = c->scopes[km].class_id;
+          if (rt0 == TY_POLY && kc >= 0 && str_in(c->classes[kc].name, scalar)) changed |= reopen_yields_general(c, id, km, 0);
         }
         /* ...unless a Proc or a Method the receiver may hold answers the
            call too: it hands the block the box, which the one class's
            bindings do not describe, and the widening below boxes it */
-        if (ndef == 1 && !(rt0 == TY_POLY && boxed_recv_may_be_callable(c, recv, name))) mi = found;
+        if (ndef == 1 && !(rt0 == TY_POLY && boxed_recv_may_be_callable(c, recv, name)))
+          mi = reopen_block_scope(c, found);
         /* ...but a name the builtin Enumerable surface also owns can reach
            a container at run time, through the dispatch's builtin arm. The
            adopted method's yield types describe only the user arm, so a
@@ -34587,6 +34685,17 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       int np = s.P + s.O + s.Q;
       if (yields) {
         changed |= block_settle_types(c, block, &s, pos, absent, pos + np);
+        /* (the proc a reopened builtin's proc form calls holds an optional parameter boxed, and one whose container
+           the block's own writes made another than the yields give) */
+        int yk = c->scopes[yld_mi].class_id;
+        for (int k = 0; yk >= 0 && k < np && (is_builtin_reopen(c->classes[yk].name) || c->classes[yk].core_slot >= 0); k++) {
+          const char *bp = block_sig_name(c, &s, k);
+          LocalVar *lv = bp ? scope_local(comp_scope_of(c, block), bp) : NULL;
+          if (lv && ((k >= s.P && k < s.P + s.O) || lv->type != pos[k]) && (ty_is_array(lv->type) || ty_is_hash(lv->type))) {
+            lv_set_type(lv, TY_POLY);
+            changed = 1;
+          }
+        }
         bsn_note(id, block, mi, yld_mi);
       }
       else {
