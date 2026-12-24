@@ -29069,6 +29069,8 @@ static void oa_stamp_inputs(Compiler *c, OAS *root, int member, TyKind ty) {
   for (const OaInput *e = root->sources; e; e = e->next) {
     int src = e->node;
     if (src >= c->node_cap) continue;
+    /* (a general Array another pass wants of the builder is not this pass's to take back) */
+    if (ty == TY_UNKNOWN && c->arr_want[src] == TY_POLY_ARRAY) continue;
     comp_set_arr_want(c, src, ty);
     if (table && nt_kind(c->nt, src) == NK_ArrayNode) oa_mark_table_literal(src);
   }
