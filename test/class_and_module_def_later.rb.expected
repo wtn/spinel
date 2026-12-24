@@ -1,0 +1,14 @@
+undefined method 'zork' for class D
+:own
+[:mm, :zork]
+undefined method 'quux' for class D
+undefined method 'zork' for module Mo
+"class"
+"class"
+[:module, 1]
+"class"
+"class"
+:own
+"class"
+[:class, [:module, 1]]
+0

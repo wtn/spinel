@@ -29537,6 +29537,12 @@ static int ver_top_def_in_block(Compiler *c, const int *to, int nv) {
   }
   return 0;
 }
+/* Is method mi, or the def it is a copy of, one of the versions to[0..nv)? */
+static int ver_is_arm(Compiler *c, int mi, const int *to, int nv) {
+  for (int i = 0; i < nv; i++)
+    if (to[i] >= 0 && (to[i] == mi || c->scopes[to[i]].def_node == c->scopes[mi].def_node)) return 1;
+  return 0;
+}
 static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm) {
   ElabVersion cv[VER_MAX_ARMS];
   int par = comp_super_parent(c, cls, sg), st, last = -1, nc = elab_chain_versions(c, cls, sg, name, cv, VER_MAX_ARMS);
@@ -29558,7 +29564,8 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   if (!sg && cls >= 0 && ar == 1 && !blk && is_initialize_copy_name(name)) return farther ? VK_KEEP : VK_NOOP;
   if (!sg && cls >= 0 && is_initialize_name(name)) return ver_init_else_kind(c, cls, to, nv, farther);
   for (int i = 0; q && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
-  if (cls >= 0 && (st = ver_behind_target(c, cls, sg, name, to[nv - 1])) >= 0) {
+  /* (not Class's def behind a class's copy of Module's, where both are versions here: Class's is ahead of it) */
+  if (cls >= 0 && (st = ver_behind_target(c, cls, sg, name, to[nv - 1])) >= 0 && !(sg && ver_is_arm(c, st, to, nv))) {
     /* (a module's copy has the visibility the module's own table gives it) */
     int sc = c->scopes[st].class_id, om = c->scopes[st].origin_module_ci - 1;
     mtab_enter(c);   /* (entry construction: the visibility the super's holder's table gives the name, which the entry keeps) */
