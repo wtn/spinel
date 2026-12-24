@@ -15538,6 +15538,7 @@ static void emit_ensure_else(Compiler *c, int stmts, const char *resultvar,
 }
 
 static int loop_break_is_oint(void) {
+  if (g_cg.loop.break_oint && g_cg.loop.break_oint == g_cg.loop.break_var) return 1;
   return g_cg.loop.next_oint && oint_kind(g_cg.loop.next_ty) && g_cg.loop.break_var == g_cg.loop.next_var;
 }
 
@@ -23653,7 +23654,7 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
       else {
         emit_indent(b, indent); buf_printf(b, "%s = ", g_cg.loop.break_var);
         if (g_cg.loop.res_poly) emit_boxed(c, bvargs[0], b);
-        else if (bo) emit_oint_expr(c, bvargs[0], g_cg.loop.next_ty, b);
+        else if (bo) emit_oint_expr(c, bvargs[0], g_cg.loop.break_ty, b);
         else if (loop_break_is_handle()) emit_strbuf_handle_of(c, bvargs[0], b);
         /* (an object of a class below the loop's value's: the store spells
            the cast, by the slot's kind; not every value, as a nil one into a

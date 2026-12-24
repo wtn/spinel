@@ -1629,10 +1629,11 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       /* a value-less `break` (or none at all) makes the loop's value nil:
          ride the poly slot so the nil default is the result */
       if (bt == TY_UNKNOWN || bt == TY_NIL) bt = TY_POLY;
-      int t = ++g_tmp;
-      emit_indent(g_pre, g_indent); emit_ctype(c, bt, g_pre);
+      int t = ++g_tmp, opt = oint_kind(bt) && repr_opt_producer(c, id);   /* (a break value that may be nil) */
+      emit_indent(g_pre, g_indent);
+      if (opt) buf_puts(g_pre, oint_ctype(bt)); else emit_ctype(c, bt, g_pre);
       buf_printf(g_pre, " _t%d = %s;\n", t,
-                 bt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, bt));
+                 opt ? oint_nil(bt) : bt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, bt));
       /* rooted like the while form's: a `break <v>` stores it here and then
          runs the ensure bodies it leaves, which may allocate */
       if (ty_gc_holds_refs(c, bt)) {
@@ -1661,6 +1662,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       char lb_buf[32]; snprintf(lb_buf, sizeof lb_buf, "_t%d", t);
       g_cg.loop.break_var = lb_buf;
       g_cg.loop.break_ty = bt;
+      if (opt) g_cg.loop.break_oint = lb_buf;
       int lbody = kernel_loop_body(c, id, blk);
       emit_stmts(c, lbody, g_pre, ind + 1);
       if (frame) g_cg.fn.exc_frame_depth--;

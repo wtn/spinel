@@ -39725,6 +39725,13 @@ static int nullable_int_leaf(const VpLeaf *leaf, void *ud) {
       ty_is_nil_or_void(nn_node_type(w->c, leaf->node))) return 1;
   return nullable_int_value(w->c, leaf->node);
 }
+/* Can the break at node leave its loop with nil where an Integer or a Float is due? */
+static int nullable_int_break(const NodeTable *nt, int node, void *ud) {
+  NilIntWalk *w = ud;
+  int argc;
+  const int *args = nt_call_args(nt, node, &argc);
+  return !argc || (argc == 1 && nullable_int_value(w->c, args[0]));
+}
 /* Once repr_seal() has run, settled (and view-overridden) node types are
    already in c->ntype / view stack, so nullable_int_value reads comp_ntype
    directly instead of re-entering infer_type(). */
@@ -39995,6 +40002,11 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
       return 1;
     }
     if (nullable_int_call_name(nt_str(nt, v, "name"))) return 1;
+    /* a Kernel#loop answers the value of the break that leaves it */
+    if (is_loop_name(nt_str(nt, v, "name")) && cplan_kernel_loop(c, v)) {
+      NilIntWalk w = { c, v };
+      return vp_each_jump(nt, nt_ref(nt, nt_ref(nt, v, "block"), "body"), VJ_BREAK, nullable_int_break, &w);
+    }
     /* `o.instance_variable_set(:@x, v)` answers v */
     if (nt_name_is(nt, v, SYM_INSTANCE_VARIABLE_SET) && nt_ref(nt, v, "receiver") >= 0) {
       int sa = nt_ref(nt, v, "arguments"), sn = 0;

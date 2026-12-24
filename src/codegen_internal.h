@@ -401,6 +401,7 @@ typedef struct CgLoopState {
   int         res_poly;
   const char *break_var;
   TyKind      break_ty;   /* the C slot break_var names: its kind (TY_UNKNOWN where not known) */
+  const char *break_oint; /* break_var again where that slot is the kind's optional form (a Kernel#loop's) */
   const char *brk_ser_var;
   int         brk_ensure_base;
   int         brk_exc_base;
