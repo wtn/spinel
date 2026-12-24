@@ -4236,6 +4236,10 @@ static int node_performs_match(Compiler *c, int id) {
     for (int k = 0; snames[k] && !sh; k++) if (sp_streq(nm, snames[k])) sh = 1;
     int sr = nt_ref(nt, id, "receiver"), sa = nt_ref(nt, id, "arguments");
     int sn = 0; const int *sv = sa >= 0 ? nt_arr(nt, sa, "arguments", &sn) : NULL;
+    /* split leaves its last search's match, and a Method's call may match */
+    if (sr >= 0 && sn > 0 && sv && sp_streq(nm, "split") && (repr_as_ty(c, sv[0]) == TY_POLY || repr_as_ty(c, sv[0]) == TY_REGEX)) return 1;
+    if (sr >= 0 && repr_as_ty(c, sr) == TY_METHOD && (sp_streq(nm, "call") || sp_streq(nm, "()") || sp_streq(nm, "[]") ||
+                                                      sp_streq(nm, "===") || sp_streq(nm, "yield"))) return 1;
     if (sh && sr >= 0 && sn > 0 && sv) {
       TyKind rt = repr_as_ty(c, sr), pt = repr_as_ty(c, sv[0]);
       if ((rt == TY_STRING || rt == TY_POLY) && (pt == TY_POLY || pt == TY_REGEX)) return 1;
@@ -4265,6 +4269,13 @@ static int node_performs_match(Compiler *c, int id) {
     if ((rt == TY_STRING || rt == TY_POLY) && (pt == TY_STRING || pt == TY_POLY)) return 1;
   }
   return 0;
+}
+
+/* Is m the wrapper of a builtin that a Method holds (`"a".method(:match)`)?
+   CRuby's builtin is a C function with no frame: what it matches is its
+   caller's `$~`. */
+int scope_match_is_callers(const Scope *m) {
+  return g_cgp.reads_match_regs && m->name && strncmp(m->name, "__bam_", 6) == 0;
 }
 
 static int scope_performs_match(Compiler *c, int si) {
@@ -5335,7 +5346,7 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
     /* (a proc made here records this frame: in the caller's, `$~ =` on its binding would write the caller's.
        A block given runs in its own home, recorded on its Proc) */
     int fresh = reads && (g_cgp.records_re_home || (!s->blk_param && !s->yields));
-    if (fresh || scope_performs_match(c, si)) {
+    if (!scope_match_is_callers(s) && (fresh || scope_performs_match(c, si))) {
       buf_printf(b, "    sp_re_frame _sp_rf SP_CLEANUP(sp_re_frame_pop); %s(&_sp_rf);\n",
                  fresh ? "sp_re_frame_push_fresh" : "sp_re_frame_push");
     }
