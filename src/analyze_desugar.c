@@ -66625,6 +66625,91 @@ static int plain_begin_holds_bare_mf(const NodeTable *nt, int body) {
   }
   return 0;
 }
+/* Does the body reach a method by a name no literal tells, or alias one? Then none of its names moves. */
+static int sclass_meta_hidden(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_AliasMethodNode) return 1;
+  const char *nm = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  if (nm && sp_streq(nm, "alias_method")) return 1;
+  if (nm && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") || sp_streq(nm, "method") ||
+             sp_streq(nm, "respond_to?"))) {
+    int ac = 0;
+    const int *av = nt_call_args(nt, n, &ac);
+    if (ac > 0 && nt_kind(nt, av[0]) != NK_SymbolNode) return 1;
+  }
+  int ch = -1;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (sclass_meta_hidden(nt, ch)) return 1;
+  return 0;
+}
+/* The calls the body makes to itself by `from` are made by `to` */
+static void sclass_meta_calls(NodeTable *nt, int n, const char *from, const char *to) {
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_LambdaNode) return;
+  const char *nm = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  int skip = -1;
+  /* (a block which runs with another self calls what that self has) */
+  if (nm && (!strncmp(nm, "instance_", 9) || !strncmp(nm, "class_e", 7) || !strncmp(nm, "module_e", 8) ||
+             !strncmp(nm, "define", 6) || sp_streq(nm, "new") || sp_streq(nm, "lambda") || sp_streq(nm, "proc")))
+    skip = nt_ref(nt, n, "block");
+  int ch = -1;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (ch != skip) sclass_meta_calls(nt, ch, from, to);
+  if (!nm) return;
+  int recv = nt_ref(nt, n, "receiver"), ac = 0;
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return;
+  const int *av = nt_call_args(nt, n, &ac);
+  if (ac > 0 && nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), from) &&
+      (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") || sp_streq(nm, "method") ||
+       sp_streq(nm, "respond_to?")))
+    nt_node_set_str(nt, av[0], "value", to);
+  if (sp_streq(nm, from)) {
+    nt_node_set_str(nt, n, "name", to);
+    /* (the singleton class is the self the bare call takes) */
+    if (recv >= 0) nt_node_set_ref(nt, n, "receiver", -1);
+  }
+}
+/* `def self.x` in the body of `class << self` is a method of the singleton class's own singleton class. Where the
+   program has another method of the name it takes a name of its own, so that it does not replace that one. */
+int desugar_sclass_meta_defs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) {
+    int body = nt_ref(nt, d, "body"), n = 0;
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    const int *st = nt_arr(nt, body, "body", &n);
+    for (int i = 0; i < n; i++) {
+      if (nt_kind(nt, st[i]) != NK_DefNode) continue;
+      int rv = nt_ref(nt, st[i], "receiver");
+      const char *nm = nt_str(nt, st[i], "name");
+      if (rv < 0 || nt_kind(nt, rv) != NK_SelfNode || !nm) continue;
+      /* (a name the class object answers itself is read by its own rules) */
+      static const char *const words[] = { "new", "allocate", "attr", "attr_accessor", "attr_reader", "attr_writer",
+        "define_method", "include", "extend", "prepend", "private", "public", "protected", "module_function",
+        "private_constant", "public_constant", "alias_method", "remove_method", "undef_method", "private_class_method",
+        "public_class_method", "method_missing", "respond_to_missing?", NULL };
+      if (str_in(nm, words) || cb_module_own_name(nm) || mm_object_builtin_answers(nm)) continue;
+      int other = 0;
+      NT_FOREACH_KIND(nt, NK_DefNode, o)
+        if (o != st[i] && sp_streq(nt_str(nt, o, "name"), nm)) { other = 1; break; }
+      if (!other || sclass_meta_hidden(nt, body)) continue;
+      char from[256], to[300];
+      if (snprintf(from, sizeof from, "%s", nm) >= (int)sizeof from) continue;
+      size_t len = strlen(from);
+      /* (a predicate's, a bang method's and a writer's mark stays last) */
+      int mark = len > 0 && strchr("?!=", from[len - 1]) ? 1 : 0;
+      snprintf(to, sizeof to, "%.*s__meta%s", (int)(len - (size_t)mark), from, from + len - (size_t)mark);
+      nt_node_set_str(nt, st[i], "name", to);
+      for (int j = 0; j < n; j++)
+        if (nt_kind(nt, st[j]) != NK_DefNode) sclass_meta_calls(nt, st[j], from, to);
+      changed = 1;
+    }
+  }
+  return changed;
+}
+
 int desugar_sclass_plain_begin(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

@@ -1,0 +1,13 @@
+[:inner, 1]
+[:inner, 2]
+[:inner, 1]
+true
+true
+[:inner, 3]
+:yes
+:outer
+:outer
+false
+:outer
+:meta
+:module
