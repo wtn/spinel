@@ -3915,6 +3915,9 @@ int an_poly_scan_block_builtin(Compiler *c, int id);
 /* Does call id run, as the load record proves it, ahead of the def node dn
    at the program's top level (not in a method body, a block or a lambda
    run later)? */
+int cplan_def_supers_into_builtin(Compiler *c, int def, const char *name);
+int cplan_def_has_run(Compiler *c, int call, int def);
+int cplan_reopen_may_take(Compiler *c, const char *cls, const char *name);
 int cplan_runs_before_def_node(Compiler *c, int id, int dn);
 
 /* Visibility decision helpers owned by call_plan (formerly in codegen_call.c). */

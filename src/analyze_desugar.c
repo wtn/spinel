@@ -41408,10 +41408,16 @@ static const char *bx_cmp_own_class(Compiler *c, int id, int bx, int copy, int r
   const NodeTable *nt = c->nt;
   if (bx != SP_BX_COMPARABLE || copy < 0 || !name) return NULL;
   if (rt == TY_POLY && bx_boxed_rat_recv(c, id, recv)) rt = TY_RATIONAL;
-  if (!nt_int(nt, (int)nt_int(nt, copy, "bx_def", -1), "bx_own", 0)) return NULL;
+  /* (a new name, or the program's def in place of builtins/'s) */
+  int bd = (int)nt_int(nt, copy, "bx_def", -1);
+  int own = (int)nt_int(nt, bd, "bx_own", 0), od = (int)nt_int(nt, bd, "bx_orig_def", 0) - 1;
+  if (!own && od < 0) return NULL;
   const char *cls = ty_is_string(rt) ? "String" : rt == TY_SYMBOL ? "Symbol"
                   : rt == TY_TIME ? "Time" : rt == TY_RATIONAL ? "Rational" : rt == TY_COMPLEX ? "Complex" : NULL;
   if (!cls || core_method_vis(cls, name, 0, NULL) > 0) return NULL;
+  /* (in place of builtins/'s def: the builtin's unless the program's has run for sure) */
+  if (!own && (!cplan_reopen_may_take(c, cls, name) || !cplan_def_has_run(c, id, od) ||
+               cplan_def_supers_into_builtin(c, od, name))) return NULL;
   /* A Complex undefines many Comparable and Numeric methods (`round`,
      `<`, `positive?`): CRuby raises NoMethodError for those, so the
      call keeps its old dispatch. */
@@ -41832,6 +41838,8 @@ int desugar_builtin_scalar_calls(Compiler *c) {
       const char *concrete = cmp_cls ? cmp_cls : rt == TY_FLOAT ? "Float" : "Integer";
       int cci = comp_builtin_class_named(c, concrete);
       if (cci >= 0 && call_target(c, id, cci, name, 0, NULL) >= 0) continue;
+      /* (the class's own builtin method, Integer#<, is ahead of Comparable's) */
+      if (!cmp_cls && name && core_method_vis(concrete, name, 0, NULL) > 0) continue;
       /* (so does a Numeric reopening's, which an Integer's or a Float's
          lookup reaches ahead of Comparable's: `class Numeric; def kind`) */
       if (!cmp_cls) {

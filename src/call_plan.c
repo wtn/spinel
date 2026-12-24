@@ -1103,6 +1103,42 @@ static int cplan_root_defs_cover(Compiler *c, int call, int cls, const char *nam
   const LrDef *d0 = vs[0].v;
   return !d0->may && nt_kind(c->nt, d0->node) == NK_DefNode && elab_def_before_call(c, call, d0->node) == 1;
 }
+/* Has def node `def` run for sure when `call` runs? It has where the load reaches it ahead of the call's own place: a
+   method or block written after the def cannot run before it. One written ahead of the def is not told. */
+int cplan_def_has_run(Compiler *c, int call, int def) {
+  const int *par = comp_parent_map(c);
+  int at = call;
+  for (int p = par[call]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(c->nt, p);
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) at = p;
+  }
+  return !elab_point_may(c, def) && !elab_point_partial(c, def) &&
+         elab_cmp(elab_point_of(c, def), elab_point_of(c, at)) == PROG_BEFORE;
+}
+/* Does def node `def` call super where Comparable or Object has `name`, so the builtin's method is what it
+   reaches? */
+int cplan_def_supers_into_builtin(Compiler *c, int def, const char *name) {
+  if (def < 0 || (!builtin_answers_ahead_of("Comparable", name, NULL) && !builtin_answers_ahead_of("Object", name, NULL)))
+    return 0;
+  const int *par = comp_parent_map(c);
+  const NodeKind kinds[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(c->nt, kinds[k], id)
+      for (int p = par[id]; p >= 0; p = par[p])
+        if (p == def) return 1;
+  return 0;
+}
+/* May an instance of cls take the program's Numeric or Comparable def of `name`? Not where the program undefines or
+   removes the name. */
+int cplan_reopen_may_take(Compiler *c, const char *cls, const char *name) {
+  if (elab_name_has_undef(c, name)) return 0;
+  const char *const owners[] = { cls, "Numeric", "Comparable" };
+  for (int i = 0; i < 3; i++) {
+    int k = comp_builtin_class_named(c, owners[i]);
+    if (k >= 0 && elab_removes_name(c, k, name)) return 0;
+  }
+  return 1;
+}
 /* A program's own method on builtin class root (CORE_OBJECT, CORE_NUMERIC,
    CORE_NILCLASS) that call `call` runs, on an instance of builtin class cls
    (a program object's: its chain's builtin root; NULL: one the root does not
@@ -1122,6 +1158,14 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
   int in_clo = cplan_root_keeps_builtin(c, call, cls, name);
   int rci = comp_core_class(c, root);
   int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1;
+  /* (a Rational's or a Complex's: also not a module's def of a name the class or Numeric has, not a def the call may
+     run ahead of, and no `&.` call, whose guard is not made for a number) */
+  if (mi >= 0 && root == CORE_NUMERIC && (sp_streq(cls, "Rational") || sp_streq(cls, "Complex")) &&
+      (!cplan_reopen_may_take(c, cls, name) || nt_safe_nav(c->nt, call) || cplan_def_supers_into_builtin(c, c->scopes[mi].def_node, name) ||
+       !cplan_def_has_run(c, call, c->scopes[mi].def_node) ||
+       (c->scopes[mi].origin_module_ci > 0 && builtin_answers_ahead_of(cls, name, "Comparable")) ||
+       (elab_method_at(c, c->scopes[mi].class_id, name, 0, elab_point_of(c, call), NULL) != ELAB_YES &&
+        !cplan_root_defs_cover(c, call, c->scopes[mi].class_id, name)))) return;
   /* (...but not where the record proves the root's def, or an alias of a method to the name, the one version the call
      meets wherever it runs (cplan_window_version): a closure made once it has run, which nothing removes, runs after
      it. A def of
@@ -4014,10 +4058,15 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     if (mi >= 0 && cplan_reopen_runs_builtin(c, id, mi)) return;
     if (mi >= 0) { cplan_set(p, mi, ci, UC_REOPEN, CP_DIRECT); return; }
   }
-  /* a nil receiver's NilClass reopen, an Integer or Float receiver's
-     Numeric reopen (the inference rule beside the scalar reopens) */
-  if (rt == TY_NIL || rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) {
-    cplan_root_reopen(c, id, name, rt == TY_NIL ? "NilClass" : rt == TY_FLOAT ? "Float" : "Integer",
+  /* a nil receiver's NilClass reopen, a number's Numeric reopen (the
+     inference rule beside the scalar reopens); a Rational's or a Complex's own
+     def, moved onto Object under a class guard, is ahead of Numeric's */
+  int obj = rt == TY_RATIONAL || rt == TY_COMPLEX ? comp_core_class(c, CORE_OBJECT) : -1;
+  int own_def = obj >= 0 && root_guard_marked(c, rname) &&
+                root_guard_admits(c, obj, rname, rt == TY_RATIONAL ? "Rational" : "Complex");
+  if (!own_def && (rt == TY_NIL || rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT || rt == TY_RATIONAL || rt == TY_COMPLEX)) {
+    cplan_root_reopen(c, id, name, rt == TY_NIL ? "NilClass" : rt == TY_FLOAT ? "Float" : rt == TY_RATIONAL ? "Rational" :
+                      rt == TY_COMPLEX ? "Complex" : "Integer",
                       rt == TY_NIL ? CORE_NILCLASS : CORE_NUMERIC, p);
     if (p->mi >= 0) return;
   }
