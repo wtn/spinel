@@ -1,0 +1,10 @@
+q
+q
+2
+undefined method 'sec' for an instance of IOError
+argument
+private method 'sec' called for an instance of KeyError
+false
+true
+protected method 'guarded' called for an instance of KeyError
+4

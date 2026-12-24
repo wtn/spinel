@@ -1,0 +1,13 @@
+private method 'secret' called for an instance of KeyError
+protected method 'held' called for an instance of KeyError
+private method 'tail' called for an instance of KeyError
+private method 'tail' called for an instance of KeyError
+o
+t
+private method 'tail' called for an instance of KeyError
+["base", true, true]
+["secret", false, true]
+["held", false, true]
+["tail", false, true]
+["open_one", true, true]
+["nope", false, false]

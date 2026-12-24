@@ -1791,6 +1791,191 @@ CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse u
   return arms;
 }
 
+const CplanVisWord *cplan_vis_words(Compiler *c, int *n) {
+  if (!c->vis_words_built) {
+    const NodeTable *nt = c->nt;
+    const int *par = comp_parent_map(c);
+    int cap = 0;
+    c->vis_words_built = 1;
+    NT_FOREACH_KIND(nt, NK_CallNode, w) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || nt_ref(nt, w, "receiver") >= 0) continue;
+      int kind = sp_streq(wn, "public") ? SP_VIS_PUBLIC : sp_streq(wn, "private") ? SP_VIS_PRIVATE
+               : sp_streq(wn, "protected") ? SP_VIS_PROTECTED : -1;
+      if (kind < 0) continue;
+      int ac; const int *av = nt_call_args(nt, w, &ac);
+      if (ac == 0) continue;
+      int p = par[w], direct = 1;
+      while (p >= 0 && !class_def_opens_frame(nt, p) && nt_kind(nt, p) != NK_DefNode) {
+        if (nt_kind(nt, p) != NK_StatementsNode) direct = 0;
+        p = par[p];
+      }
+      if (p < 0 || nt_kind(nt, p) == NK_DefNode) continue;
+      int ci = elab_header_class(c, p, NULL, NULL);
+      if (ci < 0 || !(class_is_exc_subclass(c, ci) || class_is_exc_reopen(c, ci))) continue;
+      CplanVisWord v = { ci, w, kind, direct, 0, 0, NULL };
+      int room = 0;
+      for (int a = 0; a < ac && v.n >= 0; a++) {
+        NodeKind k = nt_kind(nt, av[a]);
+        /* (a def, or an attr_ call, names what it defines) */
+        if (k == NK_DefNode || (k == NK_CallNode && nt_ref(nt, av[a], "receiver") < 0 && nt_str(nt, av[a], "name") &&
+                                !strncmp(nt_str(nt, av[a], "name"), "attr", 4)))
+          continue;
+        int en = 1; const int *el = &av[a];
+        if (k == NK_SplatNode) {
+          int ar = nt_ref(nt, av[a], "expression");
+          if (ar < 0 || nt_kind(nt, ar) != NK_ArrayNode) { v.n = -1; break; }
+          el = nt_arr(nt, ar, "elements", &en);
+          v.splat = 1;
+        }
+        for (int i = 0; i < en; i++) {
+          const char *nm = nt_kind(nt, el[i]) == NK_SymbolNode ? nt_str(nt, el[i], "value")
+                         : nt_kind(nt, el[i]) == NK_StringNode ? nt_str(nt, el[i], "content") : NULL;
+          if (!nm) { v.n = -1; break; }
+          SP_VEC_ENSURE(v.names, room, v.n + 1, 4);
+          v.names[v.n++] = nm;
+        }
+      }
+      /* (a word that lists no name matters only where it may not run) */
+      if (v.n == 0 && v.direct) continue;
+      SP_VEC_ENSURE(c->vis_words, cap, c->nvis_words + 1, 8);
+      c->vis_words[c->nvis_words++] = v;
+    }
+  }
+  *n = c->nvis_words;
+  return c->vis_words;
+}
+
+/* The visibility of class k's `name` once the words elaboration does not follow are read: a
+   splatted or conditional list, or a `public` of another exception class. -1 where an unreadable
+   `public` leaves it unknown. */
+static int exc_vis_of(Compiler *c, int id, int k, const char *name) {
+  int nw = 0, open = 0;
+  const CplanVisWord *words = cplan_vis_words(c, &nw), *last = NULL;
+  for (int w = 0; w < nw; w++) {
+    const CplanVisWord *v = &words[w];
+    if (v->n < 0 && v->kind == SP_VIS_PUBLIC) return -1;
+    for (int i = 0; i < v->n; i++) {
+      if (!sp_streq(v->names[i], name)) continue;
+      if (v->ci == k) last = v;
+      else if (v->kind == SP_VIS_PUBLIC) open = 1;
+    }
+  }
+  if (open || (last && last->kind == SP_VIS_PUBLIC && (last->splat || !last->direct))) return SP_VIS_PUBLIC;
+  if (last && last->splat && last->direct) {
+    int mi = call_target(c, id, k, name, CT_OWN, NULL);
+    if (mi >= 0 && c->scopes[mi].def_node < last->node) return last->kind;
+  }
+  return cplan_method_vis(c, id, k, name, 0, NULL);
+}
+
+/* The entry file's top-level statement node n is under, -1 where it is under none; *def the
+   outermost def n is under. */
+static int exc_top_statement(Compiler *c, int n, int *def) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (def) *def = -1;
+  for (; n >= 0 && par[n] >= 0; n = par[n]) {
+    if (def && nt_kind(nt, n) == NK_DefNode) *def = n;
+    int p = par[n], up = par[p];
+    if (nt_kind(nt, p) != NK_StatementsNode || up < 0 || up != nt_root(nt, 0)) continue;
+    int ns = 0; const int *st = nt_arr(nt, p, "body", &ns);
+    for (int i = 0; i < ns; i++) if (st[i] == n) return i;
+    break;
+  }
+  return -1;
+}
+
+/* May running statement n call a method? A def only defines one, and a declaration calls none of
+   the program's. */
+static int exc_statement_may_call(const NodeTable *nt, int n) {
+  if (n < 0 || nt_kind(nt, n) == NK_DefNode) return 0;
+  if (nt_kind(nt, n) == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    static const char *const quiet[] = { "require", "require_relative", "private", "public", "protected",
+                                         "attr_reader", "attr_writer", "attr_accessor", "include", "extend", NULL };
+    int q = 0;
+    for (int i = 0; nm && quiet[i]; i++) q |= sp_streq(nm, quiet[i]);
+    if (!q || nt_ref(nt, n, "receiver") >= 0) return 1;
+  }
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++)
+    if (exc_statement_may_call(nt, nt_ref_at(nt, n, i))) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int an = 0; const int *ids = nt_arr_at(nt, n, i, &an);
+    for (int j = 0; j < an; j++)
+      if (exc_statement_may_call(nt, ids[j])) return 1;
+  }
+  return 0;
+}
+
+/* May call id run before a later opening of an exception class closes `name`? Then it runs as
+   written: the word does not stand in the class's list yet. */
+static int exc_call_may_precede(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int def = -1, site = exc_top_statement(c, id, &def);
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || nt_ref(nt, w, "receiver") >= 0 || (!sp_streq(wn, "private") && !sp_streq(wn, "protected"))) continue;
+    int p = par[w];
+    while (p >= 0 && !class_def_opens_frame(nt, p) && nt_kind(nt, p) != NK_DefNode) p = par[p];
+    if (p < 0 || nt_kind(nt, p) == NK_DefNode) continue;
+    int ci = elab_header_class(c, p, NULL, NULL);
+    if (ci < 0 || !(class_is_exc_subclass(c, ci) || class_is_exc_reopen(c, ci))) continue;
+    int nb = 0;
+    const LrOpen *ob = elab_class_bodies(c, ci, &nb);
+    if (nb == 0 || ob[0].body == nt_ref(nt, p, "body")) continue;
+    /* (a bare word closes the defs below it; a list, its names, or ones not read) */
+    int ac; const int *av = nt_call_args(nt, w, &ac);
+    int concerns = ac == 0;
+    for (int a = 0; a < ac; a++) {
+      NodeKind k = nt_kind(nt, av[a]);
+      const char *an = k == NK_SymbolNode ? nt_str(nt, av[a], "value") : k == NK_StringNode ? nt_str(nt, av[a], "content")
+                     : k == NK_DefNode ? nt_str(nt, av[a], "name") : NULL;
+      concerns |= !an || sp_streq(an, name);
+    }
+    if (!concerns) continue;
+    int at = exc_top_statement(c, p, NULL);
+    if (at < 0 || site < 0) return 1;
+    if (def < 0) { if (site <= at) return 1; continue; }
+    if (site >= at) continue;
+    int top = nt_ref(nt, nt_root(nt, 0), "statements"), ns = 0;
+    const int *st = top >= 0 ? nt_arr(nt, top, "body", &ns) : NULL;
+    for (int i = 0; i < at && i < ns; i++)
+      if (exc_statement_may_call(nt, st[i])) return 1;
+  }
+  return 0;
+}
+
+/* The exception classes of the program that define `name`, reopenings and
+   subclasses alike, where one of them closes it to other callers: each
+   arm's mi is its visibility there. NULL where none does, or where the
+   refusal is not the whole answer (a method_missing that would run). */
+CplanExcArm *cplan_exc_hidden_arms(Compiler *c, int id, const char *name, int *n) {
+  CplanExcArm *arms = NULL;
+  int hidden = 0, count = 0;
+  const int *ks = comp_exc_reopenings(c, &count);
+  *n = 0;
+  /* (did_you_mean puts a public #detailed_message ahead of the class's) */
+  if (!name || sp_streq(name, "detailed_message")) return NULL;
+  /* (a word in a body that may not run closes nothing) */
+  if (!elab_method_vis_words_sure(c, name)) return NULL;
+  for (int i = 0; i < count + c->nclasses; i++) {
+    int k = i < count ? ks[i] : i - count;
+    if (i < count ? exc_own_method(c, k, name) < 0
+                  : !class_is_exc_subclass(c, k) || !call_answers(c, -1, k, name, 0, NULL)) continue;
+    int vis = exc_vis_of(c, id, k, name);
+    if (vis < 0) { free(arms); *n = 0; return NULL; }
+    if (vis != SP_VIS_PUBLIC && call_answers(c, -1, k, "method_missing", 0, NULL)) vis = SP_VIS_PUBLIC;
+    if (vis != SP_VIS_PUBLIC && exc_call_may_precede(c, id, name)) vis = SP_VIS_PUBLIC;
+    hidden |= vis != SP_VIS_PUBLIC;
+    if (!arms) arms = sp_xmalloc((size_t)(count + c->nclasses) * sizeof *arms);
+    arms[(*n)++] = (CplanExcArm){ k, vis };
+  }
+  if (!hidden) { free(arms); arms = NULL; *n = 0; }
+  return arms;
+}
+
 /* 1 iff a user class that descends from an exception class defines `name`,
    as a method or an attr_reader (#8376): a rescued value is typed
    TY_EXCEPTION rather than as its user class, so the ordinary user-method

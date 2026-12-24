@@ -224,6 +224,39 @@ static void emit_object_reopen_responds(Compiler *c, int k, const char *bcls, Bu
   refl_free(&seen);
 }
 
+/* Walk the visibility words written in the exception reopenings xr. With b NULL, only whether the
+   names of each one are known; else each name a later reopening, or a splat, opens or closes is
+   left out of the test of the runtime name _n<tv>. */
+static int rt_exc_vis_walk(Compiler *c, int id, const int *xr, int nxr, int tv, Buf *b) {
+  const int *par = comp_parent_map(c);
+  int nw = 0;
+  const CplanVisWord *words = cplan_vis_words(c, &nw);
+  for (int w = 0; w < nw; w++) {
+    const CplanVisWord *v = &words[w];
+    int ci = v->ci, at = -1;
+    for (int i = 0; i < nxr; i++) if (xr[i] == ci) at = i;
+    if (at < 0) continue;
+    if (v->n < 0 || !v->direct) return 0;
+    if (!b) continue;
+    int nb = 0;
+    const LrOpen *ob = elab_class_bodies(c, ci, &nb);
+    int later = nb > 0 && par[v->node] != ob[0].body;
+    for (int i = 0; i < v->n; i++) {
+      /* (a private name the switch takes for public, as a splatted list's, is left out too) */
+      if (!later && (v->kind == SP_VIS_PUBLIC || cplan_method_vis(c, id, ci, v->names[i], 0, NULL) != SP_VIS_PUBLIC)) continue;
+      buf_printf(b, "strcmp(_n%d, \"", tv);
+      emit_c_escaped(b, v->names[i]);
+      buf_puts(b, "\") && ");
+    }
+  }
+  return 1;
+}
+static int rt_exc_vis_known(Compiler *c, const int *xr, int nxr) { return rt_exc_vis_walk(c, -1, xr, nxr, 0, NULL); }
+/* (a name a later reopening opens or closes is left to the arms below) */
+static void emit_rt_exc_vis_names(Compiler *c, int id, const int *xr, int nxr, int tv, Buf *b) {
+  rt_exc_vis_walk(c, id, xr, nxr, tv, b);
+}
+
 /* The names class k's chain answers, as the two lists a run-time
    respond_to? tests (`"a", "b", ` -- public, and the private ones that
    include_all adds), or the names every object has for k -1 (the Object
@@ -591,6 +624,26 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     if (hides) buf_printf(b, "(((sp_pd_%s(_k%d, _n%d, _a%d, &_h%d)) || ", fn, tv, tv, tv, tv);
     else buf_printf(b, "(((sp_pd_%s(_k%d, _n%d, _a%d, &(sp_bool){0})) || ", fn, tv, tv, tv);
   }
+  /* an exception value also answers the names of the reopenings its class is
+     under, as the nearest that has the name says */
+  { int nxr = 0;
+    const int *xr = comp_exc_reopenings(c, &nxr);
+    if (nxr > 0 && !rt_exc_vis_known(c, xr, nxr)) nxr = 0;
+    const char *fn = nxr > 0 ? pd_helper(c, "rtrsw", rtr_switch_make, NULL) : NULL;
+    if (nxr > 0) {
+      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_EXCEPTION && _t%d.v.p && ", tv, tv, tv);
+      emit_rt_exc_vis_names(c, id, xr, nxr, tv, b);
+      buf_printf(b, "({ const char *_xa%d[] = {", tv);
+      for (int i = 0; i < nxr; i++) buf_printf(b, "%s\"%s\"", i ? ", " : "", c->classes[xr[i]].name);
+      buf_printf(b, "}; static const int _xk%d[] = {", tv);
+      for (int i = 0; i < nxr; i++) buf_printf(b, "%s%d", i ? ", " : "", xr[i]);
+      buf_printf(b, "}; sp_bool _xr%d = 0, _xh%d = 0; for (int _i; !_xr%d && !_xh%d && (_i = sp_exc_nearest_cls("
+                    "((sp_Exception *)_t%d.v.p)->cls_name, _xa%d, %d)) >= 0; _xa%d[_i] = \"\") "
+                    "_xr%d = sp_pd_%s(_xk%d[_i], _n%d, _a%d, &_xh%d); ",
+                 tv, tv, tv, tv, tv, tv, nxr, tv, tv, fn, tv, tv, tv, tv);
+      if (hides) buf_printf(b, "_h%d |= _xh%d; ", tv, tv);
+      buf_printf(b, "_xr%d; })) || ", tv);
+    } }
   /* a value of a guard class (Rational, Date, ...) answers the names its reopenings gave Object, which the
      default arm leaves out (root_guard_admits): tested by the value's class name */
   {

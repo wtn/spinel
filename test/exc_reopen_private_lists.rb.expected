@@ -1,0 +1,5 @@
+:a
+:b
+private method 'c' called for an instance of KeyError
+private method 'd' called for an instance of KeyError
+:e

@@ -20606,7 +20606,67 @@ void emit_vis_cell_eq(Compiler *c, const LocalVar *g, int vis, Buf *b) {
     buf_printf(b, "gv_%s == %dLL", g->name, vis);
 }
 /* --plan-check: a call refused for its visibility binds no method */
+/* A rescued value's class is the run's: where the nearest exception class
+   above it that defines the name closes it, the call raises; any other value
+   takes the call as written. */
+static int g_exc_vis_skip = -1;
+static int emit_exc_vis_guard(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), n = 0;
+  const char *name = nt_str(nt, id, "name");
+  if (id == g_exc_vis_skip || id == g_vis_skip_call || recv < 0 || nt_kind(nt, recv) == NK_SelfNode ||
+      repr_as_ty(c, recv) != TY_EXCEPTION) return 0;
+  /* (a `send` reaches past the visibility, a public_send does not) */
+  if ((!nt_str(nt, id, "vis_enforce") || nt_int(nt, id, "kernel_mod_call", 0)) &&
+      (nt_str(nt, id, "send_blind") || nt_int(nt, id, "dyn_arm", 0) || nt_ignore_visibility(nt, id))) return 0;
+  CplanExcArm *xr = cplan_exc_hidden_arms(c, id, name, &n);
+  if (!xr) return 0;
+  /* (a protected method is open to the classes' own methods) */
+  Scope *sc = comp_scope_of(c, id);
+  int inside = sc && sc->class_id >= 0 && class_is_exc_subclass(c, sc->class_id);
+  { int nk = 0;
+    const int *ks = comp_exc_reopenings(c, &nk);
+    for (int i = 0; sc && i < nk; i++) inside |= ks[i] == sc->class_id; }
+  int tv = ++g_tmp;
+  buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", tv);
+  emit_expr(c, recv, b);
+  buf_printf(b, "); SP_GC_ROOT(_t%d); ", tv);
+  char xcls[48]; snprintf(xcls, sizeof xcls, "_t%d ? _t%d->cls_name : NULL", tv, tv);
+  int pk = emit_exc_reopen_pick_head(c, xr, n, xcls, b);
+  for (int q = 0; q < n; q++) {
+    if (xr[q].mi == SP_VIS_PUBLIC || (xr[q].mi == SP_VIS_PROTECTED && inside)) continue;
+    buf_printf(b, "if (_xi%d == %d) { ", pk, q);
+    int ac; const int *av = call_args(nt, id, &ac);
+    for (int k = 0; k < ac; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, av[k], b); buf_puts(b, "); "); }
+    buf_printf(b, "sp_exc_stage_recv(sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_EXCEPTION)); ", tv);
+    buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_sprintf(\"%s method '%%s' called for %%s\", ",
+               xr[q].mi == SP_VIS_PRIVATE ? "private" : "protected");
+    emit_str_literal(b, name);
+    buf_puts(b, ", sp_nomethod_recv_desc(sp_pending_exc_recv))); } ");
+  }
+  free(xr);
+  /* (a call whose Integer or Float may be nil keeps that form: emit_expr_mode wraps the guard) */
+  Repr vr = repr_of(c, id);
+  int opt = vr.opt_producer && oint_kind(vr.as_ty);
+  ViewMark vm = view_bind_typed_temp(c, recv, tv, TY_EXCEPTION);
+  int saved = g_exc_vis_skip; g_exc_vis_skip = id;
+  /* (what the call hoists reads the temporary, so it stays in here) */
+  Buf pre; memset(&pre, 0, sizeof pre);
+  Buf call; memset(&call, 0, sizeof call);
+  Buf *sv_pre = g_pre; g_pre = &pre;
+  (opt ? emit_expr_oint : emit_expr)(c, id, &call);
+  g_pre = sv_pre;
+  g_exc_vis_skip = saved;
+  view_unwind(vm);
+  if (pre.len) buf_puts(b, pre.p);
+  if (call.len) buf_puts(b, call.p);
+  buf_puts(b, "; })");
+  free(pre.p); free(call.p);
+  return 1;
+}
+
 int emit_vis_refusal(Compiler *c, int id, Buf *b) {
+  if (emit_exc_vis_guard(c, id, b)) return 1;
   int r = emit_vis_refusal_x(c, id, b, 0, -1);
   if (r && g_plan_check) ucall_refused(id);
   return r;

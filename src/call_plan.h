@@ -1786,6 +1786,14 @@ CplanIOBlock cplan_io_block(Compiler *c, int id, const char *name);
 typedef struct { int mixed, leaves_builtin; } CplanIOResult;
 CplanIOResult cplan_io_result(Compiler *c, int id, const char *name);
 
+/* A `public` / `private` / `protected` with arguments in an exception class's body, in source
+   order: the names it lists (literals, or a splatted literal array), n -1 where they are not known
+   from the source. */
+typedef struct CplanVisWord {
+  int ci, node, kind, direct, splat, n;
+  const char **names;
+} CplanVisWord;
+const CplanVisWord *cplan_vis_words(Compiler *c, int *n);
 /* Builtin exception reopenings in declaration order. For super omit its
    own class (skip), otherwise pass -1. The caller frees the returned
    arms, NULL when none. The runtime picks the nearest ancestor. */
@@ -1793,6 +1801,7 @@ typedef struct CplanExcArm { int cls, mi; } CplanExcArm;
 typedef enum { EXC_CALL, EXC_SUPER, EXC_INIT, EXC_TEXT } CplanExcUse;
 CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse use, int skip, int *n);
 int cplan_exc_reopened(Compiler *c, const char *name, int skip);
+CplanExcArm *cplan_exc_hidden_arms(Compiler *c, int id, const char *name, int *n);
 int exc_subclass_defines(Compiler *c, const char *name);
 int cplan_exc_object_reopened(Compiler *c, int id, int k, const char *name);
 int exc_subclass_writes(Compiler *c, const char *name);
