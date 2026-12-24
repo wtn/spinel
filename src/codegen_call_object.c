@@ -3057,6 +3057,16 @@ static int emit_blank_slate_defined_ask(Compiler *c, int id, int recv, int ci, B
 
 
 
+/* Does the program give Object or Kernel a `===` of its own, which an object
+   with none runs in place of Kernel's? */
+static int program_object_eqq(Compiler *c, int id) {
+  static const int slots[] = { CORE_OBJECT, CORE_KERNEL };
+  for (int i = 0; i < 2; i++) {
+    int ci = comp_core_class(c, slots[i]);
+    if (ci >= 0 && call_target(c, id, ci, "===", 0, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 /* the Object protocol ahead of the builtin arms: Proc#===, initialize_copy, a class's own ! and !=, Float#equal?, each_slice / each_cons over a user Enumerable, Kernel#===, define_singleton_method on a local, the documented limits, a BasicObject instance, itself, and the immediate receivers' CRuby-exact arms */
 int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable *nt) {
   /* Proc#=== calls the proc; a Proc read out of a container arrives boxed,
@@ -3248,7 +3258,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
       TyKind ert = repr_as_ty(c, erecv);
       if (eac == 1 && ty_is_object(ert) &&
           !cplan_has_method(c, id, ty_object_class(ert), enm, CT_METHODS) &&
-          (cplan_builtin_call(c, id) || !comp_subclass_answers(c, ty_object_class(ert), "==="))) {
+          (cplan_builtin_call(c, id) ||
+           (!comp_subclass_answers(c, ty_object_class(ert), "===") && !program_object_eqq(c, id)))) {
         if (emit_case_eq_identity(c, id, erecv, b)) return 1;
         if (emit_delegated_equality(c, id, 0, b)) return 1;
         emit_as_equality(c, id, 1, b);

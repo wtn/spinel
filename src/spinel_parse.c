@@ -5343,6 +5343,19 @@ static int sp_names_literal(const pm_node_t *n, const char *text) {
   return s && pm_string_length(s) == strlen(text) && !memcmp(pm_string_source(s), text, strlen(text));
 }
 
+/* `class Time` with a `def <=>` of its own brings in builtins/time_compare.rb */
+static void sp_names_time_cmp(SpNamesWalk *w, const pm_node_t *cpath, const pm_node_t *body) {
+  if (PM_NODE_TYPE(cpath) != PM_CONSTANT_READ_NODE || !body || PM_NODE_TYPE(body) != PM_STATEMENTS_NODE ||
+      !sp_pm_name_is(w->p, ((const pm_constant_read_node_t *)cpath)->name, "Time")) return;
+  const pm_node_list_t *st = &((const pm_statements_node_t *)body)->body;
+  for (size_t i = 0; i < st->size; i++) {
+    const pm_node_t *d = st->nodes[i];
+    if (PM_NODE_TYPE(d) == PM_DEF_NODE && !((const pm_def_node_t *)d)->receiver &&
+        sp_pm_name_is(w->p, ((const pm_def_node_t *)d)->name, "<=>"))
+      sp_names_add(w->s, "w:", "TimeCmp", 7);
+  }
+}
+
 /* `const_set(:Ruby, x)` assigns it as `Ruby = x` does, also through send. */
 static void sp_names_ruby_const_set(SpNamesWalk *w, const pm_call_node_t *cn) {
   if (!cn->arguments) return;
@@ -5510,6 +5523,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
         sp_names_subclassed(w, sup);
       }
       const pm_node_t *body = is_class ? ((const pm_class_node_t *)n)->body : ((const pm_module_node_t *)n)->body;
+      if (is_class && !w->nested) sp_names_time_cmp(w, cpath, body);
       int was = w->nested;
       int is_bo = sp_pm_enters_basic_object(w->p, n);
       w->nested = 1;
@@ -7435,6 +7449,8 @@ static int sp_names_split_spelled(SpNames *facts, const char *name) {
 /* Does the program name what library `b` defines? `facts` are the names of
    every file read so far; `dyn` says its literals count as names too. */
 static int sp_boot_lib_named(SpNames *facts, SpBootLib *b, int dyn) {
+  /* (its names are every class's: the program's Time#<=> alone loads it) */
+  if (!strcmp(b->lib, "builtins/time_compare")) return sp_names_has(facts, "w:TimeCmp");
   const char *const *ev = b->static_entry ? b->static_entry : (const char *const *)b->entry.v;
   int en = b->static_entry ? b->static_entry_n : b->entry.n;
   for (int i = 0; i < en; i++) {
