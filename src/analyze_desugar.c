@@ -51036,6 +51036,95 @@ static int scg_qual_reaches(const NodeTable *nt, const int *parent, const ScgQua
   return scg_qual_reaches(nt, parent, q, scg_qual_super(nt, parent, q, g), og, seen);
 }
 
+static int scg_has_def(const NodeTable *nt, const char *nm, int n0) {
+  for (int id = 0; id < n0; id++) {
+    const char *dn = nt_kind(nt, id) == NK_DefNode ? nt_str(nt, id, "name") : NULL;
+    if (dn && sp_streq(dn, nm)) return 1;
+  }
+  return 0;
+}
+
+/* `def mname = cname` appended to the statements `body`, unless it holds one already */
+static void scg_append_reader(NodeTable *nt, int body, int like, const char *cname, const char *mname) {
+  int bn = 0;
+  const int *bs = nt_arr(nt, body, "body", &bn);
+  for (int k = 0; k < bn; k++) {
+    const char *dn = nt_kind(nt, bs[k]) == NK_DefNode ? nt_str(nt, bs[k], "name") : NULL;
+    if (dn && sp_streq(dn, mname)) return;
+  }
+  int d = fwd_new_node_like(nt, like, "DefNode"), db = fwd_new_node_like(nt, like, "StatementsNode");
+  int cr = fwd_new_node_like(nt, like, "ConstantReadNode");
+  nt_node_set_str(nt, cr, "name", cname);
+  nt_node_set_arr(nt, db, "body", &cr, 1);
+  nt_node_set_str(nt, d, "name", mname);
+  nt_node_set_ref(nt, d, "body", db);
+  bs = nt_arr(nt, body, "body", &bn);
+  int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+  if (bn) memcpy(out, bs, sizeof(int) * (size_t)bn);
+  out[bn] = d;
+  nt_node_set_arr(nt, body, "body", out, bn + 1);
+  free(out);
+}
+
+/* `self.class.const_get(:NAME)` in an instance method, NAME Object's and some class's too: each body that
+   defines it, and the top level, gets `def __spinel_cgi_NAME = NAME`, and the call becomes that method on
+   self, found along the same ancestors as the constant. 1 when the call was rewritten. */
+static int scg_instance_const_get(Compiler *c, int id, const int *parent, int n0) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver"), an = 0;
+  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_name_is(nt, recv, SYM_CLASS) || nt_ref(nt, recv, "arguments") >= 0) return 0;
+  int self = nt_ref(nt, recv, "receiver");
+  const int *av = nt_call_args(nt, id, &an);
+  if (self < 0 || nt_kind(nt, self) != NK_SelfNode || an != 1) return 0;
+  const char *cname = sym_or_str_literal(nt, av[0]);
+  if (!cname || cname[0] < 'A' || cname[0] > 'Z' || strstr(cname, "::") || !const_name_resolves_top_level(c, cname) ||
+      scg_has_def(nt, "const_get", n0) || scg_has_def(nt, "class", n0)) return 0;
+  int p = parent[id];
+  while (p >= 0 && nt_kind(nt, p) != NK_DefNode) p = parent[p];
+  if (p < 0 || nt_ref(nt, p, "receiver") >= 0) return 0;
+  int top = nt_ref(nt, nt->root_id, "statements");
+  if (top < 0) return 0;
+  char mname[256];
+  snprintf(mname, sizeof mname, "__spinel_cgi_%s", cname);
+  int others = 0;
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_opens_cref(nt, m) || !scg_body_defines(nt, m, cname)) continue;
+    int body = class_def_body(nt, m);
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    scg_append_reader(nt, body, id, cname, mname);
+    others = 1;
+  }
+  if (!others) return 0;
+  /* (the fallback is Object's, reopened here where the program does not) */
+  /* (one synthesized `class Object` at the head of the program holds them all) */
+  int object = -1, nb = 0;
+  const int *first = nt_arr(nt, top, "body", &nb);
+  if (nb && nt_int(nt, first[0], "scg_object", 0)) object = class_def_body(nt, first[0]);
+  if (object < 0) {
+    int cls = fwd_new_node_like(nt, id, "ClassNode"), cp = fwd_new_node_like(nt, id, "ConstantReadNode");
+    object = fwd_new_node_like(nt, id, "StatementsNode");
+    nt_node_set_str(nt, cp, "name", "Object");
+    nt_node_set_str(nt, cls, "name", "Object");
+    nt_node_set_int(nt, cls, "scg_object", 1);
+    nt_node_set_arr(nt, object, "body", NULL, 0);
+    nt_node_set_ref(nt, cls, "constant_path", cp);
+    nt_node_set_ref(nt, cls, "body", object);
+    int bn = 0;
+    const int *bs = nt_arr(nt, top, "body", &bn);
+    int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+    out[0] = cls;
+    if (bn) memcpy(out + 1, bs, sizeof(int) * (size_t)bn);
+    nt_node_set_arr(nt, top, "body", out, bn + 1);
+    free(out);
+  }
+  scg_append_reader(nt, object, id, cname, mname);
+  nt_node_set_str(nt, id, "name", mname);
+  nt_node_set_ref(nt, id, "receiver", self);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  nt_set_ignore_visibility(nt, id, 1);
+  return 1;
+}
+
 int desugar_self_const_get(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -51063,7 +51152,16 @@ int desugar_self_const_get(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "const_get")) continue;
     int recv = nt_ref(nt, id, "receiver");
-    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) continue;
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) {
+      if (!parent) {
+        parent = an_parent_map(nt);
+        if (!parent) break;
+        scg_qual_build(nt, parent, n0, &q);
+        seen = sp_xmalloc((size_t)(q.names.n > 0 ? q.names.n : 1));
+      }
+      changed |= scg_instance_const_get(c, id, parent, n0);
+      continue;
+    }
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an < 1 || an > 2) continue;
     cname = sym_or_str_literal(nt, av[0]);
