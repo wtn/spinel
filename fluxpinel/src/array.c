@@ -289,6 +289,23 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     if (FX_IS("|") || FX_IS("&")) { *out = fx_ary_setop(r, name[0], 1, argv); return 1; }
     if (FX_IS("assoc") || FX_IS("rassoc")) {
       sp_PolyArray *p = sp_poly_to_poly_array(r);
+      const sp_int at = name[0] == 'r';
+      int objs = 0;
+      for (sp_int i = 0; i < p->len; i++) objs |= p->data[i].cls_id >= FX_CLS_BASE;
+      for (sp_int i = 0; objs == 1 && i < p->len; i++) objs = fx_is_fx_object(p->data[i]) ? 2 : 1;
+      objs &= 2;
+      /* (an element that is an object of the program stands for the Array of its to_ary) */
+      if (objs) {
+        SP_GC_ROOT(p);
+        SP_GC_ROOT_RBVAL(a);
+        *out = sp_box_nil();
+        for (sp_int i = 0; i < p->len; i++) {
+          sp_RbVal pair = fx_is_fx_object(p->data[i]) ? fx_try_convert_by(p->data[i], "to_ary", "Array", fx_is_array) : p->data[i];
+          SP_GC_ROOT_RBVAL(pair);
+          if (fx_is_array(pair) && sp_poly_length(pair) > at && sp_poly_eq(sp_poly_arr_get(pair, at), a)) { *out = pair; break; }
+        }
+        return 1;
+      }
       p = name[0] == 'a' ? sp_PolyArray_assoc(p, a) : sp_PolyArray_rassoc(p, a);
       *out = p ? sp_box_poly_array(p) : sp_box_nil();
       return 1;

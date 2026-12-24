@@ -71,6 +71,22 @@ static sp_RbVal fx_r2k_flag_copy(sp_PolyPolyHash *h) {
   return fx_r2k_flag(fx_hash_box(o));
 }
 
+static void fx_hash_pair_len(sp_int n) {
+  if (n < 1 || n > 2) sp_raise_cls("ArgumentError", sp_sprintf("invalid number of elements (%lld for 1..2)", (long long)n));
+}
+
+/* The element of Hash[[...]] at i that is no Array: the pair of its to_ary goes into h. */
+static __attribute__((noinline)) void fx_hash_pair_obj(sp_PolyPolyHash *h, sp_RbVal item, sp_int i) {
+  sp_RbVal pair = fx_try_convert_by(item, "to_ary", "Array", fx_is_array);
+  SP_GC_ROOT_RBVAL(pair);
+  if (!fx_is_array(pair))
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong element type %s at %lld (expected array)",
+                                             item.tag == SP_TAG_NIL ? "nil" : fx_class_of(item)->name, (long long)i));
+  const sp_int n = sp_poly_length(pair);
+  fx_hash_pair_len(n);
+  sp_PolyPolyHash_set(h, sp_poly_arr_get(pair, 0), n == 2 ? sp_poly_arr_get(pair, 1) : sp_box_nil());
+}
+
 /* Hash.new, Hash.new(default) and Hash.new { |h, k| }. */
 static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
@@ -95,9 +111,9 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     } else if (fx_is_array(from)) {
       for (sp_int i = 0; i < sp_poly_length(from); i++) {
         sp_RbVal pair = sp_poly_arr_get(from, i);
-        sp_int pn = fx_is_array(pair) ? sp_poly_length(pair) : -1;
-        if (pn < 1 || pn > 2)
-          sp_raise_cls("ArgumentError", sp_sprintf("invalid number of elements (%lld for 1..2)", (long long)(pn < 0 ? 0 : pn)));
+        if (!fx_is_array(pair)) { fx_hash_pair_obj(h, pair, i); continue; }
+        const sp_int pn = sp_poly_length(pair);
+        fx_hash_pair_len(pn);
         sp_PolyPolyHash_set(h, sp_poly_arr_get(pair, 0), pn == 2 ? sp_poly_arr_get(pair, 1) : sp_box_nil());
       }
     } else {
