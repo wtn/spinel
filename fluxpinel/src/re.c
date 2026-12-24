@@ -259,6 +259,29 @@ static int fx_re_plain_literal(const pm_node_t *a) {
          PM_NODE_TYPE_P(a, PM_RANGE_NODE) || PM_NODE_TYPE_P(a, PM_FLOAT_NODE);
 }
 
+/* Whether what === is sent to can be a Regexp: not a literal of another kind, nor a constant with the
+   name of a class (String, and not a name in capitals). */
+static int fx_re_maybe_pattern(const pm_node_t *a) {
+  pm_constant_id_t id;
+  if (fx_re_plain_literal(a) || PM_NODE_TYPE_P(a, PM_NIL_NODE) || PM_NODE_TYPE_P(a, PM_TRUE_NODE) ||
+      PM_NODE_TYPE_P(a, PM_FALSE_NODE))
+    return 0;
+  if (PM_NODE_TYPE_P(a, PM_CONSTANT_READ_NODE)) id = ((const pm_constant_read_node_t *)a)->name;
+  else if (PM_NODE_TYPE_P(a, PM_CONSTANT_PATH_NODE)) id = ((const pm_constant_path_node_t *)a)->name;
+  else return 1;
+  for (const char *s = sp_sym_to_s(fx_sym(id)); *s; s++)
+    if (*s >= 'a' && *s <= 'z') return 0;
+  return 1;
+}
+
+/* A pattern of case/in: whether a value or a constant in it can be a Regexp. */
+static bool fx_re_visit_pattern(const pm_node_t *n, void *data) {
+  if (PM_NODE_TYPE_P(n, PM_PINNED_VARIABLE_NODE) || PM_NODE_TYPE_P(n, PM_PINNED_EXPRESSION_NODE) ||
+      ((PM_NODE_TYPE_P(n, PM_CONSTANT_READ_NODE) || PM_NODE_TYPE_P(n, PM_CONSTANT_PATH_NODE)) && fx_re_maybe_pattern(n)))
+    *(int *)data = 1;
+  return true;
+}
+
 static int fx_re_is_match_gvar(const char *name) {
   const char *g = fx_gvar_canon(name);
   return !strcmp(g, "$~") || !strcmp(g, "$&") || !strcmp(g, "$`") || !strcmp(g, "$'") || !strcmp(g, "$+");
@@ -271,7 +294,8 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
                                        "sub!", "grep", "grep_v", NULL };
   /* the searches that set the registers for a Regexp alone */
   static const char *const searches[] = { "index", "rindex", "byteindex", "byterindex", "[]", "slice", "slice!",
-                                          "partition", "rpartition", "start_with?", NULL };
+                                          "partition", "rpartition", "start_with?", "split", "any?", "all?", "none?",
+                                          "one?", NULL };
   FxReScan *sc = data;
   if (sc->hit || PM_NODE_TYPE_P(n, PM_DEF_NODE)) return false;
   switch (PM_NODE_TYPE(n)) {
@@ -358,8 +382,22 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
   case PM_FORWARDING_SUPER_NODE:
     sc->yields = 1;
     return true;
+  case PM_CASE_NODE: {
+    const pm_node_list_t *whens = &((const pm_case_node_t *)n)->conditions;
+    if (!((const pm_case_node_t *)n)->predicate) return true;
+    for (size_t i = 0; i < whens->size; i++) {
+      const pm_node_list_t *cs = &((const pm_when_node_t *)whens->nodes[i])->conditions;
+      for (size_t j = 0; j < cs->size; j++) sc->search |= fx_re_maybe_pattern(cs->nodes[j]);
+    }
+    return true;
+  }
+  case PM_IN_NODE:
+    pm_visit_node(((const pm_in_node_t *)n)->pattern, fx_re_visit_pattern, &sc->search);
+    return true;
   case PM_CALL_NODE: {
     const char *s = sp_sym_to_s(fx_sym(((const pm_call_node_t *)n)->name));
+    const pm_node_t *to = ((const pm_call_node_t *)n)->receiver;
+    if (to && !strcmp(s, "===") && fx_re_maybe_pattern(to)) sc->search = 1;
     for (int i = 0; names[i]; i++)
       if (!strcmp(s, names[i])) { sc->hit = 1; return false; }
     if (sc->has_blk_param && (!strcmp(s, "binding") || !strcmp(s, "eval"))) sc->yields = 1;
@@ -373,6 +411,16 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
        any place. */
     const pm_arguments_node_t *args = ((const pm_call_node_t *)n)->arguments;
     size_t na = args ? args->arguments.size : 0, lits = 0;
+    /* send(:split, re) */
+    if (na > 1 && PM_NODE_TYPE_P(args->arguments.nodes[0], PM_SYMBOL_NODE) &&
+        (!strcmp(s, "send") || !strcmp(s, "__send__") || !strcmp(s, "public_send"))) {
+      const pm_string_t *u = &((const pm_symbol_node_t *)args->arguments.nodes[0])->unescaped;
+      const char *sent = sp_sprintf("%.*s", (int)pm_string_length(u), (const char *)pm_string_source(u));
+      for (int i = 0; names[i]; i++) if (!strcmp(sent, names[i])) { sc->hit = 1; return false; }
+      for (int i = 0; searches[i]; i++) if (!strcmp(sent, searches[i])) sc->search = 1;
+      if (!strcmp(sent, "===")) sc->search = 1;
+      return true;
+    }
     int any = !strcmp(s, "start_with?");
     while (lits < na && fx_re_plain_literal(args->arguments.nodes[lits])) lits++;
     if (!na || (any ? lits == na : lits > 0)) return true;
@@ -927,8 +975,19 @@ static int fx_re_grep(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, co
   sp_RbVal v = sp_box_nil(), w = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   SP_GC_ROOT_RBVAL(w);
+  /* without a block, a Regexp tests the elements and leaves $~ alone */
+  const int test = !blk && fx_is_regexp(argv[0]) && !fx_find_method(fx_class_of(argv[0]), sp_sym_intern("==="));
   while (fx_seq_next(&s, &v)) {
-    if (sp_poly_truthy(fx_send(argv[0], "===", 1, &v)) != keep) continue;
+    int hit;
+    if (test && (fx_is_string(v) || v.tag == SP_TAG_SYM)) {
+      hit = sp_poly_match_p(argv[0], v);
+    } else {
+      sp_re_frame rf;
+      if (test) sp_re_frame_push_fresh(&rf);
+      hit = sp_poly_truthy(fx_send(argv[0], "===", 1, &v));
+      if (test) sp_re_frame_pop(&rf);
+    }
+    if (hit != keep) continue;
     w = blk ? fx_y1(blk, v) : v;
     FX_STOP();
     sp_PolyArray_push(a, w);

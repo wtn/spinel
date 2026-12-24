@@ -1260,7 +1260,13 @@ static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
     *out = fx_send_b(a, name, argc, argv, blk);
     return 1;
   }
-  return fx_prelude_call(a, name, argc, argv, blk, out);
+  if (blk || argc != 1 || !fx_is_regexp(argv[0])) return fx_prelude_call(a, name, argc, argv, blk, out);
+  /* (the matches of the pattern leave $~ alone) */
+  sp_re_frame rf;
+  sp_re_frame_push_fresh(&rf);
+  const int done = fx_prelude_call(a, name, argc, argv, blk, out);
+  sp_re_frame_pop(&rf);
+  return done;
 }
 
 /* A method of Enumerable with a block, on a receiver that no builtin of
