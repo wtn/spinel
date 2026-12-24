@@ -20846,7 +20846,7 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
     vr.cname = NULL;
     vr.vis = SP_VIS_PRIVATE;
   }
-  else if (id == g_vis_force_call && g_vis_force_cm < 0 && (vr.kind == CVR_NONE || vr.kind == CVR_INSTANCE) && vr.plain &&
+  else if (id == g_vis_force_call && g_vis_force_cm < 0 && (vr.kind == CVR_NONE || vr.kind == CVR_INSTANCE) &&
            vr.vcid >= 0 && vr.vnm) {
     vr.kind = CVR_INSTANCE;
     vr.vis = SP_VIS_PRIVATE;
@@ -21296,6 +21296,81 @@ static void forwarding_closed_form(Compiler *c, int id, int cm_cls, int forced, 
   g_vis_force_cm = sv_cm;
   g_pre = sv_pre;
 }
+/* The refusal of call id where cond (a private method's) or pcond (a protected one's) holds, "" for none, and the call
+   as written otherwise */
+static void emit_vis_split(Compiler *c, int id, int cm_cls, int forced, const char *cond, const char *pcond, Buf *b) {
+  Buf closed = {0}, cpre = {0}, open = {0}, opre = {0}, both = {0};
+  if (cond[0] && pcond[0]) {
+    Buf c1 = {0}, p1 = {0}, c2 = {0}, p2 = {0};
+    forwarding_closed_form(c, id, cm_cls, forced, SP_VIS_PRIVATE, &c1, &p1);
+    forwarding_closed_form(c, id, cm_cls, forced, SP_VIS_PROTECTED, &c2, &p2);
+    emit_indent(&cpre, g_indent + 1); buf_printf(&cpre, "if (%s) {\n", cond);
+    if (p1.p) buf_puts(&cpre, p1.p);
+    emit_indent(&cpre, g_indent + 2); buf_printf(&cpre, "(void)%s;\n", c1.p ? c1.p : "0");
+    emit_indent(&cpre, g_indent + 1); buf_puts(&cpre, "} else {\n");
+    if (p2.p) buf_puts(&cpre, p2.p);
+    emit_indent(&cpre, g_indent + 2); buf_printf(&cpre, "(void)%s;\n", c2.p ? c2.p : "0");
+    emit_indent(&cpre, g_indent + 1); buf_puts(&cpre, "}\n");
+    buf_puts(&closed, "0");
+    free(c1.p); free(p1.p); free(c2.p); free(p2.p);
+    buf_printf(&both, "(%s || %s)", cond, pcond);
+  }
+  else {
+    forwarding_closed_form(c, id, cm_cls, forced, cond[0] ? SP_VIS_PRIVATE : SP_VIS_PROTECTED, &closed, &cpre);
+    buf_puts(&both, cond[0] ? cond : pcond);
+  }
+  Buf *sv_pre = g_pre;
+  g_pre = &opre;
+  int sv_skip = g_vis_skip_call;
+  g_vis_skip_call = id;
+  emit_call(c, id, &open);
+  g_vis_skip_call = sv_skip;
+  g_pre = sv_pre;
+  emit_protected_self_split(both.p, &closed, &cpre, &open, &opre, b);
+  free(closed.p); free(cpre.p); free(open.p); free(opre.p); free(both.p);
+}
+/* A public_send on self (`public_send(:m)`, `self.public_send(:m)`) in an instance method, where the class of self and
+   its subclasses do not have one visibility for the method: the refusal for the classes that have it private or
+   protected, the call for the others */
+static int emit_self_public_send_guard(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), nd = 0;
+  if (!nt_str(nt, id, "vis_enforce") || nt_int(nt, id, "kernel_mod_call", 0) || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) return 0;
+  if (g_vis_skip_call == id || !g_cg.self.self || g_cg.self.ie_rself_on || ie_class_of(c, id) >= 0 || sn_guard_pending(c, id)) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  const char *nm = call_node_own_name(nt, id);
+  int cls = s && !s->is_cmethod ? s->class_id : -1;
+  if (!nm || cls < 0 || comp_class_is_module(c, &c->classes[cls]) || repr_self_boxed(c, (int)(s - c->scopes)) ||
+      !vis_recv_class_varies(c, cls) || !elab_method_set_in_first_bodies(c, nm)) return 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  Buf by[2] = { {0}, {0} };   /* (private, protected) */
+  int first = -1, attr = -1, mixed = 0, ok = 1;
+  for (int i = -1; i < nd && ok; i++) {
+    int k = i < 0 ? cls : ds[i];
+    if (i >= 0 && (k == cls || !c->classes[k].instantiated)) continue;
+    ok = !c->classes[k].is_native_class && !cplan_has_method_missing(c, id, k, 0) && !cplan_guarded_call_visibility(c, id, k, nm);
+    /* (one an instance made before may see change, or a reader beside methods: the call as it was) */
+    for (int u = k; u >= 0 && ok; u = u == cls ? -1 : c->classes[u].parent) ok = elab_mixins_in_first_body(c, u);
+    MethodLookup ml = { .def_class = -1 };
+    int at = call_target(c, id, k, nm, 0, &ml) < 0 && ml.kind == ML_ATTR;
+    if (attr < 0) attr = at;
+    ok = ok && at == attr;
+    if (!ok) break;
+    int vis = cplan_undef_before(c, id, k, nm) ? SP_VIS_PUBLIC : cplan_method_vis(c, id, k, nm, 0, NULL);
+    if (first < 0) first = vis;
+    mixed |= vis != first;
+    if (vis == SP_VIS_PUBLIC) continue;
+    Buf *l = &by[vis == SP_VIS_PROTECTED];
+    buf_printf(l, "%ssp_obj_cls_id_of((void *)%s) == %d", l->len ? " || " : "(", g_cg.self.self, k);
+  }
+  ok = ok && mixed;
+  if (ok) {
+    for (int i = 0; i < 2; i++) if (by[i].len) buf_puts(&by[i], ")");
+    emit_vis_split(c, id, -1, 1, by[0].p ? by[0].p : "", by[1].p ? by[1].p : "", b);
+  }
+  free(by[0].p); free(by[1].p);
+  return ok;
+}
 /* A private or protected refusal that a word on an inherited method makes only once it has run
    (cplan_forwarding_vis_cond): the refusal under the word's cells, the call as written otherwise */
 static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
@@ -21321,43 +21396,7 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
   if (pself >= 0 && !forwarding_self_cond(c, id, pself, vr.vcid, pcond, sizeof pcond)) return 0;
   /* (forced where the table's answer is none: the instance's, or a class method's on cm_cls) */
   int forced = cm ? cm_cls >= 0 : 1;
-  Buf closed = {0}, cpre = {0}, open = {0}, opre = {0};
-  if (cond[0] && pcond[0]) {
-    Buf c1 = {0}, p1 = {0}, c2 = {0}, p2 = {0};
-    forwarding_closed_form(c, id, cm_cls, forced, SP_VIS_PRIVATE, &c1, &p1);
-    forwarding_closed_form(c, id, cm_cls, forced, SP_VIS_PROTECTED, &c2, &p2);
-    emit_indent(&cpre, g_indent + 1); buf_printf(&cpre, "if (%s) {\n", cond);
-    if (p1.p) buf_puts(&cpre, p1.p);
-    emit_indent(&cpre, g_indent + 2); buf_printf(&cpre, "(void)%s;\n", c1.p ? c1.p : "0");
-    emit_indent(&cpre, g_indent + 1); buf_puts(&cpre, "} else {\n");
-    if (p2.p) buf_puts(&cpre, p2.p);
-    emit_indent(&cpre, g_indent + 2); buf_printf(&cpre, "(void)%s;\n", c2.p ? c2.p : "0");
-    emit_indent(&cpre, g_indent + 1); buf_puts(&cpre, "}\n");
-    buf_puts(&closed, "0");
-    free(c1.p); free(p1.p); free(c2.p); free(p2.p);
-    char both[800];
-    snprintf(both, sizeof both, "(%s || %s)", cond, pcond);
-    Buf *sv_pre = g_pre;
-    g_pre = &opre;
-    int sv_skip = g_vis_skip_call;
-    g_vis_skip_call = id;
-    emit_call(c, id, &open);
-    g_vis_skip_call = sv_skip;
-    g_pre = sv_pre;
-    emit_protected_self_split(both, &closed, &cpre, &open, &opre, b);
-    free(closed.p); free(cpre.p); free(open.p); free(opre.p);
-    return 1;
-  }
-  forwarding_closed_form(c, id, cm_cls, forced, cond[0] ? SP_VIS_PRIVATE : SP_VIS_PROTECTED, &closed, &cpre);
-  Buf *sv_pre = g_pre;
-  g_pre = &opre;
-  int sv_skip = g_vis_skip_call;
-  g_vis_skip_call = id;
-  emit_call(c, id, &open);
-  g_vis_skip_call = sv_skip;
-  g_pre = sv_pre;
-  emit_protected_self_split(cond[0] ? cond : pcond, &closed, &cpre, &open, &opre, b);
-  free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+  emit_vis_split(c, id, cm_cls, forced, cond, pcond, b);
   return 1;
 }
 static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
@@ -27331,6 +27370,7 @@ static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
     return;
   }
   if (emit_pinned_vis_raise(c, id, b)) return;
+  if (emit_self_public_send_guard(c, id, b)) return;
   if (emit_forwarding_vis_guard(c, id, b)) return;
   if (emit_protected_self_guard(c, id, b)) return;
   if (emit_or_take_back(c, id, b, emit_range_literal_cover)) return;

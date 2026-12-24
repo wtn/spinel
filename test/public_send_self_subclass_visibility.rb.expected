@@ -1,0 +1,21 @@
+private method 'hid' called for an instance of Base
+protected method 'prot' called for an instance of Base
+3
+"own [1]"
+7
+private method 'open' called for an instance of Own
+[:base, 1]
+2
+protected method 'open' called for an instance of Words
+private method 'hid' called for an instance of Plain
+protected method 'prot' called for an instance of Plain
+3
+private method 'hid' called for an instance of Closed
+7
+private method 'open' called for an instance of Closed
+"own [1]"
+7
+private method 'open' called for an instance of Below
+private method 'hid' called for an instance of Undone
+protected method 'prot' called for an instance of Undone
+undefined method 'open' for an instance of Undone

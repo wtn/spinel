@@ -595,6 +595,11 @@ int elab_history_open(Compiler *c, int cls, int sg, const char *name);
 /* ...does cls's own history of `name` hold a visibility word (`private :name`, a section), whose cell
    the run writes? */
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);
+/* Does each definition, undef and visibility word of the instance method `name` stand in its class's first body, which
+   runs ahead of any instance of the class, and does no remove_method take one away again? */
+int elab_method_set_in_first_bodies(Compiler *c, const char *name);
+/* ...and each include and prepend of class cls? */
+int elab_mixins_in_first_body(Compiler *c, int cls);
 /* Does a placed visibility word for name's instance method stand in a class on cls's chains (cls, its superclasses,
    its descendants) or a module that may be mixed into one of them (onto an object too), past Object's and main's? */
 int elab_chain_vis_word(Compiler *c, int cls, const char *name);

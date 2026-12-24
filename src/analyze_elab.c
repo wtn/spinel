@@ -33672,18 +33672,37 @@ static void lr_word_entry(Compiler *c, LrHist *h, int j) {
 
 /* Does a word of h's stand outside the class's first body, where an instance made before it may call the method
    (a reopening, a word sent from outside)? A word of the first body comes before any instance of the class. */
-static int lr_words_after_first_body(Compiler *c, const LrHist *h, int words) {
+static int lr_after_first_body(Compiler *c, int cls, int node) {
   int np;
   const int *par = elab_node_parents(c, &np);
-  int first = c->classes[h->a].def_node;
-  for (int i = 0; i < words; i++) {
-    int a = h->v[i].node;
-    while (a >= 0 && a < np && nt_kind(c->nt, a) != NK_ClassNode && nt_kind(c->nt, a) != NK_ModuleNode &&
-           nt_kind(c->nt, a) != NK_SingletonClassNode && nt_kind(c->nt, a) != NK_DefNode)
-      a = par[a];
-    if (a < 0 || a >= np || a != first) return 1;
-  }
+  int a = node >= 0 && node < np && nt_kind(c->nt, node) == NK_DefNode ? par[node] : node;
+  while (a >= 0 && a < np && nt_kind(c->nt, a) != NK_ClassNode && nt_kind(c->nt, a) != NK_ModuleNode &&
+         nt_kind(c->nt, a) != NK_SingletonClassNode && nt_kind(c->nt, a) != NK_DefNode)
+    a = par[a];
+  return a < 0 || a >= np || a != c->classes[cls].def_node;
+}
+static int lr_words_after_first_body(Compiler *c, const LrHist *h, int words) {
+  for (int i = 0; i < words; i++) if (lr_after_first_body(c, h->a, h->v[i].node)) return 1;
   return 0;
+}
+/* See analyze.h. */
+int elab_method_set_in_first_bodies(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrVers *x = r && r->recorded ? lr_vers(r, name) : NULL;
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+    const LrHist *h = &r->hist[i];
+    if (h->b) continue;
+    if (h->a < 0 || h->a >= c->nclasses) return 0;
+    for (int j = 0; j < h->n; j++)
+      if (h->v[j].kind == LR_REMOVE || h->v[j].may || h->v[j].body || h->v[j].unplaced || lr_after_first_body(c, h->a, h->v[j].node)) return 0;
+  }
+  return r && r->recorded;
+}
+int elab_mixins_in_first_body(Compiler *c, int cls) {
+  const LrClass *k = c->lrec && c->lrec->recorded && cls >= 0 ? lr_class(c->lrec, cls) : NULL;
+  for (int i = 0; k && i < k->nmix; i++)
+    if (k->mix[i].may || k->mix[i].unplaced || lr_after_first_body(c, cls, k->mix[i].node)) return 0;
+  return k != NULL;
 }
 /* Is a private or protected word among h's (the refusals a call tests, cplan_forwarding_vis_cond), and, with body,
    is the name called in a def, block or lambda body, which may run before the words? */
