@@ -29020,7 +29020,7 @@ static void reject_main_chain(Compiler *c) {
    self has no const_get) or one the fixpoint never lowered. Left alone it
    typed nothing and the first call on its value raised NoMethodError for
    "unknown" (#4843); refuse it where it is written instead. The explicit
-   and class-method forms lower to a static dispatch (desugar_dynamic_const_get). */
+   and class-method forms lower to a static dispatch (desugar_dynamic_const_get_arms). */
 static void reject_runtime_const_get(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (!defer_refusals_at(c, id)) refuse_from_plan(c, id, CRF_CONST_GET, "refuse-const-get");
 }

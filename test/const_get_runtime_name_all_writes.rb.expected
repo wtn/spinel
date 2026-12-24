@@ -1,0 +1,102 @@
+["OR_WRITTEN", :or, true, true]
+["OR_WRITTEN", :or, :or]
+["PATH_OR", :path_or, true, true]
+["PATH_OR", :path_or, :path_or]
+["LEFT", :left, true, true]
+["LEFT", :left, :left]
+["MID", :mid, true, true]
+["MID", :mid, :mid]
+["REST", [:r1, :r2], true, true]
+["REST", [:r1, :r2], [:r1, :r2]]
+["FROM_PRE", :pre, true, false]
+["FROM_PRE", :pre, :pre]
+["BOTH", :own, true, true]
+["BOTH", :pre, :pre]
+["FROM_TOP", :top, true, false]
+["FROM_TOP", :top, :top]
+["IN_OBJECT", :in_object, true, false]
+["IN_OBJECT", :in_object, :in_object]
+["IN_KERNEL", :in_kernel, true, false]
+["IN_KERNEL", :in_kernel, :in_kernel]
+["BY_PATH", :by_path, true, false]
+["BY_PATH", :by_path, :by_path]
+["BY_COLONS", :by_colons, true, false]
+["BY_COLONS", :by_colons, :by_colons]
+["TOP_OR", :top_or, true, false]
+["TOP_OR", :top_or, :top_or]
+["TOP_A", :top_a, true, false]
+["TOP_A", :top_a, :top_a]
+["TOP_B", :top_b, true, false]
+["TOP_B", :top_b, :top_b]
+["FROM_TOP", :top, true]
+["IN_OBJECT", :in_object, true]
+["IN_KERNEL", :in_kernel, true]
+["BY_PATH", :by_path, true]
+["BY_COLONS", :by_colons, true]
+["TOP_OR", :top_or, true]
+["TOP_A", :top_a, true]
+["TOP_B", :top_b, true]
+Outer::Box::OR_WRITTEN :or true
+Outer::Box::PATH_OR :path_or true
+Outer::Box::LEFT :left true
+Outer::Box::MID :mid true
+Outer::Box::REST [:r1, :r2] true
+Outer::Box::FROM_PRE :pre true
+Outer::Box::FROM_TOP :top true
+Outer::Box::IN_OBJECT :in_object true
+Outer::Box::IN_KERNEL :in_kernel true
+Outer::Box::BY_PATH :by_path true
+Outer::Box::BY_COLONS :by_colons true
+Outer::Box::TOP_OR :top_or true
+Outer::Box::TOP_A :top_a true
+Outer::Box::TOP_B :top_b true
+Sub::OR_WRITTEN :or true
+Sub::PATH_OR :path_or true
+Sub::LEFT :left true
+Sub::MID :mid true
+Sub::REST [:r1, :r2] true
+Sub::FROM_PRE :pre true
+Sub::FROM_TOP :top true
+Sub::IN_OBJECT :in_object true
+Sub::IN_KERNEL :in_kernel true
+Sub::BY_PATH :by_path true
+Sub::BY_COLONS :by_colons true
+Sub::TOP_OR :top_or true
+Sub::TOP_A :top_a true
+Sub::TOP_B :top_b true
+uninitialized constant Outer::Box::NoSuch (Outer::Box, "NoSuch")
+uninitialized constant Sub::NoSuch (Sub, "NoSuch")
+uninitialized constant NoSuch (Object, "NoSuch")
+NameError: uninitialized constant Sub::NoSuch (Sub, "NoSuch")
+uninitialized constant Outer::Box::OtherMiss (Outer::Box, :OtherMiss)
+uninitialized constant Sub::OtherMiss (Sub, :OtherMiss)
+uninitialized constant OtherMiss (Object, :OtherMiss)
+NameError: uninitialized constant Sub::OtherMiss (Sub, :OtherMiss)
+wrong constant name lower (Outer::Box, "lower")
+wrong constant name lower (Sub, "lower")
+wrong constant name lower (Object, "lower")
+NameError: wrong constant name lower (Sub, "lower")
+uninitialized constant Outer::Box::Literal (Outer::Box, "Literal")
+uninitialized constant Outer::Box::Literal (Outer::Box, "Literal")
+uninitialized constant Outer::Box::Sym (Outer::Box, :Sym)
+wrong constant name small (Outer::Box, "small")
+[3, true, 3, true]
+false
+["wrong constant name zz", :zz]
+["wrong constant name yy", "yy"]
+["NIL_TOP", 3, true]
+["FALSE_TOP", 4, true]
+["CALL_TOP", 5, true]
+["COND_TOP", 6, true]
+["LATER_TOP", 7, true]
+["MIXED", 8, true]
+3
+7
+3
+4
+10
+["NEAR", 5]
+["GIVEN", 6]
+["CALLED", 7]
+["TWO", 8]
+["MAYBE", 9]

@@ -300,13 +300,9 @@ static const char *cw_read_name(Compiler *c, int id) {
   }
 }
 
-/* Whether node id belongs to a placed file and is outside the compiler's
-   constant-table methods. Reads in those tables enumerate the body's
-   constants; they are not reads the program executes. Deferred bodies
-   belong to the point of the statement that defines or makes them. */
+/* Whether node id belongs to a placed file. Deferred bodies belong to the
+   point of the statement that defines or makes them. */
 static int cw_placed(ConstWalk *w, int id) {
-  for (int a = id; a >= 0; a = w->par[a])
-    if (nt_kind(w->nt, a) == NK_DefNode && is_const_table_def_name(nt_str(w->nt, a, "name"))) return 0;
   return elab_point_from(w->c, id).region >= 0;
 }
 

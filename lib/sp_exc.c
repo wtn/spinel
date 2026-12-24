@@ -577,6 +577,54 @@ SP_COLD void sp_exc_stage_name(const char *nm) { sp_pending_exc_name = nm; sp_pe
 /* ...and a NameError#name given as a String (`const_set("zz", 1)`), which
    #name answers as that String */
 SP_COLD void sp_exc_stage_name_str(const char *nm) { sp_pending_exc_name = nm; sp_pending_exc_flags |= 16; }
+/* ...and one a const_get missed: the Symbol where the program has it, else the String given */
+/* (held in a copy the collector never sees: the exception is built after the raise has left the frame that roots NM) */
+static const char *sp_exc_name_hold(const char *nm) {
+  static SP_TLS char *held;
+  size_t n = strlen(nm) + 1;
+  char *p = (char *)realloc(held, n + 1);
+  if (!p) return "";
+  held = p;
+  p[0] = (char)0xff;
+  memcpy(p + 1, nm, n);
+  return p + 1;
+}
+SP_COLD void sp_exc_stage_name_given(const char *nm) {
+  nm = sp_exc_name_hold(nm ? nm : "");
+  if (sp_builtin_class_name_of(nm)) { sp_exc_stage_name(nm); return; }
+  for (sp_int id = 0; sp_sym_name_fn && nm && *nm; id++) {
+    const char *s = sp_sym_name_fn((sp_sym)id);
+    if (s == sp_str_empty) break;
+    if (*s == *nm && strcmp(s, nm) == 0) { sp_exc_stage_name(nm); return; }
+  }
+  sp_exc_stage_name_str(nm);
+}
+int sp_word_in(const char *list, const char *n) {
+  size_t l = strlen(n);
+  if (!l || strchr(n, ' ')) return 0;
+  for (const char *p = list; (p = strstr(p, n)); p++)
+    if ((p == list || p[-1] == ' ') && p[l] == ' ') return 1;
+  return 0;
+}
+sp_bool sp_const_path_defined(const char *s, int inherit, int (*fn)(sp_Class, const char *, int, int, sp_RbVal *)) {
+  const char *q = strstr(s, "::");
+  char head[64];
+  sp_RbVal v;
+  if (!q || (size_t)(q - s) >= sizeof head || strstr(q + 2, "::")) return 0;
+  memcpy(head, s, (size_t)(q - s));
+  head[q - s] = 0;
+  /* (Errno has no class id: its name is its value) */
+  sp_Class k = strcmp(head, "Errno") == 0 ? (sp_Class){-1, SPL("Errno")} : (sp_Class){sp_builtin_class_id_of(head)};
+  return (k.name || k.cls_id != -1) && fn(k, q + 2, inherit, 1, &v);
+}
+SP_COLD void sp_const_wrong_raise(const char *s, sp_bool sym) {
+  sp_int at, len;
+  if (!sp_const_wrong_part(s, sym, &at, &len)) return;
+  if (len != (sp_int)strlen(s)) s = sp_str_byteslice(s, at, len);
+  if (sym) sp_exc_stage_name(sp_exc_name_hold(s));
+  else sp_exc_stage_name_given(s);
+  sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", sp_pending_exc_name));
+}
 
 static sp_Exception *sp_exc_new_impl(const char *cls_name, const char *msg,
                                      sp_String *_one_h, int msg_owned);
@@ -2353,8 +2401,9 @@ static void *sp_exc_recover_named(const char *cls, const char *msg) {
   sp_Exception *e = sp_exc_new_impl(cls, msg, NULL, 1);   /* msg already heapified by sp_raise_cls */
   SP_GC_ROOT(e);
   /* (the program's interner, which its TU installs; one with no Symbol has
-     none, and nothing there reads the name) */
-  if (sp_json_sym_intern_fn) {
+     none, and nothing there reads the name; a name staged as a String is not
+     made a Symbol here) */
+  if (sp_json_sym_intern_fn && !(sp_pending_exc_flags & 16)) {
     char stack_nb[128];
     char *nb = stack_nb;
     if (n >= sizeof stack_nb) {

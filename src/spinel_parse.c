@@ -8559,9 +8559,18 @@ static int sp_flatten_autoload_query(int id, pm_call_node_t *n) {
 
 /* An autoload call flattened at `id`: 0 when it stays a CallNode, else 1
    with *lid the node its LoadNode is to be. */
+/* The names the program's autoload calls give, as text: a load placed elsewhere, or none, keeps the call's name nowhere */
+static char **g_au_names;
+static int g_au_nnames, g_au_cnames;
+const char *sp_autoload_name_at(int i) { return i < g_au_nnames ? g_au_names[i] : NULL; }
 static int sp_flatten_autoload(int id, pm_call_node_t *n, int *lidp) {
   pm_node_t *node = (pm_node_t *)n;
   int lid = id;
+  if (n->arguments && n->arguments->arguments.size > 0 && PM_NODE_TYPE(n->arguments->arguments.nodes[0]) == PM_SYMBOL_NODE) {
+    const pm_string_t *s = &((pm_symbol_node_t *)n->arguments->arguments.nodes[0])->unescaped;
+    SP_VEC_ENSURE(g_au_names, g_au_cnames, g_au_nnames + 1, 8);
+    g_au_names[g_au_nnames++] = strndup((const char *)pm_string_source(s), pm_string_length(s));
+  }
   if (!sp_load_call(n)) {
     for (int i = 0; i < g_au.ncall; i++)
       if (g_au.call[i].call == node && g_au.call[i].out >= AU_OUT_AMBIG)

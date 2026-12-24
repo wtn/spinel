@@ -4623,7 +4623,16 @@ static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out, 
   if (node < 0 || nt_kind(nt, node) == NK_NONE) return;
   NodeKind ty_k = nt_kind(nt, node);
   int is_mod = nt_is_class_or_mod_kind(ty_k);
-  if (depth == 0 && (is_mod || ty_k == NK_ConstantWriteNode)) {
+  /* (`::X = v`, and at the top `Object::X = v`) */
+  int path = ty_k == NK_ConstantPathWriteNode || ty_k == NK_ConstantPathOrWriteNode ? nt_ref(nt, node, "target")
+           : ty_k == NK_ConstantPathTargetNode ? node : -1;
+  if (path >= 0) {
+    int par = nt_ref(nt, path, "parent");
+    const char *nm = nt_str(nt, path, "name");
+    if (nm && (par < 0 || (depth == 0 && nt_kind(nt, par) == NK_ConstantReadNode && sp_streq(nt_str(nt, par, "name"), "Object"))) &&
+        !anh_has(out, nm)) anh_add(out, nm);
+  }
+  if (depth == 0 && (is_mod || ty_k == NK_ConstantWriteNode || ty_k == NK_ConstantOrWriteNode || ty_k == NK_ConstantTargetNode)) {
     const char *nm = NULL;
     if (is_mod) {
       int cp = nt_ref(nt, node, "constant_path");

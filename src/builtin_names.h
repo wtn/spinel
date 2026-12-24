@@ -522,7 +522,7 @@ static inline int is_super_method_name(const char *n) { return n && sp_streq(n, 
 static inline int is_unbind_name(const char *n) { return n && sp_streq(n, "unbind"); }         /* unbind: the UnboundMethod of a Method */
 /* const_get const_source_location nesting attached_object each_object eval binding */
 static inline int is_constant_or_object_reflection(const char *n) { return bn_has(n, BN_CONSTANT_OR_OBJECT_REFLECTION); }
-/* is_constant_or_object_reflection, constants, __const_get__ __const_defined__: a call that reaches a
+/* is_constant_or_object_reflection, constants: a call that reaches a
    constant by a name it computes, or an object past the reads the program's syntax shows */
 int is_const_reaching_name(const char *n);
 static inline int is_const_set_name(const char *n) { return n && sp_streq(n, "const_set"); } /* const_set */
@@ -545,7 +545,6 @@ extern const char RESPOND_TO_MISSING_NAME[];   /* "respond_to_missing?", what a 
 int is_respond_to_missing_method(const char *n);   /* respond_to_missing? itself */
 int definition_form_hooks(const char *form, int sg, const char **out); /* the hooks a definition form fires: included and append_features for include, method_added for attr_accessor, ... (up to 2) */
 static inline int is_const_missing_name(const char *n) { return n && sp_streq(n, "const_missing"); } /* const_missing */
-static inline int is_const_table_def_name(const char *n) { return n && (sp_streq(n, "__const_get__") || sp_streq(n, "__const_defined__")); } /* __const_get__ __const_defined__ */
 
 static inline int is_array_push_family(const char *n) { return bn_has(n, BN_ARRAY_PUSH_FAMILY); } /* << append prepend push unshift */
 static inline int is_array_row_read(const char *n) { return bn_has(n, BN_ARRAY_ROW_READ); }  /* [] first last fetch each each_with_index size length empty? inspect to_s: an Array read that adds no element */

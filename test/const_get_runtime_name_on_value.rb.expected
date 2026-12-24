@@ -1,0 +1,60 @@
+[Mod, "LIMIT", 50, 50, true]
+[Mod, "LEFT", [NameError, "uninitialized constant Mod::LEFT"], [NameError, "uninitialized constant Mod::LEFT"], false]
+[Mod, "TOPX", 9, [NameError, "uninitialized constant Mod::TOPX"], true]
+50
+[NameError, "uninitialized constant Mod::TOPX"]
+[true, true, true, true, false, true]
+[Box, "LIMIT", 1, 1, true]
+[Box, "LEFT", 1, 1, true]
+[Box, "TOPX", 9, [NameError, "uninitialized constant Box::TOPX"], true]
+1
+[NameError, "uninitialized constant Box::TOPX"]
+[true, true, true, true, false, true]
+[Kid, "LIMIT", 1, [NameError, "uninitialized constant Kid::LIMIT"], true]
+[Kid, "LEFT", 1, [NameError, "uninitialized constant Kid::LEFT"], true]
+[Kid, "TOPX", 9, [NameError, "uninitialized constant Kid::TOPX"], true]
+1
+[NameError, "uninitialized constant Kid::TOPX"]
+[true, true, true, true, false, true]
+[Late, "LIMIT", 5, 5, true]
+[Late, "LEFT", [NameError, "uninitialized constant Late::LEFT"], [NameError, "uninitialized constant Late::LEFT"], false]
+[Late, "TOPX", 9, [NameError, "uninitialized constant Late::TOPX"], true]
+5
+[NameError, "uninitialized constant Late::TOPX"]
+[true, true, true, true, false, true]
+[Object, "LIMIT", [NameError, "uninitialized constant LIMIT"], [NameError, "uninitialized constant LIMIT"], false]
+[Object, "LEFT", [NameError, "uninitialized constant LEFT"], [NameError, "uninitialized constant LEFT"], false]
+[Object, "TOPX", 9, 9, true]
+[NameError, "uninitialized constant LIMIT"]
+9
+[true, true, true, true, false, true]
+1
+1
+[NameError, "uninitialized constant Mod::TOPX"]
+[NameError, "uninitialized constant Kernel::TOPX"]
+[[TypeError, "no implicit conversion of nil into String"], [TypeError, "no implicit conversion of nil into String"]]
+[[TypeError, "no implicit conversion of Integer into String"], [TypeError, "no implicit conversion of Integer into String"]]
+[[TypeError, "no implicit conversion of Array into String"], [TypeError, "no implicit conversion of Array into String"]]
+[1, true]
+[1, true]
+[1, true]
+"uninitialized constant LIMIT"
+:LIMIT
+"uninitialized constant LEFT"
+:LEFT
+"wrong constant name q z"
+"q z"
+"wrong constant name q z"
+"q z"
+:top
+false
+Deep
+[[false, :none], [true, 3], [true, 1], [true, Deep::K::D], [true, Deep::In], [false, :none], [true, 2], [false, :none]]
+Par
+[[false, :none], [true, 3], [true, 1], [true, Deep::K::D], [true, Deep::In], [false, :none], [true, 2], [false, :none]]
+In
+[[true, 9], [true, 8], [false, :none], [false, :none], [true, In], [false, :none], [true, 2], [false, :none]]
+Object
+[[true, 9], [true, 8], [false, :none], [false, :none], [true, In], [false, :none], [true, 2], [false, :none]]
+Bare
+[[false, :none], [false, :none], [false, :none], [false, :none], [false, :none], [false, :none], [false, :none], [true, 2]]

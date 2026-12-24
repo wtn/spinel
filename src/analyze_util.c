@@ -3776,6 +3776,144 @@ const char *const_key_leaf(const char *key) {
   for (q = key; (q = strstr(q, "__")); q += 2) leaf = q + 2;
   return leaf;
 }
+/* Does the lookup of a constant from class K's body reach one O holds: 2 through K's ancestors, else 1 */
+static int cwi_reached(Compiler *c, int k, int o) {
+  if (o < 0 || o == comp_core_class(c, CORE_OBJECT)) return 1;
+  for (int e = c->classes[k].enclosing_class, n = 0; e >= 0 && e < c->nclasses && n < 64; e = c->classes[e].enclosing_class, n++)
+    if (e == o) return 1;
+  int anc[256], n = const_lookup_order(c, k, anc, 256);
+  for (int i = 0; i < n; i++) if (anc[i] == o) return 2;
+  return 0;
+}
+/* Does class K include or prepend module O, or one that has O, only behind node AT of its body? */
+static int cwi_mixed_later(Compiler *c, int k, int o, int at) {
+  const NodeTable *nt = c->nt;
+  int later = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    if (w >= c->node_cap || c->node_cbody[w] != k || nt_ref(nt, w, "receiver") >= 0) continue;
+    const char *m = nt_str(nt, w, "name");
+    if (!m || (!sp_streq(m, "include") && !sp_streq(m, "prepend"))) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, w, &n);
+    for (int i = 0; i < n; i++) {
+      int mi = nt_is_const_ref_kind(nt_kind(nt, av[i])) ? const_node_class_index(c, av[i]) : -1, anc[64];
+      int na = mi >= 0 ? const_lookup_order(c, mi, anc, 64) : 0, has = mi == o;
+      for (int j = 0; j < na && !has; j++) has = anc[j] == o;
+      if (!has) continue;
+      long long lw = nt_int(nt, w, "node_line", 0), la = nt_int(nt, at, "node_line", 0);
+      if (nt_int(nt, w, "node_file", -1) != nt_int(nt, at, "node_file", -1) || lw < la ||
+          (lw == la && nt_int(nt, w, "node_col", 0) <= nt_int(nt, at, "node_col", 0))) return 0;
+      later = 1;
+    }
+  }
+  return later;
+}
+/* The program's constant writes, classes and modules by leaf name, for const_or_write_idle: made again once a node
+   of those kinds is added or dropped. The `||=` writes of a name come first */
+static const NodeKind cwi_kinds[] = { NK_ConstantOrWriteNode, NK_ConstantWriteNode, NK_ConstantTargetNode, NK_ClassNode, NK_ModuleNode };
+static struct { const NodeTable *nt; unsigned gen; ANameHash names; int *first, *next, *node, n; unsigned char *odd, all_odd; } g_cwi;
+static const char *cwi_name(const NodeTable *nt, int w) {
+  NodeKind k = nt_kind(nt, w);
+  int path = k == NK_ClassNode || k == NK_ModuleNode ? nt_ref(nt, w, "constant_path") : w;
+  if (path < 0 || (path != w && nt_kind(nt, path) != NK_ConstantReadNode)) return NULL;
+  return nt_str(nt, path, "name");
+}
+/* The writes that give or take a constant in another way (`K::NAME = v`, `NAME &&= v`, const_set, remove_const): NAME
+   is odd, all names are where the name is computed */
+static void cwi_find_odd(const NodeTable *nt) {
+  static const NodeKind odd[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode,
+                                  NK_ConstantPathTargetNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode, NK_CallNode };
+  g_cwi.odd = sp_xcalloc((size_t)g_cwi.names.n + 1, 1);
+  for (size_t d = 0; d < sizeof odd / sizeof *odd; d++)
+    NT_FOREACH_KIND(nt, odd[d], w) {
+      const char *nm = nt_str(nt, w, "name");
+      if (odd[d] == NK_CallNode) {
+        int n = 0, at = nm && is_send_family(nm);
+        if (!nm || (!at && !is_const_set_name(nm) && !is_remove_const_name(nm))) continue;
+        const int *av = nt_call_args(nt, w, &n);
+        const char *sent = at && n > 0 ? an_literal_name(nt, av[0]) : nm;
+        if (!sent || (!is_const_set_name(sent) && !is_remove_const_name(sent))) continue;
+        nm = n > at ? an_literal_name(nt, av[at]) : NULL;
+        if (!nm) { g_cwi.all_odd = 1; continue; }
+      }
+      else if (!nm) {
+        int t = nt_ref(nt, w, "target");
+        nm = t >= 0 ? nt_str(nt, t, "name") : NULL;
+      }
+      int h = nm ? anh_find(&g_cwi.names, nm) : -1;
+      if (h >= 0) g_cwi.odd[h] = 1;
+    }
+}
+static int cwi_first(const NodeTable *nt, const char *name) {
+  unsigned gen = 0;
+  for (int d = 0; d < 5; d++) gen += nt_kind_gen(nt, cwi_kinds[d]);
+  if (g_cwi.nt != nt || g_cwi.gen != gen) {
+    anh_free(&g_cwi.names); free(g_cwi.first); free(g_cwi.next); free(g_cwi.node); free(g_cwi.odd);
+    memset(&g_cwi, 0, sizeof g_cwi);
+    g_cwi.nt = nt; g_cwi.gen = gen;
+    int cap = 0, *last = NULL;
+    for (int d = 0; d < 5; d++)
+      NT_FOREACH_KIND(nt, cwi_kinds[d], w) {
+        const char *nm = cwi_name(nt, w);
+        if (!nm) continue;
+        if (g_cwi.n == cap) {
+          cap = cap ? cap * 2 : 64;
+          size_t z = sizeof(int) * (size_t)cap;
+          g_cwi.first = sp_xrealloc(g_cwi.first, z); g_cwi.next = sp_xrealloc(g_cwi.next, z);
+          g_cwi.node = sp_xrealloc(g_cwi.node, z); last = sp_xrealloc(last, z);
+        }
+        int i = g_cwi.n++, h = anh_find(&g_cwi.names, nm);
+        g_cwi.node[i] = w; g_cwi.next[i] = -1;
+        if (h < 0) { anh_add(&g_cwi.names, nm); h = g_cwi.names.n - 1; g_cwi.first[h] = i; }
+        else g_cwi.next[last[h]] = i;
+        last[h] = i;
+      }
+    free(last);
+    cwi_find_odd(nt);
+  }
+  int h = anh_find(&g_cwi.names, name);
+  return h < 0 ? -1 : g_cwi.all_odd || g_cwi.odd[h] ? -2 : g_cwi.first[h];
+}
+/* Is the value V of a constant write surely one `||=` keeps: a literal that is neither nil nor false? */
+int const_value_kept(const NodeTable *nt, int v) {
+  const char *cn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  if (cn && sp_streq(cn, "freeze") && nt_ref(nt, v, "receiver") >= 0) v = nt_ref(nt, v, "receiver");
+  switch (v >= 0 ? nt_kind(nt, v) : NK_NONE) {
+    case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_InterpolatedStringNode: case NK_SymbolNode:
+    case NK_ArrayNode: case NK_HashNode: case NK_TrueNode: case NK_RegularExpressionNode: case NK_RangeNode: case NK_LambdaNode: return 1;
+    default: return 0;
+  }
+}
+/* Is class K's constant NAME written by `NAME ||= v` alone, where the lookup
+   finds another NAME (an ancestor's, an enclosing class's, the top level's)
+   that surely holds a value by then, and none that may hold nil or false?
+   Such a write writes none. Answers 2 where an ancestor's is found, which
+   `K::NAME` then reads, and -1 where the run decides whether it writes. */
+int const_or_write_idle(Compiler *c, int k, const char *name) {
+  const NodeTable *nt = c->nt;
+  int own = -1;
+  if (k < 0 || k >= c->nclasses || !name || !c->node_cbody) return 0;
+  int first = cwi_first(nt, name);
+  for (int i = first; i >= 0 && own < 0 && nt_kind(nt, g_cwi.node[i]) == NK_ConstantOrWriteNode; i = g_cwi.next[i]) {
+    int w = g_cwi.node[i];
+    if (w < c->node_cap && c->node_cbody[w] == k) own = w;
+  }
+  if (own < 0) return first == -2 ? -1 : 0;
+  int seen = 0, other = 0;
+  for (int i = first; i >= 0; i = g_cwi.next[i]) {
+    int w = g_cwi.node[i], o = w < c->node_cap ? c->node_cbody[w] : k;
+    if (w >= c->node_cap) continue;
+    if (o == k && nt_kind(nt, w) != NK_ConstantOrWriteNode) return 0;
+    if (o == k) continue;
+    int how = cwi_reached(c, k, o), cls = nt_is_class_or_mod_kind(nt_kind(nt, w));
+    if (how == 2 && cwi_mixed_later(c, k, o, own)) continue;
+    /* (a module may be mixed in where the run decides) */
+    if ((how || (o >= 0 && comp_class_is_module(c, &c->classes[o]))) && !cls && (nt_kind(nt, w) == NK_ConstantTargetNode || !const_value_kept(nt, nt_ref(nt, w, "value")))) return -1;
+    other |= how;
+    if (how > seen && elab_cmp(elab_point_of(c, w), elab_point_of(c, own)) == PROG_BEFORE && !elab_point_may(c, w) && !elab_point_partial(c, w)) seen = how;
+  }
+  return seen || !other ? seen : -1;
+}
 static const char *const_value_owned_key(Compiler *c, int rk, const char *constname) {
   if (!constname) return NULL;
   /* a qualified key (A__B__NM) passed as the name names the entity itself:
@@ -3783,7 +3921,7 @@ static const char *const_value_owned_key(Compiler *c, int rk, const char *constn
   const char *leaf = const_key_leaf(constname);
   const char *rec = elab_const_owned_key(c, rk, leaf);
   if (!rec || (leaf != constname && !sp_streq(rec, constname))) return NULL;
-  return rec;
+  return const_or_write_idle(c, rk, leaf) > 0 ? NULL : rec;
 }
 static int const_value_owned(Compiler *c, int rk, const char *constname) {
   return const_value_owned_key(c, rk, constname) != NULL;
@@ -3872,6 +4010,14 @@ static int class_leaf_any(Compiler *c, const char *leaf) {
   }
   return 0;
 }
+/* Does the program write a constant, open a class or module, or autoload one, of the leaf NAME anywhere? */
+int comp_const_leaf_known(Compiler *c, const char *name) {
+  if (class_leaf_any(c, name)) return 1;
+  for (int i = 0; i < c->nconsts; i++)
+    if (c->consts[i].name && sp_streq(const_key_leaf(c->consts[i].name), name)) return 1;
+  for (int i = 0; sp_autoload_name_at(i); i++) if (sp_streq(sp_autoload_name_at(i), name)) return 1;
+  return is_builtin_toplevel_const(name) || comp_is_wellknown_const(name);
+}
 /* Does class or module RK hold constant CONSTNAME itself -- a value
    written in its body, or a class or module nested in it? A receiver the
    class table lacks (CG_UNTABLED) holds none: its header would have made
@@ -3934,6 +4080,11 @@ int const_get_recv_class(Compiler *c, int call, int recv) {
     if (s && s->class_id >= 0 && s->class_id < c->nclasses && c->classes[s->class_id].name) return s->class_id;
   }
   return CG_NONE;
+}
+/* Is recv, of a call that asks for a constant, socket's own Socket, and no class of the program's of that name? */
+int const_recv_is_system_socket(Compiler *c, int call, int recv) {
+  return nt_kind(c->nt, recv) == NK_ConstantReadNode && nt_name_is(c->nt, recv, SYM_SOCKET) &&
+         sp_feature_required("socket") && const_get_recv_class(c, call, recv) < 0;
 }
 /* The class or module a `recv.const_set` sets its constant in, when the
    analysis knows it: a constant naming one, a local holding one class,
@@ -4152,8 +4303,9 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
   /* R's ancestors in CRuby's order: the modules R prepends and includes
      come before its superclass. Past them (Object), the superclass walk. */
   int anc[256], nanc = g_cgr_superclass_only ? 0 : const_lookup_order(c, rk, anc, 256);
-  for (int i = 0; i < nanc; i++) {
-    int k = anc[i];
+  for (int i = -(nanc > 0); i < nanc; i++) {
+    int k = i < 0 ? rk : anc[i];   /* (R's own come ahead of what it prepends) */
+    if (i < 0 && const_or_write_idle(c, rk, cgn)) continue;
     const char *own = const_value_owned_key(c, k, cgn);
     LocalVar *ov = own ? comp_const(c, own) : NULL;
     if (ov && ov->type != TY_UNKNOWN) return own;
@@ -4352,7 +4504,7 @@ int const_seen_by_class(Compiler *c, int k, const char *cgn) {
      ends at Object, and a module's lookup goes on to it, unless the class is
      below BasicObject. Each is asked once, by the outermost walk. */
   if (depth == 0 && k0 >= 0 && k0 < c->nclasses && !class_below_object(c, k0)) {
-    const int roots[] = { comp_core_class(c, CORE_OBJECT), comp_core_class(c, CORE_KERNEL) };
+    const int roots[] = { comp_core_class(c, CORE_OBJECT), comp_core_class(c, CORE_KERNEL), comp_core_class(c, CORE_BASIC_OBJECT) };
     for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
       if (roots[i] < 0 || roots[i] == k0) continue;
       depth++;

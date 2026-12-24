@@ -1309,13 +1309,22 @@ static int emit_class_value_const_defined_top(Compiler *c, int recv, const char 
   const_defined_presence_free(&top_cdp);
   return 1;
 }
+static void emit_const_wrong_name_stage(Compiler *c, int arg, const char *nm, const char *str, Buf *b) {
+  buf_printf(b, "%s(", nt_kind(c->nt, arg) == NK_StringNode && !comp_const_leaf_known(c, nm) ? str : "sp_exc_stage_name");
+  emit_str_literal(b, nm);
+  buf_puts(b, ")");
+}
 /* `B.const_get(:N, false)` where N is not B's own: CRuby's NameError,
    qualified by the receiver's name, with the receiver staged (#3762) */
-static void emit_const_get_own_miss(Compiler *c, int recv, const char *qm, Buf *b) {
+static void emit_const_get_own_miss(Compiler *c, int recv, int arg, const char *qm, Buf *b) {
   buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
-  buf_puts(b, "), sp_exc_stage_recv("); emit_boxed(c, recv, b);
-  buf_puts(b, "), sp_raise_cls(\"NameError\", ");
-  const char *rnm = nt_str(c->nt, recv, "name");
+  buf_puts(b, "), sp_exc_stage_recv("); emit_boxed(c, recv, b); buf_puts(b, ")");
+  if (nt_kind(c->nt, arg) == NK_StringNode) { buf_puts(b, ", "); emit_const_wrong_name_stage(c, arg, qm, "sp_exc_stage_name_given", b); }
+  buf_puts(b, ", sp_raise_cls(\"NameError\", ");
+  Scope *rs = nt_kind(c->nt, recv) == NK_SelfNode ? comp_scope_of(c, recv) : NULL;
+  int rci = nt_is_const_ref_kind(nt_kind(c->nt, recv)) ? const_node_class_index(c, recv) : rs ? rs->class_id : -1;
+  const char *rnm = rci >= 0 ? class_ruby_name(c, rci) : NULL;
+  if (!rnm) rnm = nt_str(c->nt, recv, "name");
   char qb[192];
   snprintf(qb, sizeof qb, "uninitialized constant %s::%s", rnm ? rnm : "", qm);
   emit_str_literal(b, qb);
@@ -2033,14 +2042,9 @@ static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *na
   return 0;
 }
 
-/* NameError#name of a "wrong constant name" raise: a Symbol, or for
-   const_set (as_given) the String a `"zz"` argument is, as CRuby gives it */
-static void emit_const_wrong_name_stage(Compiler *c, int arg, const char *nm, int as_given, Buf *b) {
-  buf_puts(b, as_given && nt_kind(c->nt, arg) == NK_StringNode ? "sp_exc_stage_name_str(" : "sp_exc_stage_name(");
-  emit_str_literal(b, nm);
-  buf_puts(b, ")");
-}
-
+/* NameError#name of a "wrong constant name" raise: a Symbol, or for a
+   `"zz"` argument what `str` stages: const_set the String, const_get and
+   const_defined? the Symbol where the program has it, as CRuby gives it */
 static int emit_const_set_call(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv) {
   if (recv >= 0 && argc == 2) {
     const char *cs_qm = vis_arg_name(c->nt, argv[0]);
@@ -2054,7 +2058,7 @@ static int emit_const_set_call(Compiler *c, int id, Buf *b, int recv, int argc, 
       buf_printf(b, "(void)_t%d; __auto_type _t%d = ", r, v);
       if (boxed) emit_boxed(c, argv[1], b); else emit_expr(c, argv[1], b);
       buf_printf(b, "; sp_exc_stage_recv(_t%d); ", r);
-      emit_const_wrong_name_stage(c, argv[0], cs_qm, 1, b);
+      emit_const_wrong_name_stage(c, argv[0], cs_qm, "sp_exc_stage_name_str", b);
       buf_puts(b, "; sp_raise_cls(\"NameError\", ");
       Buf mb; memset(&mb, 0, sizeof mb);
       buf_printf(&mb, "wrong constant name %s", cs_qm);
@@ -2222,7 +2226,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
        truthy one the inherited lookup, written as the one-argument call */
     if (cg_own_miss && argc == 2 && !const_flag_literal(nt_kind(nt, argv[1]))) {
       buf_puts(b, "({ if (!("); emit_cond(c, argv[1], b); buf_puts(b, ")) (void)");
-      emit_const_get_own_miss(c, recv, cg_qm, b);
+      emit_const_get_own_miss(c, recv, argv[0], cg_qm, b);
       buf_puts(b, "; ");
       emit_const_get_call(c, id, b, recv, 1, argv);
       buf_puts(b, "; })");
@@ -2321,8 +2325,9 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           int flagged = const_has_flag(cgv);
           if (flagged) {
             const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
-            buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
-                       cg_key, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
+            buf_printf(b, "((cst_%s__set ? (void)0 : (", cg_key);
+            if (nt_is_const_ref_kind(nt_kind(nt, recv))) { buf_puts(b, "sp_exc_stage_recv("); emit_boxed(c, recv, b); buf_puts(b, "), "); }
+            buf_printf(b, "sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\"))), ", cgq ? cgq : "", cgq ? "::" : "", cg_qm);
           }
           if (cgv && cgh.r.handle && !native_handle_wanted(c, id)) str_read_named_handle(b, "cst_", cg_key);
           else buf_printf(b, "cst_%s", cg_key);
@@ -2392,7 +2397,10 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), sp_exc_stage_recv("); emit_boxed(c, recv, b);
       buf_puts(b, "), ");
-      if (!const_initial_ok(cg_qm)) { emit_const_wrong_name_stage(c, argv[0], cg_qm, 0, b); buf_puts(b, ", "); }
+      if (!const_initial_ok(cg_qm)) { emit_const_wrong_name_stage(c, argv[0], cg_qm, "sp_exc_stage_name_given", b); buf_puts(b, ", "); }
+      else if (nt_kind(nt, argv[0]) == NK_StringNode && !strstr(cg_qm, "::")) {
+        emit_const_wrong_name_stage(c, argv[0], cg_qm, "sp_exc_stage_name_given", b); buf_puts(b, ", ");
+      }
       buf_puts(b, "sp_raise_cls(\"NameError\", ");
       if (const_initial_ok(cg_qm)) {
         /* Qualify by the receiver's full Ruby name when it resolves to a known
@@ -2425,7 +2433,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
     if (cg_own) {
       /* the name exists, but not on the receiver itself, and the search was
          asked not to climb (#3762) */
-      emit_const_get_own_miss(c, recv, cg_qm, b);
+      emit_const_get_own_miss(c, recv, argv[0], cg_qm, b);
       return 1;
     }
     unsupported(c, id, "const_get (needs a compile-time-known constant name)");
@@ -2442,7 +2450,7 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
   int path = recv >= 0 && nt_kind(nt, recv) == NK_ConstantPathNode;
   if (recv < 0 || argc < 1 || (path ? argc != 2 : nt_kind(nt, recv) != NK_ConstantReadNode) ||
       class_recv_user_cmethod(c, id, recv, "const_defined?") >= 0) return 0;
-  if (!path && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
+  if (const_recv_is_system_socket(c, id, recv)) {
     if (argc > 2) return 0;
     /* Hold the name across the flag. The runtime validates both literal
        and converted names after evaluation, preserving their byte length. */
@@ -2462,7 +2470,7 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
     buf_puts(b, "(");
     /* (an inert or constant receiver read again as the NameError's #receiver) */
     if (order_operand_inert(c, id, recv, 0) || nt_is_const_ref_kind(nt_kind(nt, recv))) { buf_puts(b, "sp_exc_stage_recv("); emit_boxed(c, recv, b); buf_puts(b, "), "); }
-    emit_const_wrong_name_stage(c, argv[0], qm, 0, b);
+    emit_const_wrong_name_stage(c, argv[0], qm, "sp_exc_stage_name_given", b);
     buf_puts(b, ", sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %s\", ");
     emit_str_literal(b, qm);
     buf_puts(b, ")), 0)");
@@ -6997,13 +7005,13 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       else if (a0k == NK_StringNode) cn0 = nt_str(nt, argv[0], "unescaped");
       if (cn0) {
         const NodeKind rk0 = nt_kind(nt, recv);
-        if (rk0 == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket"))
+        if (const_recv_is_system_socket(c, id, recv))
           return emit_const_defined_call(c, id, b, recv, argc, argv);
         if (const_name_is_wrong(cn0)) {
           /* (the receiver, once, staged as the NameError's #receiver) */
           buf_printf(b, "(sp_exc_stage_recv("); emit_boxed(c, recv, b);
           buf_puts(b, "), ");
-          emit_const_wrong_name_stage(c, argv[0], cn0, 0, b);
+          emit_const_wrong_name_stage(c, argv[0], cn0, "sp_exc_stage_name_given", b);
           buf_printf(b, ", sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", ");
           emit_str_literal(b, cn0);
           buf_printf(b, ")), 0)");

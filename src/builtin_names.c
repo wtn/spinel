@@ -793,7 +793,7 @@ const char METHOD_NAME[] = "method";
 int is_bound_method_maker(const char *n) { return n && (sp_streq(n, METHOD_NAME) || sp_streq(n, PUBLIC_METHOD_NAME)); }
 
 int is_const_reaching_name(const char *n) {
-  return n && (is_constant_or_object_reflection(n) || is_constants_list_name(n) || is_const_table_def_name(n) || is_remove_const_name(n));
+  return n && (is_constant_or_object_reflection(n) || is_constants_list_name(n) || is_remove_const_name(n));
 }
 
 /* the methods a definition runs when the program defines them: inherited

@@ -3164,6 +3164,9 @@ int        cg_is_untabled(int rk);                 /* CG_UNTABLED, or a builtin'
 const char *cg_recv_builtin_name(int rk);          /* the builtin a CG_OBJECT or builtin's untabled rk names, or NULL */
 int        const_owned_by_class(Compiler *c, int rk, const char *constname);
 int        const_get_recv_class(Compiler *c, int call, int recv);
+int        const_recv_is_system_socket(Compiler *c, int call, int recv);
+int        const_value_kept(const NodeTable *nt, int v);
+int        const_or_write_idle(Compiler *c, int k, const char *name);   /* a `NAME ||= v` in class k that writes none */
 int        const_get_recv_class_for(Compiler *c, int call, int recv, const char *name);   /* ...for a read of leaf name: self in a class method a descendant overrides the leaf in is dynamic (CG_NONE) */
 enum { CS_NONE, CS_SLOT, CS_AMBIG };            /* const_set_slot's answers */
 int        const_set_slot(Compiler *c, int call, const char *n, const char **key);
@@ -3196,6 +3199,8 @@ int const_defined_seg_candidates(Compiler *c, int cur, const char *seg, int own,
 void const_defined_presence_free(ConstDefinedPresence *p);
 int        const_defined_any_class(Compiler *c, const char *cgn);
 const char *const_key_leaf(const char *key);
+int         comp_const_leaf_known(Compiler *c, const char *name);
+const char *sp_autoload_name_at(int i);   /* spinel_parse.c: the names of the program's autoload calls, NULL past the last */
 int        const_lookup_order(Compiler *c, int k, int *out, int cap);
 const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, int *cls);
 LocalVar  *const_get_literal_const(Compiler *c, int id, int *cls);

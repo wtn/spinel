@@ -5879,7 +5879,7 @@ static int emit_dynamic_respond_to(Compiler *c, int id, Buf *b) {
 
 static int pd_hoist(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr, TyKind rct,
                     const int *pid, const TyKind *pty, int np);
-/* Runtime-name `recv.const_get(name)`: desugar_dynamic_const_get stashed one
+/* Runtime-name `recv.const_get(name)`: desugar_dynamic_const_get_arms stashed one
    literal `recv.const_get(:Name)` arm per constant the receiver can reach.
    Emit `strcmp(name, "N1") == 0 ? arm1 : ... : NameError`, boxing each arm (a class
    or a value: the result is poly). The name is compared as TEXT, not as a
@@ -5916,6 +5916,59 @@ static void cg_armfn_add(int arm0, int narm, int def, const char *miss, const ch
   g_cg_armfn[g_cg_narmfn++] = (CgArmFn){ arm0, narm, def, sp_xstrdup(miss), strndup(f + 2, (size_t)(e - f - 2)) };
 }
 
+/* The name an arm that is itself such a call is asked with (cg_defined_node):
+   the C text of a String, in place of its argument */
+static const char *g_cg_name;
+static void emit_cg_ask(Compiler *c, int arm, const char *text, Buf *b) {
+  const char *sv = g_cg_name;
+  g_cg_name = text;
+  emit_expr(c, arm, b);
+  g_cg_name = sv;
+}
+
+/* `wrong constant name` for the name _t<t> no arm has, when its first part is none */
+static void emit_cg_name_chk(int t, int sym, const char *stage_recv, Buf *b) {
+  buf_printf(b, "if (sp_const_wrong_part(_t%d, %d, &(sp_int){0}, &(sp_int){0}) == 1) { %ssp_const_wrong_raise(_t%d, %d); } ", t, sym,
+             stage_recv, t, sym);
+}
+/* ... and for a later part of a path const_defined? misses (_t<tr>), when FN has the path ahead of it */
+static void emit_cg_path_chk(const char *fn, int t, int ts, int tr, const char *stage_recv, Buf *b) {
+  int n = ++g_tmp;
+  buf_printf(b, "if (!_t%d) { sp_int _t%d = sp_const_wrong_part(_t%d, 0, &(sp_int){0}, &(sp_int){0}); if (_t%d > 1 && %s(sp_str_byteslice(_t%d, 0, _t%d - 1)",
+             tr, n, t, n, fn, t, n);
+  if (ts >= 0) buf_printf(b, ", _t%d", ts);
+  buf_printf(b, ")) { %ssp_const_wrong_raise(_t%d, 0); } } ", stage_recv, t);
+}
+/* `R.const_defined?(name, flag)`: the call without the flag when it holds, else the one with false */
+static int emit_const_defined_flag(Compiler *c, int id, const int *two, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  int recv = nt_ref(nt, id, "receiver");
+  TyKind st = repr_as_ty(c, argv[0]);
+  int t = ++g_tmp, tn = ++g_tmp, tf = ++g_tmp, tr = ++g_tmp;
+  buf_puts(b, "({ ");
+  if (st != TY_STRING) { buf_printf(b, "sp_RbVal _t%d = ", tn); emit_boxed(c, argv[0], b); buf_puts(b, "; "); }
+  buf_printf(b, "const char *_t%d = ", t);
+  if (st == TY_STRING) emit_expr(c, argv[0], b);
+  else buf_printf(b, "sp_poly_const_name(_t%d)", tn);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); sp_bool _t%d = ", t, tf);
+  emit_cond(c, argv[1], b);
+  buf_puts(b, "; ");
+  if (st != TY_STRING) {
+    buf_printf(b, "if (_t%d.tag == SP_TAG_SYM && strstr(_t%d, \"::\")) { sp_exc_stage_recv(", tn, t);
+    emit_boxed(c, recv, b);
+    buf_printf(b, "); sp_const_wrong_raise(_t%d, 1); } ", t);
+  }
+  char text[32];
+  snprintf(text, sizeof text, "_t%d", t);
+  buf_printf(b, "sp_bool _t%d = _t%d ? ", tr, tf);
+  emit_cg_ask(c, two[0], text, b);
+  buf_puts(b, " : ");
+  emit_cg_ask(c, two[1], text, b);
+  buf_printf(b, "; _t%d; })", tr);
+  return 1;
+}
+
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_cget_arms", &narm);
@@ -5923,6 +5976,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   int def = 0;
   if (narm <= 0) { arms = nt_arr(nt, id, "dyn_cdef_arms", &narm); def = 1; }
   /* (none: only a builtin's own constants answer, desugar_dynamic_const_get_arms) */
+  if (def && narm == 2 && nt_int(nt, id, "dyn_cdef_flag", 0)) return emit_const_defined_flag(c, id, arms, b);
   int cbt = narm <= 0 && nt_int(nt, id, "dyn_cbt", 0) > 0;
   if (cbt) def = !sp_streq(nt_str(nt, id, "name"), "const_get");
   if (narm <= 0 && !cbt) return 0;
@@ -5930,7 +5984,9 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   if (argc < 1 || !argv) return 0;
   int recv = nt_ref(nt, id, "receiver");
   int sym = argv[0];
-  TyKind st = repr_as_ty(c, sym);
+  const char *ask = nt_int(nt, id, "dyn_cdef_ask", 0) ? g_cg_name : NULL;
+  g_cg_name = NULL;
+  TyKind st = ask ? TY_STRING : repr_as_ty(c, sym);
   int t = ++g_tmp, tr = ++g_tmp;
   int rk0 = recv >= 0 ? const_get_recv_class(c, id, recv) : CG_NONE;
   buf_puts(b, "({ ");
@@ -5941,31 +5997,34 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   int kv = -1, kval = 0, cm = 0;
   /* (a class's const_missing takes the miss, which reads the class: desugar_value_const_missing) */
   if (!def) nt_arr(nt, id, "cm_arms", &cm);
+  int any = nt_int(nt, id, "dyn_cget_any", 0) > 0;   /* a const_get on a value: arms on each class it can be */
   if (recv >= 0 && (argc == 1 || (argc == 2 && (nt_kind(nt, argv[1]) == NK_TrueNode || nt_kind(nt, argv[1]) == NK_FalseNode ||
-                                                nt_kind(nt, argv[1]) == NK_NilNode ||
+                                                nt_kind(nt, argv[1]) == NK_NilNode || any ||
                                                 nt_kind(nt, argv[1]) == NK_LocalVariableReadNode)))) {
     NodeKind rk = nt_kind(nt, recv);
     const char *bn = NULL;
     /* (a builtin the program reopens too: `def Float.const_missing`) */
-    if (nt_is_const_ref_kind(rk) && rk0 != CG_OBJECT && (rk0 < 0 || (rk0 < c->nclasses && c->classes[rk0].is_builtin_const))) {
+    if (!any && nt_is_const_ref_kind(rk) && rk0 != CG_OBJECT && (rk0 < 0 || (rk0 < c->nclasses && c->classes[rk0].is_builtin_const))) {
       bn = const_node_builtin_name(c, recv);
       if (!bn && rk == NK_ConstantReadNode) bn = nt_str(nt, recv, "name");
       if (!builtin_owner_named(bn)) bn = NULL;
     }
     TyKind rt = repr_as_ty(c, recv);
-    if (!bn && cm > 0 && nt_is_const_ref_kind(rk) && rt == TY_CLASS) {
+    if (!bn && !any && cm > 0 && nt_is_const_ref_kind(rk) && rt == TY_CLASS) {
       kv = ++g_tmp;
       buf_printf(b, "sp_Class _k%d = ", kv);
       emit_expr(c, recv, b);
       buf_puts(b, "; ");
     }
-    else if (bn || (!nt_is_const_ref_kind(rk) && rk != NK_SelfNode && (rt == TY_CLASS || rt == TY_POLY))) {
+    /* (a value a later pass replaced by the constant it holds is still read as one) */
+    else if (bn || ((any || !nt_is_const_ref_kind(rk)) && rk != NK_SelfNode && (rt == TY_CLASS || rt == TY_POLY))) {
       kv = ++g_tmp;
       buf_printf(b, "sp_Class _k%d = ", kv);
       if (bn) emit_builtin_class_value(c, bn, b);
       else if (rt == TY_CLASS) { emit_expr(c, recv, b); kval = 1; }
       /* (a value that is no class: Object's, which neither the table nor the miss names) */
       else { buf_printf(b, "({ sp_RbVal _r%d = ", kv); emit_boxed(c, recv, b);
+             if (any) buf_printf(b, "; if (_r%d.tag != SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _r%d))", kv, def ? "const_defined?" : "const_get", kv);
              buf_printf(b, "; _r%d.tag == SP_TAG_CLASS ? sp_unbox_class(_r%d) : (sp_Class){%d}; })", kv, kv, builtin_class_id("Object"));
              kval = 1; }
       buf_puts(b, "; ");
@@ -5981,10 +6040,16 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
                                                 : !order_operand_inert(c, id, recv, 1))) {
     buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
   }
+  int tn = -1;   /* the name boxed, a Symbol or a String */
+  if (!ask && st != TY_STRING && st != TY_SYMBOL) {
+    tn = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = ", tn); emit_boxed(c, sym, b); buf_puts(b, "; ");
+  }
   buf_printf(b, "const char *_t%d = ", t);
-  if (st == TY_STRING) emit_expr(c, sym, b);
+  if (ask) buf_puts(b, ask);
+  else if (st == TY_STRING) emit_expr(c, sym, b);
   else if (st == TY_SYMBOL) { buf_puts(b, "sp_sym_to_s("); emit_expr(c, sym, b); buf_puts(b, ")"); }
-  else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, sym, b); buf_puts(b, ")"); }
+  else buf_printf(b, "sp_poly_const_name(_t%d)", tn);
   /* the arms are a flat run of `if (...) { ...; break; }` in one switch,
      not an else-if chain: thousands of candidates nest that chain as deep,
      past what the C compiler's parser takes. The switch, from the result's
@@ -5993,10 +6058,20 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
      same constants, and a copy of the arms per site made the C grow with
      the sites times the constants */
   buf_printf(b, "; if (!_t%d) _t%d = sp_str_empty; ", t, t);
+  /* its second argument, read once: the arms and the builtins' table ask it */
+  int tfl = -1;
+  if (any && argc == 2 && nt_kind(nt, argv[1]) != NK_TrueNode) {
+    tfl = ++g_tmp;
+    buf_printf(b, "SP_GC_ROOT_STR(_t%d); sp_bool _t%d = ", t, tfl);
+    emit_cond(c, argv[1], b);
+    buf_puts(b, "; ");
+  }
   if (kv >= 0) {
     buf_printf(b, "sp_RbVal _v%d = sp_box_nil(); %s _w%d; if (sp_pd_%s(_k%d, _t%d, ", kv, def ? "sp_bool" : "sp_RbVal", kv,
                builtin_const_table_fn(c), kv, t);
-    if (argc == 2) emit_cond(c, argv[1], b); else buf_puts(b, "1");
+    if (tfl >= 0) buf_printf(b, "_t%d", tfl);
+    else if (argc == 2) emit_cond(c, argv[1], b);
+    else buf_puts(b, "1");
     if (def) buf_printf(b, ", 1, &_v%d)) _w%d = 1; else _w%d = ({ ", kv, kv, kv);
     else buf_printf(b, ", 0, &_v%d)) _w%d = _v%d; else _w%d = ({ ", kv, kv, kv, kv);
   }
@@ -6020,30 +6095,87 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   if (sv.p) { ts = ++g_tmp; buf_printf(b, "sp_Class _t%d = %s; ", ts, sv.p); }
   const char *memo = sv.p ? "\001self" : rvk == NK_SelfNode ? NULL : (rnm ? rnm : "");
   /* NameError#name of the "wrong constant name" miss is the argument: the
-     Symbol or the String it is (none for a name typed only at run time);
-     the arms' function is shared only between sites that stage it alike */
-  const char *wstage = st == TY_SYMBOL ? "sp_exc_stage_name" : st == TY_STRING ? "sp_exc_stage_name_str" : NULL;
+     Symbol it is, and for a String the Symbol where the program has it, else
+     the String; the arms' function is shared only between sites that stage it alike */
   char mbuf[300];
-  if (memo && wstage) { snprintf(mbuf, sizeof mbuf, "%s%s", st == TY_SYMBOL ? "\002" : "\003", memo); memo = mbuf; }
-  if (cbt && kv < 0)
+  int is_tail = def && nt_int(nt, id, "dyn_cdef_tail", 0) != 0;
+  if (tfl >= 0) memo = NULL;
+  if (memo) { snprintf(mbuf, sizeof mbuf, "%s%s", is_tail ? "\004" : st == TY_SYMBOL ? "\002" : "\003", memo); memo = mbuf; }
+  if (cbt && kv < 0 && !(argc == 2 && nt_is_const_ref_kind(rvk)))
     unsupported(c, id, "const_get with a name known only at run time and no class or module receiver");
+  /* NameError#receiver of a miss: the class or module asked */
+  Buf rs = {0, 0, 0};
+  if (ts >= 0) buf_printf(&rs, "sp_exc_stage_recv(sp_box_class(_t%d)); ", ts);
+  else if (nt_is_const_ref_kind(rvk) && rk != CG_NONE && rk != CG_UNTABLED) {
+    buf_puts(&rs, "sp_exc_stage_recv("); emit_boxed(c, recv, &rs); buf_puts(&rs, "); ");
+  }
+  const char *stage_recv = rs.p ? rs.p : "";
+  int symname = !ask && st == TY_SYMBOL;
+  /* a Symbol names no path */
+  if (symname || tn >= 0) {
+    buf_puts(b, "if (");
+    if (tn >= 0) buf_printf(b, "_t%d.tag == SP_TAG_SYM && ", tn);
+    buf_printf(b, "strstr(_t%d, \"::\")) { %ssp_const_wrong_raise(_t%d, 1); } ", t, stage_recv, t);
+  }
   const char *had = memo && narm > 0 && cm <= 0 ? cg_armfn_find(arms[0], narm, def, memo) : NULL;
   if (had) {
     buf_printf(b, "%s _t%d = %s(_t%d", def ? "sp_bool" : "sp_RbVal", tr, had, t);
     if (ts >= 0) buf_printf(b, ", _t%d", ts);
-    buf_printf(b, "); _t%d; })", tr);
+    buf_puts(b, "); ");
+    if (def && !is_tail && !symname) emit_cg_path_chk(had, t, ts, tr, stage_recv, b);
+    buf_printf(b, "_t%d; })", tr);
     if (kv >= 0) buf_printf(b, "; _w%d; })", kv);
-    free(sv.p);
+    free(sv.p); free(rs.p);
     return 1;
   }
+  /* the call on Object a const_defined? ends in, asked with _t<tq> */
+  int tq = def ? ++g_tmp : -1, on_object = def && rk0 != CG_NONE && (rk0 == CG_OBJECT || rk0 == comp_core_class(c, CORE_OBJECT));
+  Buf tl = {0, 0, 0};
+  for (int k = 0; def && k < narm; k++)
+    if (nt_int(nt, arms[k], "dyn_cdef_tail", 0)) {
+      char qt[32];
+      snprintf(qt, sizeof qt, "_t%d", tq);
+      emit_cg_ask(c, arms[k], qt, &tl);
+    }
+  /* `const_get(name, false)` on self reads what self's own class holds */
+  int own_self = !def && ts >= 0 && rvk == NK_SelfNode && argc == 2 && nt_kind(nt, argv[1]) != NK_TrueNode;
   size_t from = b->len;
   unsigned long lm = g_lm_moves;
-  buf_printf(b, "%s _t%d; switch (0) { default: ", def ? "sp_bool" : "sp_RbVal", tr);
+  buf_printf(b, "%s _t%d; ", def ? "sp_bool" : "sp_RbVal", tr);
+  /* (`::A` is Object's A) */
+  if (def) buf_printf(b, "const char *_t%d = strncmp(_t%d, \"::\", 2) == 0 && _t%d[2] ? _t%d + 2 : _t%d; ", tq, t, t, t, t);
+  /* (a value below BasicObject alone finds none of Object's) */
+  int tb = -1;
+  for (int k = 0; any && ts >= 0 && k < c->nclasses; k++) {
+    if (!class_below_object(c, k) || c->classes[k].is_builtin_const || !class_ruby_name(c, k) || sp_streq(c->classes[k].name, "BasicObject") ||
+        (c->classes[k].parent >= 0 && !sp_streq(c->classes[c->classes[k].parent].name, "BasicObject"))) continue;
+    if (tb < 0) buf_printf(b, "sp_bool _t%d = !sp_class_sclass_p(_t%d) && (", tb = ++g_tmp, ts);
+    else buf_puts(b, " || ");
+    buf_printf(b, "sp_class_le(_t%d, (sp_Class){%d})", ts, k);
+  }
+  if (tb >= 0) buf_puts(b, "); ");
+  /* (a path under a class the receiver's own lookup finds is none of Object's) */
+  int th = -1;
+  for (int k = 0; (any ? ts >= 0 : def && nt_int(nt, id, "dyn_cdef_near", 0)) && k < narm; k++) {
+    int ac, ncls = -1;
+    const int *av = nt_kind(nt, arms[k]) == NK_CallNode && !nt_int(nt, arms[k], "dyn_cdef_ask", 0) ? nt_call_args(nt, arms[k], &ac) : NULL;
+    const char *nm = av ? nt_str(nt, av[0], "value") : NULL, *bl = nt_str(nt, arms[k], "dyn_arm_below");
+    if (!nm || strstr(nm, "::") || (any && !bl) || const_get_literal_const(c, arms[k], &ncls) || ncls < 0) continue;
+    if (th < 0) buf_printf(b, "sp_bool _t%d = ", th = ++g_tmp);
+    else buf_puts(b, " || ");
+    buf_printf(b, "(strncmp(_t%d, \"%s::\", %d) == 0", t, nm, (int)strlen(nm) + 2);
+    if (bl && any) buf_printf(b, " && !sp_class_sclass_p(_t%d)", ts);
+    if (bl && ts >= 0) buf_printf(b, " && sp_class_le(_t%d, (sp_Class){%d})", ts, atoi(bl));
+    buf_puts(b, ")");
+  }
+  if (th >= 0) buf_puts(b, "; ");
+  buf_puts(b, "switch (0) { default: ");
   for (int k = 0; k < narm; k++) {
     int arm = arms[k];
     TyKind at = repr_as_ty(c, arm);
     if (ty_is_unknown_or_void(at)) continue;
     int aac; const int *aav = nt_call_args(nt, arm, &aac);
+    if (nt_int(nt, arm, "dyn_cdef_ask", 0)) continue;
     const char *nm = (aac >= 1 && aav) ? nt_str(nt, aav[0], "value") : NULL;
     /* (the read of a builtin name: desugar_dynamic_const_get_arms) */
     if (nt_kind(nt, arm) == NK_ConstantReadNode) nm = nt_str(nt, arm, "name");
@@ -6061,16 +6193,32 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     else { ok = 0; arm_probe_dropped(&ap); }
     arm_probe_end(c, &ap, ok);
     if (ok) {
-      buf_printf(b, "if (strcmp(_t%d, \"", t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");
+      buf_printf(b, "if (strcmp(_t%d, \"", on_object ? tq : t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");
+      int hcls = -1, kc = -1;
+      const LocalVar *hv = !def && nt_kind(nt, arm) == NK_CallNode ? const_get_literal_const(c, arm, &hcls) : NULL;
       /* (a class of the program's the call may meet before its header has run: present only after, else the miss,
          as CRuby's NameError; analyze_const marks the flag read) */
-      int kc = -1;
-      if (!def && nt_kind(nt, arm) != NK_ConstantReadNode && at == TY_CLASS && (rk >= 0 || rk == CG_OBJECT) &&
-          !const_get_resolve(c, rk, nm, &kc) && kc >= 0 && an_class_presence_is_read(c, kc))
+      if (!def && nt_kind(nt, arm) != NK_ConstantReadNode && at == TY_CLASS &&
+          (any ? hcls >= 0 && (kc = hcls, 1) : (rk >= 0 || rk == CG_OBJECT) && !const_get_resolve(c, rk, nm, &kc) && kc >= 0) &&
+          an_class_presence_is_read(c, kc))
         buf_printf(b, " && sp_class_present_%d", kc);
+      /* (and a constant no write has set yet is a miss, which names the class asked) */
+      if (hv && const_has_flag(hv)) buf_printf(b, " && cst_%s__set", hv->name);
       /* an arm on a class below self's answers when self is it or below it */
       const char *bl = ts >= 0 ? nt_str(nt, arm, "dyn_arm_below") : NULL;
+      if (bl && any) buf_printf(b, " && !sp_class_sclass_p(_t%d)", ts);
       if (bl) buf_printf(b, " && sp_class_le(_t%d, (sp_Class){%d})", ts, atoi(bl));
+      else if (tb >= 0) buf_printf(b, " && !_t%d", tb);
+      if (any && !bl && th >= 0 && strstr(nm, "::")) buf_printf(b, " && !_t%d", th);
+      /* (without the ancestors: a constant the class itself holds, or Object's on Object) */
+      if (tfl >= 0 && ts >= 0 && bl && !nt_int(nt, arm, "dyn_arm_direct", 0)) buf_printf(b, " && _t%d", tfl);
+      else if (tfl >= 0 && ts >= 0) buf_printf(b, " && (_t%d || sp_class_eq(_t%d, (sp_Class){%d}))", tfl, ts, bl ? atoi(bl) : builtin_class_id("Object"));
+      int on = bl ? atoi(bl) : rk;
+      if (own_self && on >= 0 && on < c->nclasses && !c->classes[on].is_builtin_const) {
+        buf_printf(b, " && (sp_class_eq(_t%d, (sp_Class){%d}) || ", ts, on);
+        emit_cond(c, argv[1], b);
+        buf_puts(b, ")");
+      }
       buf_puts(b, ") { ");
       if (pre.p && pre.len) buf_puts(b, pre.p);
       buf_printf(b, "_t%d = ", tr);
@@ -6083,29 +6231,43 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   }
   TyKind nty = TY_STRING;
   if (def) {
-    buf_printf(b, "{ if (!sp_const_initial_p(_t%d)) { ", t);
-    if (wstage) buf_printf(b, "%s(_t%d); ", wstage, t);
-    buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); } "
-                  "_t%d = 0; } ", t, tr);
+    buf_puts(b, "{ ");
+    if (!is_tail) emit_cg_name_chk(t, symname, stage_recv, b);
+    buf_printf(b, "_t%d = ", tr);
+    if (th >= 0) buf_printf(b, "!_t%d && (", th);
+    /* (Object's end of the lookup: a builtin's own constant by its path, "Math::PI") */
+    if (!tl.p && on_object)
+      buf_printf(b, "sp_const_path_defined(_t%d, %d, sp_pd_%s)", tq, argc != 2 || nt_kind(nt, argv[1]) == NK_TrueNode, builtin_const_names_fn(c));
+    else if (!tl.p) buf_puts(b, "0");
+    else if (nt_int(nt, id, "dyn_cdef_near", 0) && tb >= 0) buf_printf(b, "_t%d ? strcmp(_t%d, \"BasicObject\") == 0 : %s", tb, t, tl.p);
+    else if (nt_int(nt, id, "dyn_cdef_near", 0)) buf_puts(b, tl.p);
+    /* (a path's first name may be Object's, where the ancestors are asked) */
+    else if (argc != 2 || nt_kind(nt, argv[1]) == NK_TrueNode) buf_printf(b, "(_t%d != _t%d || strstr(_t%d, \"::\")) && %s", tq, t, t, tl.p);
+    else buf_printf(b, "_t%d != _t%d && %s", tq, t, tl.p);
+    buf_puts(b, th >= 0 ? "); } " : "; } ");
+    free(tl.p);
     int dpid[2] = { t, ts };
     TyKind dpty[2] = { nty, TY_CLASS };
     if (!pd_hoist(c, id, "const_defined?", b, from, lm, tr, TY_BOOL, dpid, dpty, ts >= 0 ? 2 : 1)) buf_puts(b, "}");
-    else if (memo && narm > 0) cg_armfn_add(arms[0], narm, def, memo, b->p + from);
+    else if (memo && narm > 0) {
+      cg_armfn_add(arms[0], narm, def, memo, b->p + from);
+      const char *fn = is_tail || symname ? NULL : cg_armfn_find(arms[0], narm, def, memo);
+      if (fn) { buf_puts(b, " "); emit_cg_path_chk(fn, t, ts, tr, stage_recv, b); }
+    }
     buf_printf(b, " _t%d; })", tr);
-  if (kv >= 0) buf_printf(b, "; _w%d; })", kv);
-    free(sv.p);
+    if (kv >= 0) buf_printf(b, "; _w%d; })", kv);
+    free(sv.p); free(rs.p);
     return 1;
   }
   buf_puts(b, "{ ");
   if (cm > 0) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
-  buf_printf(b, "if (!sp_const_initial_p(_t%d)) { ", t);
-  if (wstage) buf_printf(b, "%s(_t%d); ", wstage, t);
-  buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); } ", t);
+  emit_cg_name_chk(t, symname, stage_recv, b);
   /* (a path, "Outer::NOPE", is named as it was written: its first segment
      is read from the top, as the arms read it) */
-  buf_printf(b, "else if (strstr(_t%d, \"::\")) sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s\", _t%d)); else", t, t);
+  buf_printf(b, "if (strstr(_t%d, \"::\")) sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s\", _t%d + (_t%d[0] == ':' ? 2 : 0))); else", t, t, t);
   /* (inline, as the arms read the class) */
   if (cm > 0) { char kn[24]; snprintf(kn, sizeof kn, "_k%d", kv); emit_const_missing_arms(c, id, kn, tr, b); }
+  buf_printf(b, " { %ssp_exc_stage_name_given(_t%d);", stage_recv, t);
   if (ts >= 0)
     buf_printf(b, " if (sp_class_eq(_t%d, (sp_Class){%d})) sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s\", _t%d)); "
                   "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%%s\", sp_class_val_name(sp_box_class(_t%d)), _t%d)); ",
@@ -6113,15 +6275,16 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   else
     buf_printf(b, " sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %s%s%%s\", _t%d)); ",
                rnm ? rnm : "", rnm ? "::" : "", t);
+  buf_puts(b, "} ");
   if (cm <= 0) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
   buf_puts(b, "} ");
-  int pid[2] = { t, ts };
-  TyKind pty[2] = { nty, TY_CLASS };
-  if (cm > 0 || !pd_hoist(c, id, "const_get", b, from, lm, tr, TY_POLY, pid, pty, ts >= 0 ? 2 : 1)) buf_puts(b, "}");
+  int pid[3] = { t, ts, tfl };
+  TyKind pty[3] = { nty, TY_CLASS, TY_BOOL };
+  if (cm > 0 || !pd_hoist(c, id, "const_get", b, from, lm, tr, TY_POLY, pid, pty, ts < 0 ? 1 : tfl < 0 ? 2 : 3)) buf_puts(b, "}");
   else if (memo && narm > 0) cg_armfn_add(arms[0], narm, def, memo, b->p + from);
   buf_printf(b, " _t%d; })", tr);
   if (kv >= 0) buf_printf(b, "; _w%d; })", kv);
-  free(sv.p);
+  free(sv.p); free(rs.p);
   return 1;
 }
 

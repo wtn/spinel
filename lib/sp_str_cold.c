@@ -378,15 +378,25 @@ sp_bool sp_const_name_p(const char *s) {
   for (; i < len; i++) if (!sp_ident_continue((unsigned char)s[i])) return FALSE;
   return TRUE;
 }
-/* Does s begin as a constant's name does: an ASCII capital, or a non-ASCII
-   uppercase or titlecase letter (`Ü`)? The rest of the name is not read. */
-sp_bool sp_const_initial_p(const char *s) {
-  if (!s || !s[0]) return FALSE;
-  if ((unsigned char)s[0] < 0x80) return s[0] >= 'A' && s[0] <= 'Z';
-  if (sp_str_is_binary(s)) return FALSE;
-  uint32_t cp;
-  sp_utf8_decode(s, &cp);
-  return sp_uc_upper_or_title(cp);
+
+/* The part of S, the name a const_get or const_defined? was given, that is no
+   constant's name: S whole when it is a Symbol (SYM) or its `::` are misplaced,
+   else the segment. Answers 0 when there is none, else 1 plus the length of
+   the path ahead of the part, which CRuby looks up first. */
+sp_int sp_const_wrong_part(const char *s, sp_bool sym, sp_int *at, sp_int *len) {
+  sp_int n = (sp_int)strlen(s), p = 0, pre = 0;
+  *at = 0; *len = n;
+  if (sym) return sp_const_name_p(s) ? 0 : 1;
+  if (n > 2 && s[0] == ':' && s[1] == ':') p = 2;
+  for (;;) {
+    sp_int q = p;
+    while (q < n && s[q] != ':') q++;
+    if (q == p || (q < n && (q + 2 >= n || s[q + 1] != ':'))) return 1 + pre;
+    if (!sp_const_name_p(sp_str_byteslice(s, p, q - p))) { *at = p; *len = q - p; return 1 + pre; }
+    if (q >= n) return 0;
+    pre = q;
+    p = q + 2;
+  }
 }
 
 /* A symbol prints without quotes when its name is a plain identifier (an

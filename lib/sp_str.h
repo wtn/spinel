@@ -124,7 +124,7 @@ const char*sp_str_concat_arr(const char *const *parts,int n);
 const char*sp_str_inspect(const char*s);
 const char *sp_str_quote_unprintable(const char *s, size_t n, int bin);
 sp_bool sp_const_name_p(const char *s);
-sp_bool sp_const_initial_p(const char *s);
+sp_int sp_const_wrong_part(const char *s, sp_bool sym, sp_int *at, sp_int *len);   /* the part of a constant's path CRuby calls wrong */
 sp_bool sp_sym_plain_name_p(const char *p, sp_bool allow_suffix);
 sp_bool sp_sym_simple_p(const char *n);
 const char *sp_sym_inspect_name(const char *name);

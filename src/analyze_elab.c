@@ -32089,7 +32089,7 @@ static int host_id_cmp(const void *a, const void *b) {
    desugar_native_func_defs), a mixin (desugar_extend_enumerable), a class
    builder (desugar_class_new_blocks,
    desugar_inline_struct_blocks), const_get (desugar_literal_const_get,
-   desugar_self_const_get, desugar_dynamic_const_get), a write through a
+   desugar_self_const_get), a write through a
    constant path (desugar_constant_path_self_alias),
    instance_eval (refuse_instance_eval_defs), a method_defined? guard
    (desugar_def_unless_method_defined), an alias (desugar_inherited_aliases).

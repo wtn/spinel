@@ -3752,7 +3752,12 @@ void emit_const_missing_arms(Compiler *c, int id, const char *cls, int tr, Buf *
 }
 
 /* One row of builtin_const_table_fn: name nm of owner ow, answered where gate (a C condition) holds */
+static Buf *g_bct_names;   /* builtin_const_names_fn's lists: the owner's own names, and those behind a gate; NULL for the table */
 static void bct_row(Compiler *c, const char *ow, const char *nm, const char *gate, Buf *def) {
+  if (g_bct_names && !(sp_streq(ow, "Process") && (process_rlimit_const(nm) || process_clock_const(nm)))) {
+    buf_printf(&g_bct_names[*gate != 0], "%s ", nm);
+    return;
+  }
   Buf vb = {0, 0, 0};
   TyKind t = builtin_scoped_const_type(c, -1, ow, nm);
   char qn[192];
@@ -3764,9 +3769,12 @@ static void bct_row(Compiler *c, const char *ow, const char *nm, const char *gat
   buf_printf(def, "  if (%s!strcmp(n, \"%s\")) { ", gate, nm);
   /* (a clock or rlimit the platform may lack is defined where the run time has it) */
   if (opt) buf_printf(def, "if (def) return sp_process_%s_defined(\"%s\"); ", opt, nm + (opt[0] == 'r' ? 7 : 6));
-  buf_puts(def, "if (!def) *out = ");
-  emit_boxed_text(c, t, vb.p ? vb.p : "0", def);
-  buf_puts(def, "; return 1; }\n");
+  if (!g_bct_names) {
+    buf_puts(def, "if (!def) *out = ");
+    emit_boxed_text(c, t, vb.p ? vb.p : "0", def);
+    buf_puts(def, "; ");
+  }
+  buf_puts(def, "return 1; }\n");
   free(vb.p);
 }
 /* ...its body: for each builtin builtin_owners_of_const asks, the names the literal form reads (Float::DIG,
@@ -3774,7 +3782,8 @@ static void bct_row(Compiler *c, const char *ow, const char *nm, const char *gat
    (sp_errno_const_class). File's own are its separators and classes, IO's its seek and wait constants and classes:
    File::Constants' and, for File, IO's are reached only with inherit. */
 static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
-  (void)ud;
+  Buf names[2] = {{0, 0, 0}, {0, 0, 0}};
+  g_bct_names = ud ? names : NULL;
   /* (a file-scope body: its frozen literals stay referenced whatever trial asked for it) */
   int literals = fzl_mark();
   buf_printf(proto, "static SP_UNUSED SP_NOINLINE int sp_pd_%s(sp_Class k, const char *n, int inherit, int def, sp_RbVal *out);\n", fname);
@@ -3827,14 +3836,22 @@ static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *
         if (br->name && !strncmp(br->name, hn, hl) && br->name[hl] == ':' && br->name[hl + 1] == ':' && !strstr(br->name + hl + 2, "::"))
           bct_row(c, hn, br->name + hl + 2, pass ? "inherit && " : "", def);
     }
-    buf_puts(def, "  return 0;\n }\n");
+    if (!ud) buf_puts(def, "  return 0;\n }\n");
+    else buf_printf(def, "  return sp_word_in(\"%s\", n) || (inherit && sp_word_in(\"%s\", n));\n }\n", names[0].p ? names[0].p : "", names[1].p ? names[1].p : "");
+    for (int i = 0; i < 2; i++) { free(names[i].p); names[i] = (Buf){0, 0, 0}; }
   }
   buf_puts(def, "  return 0;\n}\n");
+  g_bct_names = NULL;
   fzl_publish(literals);
 }
 /* See codegen_internal.h. */
 const char *builtin_const_table_fn(Compiler *c) {
   return pd_helper(c, "bconsttab", bct_make, NULL);
+}
+/* ...with the names alone, for a question that reads no value (def is 1) */
+const char *builtin_const_names_fn(Compiler *c) {
+  static int names;
+  return pd_helper(c, "bconstnames", bct_make, &names);
 }
 
 /* Returns 1 when par resolves to a program class whose Ruby name differs

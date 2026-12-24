@@ -5404,6 +5404,11 @@ SP_TLS const char *sp_pending_exc_name;
 #endif
 SP_COLD void sp_exc_stage_name(const char *nm);
 SP_COLD void sp_exc_stage_name_str(const char *nm);
+SP_COLD void sp_exc_stage_name_given(const char *nm);
+int sp_word_in(const char *list, const char *n);   /* is N one of the names of LIST, each ending in a space? */
+/* Does a builtin class hold the constant the path S names ("Math::PI")? FN is the program's list (builtin_const_names_fn) */
+sp_bool sp_const_path_defined(const char *s, int inherit, int (*fn)(sp_Class, const char *, int, int, sp_RbVal *));
+SP_COLD void sp_const_wrong_raise(const char *s, sp_bool sym);   /* `wrong constant name`, of the part sp_const_wrong_part names */
 SP_COLD void sp_exc_stage_val(sp_RbVal v);
 /* frozen-Hash raise carrying the receiver (identity-preserving) (#3119), and
    naming it as CRuby's message does: "can't modify frozen Hash: {k: 1}" */
@@ -10996,6 +11001,20 @@ static SP_O0_INLINE const char *sp_kw_key_name(sp_RbVal k) {
   if (k.tag == SP_TAG_SYM || sp_rbval_is_string(k) ||
       (k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_STRBUF)) return sp_poly_to_s(k);
   return NULL;
+}
+/* The name const_get and const_defined? are given: a Symbol's, or the String the value is or converts to */
+static SP_O0_INLINE const char *sp_poly_const_name(sp_RbVal k) {
+  if (k.tag == SP_TAG_SYM) return sp_poly_to_s(k);
+  SP_GC_ROOT_RBVAL(k);
+  sp_RbVal str = sp_poly_check_str_box(k);
+  if (!sp_poly_nil_p(str)) {
+    SP_GC_ROOT_RBVAL(str);
+    const char *bytes = sp_strface_b_box(str);
+    return bytes ? bytes : sp_obj_to_str_answer(str, sp_poly_class_name(k));
+  }
+  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
+                                       k.tag == SP_TAG_NIL || k.tag == SP_TAG_BOOL ? sp_poly_inspect(k) : sp_poly_class_name(k)));
+  return sp_str_empty;
 }
 static SP_O0_INLINE const char *sp_poly_to_name(sp_RbVal k) {
   if (k.tag == SP_TAG_SYM) return sp_sym_to_s_frozen((sp_sym)k.v.i);
