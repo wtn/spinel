@@ -5916,6 +5916,41 @@ static void cg_armfn_add(int arm0, int narm, int def, const char *miss, const ch
   g_cg_armfn[g_cg_narmfn++] = (CgArmFn){ arm0, narm, def, sp_xstrdup(miss), strndup(f + 2, (size_t)(e - f - 2)) };
 }
 
+/* const_get(name, false) with a name only the run gives: raise NameError where the receiver (held in the sp_Class
+   _k<kv>, else the class rk) does not itself hold the constant an arm would answer. The flag is in _f<tf>, the
+   name in _t<t>. Object's own constants are the top level's, so it asks nothing */
+static void emit_const_get_own_check(Compiler *c, const int *arms, int narm, int kv, int rk, int tf, int t, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int obj = comp_core_class(c, CORE_OBJECT);
+  /* (a builtin's row is below zero, outside the class table) */
+  const char *rn = kv >= 0 ? NULL : rk < 0 ? cg_recv_builtin_name(rk) : class_ruby_name(c, rk) ? class_ruby_name(c, rk) : c->classes[rk].name;
+  if (kv < 0 && (!rn || rk == CG_OBJECT || rk == obj)) return;
+  buf_printf(b, "if (!_f%d && !strstr(_t%d, \"::\") && sp_const_initial_p(_t%d)", tf, t, t);
+  if (kv >= 0) buf_printf(b, " && _k%d.cls_id != %d", kv, builtin_class_id("Object"));
+  for (int i = kv < 0 ? rk : 0; i < (kv < 0 ? rk + 1 : c->nclasses); i++) {
+    int any = 0;
+    for (int k = 0; k < narm; k++) {
+      const char *nm = nt_kind(nt, arms[k]) == NK_ConstantReadNode ? nt_str(nt, arms[k], "name") : NULL;
+      int ac = 0; const int *av = nt_call_args(nt, arms[k], &ac);
+      if (!nm && ac >= 1) nm = nt_str(nt, av[0], "value");
+      if (!nm || !const_owned_by_class(c, i, nm)) continue;
+      if (!any) {
+        buf_puts(b, " && !(");
+        if (kv >= 0) buf_printf(b, "_k%d.cls_id == %d && ", kv, i);
+        buf_puts(b, "(");
+      }
+      else buf_puts(b, " || ");
+      buf_printf(b, "strcmp(_t%d, \"", t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");
+      any = 1;
+    }
+    if (any) buf_puts(b, "))");
+  }
+  buf_puts(b, ") sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %s::%s\", ");
+  if (kv >= 0) buf_printf(b, "sp_class_to_s(_k%d)", kv);
+  else { buf_puts(b, "\""); emit_c_escaped(b, rn); buf_puts(b, "\""); }
+  buf_printf(b, ", _t%d)); ", t);
+}
+
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_cget_arms", &narm);
@@ -5941,7 +5976,9 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   int kv = -1, kval = 0, cm = 0;
   /* (a class's const_missing takes the miss, which reads the class: desugar_value_const_missing) */
   if (!def) nt_arr(nt, id, "cm_arms", &cm);
-  if (recv >= 0 && (argc == 1 || (argc == 2 && (nt_kind(nt, argv[1]) == NK_TrueNode || nt_kind(nt, argv[1]) == NK_FalseNode ||
+  /* (const_get's flag is read once, into _f<tf>; const_defined?'s only where reading it runs no code) */
+  if (recv >= 0 && (argc == 1 || (argc == 2 && (!def || nt_kind(nt, argv[1]) == NK_TrueNode ||
+                                                nt_kind(nt, argv[1]) == NK_FalseNode ||
                                                 nt_kind(nt, argv[1]) == NK_NilNode ||
                                                 nt_kind(nt, argv[1]) == NK_LocalVariableReadNode)))) {
     NodeKind rk = nt_kind(nt, recv);
@@ -5984,7 +6021,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   buf_printf(b, "const char *_t%d = ", t);
   if (st == TY_STRING) emit_expr(c, sym, b);
   else if (st == TY_SYMBOL) { buf_puts(b, "sp_sym_to_s("); emit_expr(c, sym, b); buf_puts(b, ")"); }
-  else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, sym, b); buf_puts(b, ")"); }
+  else { buf_puts(b, "sp_const_name_arg("); emit_boxed(c, sym, b); buf_puts(b, ")"); }
   /* the arms are a flat run of `if (...) { ...; break; }` in one switch,
      not an else-if chain: thousands of candidates nest that chain as deep,
      past what the C compiler's parser takes. The switch, from the result's
@@ -5993,13 +6030,19 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
      same constants, and a copy of the arms per site made the C grow with
      the sites times the constants */
   buf_printf(b, "; if (!_t%d) _t%d = sp_str_empty; ", t, t);
+  int tf = 0;
+  if (!def && cm <= 0 && argc == 2 && nt_kind(nt, argv[1]) != NK_TrueNode) {
+    tf = ++g_tmp;
+    buf_printf(b, "sp_bool _f%d = ", tf); emit_cond(c, argv[1], b); buf_puts(b, "; ");
+  }
   if (kv >= 0) {
     buf_printf(b, "sp_RbVal _v%d = sp_box_nil(); %s _w%d; if (sp_pd_%s(_k%d, _t%d, ", kv, def ? "sp_bool" : "sp_RbVal", kv,
                builtin_const_table_fn(c), kv, t);
-    if (argc == 2) emit_cond(c, argv[1], b); else buf_puts(b, "1");
+    if (tf) buf_printf(b, "_f%d", tf); else if (argc == 2) emit_cond(c, argv[1], b); else buf_puts(b, "1");
     if (def) buf_printf(b, ", 1, &_v%d)) _w%d = 1; else _w%d = ({ ", kv, kv, kv);
     else buf_printf(b, ", 0, &_v%d)) _w%d = _v%d; else _w%d = ({ ", kv, kv, kv, kv);
   }
+  if (tf && recv >= 0) emit_const_get_own_check(c, arms, narm, kv, const_get_recv_class(c, id, recv), tf, t, b);
   NodeKind rvk = nt_kind(nt, recv);
   const char *rnm = (nt_is_const_ref_kind(rvk))
                     ? nt_str(nt, recv, "name") : NULL;
@@ -7313,6 +7356,11 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
   }
   if (recv < 0 && sp_streq(name, "__enum_chain") && argc == 1) {
     buf_puts(b, "sp_enum_chain_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    return 1;
+  }
+  /* __const_name(n): the name a synthesized constant lookup was asked */
+  if (recv < 0 && sp_streq(name, "__const_name") && argc == 1) {
+    buf_puts(b, "sp_const_name_arg("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;
   }
   /* __enum_chain_of([*sources]): the desugared Enumerator::Chain.new */

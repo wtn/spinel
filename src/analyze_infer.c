@@ -13035,6 +13035,7 @@ static int infer_enum_desugar_call(const NodeTable *nt, int id, const char *name
   if (argc != 1) return 0;
   if (sp_streq(name, "__enum_chain_of") || sp_streq(name, "__enum_pairs")) { *out = TY_ENUMERATOR; return 1; }
   if (sp_streq(name, "__enum_count_int")) { *out = TY_INT; return 1; }
+  if (sp_streq(name, "__const_name")) { *out = TY_STRING; return 1; }
   return 0;
 }
 

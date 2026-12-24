@@ -3458,6 +3458,11 @@ static SP_INLINE const char *sp_poly_arg_str_chk(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_str_chk_slow(v);
 }
+/* a constant name given as a value: a Symbol, or a String by to_str */
+static SP_INLINE const char *sp_const_name_arg(sp_RbVal v) {
+  if (v.tag == SP_TAG_SYM) return sp_sym_to_s((sp_sym)v.v.i);
+  return sp_poly_arg_str_chk(v);
+}
 /* the strict form at a slot CRuby takes nil in with a meaning of its own
    (chomp's separator): a boxed nil stays nil (NULL) */
 static SP_INLINE const char *sp_poly_arg_str_chk_nil(sp_RbVal v) {

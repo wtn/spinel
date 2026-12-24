@@ -2214,6 +2214,14 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
     int cg_rk = cg_qm ? const_get_recv_class_for(c, id, recv, cg_qm) : CG_NONE;
     const char *cg_builtin = const_get_builtin_name(c, cg_rk, cg_qm, 0);
     int cg_own_miss = cg_qm && !cg_builtin && cg_rk != CG_NONE && !const_owned_by_class(c, cg_rk, cg_qm) && !builtin_io_const_own(c, recv, cg_qm);
+    /* (a path is searched a segment at a time: where the receiver lacks the first, the miss names it) */
+    char cg_head[128];
+    const char *cg_missing = cg_qm;
+    const char *cg_sep = cg_qm ? strstr(cg_qm, "::") : NULL;
+    if (cg_own_miss && cg_sep && (size_t)(cg_sep - cg_qm) < sizeof cg_head) {
+      snprintf(cg_head, sizeof cg_head, "%.*s", (int)(cg_sep - cg_qm), cg_qm);
+      if (!const_owned_by_class(c, cg_rk, cg_head)) cg_missing = cg_head;
+    }
     if (cg_qm && const_get_own_arg(c, recv, argv, argc, cg_qm, cg_rk)) {
       if (cg_own_miss) cg_own = 1;
     }
@@ -2222,7 +2230,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
        truthy one the inherited lookup, written as the one-argument call */
     if (cg_own_miss && argc == 2 && !const_flag_literal(nt_kind(nt, argv[1]))) {
       buf_puts(b, "({ if (!("); emit_cond(c, argv[1], b); buf_puts(b, ")) (void)");
-      emit_const_get_own_miss(c, recv, cg_qm, b);
+      emit_const_get_own_miss(c, recv, cg_missing, b);
       buf_puts(b, "; ");
       emit_const_get_call(c, id, b, recv, 1, argv);
       buf_puts(b, "; })");
@@ -2425,7 +2433,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
     if (cg_own) {
       /* the name exists, but not on the receiver itself, and the search was
          asked not to climb (#3762) */
-      emit_const_get_own_miss(c, recv, cg_qm, b);
+      emit_const_get_own_miss(c, recv, cg_missing, b);
       return 1;
     }
     unsupported(c, id, "const_get (needs a compile-time-known constant name)");

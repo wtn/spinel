@@ -1,0 +1,12 @@
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Array into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+NameError: uninitialized constant C::C
+1
+NameError: uninitialized constant C::M
+NameError: uninitialized constant C::C

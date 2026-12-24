@@ -1,0 +1,55 @@
+NameError: uninitialized constant P::X
+NameError: uninitialized constant P::X
+2
+2
+NameError: uninitialized constant P::Z
+NameError: uninitialized constant P::Z
+NameError: uninitialized constant P::TOP
+NameError: uninitialized constant P::TOP
+P::Inner
+P::Inner
+2
+2
+NameError: uninitialized constant Q::X
+NameError: uninitialized constant Q::X
+NameError: uninitialized constant Q::Y
+NameError: uninitialized constant Q::Y
+3
+3
+NameError: uninitialized constant Q::TOP
+NameError: uninitialized constant Q::TOP
+NameError: uninitialized constant Q::Inner
+NameError: uninitialized constant Q::Inner
+NameError: uninitialized constant Q::Y
+2
+1
+1
+NameError: uninitialized constant M::Y
+NameError: uninitialized constant M::Y
+NameError: uninitialized constant M::Z
+NameError: uninitialized constant M::Z
+NameError: uninitialized constant M::TOP
+NameError: uninitialized constant M::TOP
+NameError: uninitialized constant M::Inner
+NameError: uninitialized constant M::Inner
+NameError: uninitialized constant M::Y
+NameError: uninitialized constant M::Y
+4
+4
+4
+4
+NameError: uninitialized constant Q::X
+NameError: uninitialized constant Q::X
+NameError: uninitialized constant Q::X
+NameError: uninitialized constant Q::Y
+NameError: uninitialized constant Q::Y
+2
+3
+3
+3
+NameError: uninitialized constant String::X
+NameError: uninitialized constant Comparable::X
+1
+NameError: uninitialized constant String::Z
+NameError: uninitialized constant Comparable::Z
+NameError: uninitialized constant M::Z

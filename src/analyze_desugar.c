@@ -53384,6 +53384,26 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     int stmts[5] = { wh, wk, unl2, unl, call };
     nt_node_set_arr(nt, body, "body", stmts, 5);
   }
+  /* the name converts once, ahead of the lookups: __cg_n = __const_name(__cg_n) */
+  {
+    int cn = fwd_new_node_like(nt, like, "CallNode");
+    int cna = fwd_new_node_like(nt, like, "ArgumentsNode");
+    int cnr = local_read_like(nt, like, "__cg_n");
+    int cnw = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
+    if (cn < 0 || cna < 0 || cnr < 0 || cnw < 0) return -1;
+    nt_node_set_arr(nt, cna, "arguments", &cnr, 1);
+    nt_node_set_str(nt, cn, "name", "__const_name");
+    nt_node_set_ref(nt, cn, "arguments", cna);
+    nt_node_set_str(nt, cnw, "name", "__cg_n");
+    nt_node_set_int(nt, cnw, "depth", 0);
+    nt_node_set_ref(nt, cnw, "value", cn);
+    int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
+    int *all = sp_xmalloc(sizeof *all * (size_t)(bn + 1));
+    all[0] = cnw;
+    for (int k = 0; k < bn; k++) all[k + 1] = bv[k];
+    nt_node_set_arr(nt, body, "body", all, bn + 1);
+    free(all);
+  }
   nt_node_set_str(nt, def, "name", mname);
   nt_node_set_ref(nt, def, "receiver", self);
   nt_node_set_ref(nt, def, "parameters", ps);
