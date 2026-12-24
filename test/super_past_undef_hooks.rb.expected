@@ -1,0 +1,16 @@
+:send
+NoMethodError
+:__send__
+NoMethodError
+3
+1
+d
+:initialize_dup
+NoMethodError
+c
+"super: no superclass method 'initialize_clone' for an instance of K2"
+g
+h
+nm
+i
+i

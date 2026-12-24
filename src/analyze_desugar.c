@@ -886,6 +886,68 @@ int super_passes_copy_original(Compiler *c, int id, const char *param) {
   return nm && param && sp_streq(nm, param);
 }
 
+/* Is method mi's name surely undefined above its class wherever it runs? A
+   class above holds a plain `undef` of the name in a top-level class body
+   ahead of each body of mi's class, so no object of the class exists where the
+   method is still there, and nothing in the program can supply the name again: no def of it in a module or in the chain
+   (for send, anywhere), no symbol naming it outside an undef, and no
+   define_method or alias_method of a computed name. */
+static int name_surely_undefed_above(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  const Scope *s = &c->scopes[mi];
+  if (s->is_cmethod || s->class_id < 0 || !s->name || s->def_node < 0) return 0;
+  const char *name = s->name;
+  int up = c->classes[s->class_id].parent;
+  if (up < 0 || !comp_is_undeffed_in_chain(c, up, name)) return 0;
+  int root = nt->root_id >= 0 ? nt_ref(nt, nt->root_id, "statements") : -1, tn = 0;
+  const int *top = root >= 0 ? nt_arr(nt, root, "body", &tn) : NULL;
+  int at = -1, mine = -1;
+  for (int i = 0; i < tn; i++) {
+    if (nt_kind(nt, top[i]) != NK_ClassNode) continue;
+    int k = const_node_class_index(c, nt_ref(nt, top[i], "constant_path"));
+    if (k == s->class_id && at < 0) return 0;
+    int body = nt_ref(nt, top[i], "body"), bn = 0;
+    const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int j = 0; j < bn; j++) {
+      if (bb[j] == s->def_node) mine = i;
+      if (nt_kind(nt, bb[j]) != NK_UndefNode || at >= 0) continue;
+      int un = 0, hit = 0; const int *uv = nt_arr(nt, bb[j], "names", &un);
+      for (int u = 0; u < un; u++)
+        if (nt_kind(nt, uv[u]) == NK_SymbolNode && sp_streq(nt_str(nt, uv[u], "value"), name)) hit = 1;
+      for (int a = up, n = 0; hit && a >= 0 && n++ < c->nclasses; a = c->classes[a].parent)
+        if (a == k) at = i;
+    }
+  }
+  if (at < 0 || mine <= at) return 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *t = &c->scopes[i];
+    if (i == mi || t->is_cmethod || t->def_node < 0 || !t->name || !sp_streq(t->name, name)) continue;
+    if (is_send_family(name) || t->class_id < 0 || comp_class_is_module(c, &c->classes[t->class_id])) return 0;
+    for (int a = up, n = 0; a >= 0 && n++ < c->nclasses; a = c->classes[a].parent)
+      if (a == t->class_id) return 0;
+  }
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (!cn || (!sp_streq(cn, "define_method") && !sp_streq(cn, "alias_method"))) continue;
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      if (ac < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode)) return 0;
+      if (nt_kind(nt, av[0]) == NK_StringNode && sp_streq(nt_str(nt, av[0], "content"), name)) return 0;
+    }
+  }
+  int names = 0, undefs = 0;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_SymbolNode && nt_str(nt, id, "value") && sp_streq(nt_str(nt, id, "value"), name)) names++;
+    if (k != NK_UndefNode) continue;
+    int un = 0; const int *uv = nt_arr(nt, id, "names", &un);
+    for (int u = 0; u < un; u++)
+      if (nt_kind(nt, uv[u]) == NK_SymbolNode && sp_streq(nt_str(nt, uv[u], "value"), name)) undefs++;
+  }
+  return names == undefs;
+}
+
 /* `super` in a program's initialize_dup or initialize_clone reaches
    Object's, which calls initialize_copy with the original, as CRuby's does:
    the program's initialize_copy on the class's chain, or nothing. dup and
@@ -902,6 +964,8 @@ int desugar_copy_hook_supers(Compiler *c) {
     if (!sp_streq(s->name, "initialize_dup") && !sp_streq(s->name, "initialize_clone")) continue;
     int k = s->class_id, p = c->classes[k].parent;
     if (p >= 0 && call_target(c, -1, p, s->name, 0, NULL) >= 0) continue;
+    /* (a class above undefines the hook: the super stays one, which the lookup stops with NoMethodError) */
+    if (name_surely_undefed_above(c, mi)) continue;
     /* (self's own class picks it: a subclass's initialize_copy is reached from here too) */
     int copy = call_target(c, -1, k, "initialize_copy", 0, NULL) >= 0;
     for (int d = 0; d < c->nclasses && !copy; d++)
@@ -8999,8 +9063,10 @@ int send_def_just_supers(Compiler *c, int mi) {
     body = bn == 1 ? bb[0] : -1;
   }
   if (body < 0) return 0;
-  if (nt_kind(nt, body) == NK_ForwardingSuperNode) return nt_ref(nt, body, "block") < 0;
-  return nt_kind(nt, body) == NK_SuperNode && super_passes_params(nt, def, body);
+  int pass = nt_kind(nt, body) == NK_ForwardingSuperNode ? nt_ref(nt, body, "block") < 0
+             : nt_kind(nt, body) == NK_SuperNode && super_passes_params(nt, def, body);
+  /* (past an undef above, the super reaches nothing and raises: no pass-through) */
+  return pass && !name_surely_undefed_above(c, mi);
 }
 
 /* Does the chain of class `cid` (its singleton chain when `cm`) reach a method
