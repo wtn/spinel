@@ -11101,6 +11101,9 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     if ((rrk == NK_RegularExpressionNode) ||
         (ark == NK_RegularExpressionNode) ||
         rt == TY_REGEX || a0t == TY_REGEX) { *out = TY_POLY; return 1; }
+    /* a String or a Symbol against an operand which is no Regexp answers the operand's `=~`, boxed */
+    if ((ty_is_string(rt) || rt == TY_SYMBOL) && (ty_is_numeric(a0t) || a0t == TY_SYMBOL || ty_is_array(a0t) ||
+         ty_is_hash(a0t) || ty_is_range(a0t)) && !an_user_defines_method(c, "=~")) { *out = TY_POLY; return 1; }
   }
   if (sp_streq(name, "match") && recv >= 0 && (argc == 1 || argc == 2)) {
     TyKind a0t = argc > 0 ? infer_type(c, argv[0]) : TY_UNKNOWN;

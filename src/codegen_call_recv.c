@@ -20267,8 +20267,8 @@ static int emit_poly_match_index(Compiler *c, int id, const char *name, int recv
   emit_boxed(c, arg, &nb);
   buf_printf(&nb, "; sp_poly_match_operand_chk(_t%d, _t%d, %d)", ta, targ, an_user_defines_method(c, "=~"));
   buf_printf(&nb, "; sp_poly_match_recv_chk(_t%d); ", ta);
-  /* (no =~ of the program's: an object of its classes, and a class, have none) */
-  if (!an_user_defines_method(c, "=~"))
+  /* (an object or a class still here has no =~: the boxed dispatch ran its arms first) */
+  if (!cplan_object_side_answers(c, -1, "=~", 0, 1))
     buf_printf(&nb, "if ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) || _t%d.tag == SP_TAG_CLASS) sp_raise_poly_nomethod(\"=~\", _t%d); ",
                ta, ta, ta, ta);
   buf_printf(&nb, "sp_oint _t%d = sp_poly_match_index(_t%d, _t%d", tmi, ta, targ);
@@ -20830,11 +20830,12 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
   return 0;
 }
 
-/* `"a" !~ x`, `:a !~ x` with an x that is no String-like operand: `!(x =~ "a")`, which raises */
-static int not_match_no_regex(Compiler *c, const char *name, TyKind rt, int arg) {
-  if (!sp_streq(name, "!~")) return 0;
+/* `"a" =~ x`, `:a !~ x` with an x that is no String-like operand: CRuby's `x =~ "a"`, which raises */
+static int match_no_regex(Compiler *c, const char *name, TyKind rt, int arg) {
+  if (!sp_streq(name, "!~") && !sp_streq(name, "=~")) return 0;
+  if (sp_streq(name, "=~") && an_user_defines_method(c, "=~")) return 0;
   /* (an Array or a Hash has no =~ of its own: the receiver raises) */
-  if (ty_is_array(rt) || ty_is_hash(rt)) return !an_user_defines_method(c, "=~");
+  if (ty_is_array(rt) || ty_is_hash(rt)) return sp_streq(name, "!~") && !an_user_defines_method(c, "=~");
   if (!ty_is_string(rt) && rt != TY_SYMBOL) return 0;
   TyKind at = repr_as_ty(c, arg);
   if (ty_is_object(at)) return !an_user_defines_method(c, "=~");
@@ -20979,7 +20980,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
       if ((argc == 1 || match_at) && (mblk < 0 || mblk_unrun) &&
           !match_arm_user_claimed(c, id, name, rt, argc) &&
           (rt == TY_POLY || ((ty_is_string(rt)) &&
-                             repr_of(c, argv[0]).as_ty == TY_POLY) || not_match_no_regex(c, name, rt, argv[0]))) {
+                             repr_of(c, argv[0]).as_ty == TY_POLY) || match_no_regex(c, name, rt, argv[0]))) {
         if (arm->flag == 2)
           return emit_poly_match_index(c, id, name, recv, argv[0], b);
         if (rt == TY_POLY && argc == 1 && arm->flag == 1 &&

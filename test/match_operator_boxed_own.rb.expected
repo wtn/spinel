@@ -1,0 +1,162 @@
+"WRegexp"
+false
+nil
+true
+"WString"
+false
+"WNilClass"
+false
+"WSymbol"
+false
+"WRegexp"
+false
+1
+false
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+TypeError: type mismatch: String given
+TypeError: type mismatch: String given
+nil
+true
+TypeError: type mismatch: String given
+TypeError: type mismatch: String given
+2
+false
+1
+false
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+TypeError: type mismatch: String given
+TypeError: type mismatch: String given
+nil
+true
+TypeError: type mismatch: String given
+TypeError: type mismatch: String given
+2
+false
+nil
+true
+nil
+true
+nil
+true
+nil
+true
+nil
+true
+nil
+true
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+TypeError: no implicit conversion of Regexp into String
+TypeError: no implicit conversion of Regexp into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+nil
+true
+nil
+true
+nil
+true
+TypeError: no implicit conversion of Regexp into String
+TypeError: no implicit conversion of Regexp into String
+Sub
+"WRegexp"
+false
+"WRegexp"
+false
+Bare
+NoMethodError: undefined method '=~' for an instance of Bare
+NoMethodError: undefined method '=~' for an instance of Bare
+NoMethodError: undefined method '=~' for an instance of Bare
+NoMethodError: undefined method '=~' for an instance of Bare
+S
+NoMethodError: undefined method '=~' for an instance of S
+NoMethodError: undefined method '=~' for an instance of S
+NoMethodError: undefined method '=~' for an instance of S
+NoMethodError: undefined method '=~' for an instance of S
+Missing
+NoMethodError: undefined method '=~' for an instance of Missing
+NoMethodError: undefined method '=~' for an instance of Missing
+NoMethodError: undefined method '=~' for an instance of Missing
+NoMethodError: undefined method '=~' for an instance of Missing
+Own
+"E"
+false
+"E"
+false
+RuntimeError
+NoMethodError: undefined method '=~' for an instance of RuntimeError
+NoMethodError: undefined method '=~' for an instance of RuntimeError
+NoMethodError: undefined method '=~' for an instance of RuntimeError
+NoMethodError: undefined method '=~' for an instance of RuntimeError
+Float
+NoMethodError: undefined method '=~' for an instance of Float
+NoMethodError: undefined method '=~' for an instance of Float
+NoMethodError: undefined method '=~' for an instance of Float
+NoMethodError: undefined method '=~' for an instance of Float
+Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+Array
+NoMethodError: undefined method '=~' for an instance of Array
+NoMethodError: undefined method '=~' for an instance of Array
+NoMethodError: undefined method '=~' for an instance of Array
+NoMethodError: undefined method '=~' for an instance of Array
+Hash
+NoMethodError: undefined method '=~' for an instance of Hash
+NoMethodError: undefined method '=~' for an instance of Hash
+NoMethodError: undefined method '=~' for an instance of Hash
+NoMethodError: undefined method '=~' for an instance of Hash
+Range
+NoMethodError: undefined method '=~' for an instance of Range
+NoMethodError: undefined method '=~' for an instance of Range
+NoMethodError: undefined method '=~' for an instance of Range
+NoMethodError: undefined method '=~' for an instance of Range
+Class
+NoMethodError: undefined method '=~' for class W
+NoMethodError: undefined method '=~' for class W
+NoMethodError: undefined method '=~' for class W
+NoMethodError: undefined method '=~' for class W
+TrueClass
+NoMethodError: undefined method '=~' for true
+NoMethodError: undefined method '=~' for true
+NoMethodError: undefined method '=~' for true
+NoMethodError: undefined method '=~' for true
+NilClass
+nil
+true
+nil
+true
+["WRegexp", false]
+"WRegexp"
+"WRegexp"
+"WNilClass"
+[1, false]
+nil
+1
+nil
+[1, false]
+nil
+1
+nil
+[nil, true]
+nil
+nil
+nil
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer

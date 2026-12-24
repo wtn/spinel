@@ -368,6 +368,19 @@ static void emit_poly_eq_tilde_body(int tv, const char *pat, Buf *b) {
              tv, pat, tv, tv, pat, tv, tv, tv, tv, tv);
 }
 
+/* the `=~` whose String test is out, while the boxed dispatch behind it is written */
+static int match_skip = -1;
+
+/* Does the program give String, or what it includes, a `=~` of its own? */
+static int string_owns_match(Compiler *c) {
+  static const char *const names[] = { "String", "Comparable", "Object", "Kernel", "BasicObject" };
+  for (int i = 0; i < 5; i++) {
+    int k = comp_builtin_class_named(c, names[i]);
+    if (k >= 0 && call_answers(c, -1, k, "=~", 0, NULL)) return 1;
+  }
+  return 0;
+}
+
 static void emit_poly_ne_tilde(Compiler *c, int id, const char *pat, int recv, int root, Buf *b) {
   int tv = ++g_tmp;
   /* (the answer is a C truth value; where the call's slot is boxed, as a
@@ -639,6 +652,31 @@ no_gsub_enum:
        raise NoMethodError rather than matching the number as a string. */
     if (ty_is_numeric(rt)) {
       emit_numeric_match_nomethod(c, id, name, recv, rt, b);
+      return 1;
+    }
+    /* (a program class with a `=~` of its own takes a boxed receiver: the boxed dispatch has its arm, and the
+       String one beside it) */
+    if (rpoly && (mop == MOP_EQ_TILDE || mop == MOP_NE_TILDE) && cplan_boxed_own_arm(c, "=~", argc)) {
+      if (match_skip == id || mop != MOP_EQ_TILDE || string_owns_match(c) ||
+          (are < 0 && repr_as_ty(c, argv[0]) != TY_REGEX)) return 0;
+      /* a String is matched ahead of the dispatch, against a literal or a Regexp held in a value */
+      int tv = ++g_tmp, tp = are < 0 ? ++g_tmp : 0;
+      char pat[32];
+      if (are < 0) snprintf(pat, sizeof pat, "_t%d", tp);
+      else snprintf(pat, sizeof pat, "%s", re_pat_name(are));
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+      if (are < 0) { buf_printf(b, "mrb_regexp_pattern *_t%d = ", tp); emit_expr(c, argv[0], b); buf_puts(b, "; "); }
+      /* (a Regexp variable holding nil is the dispatch's) */
+      buf_printf(b, "sp_rbval_is_string(_t%d)%s%s ? sp_re_match_poly(%s, sp_rbval_string_bytes(_t%d)) : ", tv,
+                 are < 0 ? " && " : "", are < 0 ? pat : "", pat, tv);
+      ViewMark vm = view_bind_typed_temp(c, recv, tv, TY_POLY);
+      if (are < 0) (void)view_bind_typed_temp(c, argv[0], tp, TY_REGEX);
+      int sv_skip = match_skip; match_skip = id;
+      emit_expr(c, id, b);
+      match_skip = sv_skip;
+      view_unwind(vm);
+      buf_puts(b, "; })");
       return 1;
     }
     if (are >= 0) {
