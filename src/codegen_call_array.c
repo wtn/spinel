@@ -3844,7 +3844,7 @@ int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent) {
   int recv = nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
   if (recv >= 0 && rangesub_set_call(c, id, repr_as_ty(c, recv))) {
     emit_indent(b, indent);
-    buf_puts(b, "(void)");
+    /* (not cast to void: the last statement of an inlined block is its value) */
     if (!emit_rangesub_set(c, id, repr_as_ty(c, recv), b)) return 0;
     buf_puts(b, ";\n");
     return 1;
