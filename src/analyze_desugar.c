@@ -24478,6 +24478,11 @@ int desugar_blockless_enum_chain(Compiler *c) {
   return changed;
 }
 
+static int fwd_blockless_slices(const NodeTable *nt, int r) {
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0) return 0;
+  const char *n = nt_str(nt, r, "name");
+  return n && (sp_streq(n, "each_slice") || sp_streq(n, "each_cons"));
+}
 /* Is call id a site copy's call (`__enum_m(recv, args)`, desugar_builtin_enum_calls), the receiver its first argument? */
 static int fwd_enum_copy_call(const NodeTable *nt, int id) {
   const char *nm = nt_str(nt, id, "name");
@@ -25045,6 +25050,14 @@ int desugar_value_callable_forwards(Compiler *c) {
       arity = 2;
       pty[0] = pty[1] = TY_POLY_ARRAY;
       two_pairs = 1;
+    }
+    else if (rt == TY_ENUMERATOR && is_map_alias(name) && ex >= 0 && infer_type(c, ex) == TY_METHOD &&
+             fwd_blockless_slices(nt, recv) && !prog_may_own_name(nt, nt_str(nt, recv, "name"), -1) &&
+             !recv_may_reach_program_method(c, id, rt, name)) {
+      /* `a.each_slice(n).map(&method(:m))`: the block's parameter is typed as a literal block's is, and m's
+         with it. Left as `&b`, m took nothing from the slices and read one as an Integer. */
+      arity = 1;
+      pty[0] = TY_UNKNOWN;
     }
     else {
       arity = ty_block_yield(rt, name, pty, 4);
