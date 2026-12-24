@@ -192,12 +192,47 @@ static void emit_poly_sync_ret(Compiler *c, int id, const char *expr, int is_boo
   else emit_unbox_text(c, wr.as_ty, expr, b);
 }
 
+/* Is a method_missing of the program's something else than an instance method
+   written in the body of a class of its own? Then an object with no `value`
+   may have it, and this fallback cannot run it. */
+static int poly_missing_outside_class(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = NULL;
+    if (k == NK_DefNode) {
+      nm = nt_str(nt, id, "name");
+      if (!nm || !sp_streq(nm, "method_missing")) continue;
+      int p = par[id];
+      if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) p = par[p];
+      const char *cn = p >= 0 && nt_kind(nt, p) == NK_ClassNode ? class_def_bare_name(nt, p) : NULL;
+      if (nt_ref(nt, id, "receiver") >= 0 || !cn || is_builtin_reopen_name(cn)) return 1;
+      continue;
+    }
+    if (k == NK_AliasMethodNode) nm = nt_str(nt, nt_ref(nt, id, "new_name"), "value");
+    else if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (!cn || !(sp_streq(cn, "alias_method") || sp_streq(cn, "define_method") ||
+                   sp_streq(cn, "define_singleton_method"))) continue;
+      int argc = 0;
+      const int *argv = nt_call_args(nt, id, &argc);
+      if (argc < 1) continue;
+      nm = nt_str(nt, argv[0], nt_kind(nt, argv[0]) == NK_StringNode ? "content" : "value");
+    }
+    if (nm && sp_streq(nm, "method_missing")) return 1;
+  }
+  return 0;
+}
 static int emit_poly_zero_direct(Compiler *c, int id, int recv, int argc, const PolyBuiltinRow *row, Buf *b) {
   if (argc != 0 || poly_ostruct_member_call(c, id)) return 0;
   Repr wr = repr_of(c, id);
   int is_bool = (row->flags & PBMF_BOOL) != 0;
   if (is_bool && wr.kind == RK_BOXED) buf_puts(b, "sp_box_bool(");
-  buf_printf(b, "%s(", row->fn); emit_expr(c, recv, b); buf_puts(b, ")");
+  const char *fn = row->fn;
+  /* (`value`'s NoMethodError would pass over the program's hook, which this fallback cannot run) */
+  if (sp_streq(fn, "sp_poly_fiber_value") && poly_missing_outside_class(c)) fn = "sp_poly_fiber_value_hooked";
+  buf_printf(b, "%s(", fn); emit_expr(c, recv, b); buf_puts(b, ")");
   if (is_bool && wr.kind == RK_BOXED) buf_puts(b, ")");
   return 1;
 }
