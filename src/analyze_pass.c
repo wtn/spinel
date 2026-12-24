@@ -26002,14 +26002,17 @@ static int bind_method_block_elements(Compiler *c, int id, int recv,
       nt_ref(nt, id, "arguments") >= 0) return 0;
   int ex = nt_ref(nt, blk, "expression"), k = 0;
   while (one_value[k] && !sp_streq(one_value[k], name)) k++;
-  if (ex < 0 || !one_value[k] || infer_type(c, ex) != TY_METHOD) return 0;
+  if (ex < 0 || !one_value[k]) return 0;
+  TyKind bt = infer_type(c, ex);
+  /* (a boxed one, a Method picked from an Array, may be any captured Method) */
+  if (bt != TY_METHOD && !(bt == TY_POLY && cls_fact_may_hold_builtin(c, ex, CORE_METHOD))) return 0;
   TyKind rt = infer_type(c, recv);
   if (rt != TY_POLY && rt != TY_ENUMERATOR && !ty_is_array(rt)) return 0;
   TyKind vt = ty_is_array(rt) ? ty_array_elem(rt) : TY_POLY;
   if (vt == TY_UNKNOWN || vt == TY_NIL) return 0;
 
-  int *nodes, changed = 0;
-  int n = method_recv_nodes(c, ex, &nodes);
+  int *nodes = NULL, changed = 0;
+  int n = bt == TY_METHOD ? method_recv_nodes(c, ex, &nodes) : 0;
   for (int j = 0; j < n; j++) {
     int mi = method_obj_target_mi(c, nodes[j]);
     if (mi < 0 || c->scopes[mi].nparams < 1 || !c->scopes[mi].pnames[0] || c->scopes[mi].rest_idx == 0 ||
@@ -26021,7 +26024,7 @@ static int bind_method_block_elements(Compiler *c, int id, int recv,
     if (p->type == TY_POLY) p->poly_dispatch_widened = 1;
   }
   free(nodes);
-  if (!method_recv_all_named(c, ex, n))
+  if (bt != TY_METHOD || !method_recv_all_named(c, ex, n))
     changed |= bind_values_to_captures(c, id, caps, ctmi, ncaps, recv, vt);
   return changed;
 }
