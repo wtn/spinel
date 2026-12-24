@@ -25006,12 +25006,11 @@ static int rbc_socket_name(const char *nm) {
   return 0;
 }
 
-/* Do the constants of builtin `own` come from the system's headers, so that one of them may be missing here? */
-static int rbc_header_owner(const char *own) {
-  static const char *const owners[] = { "Process", "Socket", "File", "IO", "Fcntl", "Etc", "Errno", "OpenSSL", NULL };
-  for (int i = 0; owners[i]; i++)
-    if (sp_streq(own, owners[i])) return 1;
-  return 0;
+/* Is own::NAME, a constant of Process or Socket, one that not every platform defines? */
+static int rbc_platform_name(const char *own, const char *nm) {
+  if (sp_streq(own, "Process"))
+    return process_rlimit_const(nm) || process_clock_const(nm) || sp_streq(nm, "RLIM_SAVED_MAX") || sp_streq(nm, "RLIM_SAVED_CUR");
+  return sp_streq(own, "Socket") && !bn_has(nm, BN_SOCK_CONST_ALWAYS);
 }
 
 /* The name node w writes as a constant, or NULL; *scoped is 1 for a write of the constant in the scope it is
@@ -25099,6 +25098,54 @@ static void rbc_gather_writes(const NodeTable *nt, const int *par, SpStrSet *nam
   }
 }
 
+/* Make read id the path ::own::NAME. */
+static int rbc_read_by_path(NodeTable *nt, int id, const char *own) {
+  int recv = fwd_new_node_like(nt, id, "ConstantReadNode");
+  if (recv < 0) return 0;
+  nt_node_set_str(nt, recv, "name", own);
+  nt_node_set_int(nt, recv, "root_anchored", 1);
+  nt_node_set_type(nt, id, "ConstantPathNode");
+  nt_node_set_ref(nt, id, "parent", recv);
+  return 1;
+}
+
+/* Is node id, under up, a value a pattern matches against? */
+static int rbc_in_pattern(const NodeTable *nt, const int *par, int id, int up) {
+  NodeKind k = nt_kind(nt, up);
+  if (k == NK_StatementsNode) {   /* `in NAME if guard`: the guard holds the pattern as its body */
+    id = par[up];
+    up = id >= 0 ? par[id] : -1;
+    return up >= 0 && nt_kind(nt, up) == NK_InNode && nt_ref(nt, up, "pattern") == id;
+  }
+  if (k == NK_InNode || k == NK_MatchPredicateNode || k == NK_MatchRequiredNode) return nt_ref(nt, up, "pattern") == id;
+  if (k == NK_ArrayPatternNode || k == NK_FindPatternNode) return nt_ref(nt, up, "constant") != id;
+  if (k == NK_AssocNode) return nt_kind(nt, par[up]) == NK_HashPatternNode;
+  return k == NK_AlternationPatternNode || k == NK_CapturePatternNode;
+}
+
+/* Make read id `defined?(::own::NAME) ? ::own::NAME : NAME`, pinned in a pattern. */
+static int rbc_read_where_defined(NodeTable *nt, int id, const char *own, int pin) {
+  int rd[3];
+  for (int i = 0; i < 3; i++) {
+    rd[i] = fwd_new_node_like(nt, id, "ConstantReadNode");
+    if (rd[i] < 0) return 0;
+    nt_node_set_str(nt, rd[i], "name", nt_str(nt, id, "name"));
+    if (i < 2 && !rbc_read_by_path(nt, rd[i], own)) return 0;
+  }
+  int def = fwd_new_node_like(nt, id, "DefinedNode"), els = fwd_new_node_like(nt, id, "ElseNode");
+  if (def < 0 || els < 0) return 0;
+  nt_node_set_ref(nt, def, "value", rd[0]);
+  nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &rd[2], 1));
+  int ifn = pin ? fwd_new_node_like(nt, id, "IfNode") : id;
+  if (ifn < 0) return 0;
+  nt_node_set_type(nt, id, pin ? "PinnedExpressionNode" : "IfNode");
+  if (pin) nt_node_set_ref(nt, id, "expression", ifn);
+  nt_node_set_ref(nt, ifn, "predicate", def);
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &rd[1], 1));
+  nt_node_set_ref(nt, ifn, "subsequent", els);
+  return 1;
+}
+
 /* A bare constant in a reopened builtin class or module that names one of the
    builtin's own (`MULTILINE` in `class Regexp`) reads it by its path, where no
    write of the program can reach the read: one of the name in a scope the
@@ -25114,6 +25161,7 @@ void desugar_reopened_builtin_constants(Compiler *c) {
   rbc_gather_writes(nt, par, &names, &scopes);
   int *reads = sp_xmalloc(sizeof(int) * (size_t)n0);
   const char **owns = sp_xmalloc(sizeof(char *) * (size_t)n0);
+  unsigned char *ask = sp_xmalloc((size_t)n0);   /* 1 for a read decided where it runs, 2 for one in a pattern */
   int nr = 0;
   NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
     const char *nm = nt_str(nt, id, "name");
@@ -25129,28 +25177,26 @@ void desugar_reopened_builtin_constants(Compiler *c) {
       if (!own || !(is_builtin_class_name(own) || is_builtin_module_name(own))) continue;
       char q[192];
       snprintf(q, sizeof q, "%s::%s", own, nm);
-      if (builtin_scoped_const_type(c, -1, own, nm) == TY_UNKNOWN && !is_builtin_class_name(q) &&
-          !is_builtin_module_name(q) && !is_builtin_exception_name(q) &&
+      int is_class = is_builtin_class_name(q) || is_builtin_module_name(q) || is_builtin_exception_name(q);
+      if (!is_class && builtin_scoped_const_type(c, -1, own, nm) == TY_UNKNOWN &&
           !(sp_streq(own, "Socket") && sp_feature_required("socket") && rbc_socket_name(nm)))
         continue;
-      /* (where this system may not have it, CRuby reads the program's own of that name) */
-      if (rbc_header_owner(own) && sp_strset_has(&names, nm)) break;
+      if (sp_streq(own, "Errno") && sp_strset_has(&names, nm)) break;   /* (a class this system may not have) */
+      /* (where the system it runs on does not have it, CRuby reads the program's own of that name) */
+      ask[nr] = !is_class && rbc_platform_name(own, nm) && sp_strset_has(&names, nm);
+      if (ask[nr] && nt_kind(nt, par[id]) == NK_DefinedNode) break;
+      if (ask[nr] && rbc_in_pattern(nt, par, id, par[id])) ask[nr] = 2;
       reads[nr] = id;
       owns[nr++] = own;
       break;
     }
   }
   /* rewritten after the walk: a new node moves the parent map */
-  for (int i = 0; i < nr; i++) {
-    int recv = fwd_new_node_like(nt, reads[i], "ConstantReadNode");
-    if (recv < 0) break;
-    nt_node_set_str(nt, recv, "name", owns[i]);
-    nt_node_set_int(nt, recv, "root_anchored", 1);
-    nt_node_set_type(nt, reads[i], "ConstantPathNode");
-    nt_node_set_ref(nt, reads[i], "parent", recv);
-  }
+  for (int i = 0; i < nr; i++)
+    if (!(ask[i] ? rbc_read_where_defined(nt, reads[i], owns[i], ask[i] == 2) : rbc_read_by_path(nt, reads[i], owns[i]))) break;
   free(reads);
   free(owns);
+  free(ask);
   sp_strset_free_owned(&set);
   sp_strset_free_owned(&names);
   sp_strset_free_owned(&scopes);
