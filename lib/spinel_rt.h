@@ -11629,11 +11629,13 @@ static SP_O0_INLINE sp_sym sp_poly_inject_op(sp_RbVal v) {
    numeric separator is a TypeError in CRuby, so a numeric argument leaves no
    other reading. Answers the thread (boxed) when it finished inside the
    limit and nil when it did not, which is why this returns sp_RbVal where
-   sp_poly_join returns the joined string. A non-Thread receiver gets the
+   sp_poly_join returns the joined string. An Array gets the
    TypeError the separator slot would have raised. */
 static SP_O0_INLINE sp_RbVal sp_poly_join_timeout(sp_RbVal v, sp_float seconds, const char *argcls) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_join_timeout((sp_thread *)v.v.p, seconds) ? v : sp_box_nil();
+  if (v.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(v.cls_id))
+    sp_raise_nomethod(sp_nomethod_msg("join", v));
   /* the separator slot's own refusal, naming the class the argument was
      WRITTEN as -- the double this took it as would say Float for an Integer */
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",

@@ -182,6 +182,7 @@ int emit_poly_pred_value(Compiler *c, int id, const char *tvref, const char *arg
 void emit_poly_enum_for(Compiler *c, const char *val, Buf *b);
 void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const PolySpecials0 *ps,
                       TyKind ret, int tv, int tr, Buf *b);
+void emit_poly_count_check(Compiler *c, int id, const char *nm, int tv, Buf *b);   /* codegen_call.c */
 int  emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const PolySpecials0 *ps,
                          TyKind ret, int tv, int tr, int obj_default_done, Buf *b);
 int  poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, int diag,

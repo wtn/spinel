@@ -3276,6 +3276,17 @@ void poly_specials_n_splat(Compiler *c, const int *argv, PolySpecialsN *s, int *
 static void emit_poly_temp_boxed(Compiler *c, const PolyTemps *T, int a, const char *tn, Buf *b) {
   emit_boxed_repr(c, repr_rendered(c, T->atmp_ty[a], T->atmp_h && T->atmp_h[a]), tn, b);
 }
+/* Argument a's temp as a count: a number's as it is, any other type's converted, or its TypeError, where has holds
+   (C text: the receiver has the method, whose NoMethodError comes first) */
+static void poly_temp_as_int(Compiler *c, const PolyTemps *T, int a, const char *has, char *out, size_t n) {
+  char tn[24];
+  snprintf(tn, sizeof tn, "_t%d", T->atmp[a]);
+  if (ty_is_int_or_float(T->atmp_ty[a])) { snprintf(out, n, "(sp_int)%s", tn); return; }
+  Buf v = {0};
+  emit_poly_temp_boxed(c, T, a, tn, &v);
+  snprintf(out, n, "(%s ? sp_poly_arg_int_chk(%s) : 0)", has, v.p ? v.p : "sp_box_nil()");
+  free(v.p);
+}
 static void str_aset_store_text(Compiler *c, const PolyTemps *T, const char *rv, Buf *out) {
   TyKind vty = T->atmp_ty[1], kty = T->atmp_ty[0];
   char k0[48], v0[24];
@@ -5024,6 +5035,7 @@ static int emit_poly_plan_default_n(Compiler *c, int id, const char *name, int k
 static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const PolyTemps *T, int tv, Buf *b) {
   const char *wn = cls_value_raise_name(c->nt, id, name);
   int argc = T->argc;
+  emit_poly_count_check(c, id, wn == name ? name : NULL, tv, b);
   if (wn == name || argc < 1 || T->pos_argc != argc || !T->atmp || !T->atmp_ty ||
       nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
     buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
@@ -5141,10 +5153,14 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
        arm named a temp nothing declared, #12898) */
     else if (poly_round_half_call(nt, id, name, pos_argc) && splat_a < 0 && kw && kw->kwn == 1) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_ROUND, -1, TY_UNKNOWN, PC_SAME);
-      char nd9[64];
+      char nd9[240];
       if (pos_argc == 0) snprintf(nd9, sizeof nd9, "0");
       else if (atmp_ty[0] == TY_POLY) snprintf(nd9, sizeof nd9, "sp_poly_arg_int_chk(_t%d)", atmp[0]);
-      else snprintf(nd9, sizeof nd9, "(sp_int)_t%d", atmp[0]);
+      else {
+        char has[80];
+        snprintf(has, sizeof has, "(sp_poly_numeric_p(_t%d) || sp_poly_is_rat_kind(_t%d))", tv, tv);
+        poly_temp_as_int(c, T, 0, has, nd9, sizeof nd9);
+      }
       Buf mb; memset(&mb, 0, sizeof mb);
       { char tn[32]; snprintf(tn, sizeof tn, "_t%d", kw->kwtmp[0]);
         if (kw->kwty[0] == TY_POLY) buf_puts(&mb, tn);
@@ -5162,13 +5178,17 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     }
     else if (is_round_family(name) && argc == 1 && pos_argc == 1 && splat_a < 0) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_ROUND, -1, TY_UNKNOWN, PC_SAME);
-      char nd9[64];
+      char nd9[240];
       /* a Float count is range-checked where the receiver is a number: the
          _fdigits helpers, whose call is as long as the cast it replaces */
       int fd9 = atmp_ty[0] == TY_FLOAT;
       if (atmp_ty[0] == TY_POLY) snprintf(nd9, sizeof nd9, "sp_poly_arg_int_chk(_t%d)", atmp[0]);
       else if (fd9) snprintf(nd9, sizeof nd9, "_t%d", atmp[0]);
-      else snprintf(nd9, sizeof nd9, "(sp_int)_t%d", atmp[0]);
+      else {
+        char has[80];
+        snprintf(has, sizeof has, "(sp_poly_numeric_p(_t%d) || sp_poly_is_rat_kind(_t%d))", tv, tv);
+        poly_temp_as_int(c, T, 0, has, nd9, sizeof nd9);
+      }
       Buf nv9; memset(&nv9, 0, sizeof nv9);
       if (dop == DN_ROUND) buf_printf(&nv9, fd9 ? "sp_poly_round_n_fdigits(_t%d, %s)" : "sp_poly_round_n(_t%d, %s)", tv, nd9);
       else buf_printf(&nv9, fd9 ? "sp_poly_prec_n_fdigits(_t%d, %s, %s)" : "sp_poly_prec_n(_t%d, %s, %s)", tv, nd9,
@@ -5199,7 +5219,12 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
       { char an9[32]; snprintf(an9, sizeof an9, "_t%d", atmp[0]);
         if (SP_NUM_ARM[ai].arg_int) {
           if (atmp_ty[0] == TY_POLY) buf_printf(&ab9, "sp_poly_arg_int_chk_w(_t%d, 1)", atmp[0]);
-          else buf_printf(&ab9, "(sp_int)_t%d", atmp[0]);
+          else {
+            char has[80], iv9[240];
+            snprintf(has, sizeof has, "(_t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_BIGINT)", tv, tv);
+            poly_temp_as_int(c, T, 0, has, iv9, sizeof iv9);
+            buf_puts(&ab9, iv9);
+          }
         }
         else if (atmp_ty[0] == TY_POLY) buf_puts(&ab9, an9);
         else emit_poly_temp_boxed(c, T, 0, an9, &ab9); }
@@ -5557,8 +5582,11 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
   if (!kept && done == 0 && argc == 0 && nt_ref(c->nt, id, "block") < 0 && (rself_vcall || cplan_bare_default_nameerror(c, id)))
     buf_printf(b, " default: sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
                   "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", name, tv, tv);
-  else if (!kept && done == 0)
-    buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
+  else if (!kept && done == 0) {
+    buf_puts(b, " default:");
+    emit_poly_count_check(c, id, name, tv, b);
+    buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
+  }
 }
 
 /* Does a call on a poly receiver re-enter as an Array call, its elements
