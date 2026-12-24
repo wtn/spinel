@@ -908,6 +908,7 @@ int elab_runs_again(Compiler *c, int node);
 /* Does `node`, which stands after node `at`, also run before it, as the record has it (lr_runs_again: its statement is
    in a body around `at` that runs again, a loop's, an iterator's block, a retried begin)? 1 where the record places
    no point for `at`. */
+int prog_code_runs_before_def(const NodeTable *nt, int def);   /* analyze_desugar.c: may code run ahead of this top-level def */
 int elab_runs_before(Compiler *c, int node, int at);
 /* may a method of the program's take a call of nm over from the builtin's:
    one it defines by that name anywhere (elab_names_method), or a

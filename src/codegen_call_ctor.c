@@ -2217,6 +2217,40 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
   return 1;
 }
 
+/* prog_code_runs_before_def, asked once for each def: it walks the program from the top */
+static int ctor_code_runs_before_def(Compiler *c, int def) {
+  if (def < 0) return 1;
+  if (!c->new_def_order) c->new_def_order = sp_xcalloc((size_t)(c->new_def_order_n = c->nt->count), 1);
+  if (def >= c->new_def_order_n) return prog_code_runs_before_def(c->nt, def);
+  if (!c->new_def_order[def]) c->new_def_order[def] = prog_code_runs_before_def(c->nt, def) ? 2 : 1;
+  return c->new_def_order[def] == 2;
+}
+/* The arms of the switch for the builtin classes where the program defines `new`, `def self.new` in a reopened Time:
+   the user-class arms skip a reopening, and the builtin arms below built the builtin's object. `done` gets the
+   names that have their arm. */
+static void emit_reopened_new_arms(Compiler *c, int id, int argc, const int *atmp, int rt2, int kt, int boxed,
+                                   const char **done, int *ndone, Buf *b) {
+  char kv[40]; snprintf(kv, sizeof kv, boxed ? "sp_unbox_class(_t%d)" : "_t%d", kt);
+  for (int ci = 0; ci < c->nclasses && *ndone < 64; ci++) {
+    const char *name = c->classes[ci].name;
+    int bid = is_builtin_reopen(name) ? builtin_class_id(name) : 0;
+    int mi = bid ? cplan_user_new(c, id, ci) : -1;
+    /* (the call may run ahead of a `new` the program defines after code of its own, and CRuby raises for a
+       private one: there the builtin's arm stays) */
+    if (mi < 0 || comp_cmethod_vis_declared(c, ci, "new", NULL) != SP_VIS_PUBLIC ||
+        ctor_code_runs_before_def(c, c->scopes[mi].def_node)) continue;
+    /* (a wrapper's saved `new` runs for Time; a Range's or an Object's raises, so their call stays the builtin's) */
+    int wraps = 0;
+    for (int i = 0; i < c->classes[ci].naliases; i++) wraps |= sp_streq(c->classes[ci].alias_old[i], "new");
+    if (wraps && !sp_streq(name, "Time")) continue;
+    size_t at = b->len;
+    buf_printf(b, "case %d: ", bid);
+    size_t arm = b->len;
+    if (!emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b) || b->len == arm) { b->len = at; b->p[at] = 0; continue; }
+    done[(*ndone)++] = name;
+  }
+}
+
 typedef struct { int core; char kind; } BuiltinNew;
 static const BuiltinNew bnew[] = {
   { CORE_STRING, 'S' }, { CORE_ARRAY, 'A' }, { CORE_HASH, 'H' }, { CORE_OBJECT, 'O' },
@@ -2232,12 +2266,16 @@ static const BuiltinNew bnew[] = {
    Each arm runs `pre` and then passes `argc_txt` boxed arguments at
    `argv_txt`; the block is the proc hoisted for this call. */
 static void emit_builtin_new_arms_text(Compiler *c, int id, const char *pre, const char *argc_txt,
-                                       const char *argv_txt, int rt2, int kt, int boxed, Buf *b) {
+                                       const char *argv_txt, int rt2, int kt, int boxed,
+                                       const char *const *done, int ndone, Buf *b) {
   char blk[24] = "NULL";
   int block = ctor_blk_tmp_of(id);
   if (block >= 0) snprintf(blk, sizeof blk, "_t%d", block);
   for (size_t k = 0; k < sizeof bnew / sizeof bnew[0]; k++) {
     const char *name = core_class_name(bnew[k].core);
+    int own = 0;
+    for (int d = 0; d < ndone; d++) own |= sp_streq(done[d], name);
+    if (own) continue;
     buf_printf(b, "case %d: ", builtin_class_id(name));
     /* a reopened builtin (`class String ... end`) names the class by its
        own class index, and the user-class arms skip it */
@@ -2472,7 +2510,9 @@ void emit_builtin_new_arms(Compiler *c, int id, int argc, const int *atmp, int r
     buf_puts(&ab, "}");
   }
   char nb[24]; snprintf(nb, sizeof nb, "%d", argc);
-  emit_builtin_new_arms_text(c, id, "", nb, ab.p, rt2, kt, boxed, b);
+  const char *done[64]; int ndone = 0;
+  emit_reopened_new_arms(c, id, argc, atmp, rt2, kt, boxed, done, &ndone, b);
+  emit_builtin_new_arms_text(c, id, "", nb, ab.p, rt2, kt, boxed, done, ndone, b);
   free(ab.p);
 }
 
@@ -3588,7 +3628,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     char an[32], av[32];
     snprintf(an, sizeof an, "_t%d->len", tsa);
     snprintf(av, sizeof av, "_t%d->data", tsa);
-    emit_builtin_new_arms_text(c, id, pre.p ? pre.p : "", an, av, rt2, kt, boxed, b);
+    emit_builtin_new_arms_text(c, id, pre.p ? pre.p : "", an, av, rt2, kt, boxed, NULL, 0, b);
     buf_printf(b, "} _t%d; })", rt2);
     free(pre.p);
   }
@@ -3605,7 +3645,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     char an[16], av[24];
     snprintf(an, sizeof an, "%d", argc);
     if (argc) snprintf(av, sizeof av, "_t%d", ta); else snprintf(av, sizeof av, "NULL");
-    emit_builtin_new_arms_text(c, id, head.p ? head.p : "", an, av, rt2, kt, boxed, b);
+    emit_builtin_new_arms_text(c, id, head.p ? head.p : "", an, av, rt2, kt, boxed, NULL, 0, b);
     buf_printf(b, "} _t%d; })", rt2);
     free(head.p);
   }

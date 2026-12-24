@@ -58488,7 +58488,7 @@ static int mo_vis_changed(const NodeTable *nt, int n0, const char *cn, const cha
      - a require of a file whose top level is all of these, or of a library with no file of the program's.
    (Once the load record exists, a call it places after the reopening could drop the read: not done, the record
    is made after this step.) */
-typedef struct { const NodeTable *nt; int hooks; unsigned char *seen; int target, found; } MoInert;
+typedef struct { const NodeTable *nt; int hooks; unsigned char *seen; int target, found, sclass; } MoInert;
 static int mo_inert_list(MoInert *s, int list, int top);
 static int mo_inert_lit(const NodeTable *nt, int v) {
   NodeKind k = nt_kind(nt, v);
@@ -58534,7 +58534,11 @@ static int mo_inert_stmt(MoInert *s, int st, int top) {
   switch (k) {
   case NK_DefNode: case NK_AliasMethodNode: case NK_NilNode: return 1;
   case NK_ConstantWriteNode: return mo_inert_lit(nt, nt_ref(nt, st, "value"));
-  case NK_GlobalVariableWriteNode: return nt_int(nt, st, "disp_made", 0) && mo_inert_lit(nt, nt_ref(nt, st, "value"));   /* (a mark) */
+  case NK_GlobalVariableWriteNode: {   /* (a mark, a class method alias's among them) */
+    const char *g = nt_str(nt, st, "name");
+    int mark = nt_int(nt, st, "disp_made", 0) || (s->sclass && g && strncmp(g, "$__spinel_", 10) == 0);
+    return mark && mo_inert_lit(nt, nt_ref(nt, st, "value"));
+  }
   case NK_CallNode: return !top && mo_inert_word(nt, st) && (!s->hooks || !nt_str(nt, st, "name") ||
                                                               (!sp_streq(nt_str(nt, st, "name"), "include") &&
                                                                !sp_streq(nt_str(nt, st, "name"), "extend") &&
@@ -58546,6 +58550,10 @@ static int mo_inert_stmt(MoInert *s, int st, int top) {
     if (sc >= 0 && (s->hooks || !nt_is_const_ref_kind(nt_kind(nt, sc)))) return 0;
     int b = nt_ref(nt, st, "body");
     return b < 0 || mo_inert_list(s, b, 0);
+  }
+  case NK_SingletonClassNode: {   /* (`class << self`, asked for a def alone) */
+    int e = nt_ref(nt, st, "expression"), b = nt_ref(nt, st, "body");
+    return s->sclass && e >= 0 && nt_kind(nt, e) == NK_SelfNode && (b < 0 || mo_inert_list(s, b, 0));
   }
   case NK_LoadNode: {
     int tf = (int)nt_int(nt, st, "target_file", -1);
@@ -58586,6 +58594,15 @@ static int mo_reopen_first(const NodeTable *nt, int m, int hooks) {
 static int mo_program_hooks(const NodeTable *nt);
 int prog_code_runs_before(const NodeTable *nt, int st) {
   return !mo_reopen_first(nt, st, mo_program_hooks(nt));
+}
+/* May code run ahead of the def, one at the top level or of a top-level class body, its `class << self` among
+   them? 1 too where the def is not found. */
+int prog_code_runs_before_def(const NodeTable *nt, int def) {
+  MoInert s = { nt, mo_program_hooks(nt), sp_xcalloc((size_t)nt_nroots(nt) + 1, 1), def, 0, 1 };
+  s.seen[0] = 1;
+  int ok = mo_inert_list(&s, nt_ref(nt, nt_root(nt, 0), "statements"), 1) && s.found;
+  free(s.seen);
+  return !ok;
 }
 static int mo_inert_body_stmt(const NodeTable *nt, int st, int hooks) {
   MoInert t = { nt, hooks, NULL, -1, 0 };
