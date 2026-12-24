@@ -2455,6 +2455,35 @@ static sp_RbVal fx_new_object(FxClass *c) {
   return sp_box_obj(o, (int)c->inst_id);
 }
 
+/* ---- ObjectSpace.each_object of a class or module of the program ---- */
+
+typedef struct { const FxClass *of; sp_PolyArray *found; sp_int n; } FxHeapSearch;
+static sp_RbVal fx_heap_value(void *p, void (*scan)(void *));
+extern void sp_exc_gc_scan(void *p);   /* lib/sp_exc.c */
+
+/* Counts the objects of the class, and keeps those that the Array has room for. */
+static void fx_heap_step(void *p, void (*scan)(void *), void *arg) {
+  FxHeapSearch *s = (FxHeapSearch *)arg;
+  sp_RbVal v = fx_heap_value(p, scan);
+  if (v.tag != SP_TAG_OBJ || !fx_is_a(v, s->of)) return;
+  s->n++;
+  if (s->found && s->found->len < s->found->cap) sp_PolyArray_push(s->found, v);
+}
+
+/* The live instances of mod, or nil for a class or a module that is not the program's */
+__attribute__((used)) sp_RbVal fx_object_list(sp_RbVal mod) {
+  FxHeapSearch s = { fx_class_value(mod), NULL, 0 };
+  if (!s.of || s.of->native || s.of == L.object || s.of->cls_id < FX_CLS_BASE) return sp_box_nil();
+  sp_gc_collect_request();
+  sp_gc_each_object(fx_heap_step, &s);
+  sp_PolyArray *a = sp_PolyArray_new_cap(s.n + 1);
+  SP_GC_ROOT(a);
+  s.n = 0;
+  s.found = a;
+  sp_gc_each_object(fx_heap_step, &s);
+  return sp_box_poly_array(a);
+}
+
 /* ---- instances of a subclass of Array ---- */
 
 /* An instance of a class of the program under Array or Hash is its Array
@@ -2536,6 +2565,17 @@ static FxSubTail *fx_bsub_tail(sp_RbVal v) {
   if (s) return &s->t;
   FxTimeSub *tm = fx_timesub_of(v);
   return tm ? &tm->t : NULL;
+}
+
+/* The value of a heap object, by its scan function: an instance of a class of the program, or an exception; else nil */
+static sp_RbVal fx_heap_value(void *p, void (*scan)(void *)) {
+  if (scan == fx_obj_scan) return sp_box_obj(p, (int)((FxObject *)p)->cls_id);
+  if (scan == fx_arysub_scan) return sp_box_obj(p, SP_BUILTIN_POLY_ARRAY);
+  if (scan == fx_hashsub_scan) return sp_box_obj(p, SP_BUILTIN_POLY_POLY_HASH);
+  if (scan == fx_strsub_scan) return sp_box_obj(p, SP_BUILTIN_STRBUF);
+  if (scan == fx_timesub_scan) return sp_box_obj(p, SP_BUILTIN_TIME);
+  if (scan == sp_exc_gc_scan) return sp_box_obj(p, SP_BUILTIN_EXCEPTION);
+  return sp_box_nil();
 }
 
 /* The runtime hands a hook an instance of a class under Array, Hash, String

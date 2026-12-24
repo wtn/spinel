@@ -703,6 +703,7 @@ extern SP_TLS int sp_sig_fault_unsafe;
 /* the collector the program installs; NULL under --gc=none (sp_alloc.c) */
 extern void (*sp_gc_collect_fn)(void);
 extern int sp_gc_full_next;
+void sp_gc_each_object(void (*fn)(void *obj, void (*scan)(void *), void *arg), void *arg);   /* each object the heap holds (sp_gc.c) */
 long long sp_gc_live_objects(void);   /* GC.stat's heap_live_slots: the objects the heap holds (sp_gc.c) */   /* GC.start's: the next collection is a full one (sp_alloc.c) */
 #ifdef SP_THREADS
 /* Sweep one worker's young list on that worker (see sp_gc.c). Survivors come

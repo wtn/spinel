@@ -237,6 +237,23 @@ long long sp_gc_live_objects(void){
   return n;
 }
 
+/* Calls fn for each object the heap holds, with its scan function: the walk of
+   sp_gc_live_objects, once the sweep of the last collection is done. fn must
+   not allocate. */
+struct sp_gc_each { void (*fn)(void *obj, void (*scan)(void *), void *arg); void *arg; };
+static void sp_gc_each_cb(void *hdr, void *arg){ struct sp_gc_each *e=(struct sp_gc_each *)arg; sp_gc_hdr *h=(sp_gc_hdr *)hdr; e->fn(h+1,h->scan,e->arg); }
+void sp_gc_each_object(void (*fn)(void *obj, void (*scan)(void *), void *arg), void *arg){
+  struct sp_gc_each e={fn,arg};
+  if(sp_gc_conc_wait_hook) sp_gc_conc_wait_hook();
+#ifdef SP_THREADS
+  { int nw=sp_active_workers; if(nw<1)nw=1; if(nw>SP_MAX_WORKERS)nw=SP_MAX_WORKERS; for(int i=0;i<nw;i++)for(sp_gc_hdr*p=sp_gc_wslot[i].young;p;p=p->next)sp_gc_each_cb(p,&e); }
+#else
+  for(sp_gc_hdr*p=sp_gc_heap;p;p=p->next)sp_gc_each_cb(p,&e);
+#endif
+  for(sp_gc_hdr*p=sp_gc_old_heap;p;p=p->next)sp_gc_each_cb(p,&e);
+  sp_slab_each_object(1,1,sp_gc_each_cb,&e);
+}
+
 /* ---- GC verify (SPINEL_GC_VERIFY=1): a sorted snapshot of every
  * registered header, so the scan-time membership test is O(log n). ---- */
 static int sp_gc_vsnap_cmp(const void *a, const void *b){ uintptr_t x=(uintptr_t)*(sp_gc_hdr*const*)a, y=(uintptr_t)*(sp_gc_hdr*const*)b; return x<y?-1:x>y?1:0; }
