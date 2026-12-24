@@ -27937,7 +27937,7 @@ static void bsi_build_sites(Compiler *c) {
     int blk = -2, is_site = 0;
     if (nm) {
       int named = -1;
-      if (sp_streq(nm, "call")) named = nt_ref(nt, id, "receiver");
+      if (sp_streq(nm, "call") || sp_streq(nm, "[]") || sp_streq(nm, "===")) named = nt_ref(nt, id, "receiver");
       else if (sp_streq(nm, "instance_exec") && nt_ref(nt, id, "receiver") < 0) {
         blk = nt_ref(nt, id, "block");
         named = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
@@ -32732,6 +32732,13 @@ static void ple_build(Compiler *c) {
     int an = 0; const int *av = nt_arr(nt, ca, "arguments", &an);
     for (int k = 0; k < an; k++) ple_mark_escaped(c, av[k]);
   }
+  /* a yield's and a super's arguments, as a call's: `yield ->(q) { q * 2 }` hands the block the type-erased proc */
+  static const NodeKind pass_kinds[] = { NK_YieldNode, NK_SuperNode };
+  for (int pk = 0; pk < 2; pk++)
+  NT_FOREACH_KIND(nt, pass_kinds[pk], id) {
+    int an; const int *av = nt_call_args(nt, id, &an);
+    for (int k = 0; k < an; k++) ple_mark_escaped(c, av[k]);
+  }
   /* `f.to_proc`: a Proc's to_proc is the Proc itself, called from wherever the answer goes (`f.to_proc.call(x)` is no
      `.call` site of the literal) */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -32957,7 +32964,7 @@ int block_settle_types(Compiler *c, int blk, const BlockSig *s,
     if ((fl & BS_NIL) && at == TY_UNKNOWN) at = TY_NIL;   /* nils alone */
     int nil_int = i < s->P + s->O && fl && (ty_is_int_or_float(at)) && !g_promote_mode;
     if ((fl & BS_ABSENT) && !nil_int) at = ty_unify(at, TY_POLY);
-    if ((fl & BS_NIL) && (ty_is_int_or_float(at)) && !nil_int) at = TY_POLY;
+    if ((fl & BS_NIL) && (ty_is_int_or_float(at) || at == TY_SYMBOL) && !nil_int) at = TY_POLY;   /* (a Symbol has no nil) */
     TyKind was = lv->type, m = ty_unify(lv->type, at);
     /* what the sites bind says what the parameter IS; an array kind the
        usage pass guessed from a push inside the block (`s << "z"` on a

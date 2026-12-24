@@ -36929,9 +36929,9 @@ int cplan_static_respond_to_cond(Compiler *c, int pred) {
     return -1;
   TyKind rt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
   CplanRespondTo rto = cplan_respond_to_static(c, pred, recv, rt, qm, ac, av, -1);
-  int nil_prog = 0, nil_too = cplan_nil_responds_static(c, pred, qm, ac, av, &nil_prog);
+  int nil_prog, nil_too = cplan_nil_responds_static(c, pred, qm, ac, av, &nil_prog);
   if (rto.ans >= 0 && rto.nil_obj && rto.ans != nil_too) return -1;
-  if (rto.ans >= 0 && rto.ans != nil_too && recv >= 0 && nil_prog &&
+  if (rto.ans >= 0 && rto.ans != nil_too && recv >= 0 &&
       (((ty_is_string(rt)) && repr_of(c, recv).may_nil) ||
        ((ty_is_int_or_float(rt)) && repr_has_opt(c, recv))))
     return -1;

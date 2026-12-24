@@ -48740,6 +48740,7 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
    desugar_symbol_var_block_arg then sends as it sends any Symbol local. */
 #define PSB_MAX 64
 #define PSB_PARAMS 64
+#define PSB_BLK_MAX 16
 /* dyn: a Symbol made at run time reaches it too, or one through a
    parameter past the room of pv or the depth cap. pv: the parameters
    psb_param_args followed in this query, each with the shallowest depth
@@ -48757,12 +48758,16 @@ typedef struct {
   int nvguess; int hash;
   /* wide: follow a reader on a boxed receiver or beside a method of the name; widened: one was */
   int wide; int widened;
+  /* in_blk: inside what a block's parameter is handed (psb_block_param_args); nblk: the literals found there, one site's
+     arms past PSB_BLK_MAX of them (blk_over); no_blk: not followed */
+  int in_blk; int nblk; int blk_over; int no_blk;
   VoMemo memo;   /* visit/cycle/revisit dominance per (node/local/ivar/const/method/mut, elems, spec, spec_call) */
 } PsbSyms;
 
 static void psb_syms_init(PsbSyms *s) {
   s->n = 0; s->dyn = 0; s->npv = 0; s->nguess = 0; s->spec = 0; s->spec_call = -1;
   s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->wide = 0; s->widened = 0;
+  s->in_blk = s->nblk = s->blk_over = s->no_blk = 0;
   vo_memo_init_collect(&s->memo);
 }
 static void psb_syms_free(PsbSyms *s) {
@@ -48803,6 +48808,7 @@ static void psb_add(PsbSyms *s, const char *v) {
   if ((i == 0 || v[i]) && !sp_streq(v, "-@") && !sp_streq(v, "+@") && !sp_streq(v, "~")) return;
   for (int k = 0; k < s->n; k++) if (sp_streq(s->v[k], v)) return;
   if ((s->spec ? s->nvguess : s->n - s->nvguess) == PSB_MAX) { if (!s->spec) s->dyn = 1; return; }
+  if (s->in_blk && ++s->nblk > PSB_BLK_MAX) s->blk_over = 1;
   s->nvguess += s->spec > 0;
   s->v[s->n++] = v;
 }
@@ -48847,6 +48853,8 @@ struct PsbIndex {
   unsigned scope_index_gen;
   PsbIterParam *pip;
   int pip_n, pip_cap;
+  PsbIterParam *pbp;          /* the same for the other calls' blocks: recv is the parameter's position */
+  int pbp_n, pbp_cap;
   PsbMut *pmu;
   int pmu_n, pmu_cap;
   int pmu_built;
@@ -48882,6 +48890,7 @@ static int psb_recv_tail(const NodeTable *nt, int rv) {
 static void psb_idx_clear(struct PsbIndex *ix) {
   if (!ix) return;
   free(ix->pip);
+  free(ix->pbp);
   free(ix->pmu);
   anh_free(&ix->untraced_ivars);
   anh_free(&ix->untraced_attrs);
@@ -48922,6 +48931,34 @@ static void psb_pip_add(Compiler *c, struct PsbIndex *ix, int call, int blk) {
   SP_VEC_ENSURE(ix->pip, ix->pip_cap, ix->pip_n + 1, 256);
   ix->pip[ix->pip_n++] = (PsbIterParam){ rsc, nt_str(nt, rq[0], "name"), call, recv };
 }
+static void psb_pbp_add(Compiler *c, struct PsbIndex *ix, int call, int blk) {
+  const NodeTable *nt = c->nt;
+  int bp = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
+  int ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1, pos = 0;
+  static const char *const arrs[2] = { "requireds", "optionals" };
+  for (int a = 0; a < 2 && ps >= 0; a++) {
+    int n = 0; const int *q = nt_arr(nt, ps, arrs[a], &n);
+    for (int k = 0; k < n; k++, pos++) {
+      const char *nm = nt_str(nt, q[k], "name");
+      int rsc = nm ? psb_node_scope(c, q[k]) : -1;
+      if (rsc < 0) continue;
+      SP_VEC_ENSURE(ix->pbp, ix->pbp_cap, ix->pbp_n + 1, 256);
+      ix->pbp[ix->pbp_n++] = (PsbIterParam){ rsc, nm, call, pos };
+    }
+  }
+}
+/* The entries of (scope, name) in one of the two sorted tables: their count, the first at *at */
+static int psb_param_range(const PsbIterParam *v, int n, int scope, const char *name, int *at) {
+  int lo = 0, hi = n, np = 0;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (v[mid].scope < scope || (v[mid].scope == scope && strcmp(v[mid].name, name) < 0)) lo = mid + 1;
+    else hi = mid;
+  }
+  while (lo + np < n && v[lo + np].scope == scope && sp_streq(v[lo + np].name, name)) np++;
+  *at = lo;
+  return np;
+}
 static struct PsbIndex *psb_idx(Compiler *c) {
   const NodeTable *nt = c->nt;
   struct PsbIndex *ix = c->psb_idx;
@@ -48951,15 +48988,20 @@ static struct PsbIndex *psb_idx(Compiler *c) {
     NT_FOREACH_KIND(nt, NK_BlockNode, blk) {
       if (blk >= nt->par_cap || nt->par_nref[blk] > 1) { multi = 1; break; }
       int call = par[blk];
-      if (call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == blk)
+      if (call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == blk) {
         psb_pip_add(c, ix, call, blk);
+        psb_pbp_add(c, ix, call, blk);
+      }
     }
   }
   if (multi) {
-    ix->pip_n = 0;
-    NT_FOREACH_KIND(nt, NK_CallNode, call)
+    ix->pip_n = ix->pbp_n = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, call) {
       psb_pip_add(c, ix, call, nt_ref(nt, call, "block"));
+      psb_pbp_add(c, ix, call, nt_ref(nt, call, "block"));
+    }
   }
+  if (ix->pbp_n > 1) qsort(ix->pbp, (size_t)ix->pbp_n, sizeof *ix->pbp, psb_pip_cmp);
   if (ix->pip_n > 1) qsort(ix->pip, (size_t)ix->pip_n, sizeof *ix->pip, psb_pip_cmp);
   return ix;
 }
@@ -49117,6 +49159,123 @@ static void psb_opener_arg(Compiler *c, const Scope *sc, int pos, int elems, Psb
   s->obusy = call;
   psb_collect(c, av[pos], elems, s, depth + 1);
   s->obusy = busy;
+}
+/* A block's parameter holds what the method its call runs hands the block, `yield nil; yield :size`, and an
+   instance_exec's what the call itself passes: the argument at its place, or an element of the one Array that
+   several parameters take apart. */
+static void psb_block_args(Compiler *c, const int *av, int an, int pos, int several, int elems, PsbSyms *s, int depth) {
+  if (an == 1 && several) { if (!elems) psb_collect(c, av[0], 1, s, depth + 1); return; }
+  if (pos < an && !nt_argv_has_splat(c->nt, av, pos + 1)) psb_collect(c, av[pos], elems, s, depth + 1);
+}
+/* The block that binds vn where node reads it, or -1 */
+static int psb_binding_block(Compiler *c, int node, const char *vn) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  if (!par) return -1;
+  for (int a = node; a >= 0 && a < nt->par_cap; a = par[a]) {
+    if (nt_kind(nt, a) != NK_BlockNode) continue;
+    for (int k = 0; ; k++) {
+      const char *pn = block_param_name(c, a, k);
+      if (!pn) break;
+      if (sp_streq(pn, vn)) return a;
+    }
+  }
+  return -1;
+}
+/* The method a call hands its block to where one scope can be it, or -1; *more: may another? */
+static int psb_block_target(Compiler *c, int call, int from, int *more) {
+  const NodeTable *nt = c->nt;
+  const char *cn = nt_str(nt, call, "name");
+  if (!cn) return -1;
+  /* (by name; an alias reaches past its name, and a `new` an initialize) */
+  int by_name = !an_alias_name(c, cn) && !sp_streq(cn, "new"), hit = -1;
+  if (more) *more = !by_name;
+  for (int m = from >= 0 ? (by_name ? an_scopes_named_next(c, cn, from) : from + 1) : by_name ? an_scopes_named_first(c, cn) : 1;
+       by_name ? m >= 0 : m < c->nscopes; m = by_name ? an_scopes_named_next(c, cn, m) : m + 1) {
+    const char *bpn = c->scopes[m].blk_param;
+    if ((!c->scopes[m].yields && !(bpn && *bpn)) || !an_call_targets_scope(c, call, m, &c->scopes[m])) continue;
+    if (hit < 0) { hit = m; if (!more) break; }
+    else { *more = 1; break; }
+  }
+  return hit;
+}
+/* Is local vn of scope si written, a parameter's own binding aside? */
+static int psb_local_written(Compiler *c, int si, const char *vn) {
+  for (int w = comp_lvw_first_sc(c, si, vn); w >= 0; w = comp_lvw_next_sc(c, w))
+    if (psb_node_scope(c, w) == si && sp_streq(nt_str(c->nt, w, "name"), vn)) return 1;
+  return 0;
+}
+/* What node a, handed to the block of `call` at a site of its method m, is outside m: the call's own argument where a
+   reads a parameter m never writes, also through a block inside m that hands its parameter on; a itself for a Symbol.
+   -1 where that is not known, and a holds what every call of m passes. */
+static int psb_site_value(Compiler *c, int m, int site, int a, int call, int hop) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, a) == NK_SymbolNode) return a;
+  const char *vn = nt_kind(nt, a) == NK_LocalVariableReadNode ? nt_str(nt, a, "name") : NULL;
+  const Scope *sc = &c->scopes[m];
+  const int *fw;
+  if (!vn || hop > 4 || psb_node_scope(c, a) != m || psb_local_written(c, m, vn) || block_forward_sites(m, &fw) ||
+      (nt_kind(nt, site) != NK_YieldNode && (!sc->blk_param || psb_local_written(c, m, sc->blk_param)))) return -1;
+  int blk = psb_binding_block(c, a, vn), pos = -1;
+  if (blk >= 0) {
+    int inner = nt_parents((NodeTable *)nt)[blk], more = 0, an = 0;
+    if (inner < 0 || nt_kind(nt, inner) != NK_CallNode) return -1;
+    int im = psb_block_target(c, inner, -1, &more);
+    const int *sites = NULL;
+    if (im < 0 || more || block_sites(c, im, &sites) != 1) return -1;
+    BlockSig sig;
+    block_sig(c, nt_ref(nt, blk, "parameters"), 0, &sig);
+    int ar = block_site_args(c, im, sites[0], inner);
+    const int *av = ar >= 0 ? nt_arr(nt, ar, "arguments", &an) : NULL;
+    if (sig.P != 1 || sig.O + sig.Q > 0 || an != 1 || nt_kind(nt, av[0]) == NK_SplatNode) return -1;
+    int v = psb_site_value(c, im, sites[0], av[0], inner, hop + 1);
+    return v < 0 ? -1 : psb_site_value(c, m, site, v, call, hop + 1);
+  }
+  int pn = sc->def_node >= 0 ? nt_ref(nt, sc->def_node, "parameters") : -1, rn = 0, ac;
+  const int *rq = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL, *av = nt_call_args(nt, call, &ac);
+  for (int k = 0; k < rn && pos < 0; k++)
+    if (nt_kind(nt, rq[k]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, rq[k], "name"), vn)) pos = k;
+  return pos >= 0 && pos < ac && !nt_argv_has_splat(nt, av, pos + 1) ? av[pos] : -1;
+}
+static void psb_block_param_args(Compiler *c, int node, int si, const char *vn, int elems, PsbSyms *s, int depth) {
+  const NodeTable *nt = c->nt;
+  if (s->no_blk || s->blk_over) return;
+  struct PsbIndex *ix = psb_idx(c);
+  int at, n = psb_param_range(ix->pbp, ix->pbp_n, si, vn, &at);
+  if (n == 0) return;
+  int own = psb_binding_block(c, node, vn);
+  if (vo_seen(&s->memo, (VoKey){ VOK_LOCAL, -2 - own, psb_visit_mode(s, elems), vn }, depth)) return;
+  /* (copied: the walk can build the index again) */
+  PsbIterParam *ps = sp_xmalloc(sizeof *ps * (size_t)n);
+  memcpy(ps, ix->pbp + at, sizeof *ps * (size_t)n);
+  s->in_blk++;
+  for (int i = 0; i < n; i++) {
+    int call = ps[i].call, pos = ps[i].recv, an;
+    if (own >= 0 && nt_ref(nt, call, "block") != own) continue;
+    int bp = nt_ref(nt, nt_ref(nt, call, "block"), "parameters");
+    BlockSig sig;
+    block_sig(c, bp, 0, &sig);
+    int several = sig.P + sig.O + sig.Q > 1;
+    if (nt_name_is(nt, call, SYM_INSTANCE_EXEC)) {
+      const int *av = nt_call_args(nt, call, &an);
+      psb_block_args(c, av, an, pos, several, elems, s, depth);
+      continue;
+    }
+    block_sites_index(c);
+    for (int m = psb_block_target(c, call, -1, NULL); m >= 0; m = psb_block_target(c, call, m, NULL)) {
+      const int *sites = NULL;
+      int ns = block_sites(c, m, &sites);
+      for (int k = 0; k < ns; k++) {
+        int a = block_site_args(c, m, sites[k], call); an = 0;
+        const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+        int v = !elems && !several && an == 1 ? psb_site_value(c, m, sites[k], av[0], call, 0) : -1;
+        if (v >= 0) psb_collect(c, v, 0, s, depth + 1);
+        else psb_block_args(c, av, an, pos, several, elems, s, depth);
+      }
+    }
+  }
+  s->in_blk--;
+  free(ps);
 }
 static void psb_param_args(Compiler *c, int node, const char *vn, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
@@ -49412,6 +49571,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     if (!vn) return;
     int si = psb_node_scope(c, node);
     if (si < 0 || si >= c->nscopes) return;
+    psb_block_param_args(c, node, si, vn, elems, s, depth);   /* (ahead of the memo: two blocks' x are two) */
     if (vo_seen(&s->memo, (VoKey){ VOK_LOCAL, si, psb_visit_mode(s, elems), vn }, depth)) return;
     int wbuf[16], *ws_arr = wbuf, nw = 0, wcap = 16;
     for (int w = comp_lvw_first_sc(c, si, vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
@@ -49428,14 +49588,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
        receiver: `syms.each { |s| m(&s) }` */
     psb_mutations(c, NK_LocalVariableReadNode, vn, si, 0, s, depth);
     { struct PsbIndex *ix = psb_idx(c);
-      int lo = 0, hi = ix->pip_n;
-      while (lo < hi) {
-        int mid = lo + (hi - lo) / 2;
-        if (ix->pip[mid].scope < si || (ix->pip[mid].scope == si && strcmp(ix->pip[mid].name, vn) < 0)) lo = mid + 1;
-        else hi = mid;
-      }
-      int np = 0;
-      while (lo + np < ix->pip_n && ix->pip[lo + np].scope == si && sp_streq(ix->pip[lo + np].name, vn)) np++;
+      int lo, np = psb_param_range(ix->pip, ix->pip_n, si, vn, &lo);
       if (np > 0) {
         int rbuf[16];
         int *recvs = np <= 16 ? rbuf : sp_xmalloc(sizeof(int) * (size_t)np);
@@ -49641,6 +49794,14 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (syms.widened && (et == TY_SYMBOL || syms.dyn)) {
       psb_syms_free(&syms);
       psb_syms_init(&syms);
+      psb_collect(c, ex, 0, &syms, 0);
+      if (et != TY_POLY) syms.dyn = 0;
+    }
+    /* (more Symbols than a site has arms for, through a block's parameter: the value is passed on as it was) */
+    if (syms.blk_over) {
+      psb_syms_free(&syms);
+      psb_syms_init(&syms);
+      syms.no_blk = 1;
       psb_collect(c, ex, 0, &syms, 0);
       if (et != TY_POLY) syms.dyn = 0;
     }
@@ -61928,6 +62089,22 @@ static void lift_late_nil_returns(Compiler *c, const NodeTypes *before) {
   }
 }
 
+/* A global no round typed, whose write takes a local boxed just now (`{ |x| $k = x }` over a block given to super), is
+   boxed with it: typed after the calls on it are, it gave nil for `$k.call(1)` and `$k.class`. */
+static int late_gvar_types(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind wk[] = { NK_GlobalVariableWriteNode, NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode };
+  int changed = 0;
+  for (int k = 0; k < 3; k++)
+    NT_FOREACH_KIND(nt, wk[k], id) {
+      const char *nm = nt_str(nt, id, "name"), *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
+      LocalVar *g = rn ? comp_gvar(c, rn) : NULL;
+      if (!g || (g->type != TY_UNKNOWN && g->type != TY_NIL) || infer_type(c, nt_ref(nt, id, "value")) != TY_POLY) continue;
+      lv_set_type(g, TY_POLY);
+      changed = 1;
+    }
+  return changed;
+}
 static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
   /* A non-parameter local that inference never resolved holds a value of unknown
      static type -- a block param bound to an element of a poly receiver, or a
@@ -62010,6 +62187,7 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
     int ivars_before = an_total_ivars(c);
     int ch = infer_ivar_types(c);
     ch |= infer_cvar_types(c, 1);
+    ch |= late_gvar_types(c);
     ch |= infer_inherited_ivars(c);
     /* ... and back up: the re-run above can widen a subclass's copy of an
        inherited ivar (a poly-fallen param feeding it), and the up-propagation
@@ -62824,9 +63002,13 @@ static void an_phase_proc_returns(Compiler *c) {
             const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
             AN_STEP_V("block_site_types", block_site_types(c, &bsig, av, an, pos, absent, pos + np));
           }
+          else if (un && np == 1 && bsig.P == 1 && nt_ref(nt, u, "receiver") >= 0 && (sp_streq(un, "then") || sp_streq(un, "tap") || sp_streq(un, "yield_self")) &&
+                   !an_user_defines_method(c, un))
+            pos[0] = infer_type(c, nt_ref(nt, u, "receiver"));
           else for (int q = 0, nq = prci_scopes_for(c, &ix, un); nq < 0 ? q < c->nscopes - 1 : q < nq; q++) {
             int s = nq < 0 ? q + 1 : ix.sbuf[q];
-            if (!c->scopes[s].yields || !an_call_targets_scope(c, u, s, &c->scopes[s]) ||
+            const char *bp = c->scopes[s].blk_param;   /* (a method that takes its block as a Proc yields no more) */
+            if ((!c->scopes[s].yields && !(bp && *bp)) || !an_call_targets_scope(c, u, s, &c->scopes[s]) ||
                 an_builtin_recv_misses_scope(c, u, &c->scopes[s])) continue;
             const int *sites = NULL;
             int ns = block_sites(c, s, &sites);

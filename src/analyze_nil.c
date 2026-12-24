@@ -2046,6 +2046,15 @@ static void nf_bind_block(NF *f, int id, int blk, int mi, int **yields, int *nyi
       }
       if (nyields[mi] == 0) why = NFW_CALLER;
     }
+    /* (and what the method's calls of a block it takes as a Proc hand it: `b.call(nil)`) */
+    const int *sites = NULL;
+    int ns = mi >= 0 ? block_sites(c, mi, &sites) : 0;
+    for (int y = 0; y < ns && why != NFW_NIL; y++) {
+      if (nt_kind(nt, sites[y]) != NK_CallNode) continue;
+      int yn; const int *yv = nt_call_args(nt, sites[y], &yn);
+      if (nt_argv_has_splat(nt, yv, yn) || (yn == 1 && block_param_name(c, blk, 1))) continue;
+      why = nf_or(why, i >= yn ? NFW_NIL : nf_expr(f, yv[i]));
+    }
     nf_set(f, &lv->obj_may_nil, why);
   }
 }
