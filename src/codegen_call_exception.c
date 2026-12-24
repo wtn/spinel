@@ -708,8 +708,15 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
           int mi = xr[q].mi;
           if (g_plan_check) ucall_observe(c, id, mi, xr[q].cls, 1);   /* one definer's arm */
           if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
+          /* (an arm which gives a plain number beside one which can give nil) */
+          TyKind xret = c->scopes[mi].ret;
+          int lift = !xpoly && !method_ret_is_oint(&c->scopes[mi]) && repr_has_opt(c, id);
+          int none = lift && !ty_is_int_or_float(xret);
+          if (lift) buf_puts(b, none ? "({ " : xret == TY_FLOAT ? "sp_ofloat_of(" : "sp_oint_of(");
           emit_exc_reopen_arm(c, id, mi, xv, NULL, xpoly && c->scopes[mi].ret != TY_POLY,
                               xread && repr_method_ret_is_handle(&c->scopes[mi]), b);
+          if (none) buf_printf(b, "; %s; })", oint_nil(oint_kind(comp_ntype(c, id))));
+          else if (lift) buf_puts(b, ")");
           if (q != xn - 1) buf_puts(b, " : ");
         }
         free(xr);

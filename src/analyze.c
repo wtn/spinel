@@ -40094,6 +40094,15 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     if (mi < 0 && cn) {
       if (rcv >= 0) {
         TyKind rt = nn_node_type(c, rcv);
+        /* an exception's call picks its method at run time among the reopened
+           classes: nil where one of them can give nil */
+        if (rt == TY_EXCEPTION || (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt)))) {
+          int xn, nil = 0;
+          CplanExcArm *xr = cplan_exc_arms(c, v, cn, EXC_CALL, -1, &xn);
+          for (int q = 0; q < xn; q++) nil |= c->scopes[xr[q].mi].ret_nullable_int || c->scopes[xr[q].mi].ret == TY_NIL;
+          free(xr);
+          if (nil) return 1;
+        }
         /* an attr reader answers its ivar, nil included: an Integer or
            Float one some write left nil, or a Float one initialize need not
            assign. Asking only the Float once let `A.new(nil).x > 0` of an
