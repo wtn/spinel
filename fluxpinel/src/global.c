@@ -30,6 +30,7 @@ static const char *fx_gvar_canon(const char *name) {
   if (FX_IS("$PROGRAM_NAME")) return "$0";
   if (FX_IS("$:") || FX_IS("$-I")) return "$LOAD_PATH";
   if (FX_IS("$\"")) return "$LOADED_FEATURES";
+  if (FX_IS("$>")) return "$stdout";
   if (L.ngvar_aliases) {
     sp_sym s = sp_sym_intern(name);
     for (int i = 0; i < L.ngvar_aliases; i++)
@@ -87,6 +88,12 @@ static sp_RbVal fx_gvar_get(const char *name) {
   sp_RbVal ts;
   if (FX_IS("$stdout") && fx_thread_stream("fluxpinel_stdout", &ts)) return ts;
   if (FX_IS("$stderr") && fx_thread_stream("fluxpinel_stderr", &ts)) return ts;
+  if (FX_IS("$<")) return fx_argf_value();
+  if (FX_IS("$FILENAME")) {
+    sp_RbVal fn = sp_box_nil();
+    fx_argf_core(fx_argf_value(), "filename", 0, NULL, NULL, &fn);
+    return fn;
+  }
   FxConst *g = fx_gvar_slot(sp_sym_intern(name));
   if (g) return g->value;
   /* a back reference under an alias ($MATCH of English); the node of the
@@ -134,7 +141,7 @@ static int fx_gvar_writable(sp_RbVal v) {
 static void fx_gvar_set(const char *name, sp_RbVal v) {
   const char *given = name;   /* the error names the variable as written */
   name = fx_gvar_canon(name);
-  if (FX_IS("$?") || FX_IS("$$") || FX_IS("$LOAD_PATH") || FX_IS("$LOADED_FEATURES"))
+  if (FX_IS("$<") || FX_IS("$FILENAME") || FX_IS("$?") || FX_IS("$$") || FX_IS("$LOAD_PATH") || FX_IS("$LOADED_FEATURES"))
     sp_raise_cls("NameError", sp_sprintf("%s is a read-only variable", given));
   if ((FX_IS("$stdout") || FX_IS("$stderr")) && !fx_gvar_writable(v))
     sp_raise_cls("TypeError", sp_sprintf("%s must have write method, %s given", name,
@@ -1026,12 +1033,22 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
 
 /* ---- ARGF ---- */
 
-/* The stream ARGF reads now, or none: the next file of ARGV (the constant
+/* The object behind $< and Kernel's line readers. */
+static sp_RbVal fx_argf_value(void) { return sp_box_obj(&sp_argf_obj, SP_BUILTIN_ARGF); }
+
+static int fx_argf_is_io(void) { return fx_argf.file.tag == SP_TAG_OBJ && fx_argf.file.cls_id == SP_BUILTIN_IO; }
+
+/* The stream ARGF reads now, or none:  the next file of ARGV (the constant
    of the program, which loses the name as CRuby's ARGF shifts it), or
    $stdin when ARGV was empty before any file. A file that does not open
    raises. Answers 0 at the end of every input. */
 static int fx_argf_ensure(void) {
-  if (fx_argf.file.tag != SP_TAG_NIL && !sp_File_closed_p((sp_File *)fx_argf.file.v.p)) return 1;
+  /* on $stdin the stream is what $stdin holds now */
+  if (fx_argf.started && fx_argf.name.tag != SP_TAG_NIL && !strcmp(sp_poly_arg_str_chk(fx_argf.name), "-")) {
+    sp_RbVal in = fx_gvar_get("$stdin");
+    if (fx_argf.file.tag != SP_TAG_NIL) fx_argf.file = in;   /* (not once it is used up) */
+  }
+  if (fx_argf.file.tag != SP_TAG_NIL && !(fx_argf_is_io() && sp_File_closed_p((sp_File *)fx_argf.file.v.p))) return 1;
   sp_RbVal av;
   if (!fx_const_scoped(L.object, sp_sym_intern("ARGV"), &av) || !fx_is_array(av)) return 0;
   SP_GC_ROOT_RBVAL(av);
@@ -1048,7 +1065,14 @@ static int fx_argf_ensure(void) {
   const char *path = sp_poly_arg_str_chk(fn);
   SP_GC_ROOT_STR(path);
   fx_argf.name = sp_box_str_new(sp_str_dup(path));
-  if (!strcmp(path, "-")) { fx_argf.file = fx_gvar_get("$stdin"); return 1; }
+  if (!strcmp(path, "-")) {   /* a "-" of ARGV is read from an IO, as CRuby's */
+    fx_argf.file = fx_gvar_get("$stdin");
+    if (!fx_argf_is_io()) {
+      fx_argf.file = sp_box_nil();
+      sp_raise_cls("IOError", "uninitialized stream");
+    }
+    return 1;
+  }
   sp_File *f;
   FX_UNLOCKED_ROOT(f = sp_File_open(path, SPL("r")), SP_GC_ROOT(f));
   fx_argf.file = sp_box_obj(f, SP_BUILTIN_IO);
@@ -1058,7 +1082,7 @@ static int fx_argf_ensure(void) {
 /* The current file is done: closed unless it is $stdin, and ARGF moves on. */
 static void fx_argf_next(void) {
   sp_File *f = (sp_File *)fx_argf.file.v.p;
-  if (fx_argf.file.v.p != fx_gvar_get("$stdin").v.p && !sp_File_closed_p(f)) FX_UNLOCKED(sp_File_close(f));
+  if (fx_argf_is_io() && fx_argf.file.v.p != fx_gvar_get("$stdin").v.p && !sp_File_closed_p(f)) FX_UNLOCKED(sp_File_close(f));
   fx_argf.file = sp_box_nil();
 }
 
@@ -1073,11 +1097,33 @@ static const char *fx_argf_gets(const char *sep, sp_int limit, int chomp) {
   }
 }
 
-/* The methods of ARGF: the lines (gets, readline, readlines, each_line),
+/* A public call of a method of the object in $stdin: the private Kernel#gets
+   of an object is not one, and would come back here. */
+static sp_RbVal fx_argf_call(sp_RbVal in, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(name)));
+  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+  return fx_send_b(in, "public_send", (int)a->len, a->data, blk);
+}
+
+/* The methods of ARGF: the lines  (gets, readline, readlines, each_line),
    read, eof?, filename and file, lineno, argv, and close and skip. */
 static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ARGF) return 0;
   int kw = argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash;
+  /* a $stdin that is no IO (a StringIO, an object of the program) is read by
+     its own methods, as CRuby's ARGF does */
+  if ((FX_IS("gets") || FX_IS("readline") || FX_IS("readlines") || FX_IS("to_a") || FX_IS("read") ||
+       FX_IS("each_line") || FX_IS("each") || FX_IS("eof?") || FX_IS("eof")) &&
+      fx_argf_ensure() && !fx_argf_is_io()) {
+    sp_RbVal in = fx_argf.file;
+    SP_GC_ROOT_RBVAL(in);
+    if (kw) L.kwhash = argv[argc - 1].v.p;
+    *out = fx_argf_call(in, FX_IS("to_a") ? "readlines" : name, argc, argv, blk);
+    L.kwhash = NULL;
+    return 1;
+  }
   if (!blk && (FX_IS("gets") || FX_IS("readline") || FX_IS("readlines") || FX_IS("to_a") ||
                FX_IS("each_line") || FX_IS("each") || FX_IS("each_string"))) {
     int chomp = 0;
@@ -1167,6 +1213,15 @@ static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   if (FX_IS("closed?") && argc == 0) { *out = sp_box_bool(fx_argf.file.tag == SP_TAG_NIL); return 1; }
   return 0;
+}
+
+/* Kernel#gets, #readline and #readlines: ARGF's, and gets and readline set
+   $_ to the line. */
+static int fx_input_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (!FX_IS("gets") && !FX_IS("readline") && !FX_IS("readlines")) return 0;
+  if (!fx_argf_core(fx_argf_value(), name, argc, argv, NULL, out)) return 0;
+  if (!FX_IS("readlines")) fx_gvar_set("$_", *out);
+  return 1;
 }
 
 #undef FX_IS

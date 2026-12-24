@@ -822,6 +822,8 @@ static sp_PolyPolyHash *fx_hash_mut(sp_RbVal r, const char *name);
 /* random.c */
 static int fx_random_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_random_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static int fx_input_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static sp_RbVal fx_argf_value(void);
 static int fx_random_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
 /* ostruct.c */
