@@ -1,0 +1,5 @@
+uninitialized constant Blank::KER
+uninitialized constant Aliased::KER
+uninitialized constant Plain::KER
+uninitialized constant K::BOTH
+3

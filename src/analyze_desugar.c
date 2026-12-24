@@ -50097,6 +50097,26 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     nt_node_set_ref(nt, iff, "subsequent", els);
     nt_node_set_arr(nt, db, "body", &iff, 1);
   }
+  else if (raising == 7) {
+    /* defined?(Kernel::X) ? Kernel::X : <the class's own miss> */
+    int iff = fwd_new_node_like(nt, like, "IfNode");
+    int def = fwd_new_node_like(nt, like, "DefinedNode");
+    int yes = fwd_new_node_like(nt, like, "StatementsNode");
+    int els = fwd_new_node_like(nt, like, "ElseNode");
+    int no = fwd_new_node_like(nt, like, "StatementsNode");
+    int miss = fwd_new_node_like(nt, like, "CallNode");
+    char mn[260]; snprintf(mn, sizeof mn, "__spinel_cgk_%s", cname);
+    int read = scg_path_node(nt, like, from, cname);
+    nt_node_set_ref(nt, def, "value", scg_path_node(nt, like, from, cname));
+    nt_node_set_arr(nt, yes, "body", &read, 1);
+    nt_node_set_str(nt, miss, "name", mn);
+    nt_node_set_arr(nt, no, "body", &miss, 1);
+    nt_node_set_ref(nt, els, "statements", no);
+    nt_node_set_ref(nt, iff, "predicate", def);
+    nt_node_set_ref(nt, iff, "statements", yes);
+    nt_node_set_ref(nt, iff, "subsequent", els);
+    nt_node_set_arr(nt, db, "body", &iff, 1);
+  }
   else if (raising == 4) {
     /* raise NameError, "private constant K::X referenced"; nil -- K the
        class or module that holds it, as CRuby names it */
@@ -50290,6 +50310,65 @@ static int scg_named_lookup(const NodeTable *nt, const char *nm, const char *cna
   return 0;
 }
 
+static int scg_shadowed_at(const NodeTable *nt, const int *parent, int at, const char *name, int n0);
+
+/* Is the class or module body `m` the top-level one of its name: written as `X` or `::X` outside any
+   other class or module (but `class Object`)? */
+static int scg_is_top_level(const NodeTable *nt, const int *parent, int m) {
+  int cp = nt_ref(nt, m, "constant_path");
+  if (cp < 0) return 0;
+  if (nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") < 0) return 1;
+  if (nt_kind(nt, cp) != NK_ConstantReadNode) return 0;
+  for (int p = parent[m]; p >= 0; p = parent[p]) {
+    if (!class_def_opens_frame(nt, p)) continue;
+    const char *pn = scg_const_name(nt, nt_ref(nt, p, "constant_path"));
+    if (!pn || !sp_streq(pn, "Object")) return 0;
+  }
+  return 1;
+}
+
+/* Does the program give Object a constant `cname`: written in no class or module body but
+   `class Object`, or by `::cname` or `Object::cname`? */
+static int scg_object_defines(const NodeTable *nt, const int *parent, const char *cname, int n0) {
+  for (int m = 0; m < n0; m++) {
+    NodeKind k = nt_kind(nt, m);
+    const char *ty = nt_type(nt, m);
+    if (!ty) continue;
+    if (class_def_is_class(nt, m) || class_def_is_module(nt, m)) {
+      const char *mn = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+      if (mn && sp_streq(mn, cname) && scg_is_top_level(nt, parent, m)) return 1;
+    }
+    else if (strncmp(ty, "ConstantPath", 12) == 0 && k != NK_ConstantPathNode) {
+      int tgt = nt_ref(nt, m, "target");
+      int par = tgt >= 0 ? nt_ref(nt, tgt, "parent") : -1;
+      const char *nm = tgt >= 0 ? nt_str(nt, tgt, "name") : NULL;
+      const char *pn = par >= 0 ? scg_const_name(nt, par) : NULL;
+      if (nm && sp_streq(nm, cname) && (par < 0 || (pn && sp_streq(pn, "Object")))) return 1;
+    }
+    else if (strncmp(ty, "Constant", 8) == 0 && k != NK_ConstantReadNode && k != NK_ConstantPathNode) {
+      const char *nm = nt_str(nt, m, "name");
+      if (!nm || !sp_streq(nm, cname)) continue;
+      int top = 1;
+      for (int p = parent[m]; top && p >= 0; p = parent[p]) {
+        if (!class_def_opens_frame(nt, p)) continue;
+        const char *pn = scg_const_name(nt, nt_ref(nt, p, "constant_path"));
+        top = pn && sp_streq(pn, "Object");
+      }
+      if (top) return 1;
+    }
+  }
+  return 0;
+}
+
+static int scg_module_defines(const NodeTable *nt, const int *parent, const char *mod, const char *cname, int n0) {
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_is_module(nt, m)) continue;
+    const char *mn = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+    if (mn && sp_streq(mn, mod) && scg_is_top_level(nt, parent, m) && scg_body_defines(nt, m, cname)) return 1;
+  }
+  return 0;
+}
+
 /* Does any class or module body make `cname` a private constant? */
 static int scg_any_privatizes(const NodeTable *nt, const char *cname, int n0) {
   for (int m = 0; m < n0; m++) {
@@ -50398,6 +50477,80 @@ static int scg_qual_super(const NodeTable *nt, const int *parent, const ScgQual 
     if (sc >= 0) return scg_qual_resolve(nt, parent, q, inh_scope_of(nt, parent, x), sc);
   }
   return -1;
+}
+
+/* Is `name`, read at node `at`, a class or constant the program nests in a namespace around `at`,
+   which the read finds ahead of the builtin? */
+static int scg_shadowed_at(const NodeTable *nt, const int *parent, int at, const char *name, int n0) {
+  for (int a = inh_scope_of(nt, parent, at); a >= 0; a = inh_scope_of(nt, parent, a)) {
+    const char *an = scg_const_name(nt, nt_ref(nt, a, "constant_path"));
+    if (!an || sp_streq(an, "Object")) continue;
+    for (int m = 0; m < n0; m++) {
+      const char *mn = class_def_is_class(nt, m) || class_def_is_module(nt, m)
+                           ? scg_const_name(nt, nt_ref(nt, m, "constant_path"))
+                       : nt_kind(nt, m) == NK_ConstantWriteNode ? nt_str(nt, m, "name") : NULL;
+      if (!mn || !sp_streq(mn, name)) continue;
+      int s = inh_scope_of(nt, parent, m);
+      const char *sn = s >= 0 ? scg_const_name(nt, nt_ref(nt, s, "constant_path")) : NULL;
+      if (sn && sp_streq(sn, an)) return 1;
+    }
+  }
+  return 0;
+}
+
+/* Is a class or module `Object` of the program's, nested, one a lookup can start in or pass: a
+   superclass or an include names it, or its body has a method? */
+static int scg_nested_object_used(const NodeTable *nt, const int *parent, int n0) {
+  for (int m = 0; m < n0; m++) {
+    int cls = class_def_is_class(nt, m);
+    if (!cls && !class_def_is_module(nt, m)) {
+      const char *cn = nt_kind(nt, m) == NK_CallNode ? nt_str(nt, m, "name") : NULL;
+      if (!cn || (!sp_streq(cn, "include") && !sp_streq(cn, "prepend"))) continue;
+      int an; const int *av = nt_call_args(nt, m, &an);
+      for (int a = 0; a < an; a++) {
+        const char *on = scg_const_name(nt, av[a]);
+        if (on && sp_streq(on, "Object")) return 1;
+      }
+      continue;
+    }
+    int sup = cls ? class_def_super(nt, m) : -1;
+    const char *sn = sup >= 0 ? scg_const_name(nt, sup) : NULL;
+    if (sn && sp_streq(sn, "Object") &&
+        (nt_kind(nt, sup) == NK_ConstantPathNode ? nt_ref(nt, sup, "parent") >= 0
+                                                 : scg_shadowed_at(nt, parent, m, "Object", n0))) return 1;
+    const char *mn = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+    if (!mn || !sp_streq(mn, "Object") || scg_is_top_level(nt, parent, m)) continue;
+    int body = class_def_body(nt, m), bn = 0;
+    const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++)
+      if (nt_kind(nt, bs[i]) == NK_DefNode) return 1;
+  }
+  return 0;
+}
+
+/* Is BasicObject an ancestor of group g by its superclasses: through the program's classes, an alias
+   of one written `A = B`, to the builtin? */
+static int scg_qual_blank(const NodeTable *nt, const int *parent, const ScgQual *q, int g, int n0) {
+  for (int depth = 0; g >= 0 && depth < 32; depth++) {
+    int x = q->head[g];
+    while (x >= 0 && class_def_super(nt, x) < 0) x = q->next[x];
+    if (x < 0) return 0;
+    int sup = class_def_super(nt, x), scope = inh_scope_of(nt, parent, x);
+    g = scg_qual_resolve(nt, parent, q, scope, sup);
+    for (int hop = 0; g < 0 && hop < 8; hop++) {
+      const char *sn = scg_const_name(nt, sup);
+      if (!sn) return 0;
+      if (sp_streq(sn, "BasicObject")) return 1;
+      int w = 0;
+      while (w < n0 && !(nt_kind(nt, w) == NK_ConstantWriteNode && nt_str(nt, w, "name") &&
+                         sp_streq(nt_str(nt, w, "name"), sn))) w++;
+      if (w >= n0) return 0;
+      sup = nt_ref(nt, w, "value");
+      scope = inh_scope_of(nt, parent, w);
+      g = scg_qual_resolve(nt, parent, q, scope, sup);
+    }
+  }
+  return 0;
 }
 
 /* Where the lookup of `cname` from group `g` ends, as scg_named_lookup
@@ -50566,9 +50719,15 @@ static int scg_unlisted_names(const NodeTable *nt, const int *parent, int n0, Sp
       if (nm && nt_kind(nt, cp) == NK_ConstantReadNode) body = scg_statement_of(nt, parent, id);
     }
     else if (!ty || strncmp(ty, "Constant", 8) != 0 || k == NK_ConstantReadNode || k == NK_ConstantPathNode) continue;
-    else if (strncmp(ty, "ConstantPath", 12) == 0) {   /* (a write by path: never listed) */
+    else if (strncmp(ty, "ConstantPath", 12) == 0) {
       int tgt = nt_ref(nt, id, "target");
       if (tgt >= 0) nm = nt_str(nt, tgt, "name");
+      /* (a write by path is never listed, but for `::X =` and `Object::X =`: a scope does not reach Object's) */
+      int par = tgt >= 0 ? nt_ref(nt, tgt, "parent") : -1;
+      const char *pn = par >= 0 ? scg_const_name(nt, par) : NULL;
+      if ((k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode) && tgt >= 0 &&
+          (par < 0 || (nt_kind(nt, par) == NK_ConstantReadNode && pn && sp_streq(pn, "Object") &&
+                       !(scg_shadowed_at(nt, parent, id, "Object", n0) && scg_nested_object_used(nt, parent, n0))))) continue;
     }
     /* (the lookups read `X =` and `X ||=`; a target of a multiple assignment,
        a `for` or a rescue, and `&&=` or `+=`, are not listed) */
@@ -50783,8 +50942,18 @@ int desugar_self_const_get(Compiler *c) {
        reach: the reader reads it by the class's own path, `::Pipe::T`, which raises where the lexical read
        would find the top-level one -- where no builtin holds the name, which a builtin ancestor, Math's PI,
        could answer. The reader has a name of its own: const_get does reach the top level, by the other) */
+    /* (a class reaches Kernel's constants through Object, past its own ancestors) */
+    /* (Object's own is found ahead of Kernel's, and the path refuses it) */
+    if (cpath && found == 0 && class_def_is_class(nt, owner) &&
+        scg_module_defines(nt, parent, "Kernel", cname, n0) && !scg_object_defines(nt, parent, cname, n0) &&
+        !scg_qual_blank(nt, parent, &q, q.grp[owner], n0)) {
+      /* (Kernel's may not be written yet: the miss is the class's) */
+      char kname[260]; snprintf(kname, sizeof kname, "__spinel_cgk_%s", cname);
+      scg_add_def_body(nt, owner, cname, id, scg_calls_const_missing(nt, parent, &q, q.grp[owner]) ? 5 : 1, NULL, kname);
+      scg_add_def_body(nt, owner, cname, id, 7, "Kernel", mname);
+    }
     /* (a `self::` miss goes to the class's const_missing) */
-    if (listed && found == 0 && scg_calls_const_missing(nt, parent, &q, q.grp[owner]))
+    else if (listed && found == 0 && scg_calls_const_missing(nt, parent, &q, q.grp[owner]))
       scg_add_def_body(nt, owner, cname, id, 5, NULL, mname);
     else if (cpath && !others && found == 0 && q.qn[owner] && scg_bound_only_toplevel(nt, parent, cname, n0) &&
         builtin_owners_of_const(c, cname, bo, bt, 1, &brt) == 0 && !is_builtin_toplevel_const(cname)) {
