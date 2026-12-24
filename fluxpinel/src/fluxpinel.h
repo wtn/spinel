@@ -66,7 +66,7 @@ typedef struct {
                                  the constants of the body; NULL for owner */
   const FxNest *nest;       /* FX_M_DEF: the lexical scopes where the def is
                                  written; NULL for those of lexical (fx_frame_nest) */
-  int matches;                /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
+  int matches;                /* whether the body can set $~: 0 not known yet, 1 no, 2 yes, 3 by a call's arguments */
   unsigned gvar_gen;          /* fx_gvar_alias_gen when matches was computed */
   struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
   int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c) */
@@ -417,6 +417,7 @@ typedef struct {
   uint8_t ready;    /* dyn and fwd are set */
   uint8_t dyn;      /* fx_args_dynamic of the arguments */
   uint8_t fwd;      /* fx_has_forwarding of the arguments */
+  uint8_t lone;     /* the call can match by the value of its first argument (1), or by another value (2) (re.c) */
   int cls_id;       /* the class id of the last object of the program that
                        the call took as its receiver or self */
   int no_using;     /* L.nusing when no refinement was active at the call:
@@ -736,6 +737,9 @@ static sp_RbVal fx_re_nth(int n);
 static sp_RbVal fx_re_backref(const char *g);
 static sp_RbVal fx_re_match_write(FxFrame *f, const pm_match_write_node_t *w);
 static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf);
+static int fx_re_can_match(sp_RbVal v);
+static int fx_re_lone_call(const FxFrame *f, sp_sym sym, sp_RbVal recv, int argc, const sp_RbVal *argv);
+static int fx_re_lone_eqq(sp_RbVal v, sp_RbVal subject);
 static int fx_re_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
 

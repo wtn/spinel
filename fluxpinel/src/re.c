@@ -243,20 +243,68 @@ static sp_RbVal fx_re_match_write(FxFrame *f, const pm_match_write_node_t *w) {
   return v;
 }
 
-/* What a method body has, for its own registers: a Regexp literal or a
-   call of a method of the match family (hit), a search of a String with an
-   argument that can be a Regexp (search), a call of the block of the
-   method (yields). */
+/* What a method body has, for its own registers: whether something in it matches or reads a match (hit), or only a
+   call can match, by the value of an argument (lone). A === in the prelude or library of Fluxpinel (core), as in slice_before,
+   is one of the runtime, whose match is the caller's. */
 typedef struct {
-  int hit, search, yields, has_blk_param;
-  pm_constant_id_t blk_param;
-  uint32_t blk_depth;
+  const FxMethod *m;
+  int hit, lone, core;
 } FxReScan;
 
-/* Whether the argument node is a literal that is no Regexp. */
-static int fx_re_plain_literal(const pm_node_t *a) {
-  return PM_NODE_TYPE_P(a, PM_INTEGER_NODE) || PM_NODE_TYPE_P(a, PM_SYMBOL_NODE) || PM_NODE_TYPE_P(a, PM_STRING_NODE) ||
-         PM_NODE_TYPE_P(a, PM_RANGE_NODE) || PM_NODE_TYPE_P(a, PM_FLOAT_NODE);
+/* Whether the constant of node n is a class or a module, as the method m sees it now. */
+static int fx_re_class_const(const pm_node_t *n, const FxMethod *m) {
+  sp_RbVal v;
+  if (PM_NODE_TYPE_P(n, PM_CONSTANT_READ_NODE))
+    return fx_const_lookup_load(m->nest, m->lexical ? m->lexical : m->owner, fx_sym(((const pm_constant_read_node_t *)n)->name), &v, 0) &&
+           v.tag == SP_TAG_CLASS;
+  if (!PM_NODE_TYPE_P(n, PM_CONSTANT_PATH_NODE)) return 0;
+  /* (a path to a class goes over classes, and its last name is that of a class if it is no name in capitals) */
+  const pm_constant_path_node_t *c = (const pm_constant_path_node_t *)n;
+  if (c->parent && !fx_re_class_const(c->parent, m)) return 0;
+  for (const char *s = sp_sym_to_s(fx_sym(c->name)); *s; s++)
+    if (*s >= 'a' && *s <= 'z') return 1;
+  return 0;
+}
+
+/* Whether the node is no Regexp: a literal of another kind, or a class. */
+static int fx_re_plain(const pm_node_t *a, const FxMethod *m) {
+  switch (PM_NODE_TYPE(a)) {
+  case PM_INTEGER_NODE: case PM_SYMBOL_NODE: case PM_STRING_NODE: case PM_RANGE_NODE: case PM_FLOAT_NODE:
+  case PM_NIL_NODE: case PM_TRUE_NODE: case PM_FALSE_NODE: case PM_ARRAY_NODE: case PM_HASH_NODE:
+  case PM_INTERPOLATED_STRING_NODE: case PM_INTERPOLATED_SYMBOL_NODE: case PM_LAMBDA_NODE:
+    return 1;
+  default: return fx_re_class_const(a, m);
+  }
+}
+
+static int fx_re_first_plain(const pm_arguments_node_t *args, const FxMethod *m) {
+  return !args || !args->arguments.size || fx_re_plain(args->arguments.nodes[0], m);
+}
+
+static int fx_re_name_in(const char *s, const char *const *names) {
+  for (; *names; names++)
+    if (!strcmp(s, *names)) return 1;
+  return 0;
+}
+
+/* The methods that match whatever their arguments are, and those that do with a Regexp as the first one */
+static const char *const fx_re_matchers[] = { "=~", "!~", "match", "match?", "last_match", "scan", "gsub", "gsub!", "sub",
+                                              "sub!", "grep", "grep_v", "method", "public_method", "instance_method", NULL };
+static const char *const fx_re_searches[] = { "index", "rindex", "byteindex", "byterindex", "[]", "[]=", "slice", "slice!",
+                                              "partition", "rpartition", "any?", "all?", "none?", "one?", NULL };
+
+/* Whether s is the name of a method that can match */
+static int fx_re_matcher_name(const char *s) {
+  return fx_re_name_in(s, fx_re_matchers) || fx_re_name_in(s, fx_re_searches) || !strcmp(s, "===") || !strcmp(s, "start_with?") ||
+         !strcmp(s, "slice_before") || !strcmp(s, "slice_after");
+}
+
+/* The node of a method name: a Symbol literal tells now, another node when it runs. */
+static void fx_re_visit_name(const pm_node_t *n, FxReScan *sc) {
+  if (!n) return;
+  if (!PM_NODE_TYPE_P(n, PM_SYMBOL_NODE)) { sc->lone = 1; return; }
+  const pm_string_t *u = &((const pm_symbol_node_t *)n)->unescaped;
+  if (fx_re_matcher_name(sp_sprintf("%.*s", (int)pm_string_length(u), (const char *)pm_string_source(u)))) sc->hit = 1;
 }
 
 static int fx_re_is_match_gvar(const char *name) {
@@ -264,14 +312,33 @@ static int fx_re_is_match_gvar(const char *name) {
   return !strcmp(g, "$~") || !strcmp(g, "$&") || !strcmp(g, "$`") || !strcmp(g, "$'") || !strcmp(g, "$+");
 }
 
+static bool fx_re_visit(const pm_node_t *n, void *data);
+/* A pattern of case/in, => and in: a pinned value or a constant can be a Regexp. */
+static bool fx_re_visit_pattern(const pm_node_t *n, void *data) {
+  FxReScan *sc = data;
+  if (sc->hit) return false;
+  switch (PM_NODE_TYPE(n)) {
+  case PM_REGULAR_EXPRESSION_NODE: case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+    sc->hit = 1;
+    return false;
+  case PM_PINNED_VARIABLE_NODE:
+    sc->lone |= !sc->core;
+    return false;
+  case PM_PINNED_EXPRESSION_NODE:
+    sc->lone |= !sc->core;
+    pm_visit_child_nodes(n, fx_re_visit, sc);
+    return false;
+  case PM_CONSTANT_READ_NODE: case PM_CONSTANT_PATH_NODE:
+    if (!fx_re_class_const(n, sc->m)) sc->lone |= !sc->core;
+    return false;
+  default: return true;
+  }
+}
+
 /* Reads a node of a method body into the FxReScan data. A nested def has
-   its own frame. */
+   its own frame. A block or a lambda written in the body keeps its $~ in the
+   frame of the method, also when it runs after the method returns. */
 static bool fx_re_visit(const pm_node_t *n, void *data) {
-  static const char *const names[] = { "=~", "!~", "match", "match?", "last_match", "scan", "gsub", "gsub!", "sub",
-                                       "sub!", "grep", "grep_v", NULL };
-  /* the searches that set the registers for a Regexp alone */
-  static const char *const searches[] = { "index", "rindex", "byteindex", "byterindex", "[]", "slice", "slice!",
-                                          "partition", "rpartition", "start_with?", NULL };
   FxReScan *sc = data;
   if (sc->hit || PM_NODE_TYPE_P(n, PM_DEF_NODE)) return false;
   switch (PM_NODE_TYPE(n)) {
@@ -318,94 +385,128 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
       return false;
     }
     return true;
-  /* a block or a lambda written here keeps its $~ in this method's
-     frame, also when it runs after the method returns: a search in it
-     counts as a match */
-  case PM_BLOCK_NODE:
-  case PM_LAMBDA_NODE: {
-    FxReScan in = { 0, 0, 0, sc->has_blk_param, sc->blk_param, sc->blk_depth + 1 };
-    pm_visit_child_nodes(n, fx_re_visit, &in);
-    if (in.hit || in.search) sc->hit = 1;
-    sc->yields |= in.yields;
-    return false;
-  }
-  case PM_LOCAL_VARIABLE_READ_NODE: {
-    const pm_local_variable_read_node_t *lv = (const pm_local_variable_read_node_t *)n;
-    if (sc->blk_param && lv->name == sc->blk_param && lv->depth == sc->blk_depth) sc->yields = 1;
+  case PM_INDEX_OR_WRITE_NODE:
+    if (!fx_re_first_plain(((const pm_index_or_write_node_t *)n)->arguments, sc->m)) sc->lone = 1;
     return true;
-  }
-  case PM_LOCAL_VARIABLE_OR_WRITE_NODE: {
-    const pm_local_variable_or_write_node_t *lv = (const pm_local_variable_or_write_node_t *)n;
-    if (sc->blk_param && lv->name == sc->blk_param && lv->depth == sc->blk_depth) sc->yields = 1;
+  case PM_INDEX_AND_WRITE_NODE:
+    if (!fx_re_first_plain(((const pm_index_and_write_node_t *)n)->arguments, sc->m)) sc->lone = 1;
     return true;
-  }
-  case PM_LOCAL_VARIABLE_AND_WRITE_NODE: {
-    const pm_local_variable_and_write_node_t *lv = (const pm_local_variable_and_write_node_t *)n;
-    if (sc->blk_param && lv->name == sc->blk_param && lv->depth == sc->blk_depth) sc->yields = 1;
+  case PM_INDEX_OPERATOR_WRITE_NODE:
+    if (!fx_re_first_plain(((const pm_index_operator_write_node_t *)n)->arguments, sc->m)) sc->lone = 1;
     return true;
-  }
-  case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE: {
-    const pm_local_variable_operator_write_node_t *lv = (const pm_local_variable_operator_write_node_t *)n;
-    if (sc->blk_param && lv->name == sc->blk_param && lv->depth == sc->blk_depth) sc->yields = 1;
+  case PM_INDEX_TARGET_NODE:
+    if (!fx_re_first_plain(((const pm_index_target_node_t *)n)->arguments, sc->m)) sc->lone = 1;
     return true;
-  }
-  case PM_BLOCK_ARGUMENT_NODE:
-    if (!((const pm_block_argument_node_t *)n)->expression) sc->yields = 1;
-    return true;
-  /* a super gives the block of the method to the method above */
-  case PM_YIELD_NODE:
-  case PM_SUPER_NODE:
-  case PM_FORWARDING_SUPER_NODE:
-    sc->yields = 1;
-    return true;
-  case PM_CALL_NODE: {
-    const char *s = sp_sym_to_s(fx_sym(((const pm_call_node_t *)n)->name));
-    for (int i = 0; names[i]; i++)
-      if (!strcmp(s, names[i])) { sc->hit = 1; return false; }
-    if (sc->has_blk_param && (!strcmp(s, "binding") || !strcmp(s, "eval"))) sc->yields = 1;
-    /* an eval of the method's binding can match: the registers are the method's own */
-    if (!strcmp(s, "binding") && !((const pm_call_node_t *)n)->receiver && !((const pm_call_node_t *)n)->arguments) {
-      sc->hit = 1;
-      return false;
+  case PM_CASE_NODE: {
+    const pm_case_node_t *c = (const pm_case_node_t *)n;
+    for (size_t i = 0; c->predicate && i < c->conditions.size; i++) {
+      const pm_when_node_t *w = (const pm_when_node_t *)c->conditions.nodes[i];
+      for (size_t k = 0; k < w->conditions.size; k++)
+        if (!fx_re_plain(w->conditions.nodes[k], sc->m)) sc->lone |= !sc->core;
     }
+    return true;
+  }
+  case PM_IN_NODE:
+    fx_re_visit_pattern(((const pm_in_node_t *)n)->pattern, sc);
+    pm_visit_child_nodes(((const pm_in_node_t *)n)->pattern, fx_re_visit_pattern, sc);
+    return true;
+  case PM_MATCH_PREDICATE_NODE:
+    pm_visit_node(((const pm_match_predicate_node_t *)n)->pattern, fx_re_visit_pattern, sc);
+    return true;
+  case PM_MATCH_REQUIRED_NODE:
+    pm_visit_node(((const pm_match_required_node_t *)n)->pattern, fx_re_visit_pattern, sc);
+    return true;
+  case PM_BLOCK_ARGUMENT_NODE: {
+    const pm_node_t *e = ((const pm_block_argument_node_t *)n)->expression;
+    if (e && PM_NODE_TYPE_P(e, PM_SYMBOL_NODE)) fx_re_visit_name(e, sc);
+    return true;
+  }
+  case PM_CALL_NODE: {
+    const pm_call_node_t *c = (const pm_call_node_t *)n;
+    const char *s = sp_sym_to_s(fx_sym(c->name));
+    const pm_arguments_node_t *args = c->arguments;
+    const size_t na = args ? args->arguments.size : 0;
+    const int was = sc->lone;
+    sc->lone = 0;
+    if (fx_re_name_in(s, fx_re_matchers)) sc->hit = 1;
+    /* (the Enumerator of these matches after the call) */
+    else if (!strcmp(s, "slice_before") || !strcmp(s, "slice_after")) sc->hit = !fx_re_first_plain(args, sc->m);
+    /* an eval of the method's binding can match: the registers are the method's own */
+    else if (!strcmp(s, "binding")) sc->hit = !c->receiver && !na;
+    else if (!strcmp(s, "eval") || !strcmp(s, "instance_eval") || !strcmp(s, "class_eval") || !strcmp(s, "module_eval")) sc->hit = na > 0;
     /* a search whose first argument is a literal that is no Regexp sets
        nothing: a[0], h[:k], s.index("x"). start_with? takes a Regexp at
        any place. */
-    const pm_arguments_node_t *args = ((const pm_call_node_t *)n)->arguments;
-    size_t na = args ? args->arguments.size : 0, lits = 0;
-    int any = !strcmp(s, "start_with?");
-    while (lits < na && fx_re_plain_literal(args->arguments.nodes[lits])) lits++;
-    if (!na || (any ? lits == na : lits > 0)) return true;
-    for (int i = 0; searches[i]; i++)
-      if (!strcmp(s, searches[i])) sc->search = 1;
-    return true;
+    else if (fx_re_name_in(s, fx_re_searches)) sc->lone |= !fx_re_first_plain(args, sc->m);
+    else if (!strcmp(s, "===")) sc->lone |= !sc->core && na && c->receiver && !fx_re_plain(c->receiver, sc->m);
+    else if (!strcmp(s, "start_with?")) {
+      for (size_t i = 0; i < na; i++) sc->lone |= !fx_re_plain(args->arguments.nodes[i], sc->m);
+    } else if (!strcmp(s, "send") || !strcmp(s, "__send__") || !strcmp(s, "public_send"))
+      fx_re_visit_name(na ? args->arguments.nodes[0] : NULL, sc);
+    else if ((!strcmp(s, "inject") || !strcmp(s, "reduce")) && !c->block)
+      fx_re_visit_name(na ? args->arguments.nodes[na - 1] : NULL, sc);
+    if (sc->lone) fx_side(n)->call.lone = fx_re_name_in(s, fx_re_searches) ? 1 : 2;
+    sc->lone |= was;
+    return !sc->hit;
   }
   default:
     return true;
   }
 }
 
+static int fx_re_can_match(sp_RbVal v) { return fx_is_regexp(v) || fx_is_method_value(v); }
+
+/* Whether the call sym in a method of lone calls can match: by a Regexp or a Method, or by the name in a send. Nothing
+   in such a method reads a match, so the call alone gets registers of its own. */
+static __attribute__((noinline)) int fx_re_lone_call(const FxFrame *f, sp_sym sym, sp_RbVal recv, int argc, const sp_RbVal *argv) {
+  static sp_sym names[5];
+  static struct { sp_sym s; char known, yes; } seen[64];
+  if (!f->method || f->method->matches != 3) return 0;
+  if (fx_re_can_match(recv)) return 1;
+  for (int i = 0; i < argc; i++)
+    if (argv[i].tag == SP_TAG_OBJ && fx_re_can_match(argv[i])) return 1;
+  if (!argc) return 0;
+  if (!names[0]) {
+    static const char *const text[] = { "send", "__send__", "public_send", "inject", "reduce" };
+    for (int i = 4; i >= 0; i--) names[i] = sp_sym_intern(text[i]);
+  }
+  int at = 0;
+  while (at < 5 && sym != names[at]) at++;
+  if (at == 5) return 0;
+  const sp_RbVal n = argv[at < 3 ? 0 : argc - 1];
+  if (n.tag != SP_TAG_SYM) return fx_is_string(n) && fx_re_matcher_name(sp_poly_to_s(n));
+  const sp_sym s = (sp_sym)n.v.i;
+  const int k = (int)((unsigned)s % 64);
+  if (!seen[k].known || seen[k].s != s) {
+    seen[k].yes = (char)fx_re_matcher_name(sp_sym_to_s(s));
+    seen[k].s = s;
+    seen[k].known = 1;
+  }
+  return seen[k].yes;
+}
+
+/* v === subject in a method of lone calls, in registers of its own */
+static __attribute__((noinline)) int fx_re_lone_eqq(sp_RbVal v, sp_RbVal subject) {
+  sp_re_frame rf;
+  sp_re_frame_push_fresh(&rf);
+  const int hit = sp_poly_truthy(fx_send(v, "===", 1, &subject));
+  sp_re_frame_pop(&rf);
+  return hit;
+}
+
 /* Saves the registers into rf and clears them when the method m can match or
    read match registers. Answers whether it did; the caller then calls
-   sp_re_frame_pop. A method that can call its block gets no frame for a search
-   alone: the registers that the block sets are those of the caller, and the
-   frame drops them. */
+   sp_re_frame_pop. A block of the caller runs in the caller's registers. */
 static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf) {
   FxMethod *w = (FxMethod *)m;
   if (!w->matches || w->gvar_gen != fx_gvar_alias_gen) {
-    FxReScan sc = { 0, 0, 0, 0, PM_CONSTANT_ID_UNSET, 0 };
-    const pm_parameters_node_t *ps = m->def->parameters;
-    if (ps) {
-      if (ps->keyword_rest && PM_NODE_TYPE_P(ps->keyword_rest, PM_FORWARDING_PARAMETER_NODE)) sc.yields = 1;
-      if (ps->block) {
-        sc.has_blk_param = 1;
-        sc.blk_param = ps->block->name;
-      }
-    }
+    static const char core[] = FX_LIB_DIR "/fluxpinel/";
+    const char *path = fx_source_of((const pm_node_t *)m->def)->path;
+    FxReScan sc = { m, 0, 0, path && (!strncmp(path, core, sizeof core - 1) || !strncmp(path, "<internal:", 10)) };
     if (m->def->body) pm_visit_child_nodes(m->def->body, fx_re_visit, &sc);
     if (m->def->parameters) pm_visit_child_nodes((const pm_node_t *)m->def->parameters, fx_re_visit, &sc);
     w->gvar_gen = fx_gvar_alias_gen;
-    w->matches = sc.hit || (sc.search && !sc.yields) ? 2 : 1;
+    w->matches = sc.hit ? 2 : sc.lone ? 3 : 1;
   }
   if (w->matches != 2) return 0;
   sp_re_frame_push_fresh(rf);

@@ -2080,6 +2080,10 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
      it is cleared after the call, before its address can be reused */
   L.kwhash = kw;
   f->fs->tr[f->depth].at = (const pm_node_t *)c;   /* the line of this frame in a backtrace */
+  /* match registers of its own for a call that can match in a method that reads no match */
+  sp_re_frame *rf = NULL;
+  if (SP_UNLIKELY(cc->lone) && (cc->lone == 2 || (argc && argv[0].tag == SP_TAG_OBJ)) && fx_re_lone_call(f, sym, recv, argc, argv))
+    sp_re_frame_push_fresh(rf = alloca(sizeof *rf));
   sp_RbVal v;
   /* require_relative and __dir__ answer from the file of the call, unless
      the program defines its own */
@@ -2102,6 +2106,7 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
     else v = fx_send_v(recv, name, argc, argv, blk, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self);
   }
   L.kwhash = NULL;
+  if (rf) sp_re_frame_pop(rf);
   v = fx_catch_break(f, outer, &lit, v);
   if (!c->receiver) return v;
   /* `obj.x = v` answers v, whatever x= returns */
@@ -3306,9 +3311,10 @@ static sp_RbVal fx_for(FxFrame *f, const pm_for_node_t *n) {
 
 /* Whether the value v of a when clause takes the subject: v === subject,
    or v itself for a case with no subject. */
-static int fx_when_hit(sp_RbVal v, const sp_RbVal *subject) {
+static int fx_when_hit(const FxFrame *f, sp_RbVal v, const sp_RbVal *subject) {
   if (!subject) return sp_poly_truthy(v);
   sp_RbVal s = *subject, out;
+  if (v.tag == SP_TAG_OBJ && f->method && f->method->matches == 3 && fx_re_can_match(v)) return fx_re_lone_eqq(v, s);
   if (fx_fast_eqq(v, s, &out)) return sp_poly_truthy(out);
   return sp_poly_truthy(fx_send(v, "===", 1, &s));
 }
@@ -3336,11 +3342,11 @@ static sp_RbVal fx_case(FxFrame *f, const pm_case_node_t *c) {
         v = fx_eval(f, ((const pm_splat_node_t *)cn)->expression);
         if (L.ctl != FX_CTL_NONE) return sp_box_nil();
         fx_spread(list, v);
-        for (sp_int k = 0; k < list->len && !hit; k++) hit = fx_when_hit(list->data[k], sp);
+        for (sp_int k = 0; k < list->len && !hit; k++) hit = fx_when_hit(f, list->data[k], sp);
       } else {
         v = fx_eval(f, cn);
         if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-        hit = fx_when_hit(v, sp);
+        hit = fx_when_hit(f, v, sp);
       }
       if (hit) return fx_eval_stmts(f, w->statements);
     }
@@ -3392,7 +3398,8 @@ static int fx_pat_value(FxFrame *f, FxPat *p, const pm_node_t *n, sp_RbVal v) {
   if (L.ctl != FX_CTL_NONE) return 0;
   SP_GC_ROOT_RBVAL(pv);
   sp_RbVal arg = v;
-  if (sp_poly_truthy(fx_send(pv, "===", 1, &arg))) return 1;
+  if (f->method && f->method->matches == 3 && fx_re_can_match(pv) ? fx_re_lone_eqq(pv, arg) : sp_poly_truthy(fx_send(pv, "===", 1, &arg)))
+    return 1;
   if (!p->want) return 0;
   const char *a = sp_poly_inspect(pv);
   SP_GC_ROOT(a);
@@ -4345,6 +4352,16 @@ static sp_RbVal fx_call_op_write(FxFrame *f, const pm_call_operator_write_node_t
   return nv;
 }
 
+/* x[...] and x[...] = v of an assignment */
+static sp_RbVal fx_index_send(const FxFrame *f, sp_RbVal recv, const char *name, int argc, sp_RbVal *argv) {
+  if (argc == 0 || argv[0].tag != SP_TAG_OBJ || !fx_re_lone_call(f, fx_name_sym(name), recv, argc, argv)) return fx_send(recv, name, argc, argv);
+  sp_re_frame rf;
+  sp_re_frame_push_fresh(&rf);
+  sp_RbVal v = fx_send(recv, name, argc, argv);
+  sp_re_frame_pop(&rf);
+  return v;
+}
+
 static sp_RbVal fx_index_op_write(FxFrame *f, const pm_index_operator_write_node_t *n) {
   SP_GC_SAVE();
   if (n->block) fx_unsupported((const pm_node_t *)n, "block");
@@ -4360,14 +4377,14 @@ static sp_RbVal fx_index_op_write(FxFrame *f, const pm_index_operator_write_node
     aset = sp_sym_intern("[]=");
   }
   sp_RbVal cur;
-  if (!fx_fast_call(recv, aref, argc, argv, &cur)) cur = fx_send(recv, "[]", argc, argv);
+  if (!fx_fast_call(recv, aref, argc, argv, &cur)) cur = fx_index_send(f, recv, "[]", argc, argv);
   SP_GC_ROOT_RBVAL(cur);
   sp_RbVal v = fx_eval(f, n->value);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   argv[argc] = fx_op(cur, n->binary_operator, v);
   _sp_gc_root_push((void **)((uintptr_t)&argv[argc] | (uintptr_t)1));
   sp_RbVal set;
-  if (!fx_fast_call(recv, aset, argc + 1, argv, &set)) fx_send(recv, "[]=", argc + 1, argv);
+  if (!fx_fast_call(recv, aset, argc + 1, argv, &set)) fx_index_send(f, recv, "[]=", argc + 1, argv);
   return argv[argc];
 }
 
@@ -4503,7 +4520,7 @@ static void fx_mw_assign(FxFrame *f, const pm_node_t *t, sp_RbVal v, sp_PolyArra
     sp_RbVal argv[argc + 1];
     for (sp_int i = 0; i < argc; i++) argv[i] = sp_poly_arr_get(args, i);
     argv[argc] = v;
-    fx_send(recv, "[]=", (int)argc + 1, argv);
+    fx_index_send(f, recv, "[]=", (int)argc + 1, argv);
     return;
   }
   case PM_MULTI_TARGET_NODE: {
@@ -4659,12 +4676,12 @@ static sp_RbVal fx_index_logic_write(FxFrame *f, const pm_node_t *n) {
   int argc = fx_argc(args);
   sp_RbVal argv[argc + 1];
   if (!fx_args(f, args, argc, argv)) return sp_box_nil();
-  sp_RbVal cur = fx_send(recv, "[]", argc, argv);
+  sp_RbVal cur = fx_index_send(f, recv, "[]", argc, argv);
   if (sp_poly_truthy(cur) == is_or) return cur;
   argv[argc] = fx_eval(f, value);
   _sp_gc_root_push((void **)((uintptr_t)&argv[argc] | (uintptr_t)1));
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-  fx_send(recv, "[]=", argc + 1, argv);
+  fx_index_send(f, recv, "[]=", argc + 1, argv);
   return argv[argc];
 }
 
