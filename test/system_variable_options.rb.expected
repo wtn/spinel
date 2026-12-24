@@ -1,0 +1,28 @@
+err
+true
+"out\n"
+true
+"out\nerr\n"
+true
+"tail\n"
+true
+"in\n"
+"cyclic child fd redirection from 2"
+"cyclic child fd redirection from 1"
+"cyclic child fd redirection from 2"
+"cyclic child fd redirection from 3"
+"cyclic child fd redirection from 1"
+"cyclic child fd redirection from 2"
+a word
+true
+"TypeError: no implicit conversion of Array into String"
+"TypeError: no implicit conversion of nil into String"
+"TypeError: no implicit conversion of Float into String"
+"TypeError: no implicit conversion of true into String"
+"TypeError: no implicit conversion of Integer into String"
+"TypeError: no implicit conversion of nil into String"
+"TypeError: no implicit conversion of true into String"
+"ArgumentError: wrong first argument"
+"ArgumentError: wrong exec option symbol: zork"
+"ArgumentError: wrong exec option symbol: zork"
+"TypeError: no implicit conversion of Hash into String"

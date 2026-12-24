@@ -10030,7 +10030,12 @@ static int lower_args_fit(const NodeTable *nt, int call, int lo, int hi, unsigne
   if ((flags & LR_HAS_RECV) && nt_ref(nt, call, "receiver") < 0) return 0;
   if ((flags & LR_NO_ARGS) && a >= 0) return 0;
   if ((flags & LR_KWHASH) && nt_argv_kwh(nt, av, an) < 0 &&
-      !(an >= 2 && nt_kind(nt, av[an - 1]) == NK_HashNode)) return 0;
+      !(an >= 2 && nt_kind(nt, av[an - 1]) == NK_HashNode)) {
+    NodeKind lk = an >= 2 ? nt_kind(nt, av[an - 1]) : NK_NilNode;
+    if (!(flags & LR_SPLAT_OPTS) || !nt_argv_has_splat(nt, av, an) ||
+        (lk != NK_LocalVariableReadNode && lk != NK_InstanceVariableReadNode && lk != NK_GlobalVariableReadNode &&
+         lk != NK_ConstantReadNode)) return 0;
+  }
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if ((flags & (LR_NO_SPLAT | LR_PLAIN_ARGS)) && k == NK_SplatNode) return 0;

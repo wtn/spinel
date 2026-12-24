@@ -8,7 +8,18 @@
 # raises the spawn's Errno instead of nil and a RuntimeError for a failed
 # status.
 def __sp_system_spawn(*args)
-  opts = args.size >= 2 && args.last.is_a?(Hash) ? args.pop.dup : {}
+  # (with no options Hash the call is the plain system, whose errors are CRuby's: a splat call's last variable may hold
+  # any object. The last argument stays apart from the splat, as the call had it; a variable there would be lowered
+  # again)
+  return system(*args[0...-1], args[-1]) unless args.size >= 2 && args.last.is_a?(Hash)
+  opts = args.pop.dup
+  # (a second Hash after the environment is no command)
+  raise TypeError, "no implicit conversion of Hash into String" if args[0].is_a?(Hash) && args[1].is_a?(Hash)
+  opts.each_key do |k|
+    next unless k.is_a?(Symbol)
+    next if %i[in out err pgroup new_pgroup umask unsetenv_others close_others chdir uid gid exception].include?(k)
+    raise ArgumentError, "wrong exec option symbol: #{k}" unless k.to_s.start_with?("rlimit_")
+  end
   raise_on = opts.delete(:exception)
   pid = begin
     Process.spawn(*args, opts)

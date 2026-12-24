@@ -4985,7 +4985,14 @@ static int sp_pm_args_fit(const pm_call_node_t *c, int lo, int hi, unsigned flag
     if ((flags & (LR_NO_SPLAT | LR_PLAIN_ARGS)) && k == PM_SPLAT_NODE) return 0;
     if ((flags & LR_PLAIN_ARGS) && (k == PM_KEYWORD_HASH_NODE || k == PM_BLOCK_ARGUMENT_NODE)) return 0;
   }
-  if ((flags & LR_KWHASH) && !kwh) return 0;
+  if ((flags & LR_KWHASH) && !kwh) {
+    int splat = 0;
+    for (int i = 0; i < an; i++) splat |= PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE;
+    pm_node_type_t lk = an >= 2 ? PM_NODE_TYPE(args->nodes[an - 1]) : PM_NIL_NODE;
+    if (!(flags & LR_SPLAT_OPTS) || !splat ||
+        (lk != PM_LOCAL_VARIABLE_READ_NODE && lk != PM_INSTANCE_VARIABLE_READ_NODE &&
+         lk != PM_GLOBAL_VARIABLE_READ_NODE && lk != PM_CONSTANT_READ_NODE)) return 0;
+  }
   if ((flags & LR_BREAKS) && !sp_pm_block_breaks(((const pm_block_node_t *)blk)->body)) return 0;
   return 1;
 }
