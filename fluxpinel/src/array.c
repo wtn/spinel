@@ -516,12 +516,14 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
    NULL: the runtime asks whether the class has the method. */
 static FxMethod *fx_hook_method(sp_RbVal v, const char *name) {
   if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE) return NULL;
-  FxClass *k = fx_class_by_id(v.cls_id);
+  FxClass *k = fx_singletons ? fx_singleton_of(v, 0) : NULL;
+  if (!k) k = fx_class_by_id(v.cls_id);
   return k ? fx_find_method(k, sp_sym_intern(name)) : NULL;
 }
 
 /* a <=> b, for sort, min, max and their kin with no block. With no <=> in
    the program, the default of Object: 0 for the same object, else nil. */
+static sp_RbVal fx_class_cmp_int(sp_RbVal c);
 static sp_int fx_hook_cmp_u(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
   FxMethod *m = fx_hook_method(a, "<=>");
   *comparable = !m && a.tag == b.tag && a.v.p == b.v.p;
@@ -535,9 +537,9 @@ static sp_int fx_hook_cmp_u(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
   if (!m || !a.v.p) return 0;
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
-  sp_RbVal c = fx_invoke(m, a, 1, &b);
+  sp_RbVal c = fx_class_cmp_int(fx_invoke(m, a, 1, &b));
   *comparable = c.tag == SP_TAG_INT;
-  return *comparable ? (c.v.i > 0) - (c.v.i < 0) : 0;
+  return *comparable ? c.v.i : 0;
 }
 
 static sp_int fx_hook_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
@@ -729,6 +731,7 @@ static sp_RbVal fx_hook_class_cmp(sp_RbVal a, sp_RbVal b) {
   return r;
 }
 
+static const char *fx_conv_name(sp_RbVal v);   /* iter.c */
 /* to_path, for a path argument (sp_poly_arg_path): NULL for a class with
    no to_path, which then takes to_str. */
 static const char *fx_hook_to_path_u(int cls_id, void *p) {
@@ -737,11 +740,7 @@ static const char *fx_hook_to_path_u(int cls_id, void *p) {
   if (!m) return NULL;
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal s = fx_invoke(m, v, 0, NULL);
-  if (!fx_is_string(s)) {
-    const char *cn = sp_poly_class_name(v);
-    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to String (%s#to_path gives %s)", cn, cn,
-                                         sp_poly_class_name(s)));
-  }
+  if (!fx_is_string(s)) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", fx_conv_name(s)));
   return sp_poly_recv_s(s, "to_path");
 }
 

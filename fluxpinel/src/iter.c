@@ -195,7 +195,7 @@ static sp_RbVal fx_pair(sp_RbVal a, sp_RbVal b) {
 static sp_int fx_cmp(sp_RbVal a, sp_RbVal b) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
-  sp_RbVal c = fx_send(a, "<=>", 1, &b);
+  sp_RbVal c = fx_class_cmp_int(fx_send(a, "<=>", 1, &b));
   if (c.tag != SP_TAG_INT) fx_cmp_failed(a, b);
   return c.v.i;
 }
@@ -1690,7 +1690,7 @@ static int fx_is_orange(sp_RbVal r) {
 
 /* a <=> b as -1, 0 or 1, or 2 when they do not compare */
 static int fx_orange_cmp(sp_RbVal a, sp_RbVal b) {
-  sp_RbVal c = fx_send(a, "<=>", 1, &b);
+  sp_RbVal c = fx_class_cmp_int(fx_send(a, "<=>", 1, &b));
   if (c.tag != SP_TAG_INT) return 2;
   return c.v.i < 0 ? -1 : c.v.i > 0;
 }
@@ -3505,7 +3505,7 @@ static int fx_is_overlap_range(sp_RbVal v) {
 
 /* a <=> b as -1, 0 or 1, or 2 when they do not compare */
 static int fx_range_cmp(sp_RbVal a, sp_RbVal b) {
-  sp_RbVal c = fx_send(a, "<=>", 1, &b);
+  sp_RbVal c = fx_class_cmp_int(fx_send(a, "<=>", 1, &b));
   if (c.tag != SP_TAG_INT) return 2;
   return c.v.i < 0 ? -1 : c.v.i > 0;
 }
