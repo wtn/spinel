@@ -82,6 +82,71 @@ static int fx_thread_stream(const char *key, sp_RbVal *out) {
   return out->tag != SP_TAG_NIL;
 }
 
+/* Sets the slot of the global s, a new one if it has none. */
+static void fx_gvar_put(sp_sym s, sp_RbVal v) {
+  FxConst *g = fx_gvar_slot(s);
+  if (g) { g->value = v; return; }
+  if (L.nglobals == L.globals_cap) {
+    L.globals_cap = L.globals_cap ? L.globals_cap * 2 : 16;
+    L.globals = realloc(L.globals, sizeof *L.globals * (size_t)L.globals_cap);
+  }
+  L.globals[L.nglobals++] = (FxConst){ s, v };
+}
+
+/* $LOAD_PATH as the program has it: an Array that holds any object, a
+   Pathname too, where the one of the runtime holds Strings alone. The first
+   read makes it, and it stays in the slot of the variable. */
+static sp_RbVal fx_load_path_array(void) {
+  const sp_StrArray *lp = sp_get_load_path();
+  sp_PolyArray *a = sp_PolyArray_new();
+  sp_RbVal v = sp_box_poly_array(a);
+  SP_GC_ROOT_RBVAL(v);
+  for (sp_int i = 0; i < lp->len; i++) {
+    const char *dir = sp_StrArray_get(lp, i);
+    sp_PolyArray_push(a, dir ? sp_box_str_new(sp_str_dup(dir)) : sp_box_nil());
+  }
+  fx_gvar_put(sp_sym_intern("$LOAD_PATH"), v);
+  return v;
+}
+
+/* The directories of $LOAD_PATH for a require: the Strings of the runtime,
+   brought to what the Array of the program holds now, an object by its
+   to_path. */
+static sp_StrArray *fx_load_path(void) {
+  sp_StrArray *lp = sp_get_load_path();
+  const FxConst *g = fx_gvar_slot(sp_sym_intern("$LOAD_PATH"));
+  if (!g) return lp;
+  const sp_PolyArray *a = sp_poly_as_poly_array(g->value);
+  int same = a->len == lp->len;
+  for (sp_int i = 0; same && i < a->len; i++) {
+    const sp_RbVal v = sp_PolyArray_get(a, i);
+    const char *dir = sp_StrArray_get(lp, i);
+    same = fx_is_string(v) && dir && !strcmp(sp_poly_arg_path(v), dir);
+  }
+  if (same) return lp;
+  sp_StrArray *now = sp_StrArray_new();
+  SP_GC_ROOT(now);
+  for (sp_int i = 0; i < a->len; i++) fx_strs_push(now, sp_str_dup(sp_poly_arg_path(sp_PolyArray_get(a, i))));
+  lp->len = 0;
+  for (sp_int i = 0; i < now->len; i++) fx_strs_push(lp, sp_StrArray_get(now, i));
+  return lp;
+}
+
+/* A directory that Fluxpinel adds to $LOAD_PATH, at index at, or at the end for -1 */
+static void fx_load_path_put(const char *dir, int at) {
+  SP_GC_ROOT_STR(dir);
+  sp_StrArray *lp = fx_load_path();
+  if (at < 0) fx_strs_push(lp, dir);
+  else fx_strs_insert(lp, at, dir);
+  const FxConst *g = fx_gvar_slot(sp_sym_intern("$LOAD_PATH"));
+  if (!g) return;
+  sp_RbVal v = sp_box_str_new(sp_str_dup(dir));
+  SP_GC_ROOT_RBVAL(v);
+  sp_PolyArray *a = sp_poly_as_poly_array(g->value);
+  if (at < 0) sp_PolyArray_push(a, v);
+  else sp_PolyArray_insert(a, at, v);
+}
+
 static sp_RbVal fx_gvar_get(const char *name) {
   name = fx_gvar_canon(name);
   sp_RbVal ts;
@@ -100,7 +165,7 @@ static sp_RbVal fx_gvar_get(const char *name) {
   if (FX_IS("$~")) return fx_re_last();
   if (FX_IS("$$")) return sp_box_int((sp_int)getpid());
   if (FX_IS("$0")) return fx_new_string((const uint8_t *)L.path, strlen(L.path));
-  if (FX_IS("$LOAD_PATH")) return sp_box_nullable_obj((void *)sp_get_load_path(), SP_BUILTIN_STR_ARRAY);
+  if (FX_IS("$LOAD_PATH")) return fx_load_path_array();
   if (FX_IS("$LOADED_FEATURES"))
     return sp_box_nullable_obj((void *)sp_get_loaded_features(), SP_BUILTIN_STR_ARRAY);
   if (FX_IS("$VERBOSE") || FX_IS("$DEBUG")) return sp_box_bool(0);
@@ -140,14 +205,7 @@ static void fx_gvar_set(const char *name, sp_RbVal v) {
     sp_raise_cls("TypeError", sp_sprintf("%s must have write method, %s given", name,
                                          v.tag == SP_TAG_NIL ? "NilClass" : sp_poly_class_name(v)));
   if (FX_IS("$~")) { fx_re_set_last(v); return; }
-  sp_sym s = sp_sym_intern(name);
-  FxConst *g = fx_gvar_slot(s);
-  if (g) { g->value = v; return; }
-  if (L.nglobals == L.globals_cap) {
-    L.globals_cap = L.globals_cap ? L.globals_cap * 2 : 16;
-    L.globals = realloc(L.globals, sizeof *L.globals * (size_t)L.globals_cap);
-  }
-  L.globals[L.nglobals++] = (FxConst){ s, v };
+  fx_gvar_put(sp_sym_intern(name), v);
 }
 
 /* The object that Kernel#puts writes to, when the thread has a $stdout of

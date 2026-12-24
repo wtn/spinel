@@ -1199,6 +1199,15 @@ static int fx_lib_in(const char *name, const char *const *list) {
    of the program), as a new realpath; NULL for none. A directory can be
    one of the binary: an executable of xpin build has the directories of
    its packages in the table. */
+/* $LOAD_PATH for the feature name. One that is in Ruby itself is there without a look at the entries, so a bad one
+   does not raise for it. */
+static sp_StrArray *fx_load_path_for(const char *name) {
+  static const char *const own[] = { "set", "set.rb", "thread", "thread.rb", "enumerator.so", "rational.so", "complex.so",
+                                     "fiber.so", "ruby2_keywords.rb", NULL };
+  for (int i = 0; own[i]; i++)
+    if (!strcmp(name, own[i])) return sp_get_load_path();
+  return fx_load_path();
+}
 static char *fx_load_path_find_as(const char *name, char **feature);
 static char *fx_load_path_find(const char *name) { return fx_load_path_find_as(name, NULL); }
 
@@ -1206,7 +1215,7 @@ static char *fx_load_path_find(const char *name) { return fx_load_path_find_as(n
    the real path of its directory of $LOAD_PATH and the name, a link in
    the name kept (a malloc copy) */
 static char *fx_load_path_find_as(const char *name, char **feature) {
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = fx_load_path_for(name);
   size_t nl = strlen(name);
   int rb = nl > 3 && !strcmp(name + nl - 3, ".rb");
   for (sp_int i = 0; i < lp->len; i++) {
@@ -1449,7 +1458,7 @@ static int fx_gem_known(const char *name) {
   if (!strcmp(name, "sqlite3")) return 1;
   /* a gem that is on $LOAD_PATH already, from its directory gems/NAME-VERSION */
   size_t n = strlen(name);
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = fx_load_path_for(name);
   for (sp_int i = 0; n && lp && i < lp->len; i++)
     for (const char *p = sp_StrArray_get(lp, i); p && (p = strstr(p, "/gems/")) != NULL; p++)
       if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
@@ -1589,7 +1598,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
   }
   const char *gem = fx_gem_lib_find(name);
   if (gem) {
-    fx_strs_push(sp_get_load_path(), gem);
+    fx_load_path_put(gem, -1);
     found = fx_load_path_find(name);
     if (found) {
       if (!fx_load_once_as(found, NULL, NULL, name)) return sp_box_bool(0);
@@ -1644,7 +1653,7 @@ static int fx_autoload_provided(const char *path) {
   if (feats) fx_feats_seen(feats);
   size_t nl = strlen(path);
   int rb = nl > 3 && !strcmp(path + nl - 3, ".rb");
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = fx_load_path_for(path);
   for (sp_int i = 0; lp && i < lp->len; i++) {
     if (!sp_StrArray_get(lp, i)) continue;
     /* a directory of $LOAD_PATH is read by its real path, as CRuby does */
