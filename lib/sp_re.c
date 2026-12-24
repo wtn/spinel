@@ -110,6 +110,10 @@ int sp_re_no_last_match(void) {
 }
 /* $~ as a first-class MatchData: build it lazily from the TLS match
    registers (NULL when the last match failed / none ran). */
+/* NoMethodError for a method of `$~` where the last match failed */
+void sp_re_need_last_match(const char *meth) {
+  if (!sp_re_last_str || sp_re_last_ncap <= 0 || sp_re_caps[0] < 0) sp_nil_recv(meth);
+}
 sp_MatchData *sp_re_last_matchdata(void) {
   if (!sp_re_last_str || sp_re_last_ncap <= 0 || sp_re_caps[0] < 0) return NULL;
   if (sp_re_last_lit && sp_re_match_str) {

@@ -32205,8 +32205,10 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       /* (a key that allocates runs after the MatchData is read, which it
          holds rooted: `$~[(s.dup; "x")]`) */
       int tm = subtree_may_allocate(c, argv[0]) ? ++g_tmp : 0;
-      if (tm) buf_printf(b, "({ sp_MatchData *_t%d = sp_re_last_matchdata(); SP_GC_ROOT(_t%d); sp_MatchData_aref_name(_t%d, ", tm, tm, tm);
-      else buf_puts(b, "sp_MatchData_aref_name(sp_re_last_matchdata(), ");
+      const char *md = cplan_nil_program_answers(c, "[]") ? "sp_re_last_matchdata()"
+                     : "(sp_MatchData *)sp_nil_recv_named(sp_re_last_matchdata(), \"[]\")";
+      if (tm) buf_printf(b, "({ sp_MatchData *_t%d = %s; SP_GC_ROOT(_t%d); sp_MatchData_aref_name(_t%d, ", tm, md, tm, tm);
+      else buf_printf(b, "sp_MatchData_aref_name(%s, ", md);
       if (repr_as_ty(c, argv[0]) == TY_SYMBOL) {
         buf_puts(b, "sp_sym_to_s("); emit_expr(c, argv[0], b); buf_puts(b, ")");
       }
@@ -32214,13 +32216,16 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       buf_puts(b, tm ? "); })" : ")");
       return;
     }
+    const char *need = recv_is_tilde && sp_streq(name, "[]") && cplan_nil_program_answers(c, "[]")
+                     ? "" : "sp_re_need_last_match(\"[]\"); ";
     if (recv_is_tilde && sp_streq(name, "[]") && argc == 1 && repr_as_ty(c, argv[0]) == TY_POLY) {
-      buf_puts(b, "sp_re_last_group_v("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      buf_puts(b, "({ sp_RbVal _mk = "); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; %ssp_re_last_group_v(_mk); })", need);
       return;
     }
     if (recv_is_tilde && sp_streq(name, "[]") && argc == 1) {
       buf_puts(b, "({ sp_int _mi = "); emit_int_expr(c, argv[0], b);
-      buf_puts(b, "; _mi = sp_re_group_nth(_mi); _mi == 0 ? sp_re_match_str : (_mi >= 1 && _mi <= 9 ? sp_re_captures[_mi] : (const char *)0); })");
+      buf_printf(b, "; %s_mi = sp_re_group_nth(_mi); _mi == 0 ? sp_re_match_str : (_mi >= 1 && _mi <= 9 ? sp_re_captures[_mi] : (const char *)0); })", need);
       return;
     }
     /* $~'s MatchData face over the match registers: pre/post_match and to_s

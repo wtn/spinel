@@ -14098,6 +14098,17 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
        inside MatchData or inside safe-navigation's non-NULL branch) */
     if (!g_arm.builtin_arm && emit_call_reopen_arms(c, id, b, nt, name, recv, TY_MATCHDATA)) return 1;
     Buf rs = expr_buf(c, recv);
+    /* a nil MatchData ($~ after a failed match) has none of MatchData's own
+       methods; nil's (to_a, to_s, inspect) answer below */
+    static const char *const own[] = { "[]", "pre_match", "post_match", "captures", "names", "named_captures",
+      "size", "length", "begin", "end", "offset", "byteoffset", "string", "regexp", "values_at", "deconstruct",
+      "deconstruct_keys", "match", "match_length", NULL };
+    if (str_in(name, own) && !cplan_nil_program_answers(c, name)) {
+      Buf w = {0};
+      buf_printf(&w, "((sp_MatchData *)sp_nil_recv_named(%s, \"%s\"))", rs.p ? rs.p : "NULL", name);
+      free(rs.p);
+      rs = w;
+    }
     const char *r = rs.p ? rs.p : "";
     /* the plain readers: builtin-op rows (builtin_ops.c) */
     if (emit_builtin_op_text(c, id, recv, rt, name, r, b)) ;

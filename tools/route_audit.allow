@@ -293,6 +293,7 @@ src/analyze.c noarg_link_singleton_defs comp_method_in_chain the `__noarg` sibli
 src/compiler.c comp_time_reopen_defines whether the program's reopen of Time defines a name, so a Time subclass's call of it is not taken for Time's in-place conversion or copy
 src/analyze.c rms_builtin_receiver whether a fold's receiver class defines reduce/inject itself, so the fold is the builtin's
 src/call_plan.c cplan_class_value_builtin_answers whether a reopened Class or Module defines a Module method's name, so the builtin answers a class value
+src/call_plan.c cplan_nil_program_answers comp_method_in_chain whether the program gives nil a method of the name: no call target is asked
 src/codegen_call.c root_reopen_defines_own whether a reopening of Object, Kernel or BasicObject defines a name itself, for respond_to?
 src/codegen_call.c bool_side_responds whether true's or false's class defines a name itself, for respond_to?
 src/compiler.c comp_super_site =nm a proc-form clone supers as its owner's proc-form clone, by its name

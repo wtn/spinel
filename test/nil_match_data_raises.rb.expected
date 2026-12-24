@@ -1,0 +1,30 @@
+undefined method '[]' for nil
+undefined method '[]' for nil
+undefined method '[]' for nil
+undefined method '[]' for nil
+undefined method '[]' for nil
+undefined method '[]' for nil
+undefined method '[]' for nil
+undefined method 'pre_match' for nil
+undefined method 'captures' for nil
+undefined method 'names' for nil
+undefined method 'named_captures' for nil
+undefined method 'size' for nil
+undefined method 'length' for nil
+undefined method 'begin' for nil
+undefined method 'end' for nil
+undefined method 'offset' for nil
+undefined method 'string' for nil
+undefined method 'regexp' for nil
+undefined method 'values_at' for nil
+undefined method '[]' for nil
+[]
+""
+"nil"
+true
+nil
+[nil, nil, nil]
+"b"
+"b"
+"b"
+["a", ["b"], 2, 1, ["b"]]

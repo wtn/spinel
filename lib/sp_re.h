@@ -136,6 +136,7 @@ sp_int sp_re_group_nth(sp_int n);
 void sp_re_set_captures(const char *str, int *caps, int ncaps);
 extern int sp_re_track_last;   /* gsub / sub / scan record `$~` (sp_re.c) */
 void sp_re_clear_last_match(void);
+void sp_re_need_last_match(const char *meth);
 void sp_re_assign_last_match(sp_RbVal v);   /* `$~ = v` */
 /* ArgumentError for a UTF-8 subject that is not valid UTF-8, as CRuby's search */
 void sp_re_check_subject(const char *str);

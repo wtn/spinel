@@ -3966,6 +3966,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
 int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog);
 int cplan_static_respond_to_cond(Compiler *c, int pred);
 int cplan_matchdata_may_be_nil(Compiler *c, int recv, TyKind rt);
+int cplan_nil_program_answers(Compiler *c, const char *name);
 
 /* Settled runtime protocol/hook dispatch target for a program class:
    `mi` is the callable method scope (-1 for none), `def_class` the defining

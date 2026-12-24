@@ -34949,6 +34949,21 @@ static int cplan_nil_prepends(Compiler *c, const char *name) {
   mtab_leave(c);
   return mi >= 0 && c->scopes[mi].is_prepend_copy;
 }
+/* Does the program give nil a method of the name, or a method_missing: on
+   NilClass, Object, Kernel or BasicObject, or a top-level method_missing? */
+int cplan_nil_program_answers(Compiler *c, const char *name) {
+  static const char *const roots[] = { "NilClass", "Object", "Kernel", "BasicObject", NULL };
+  int answers = 0;
+  mtab_enter(c);   /* (the plan's own reads: the methods nil has of the program's) */
+  for (int i = 0; roots[i] && !answers; i++) {
+    int k = comp_builtin_class_named(c, roots[i]);
+    answers = k >= 0 && (comp_method_in_chain(c, k, name, NULL) >= 0 ||
+                         comp_method_in_chain(c, k, "method_missing", NULL) >= 0);
+  }
+  mtab_leave(c);
+  /* (a Kernel def is filed with the top level's) */
+  return answers || cplan_kernel_def(c, name) || call_target(c, -1, -1, "method_missing", CT_TOP, NULL) >= 0;
+}
 int cplan_static_respond_to_cond(Compiler *c, int pred) {
   const NodeTable *nt = c->nt;
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return -1;
