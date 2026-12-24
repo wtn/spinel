@@ -451,6 +451,39 @@ static int rtm_class_value(Compiler *c, int id) {
   }
   return any;
 }
+/* The classes of the program whose class side has both a respond_to? and a respond_to_missing? of its own, into
+   out[0..RTM_BOTH): such a class's own respond_to? answers, and its respond_to_missing? is not asked after it
+   (rtm_not_both). How many; -1 where there are more, or where call id may meet the class before its respond_to? is
+   made. */
+enum { RTM_BOTH = 8 };
+static int rtm_both_classes(Compiler *c, int id, int *out) {
+  int n = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, id, k, RESPOND_TO_NAME, CT_CMETHOD, &ml);
+    if (mi < 0 || call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, NULL) < 0) continue;
+    if (n == RTM_BOTH || ml.unsure || c->scopes[mi].entry || !c->classes[k].name || c->classes[k].core_slot >= 0 ||
+        !elab_cmethod_before_call(c, id, k, RESPOND_TO_NAME)) return -1;
+    out[n++] = k;
+  }
+  return n;
+}
+/* `ask` where the receiver (a copy of it, recv) is none of the classes ks, false where it is one */
+static int rtm_not_both(Compiler *c, NodeTable *nt, int recv, const int *ks, int n, int ask) {
+  for (int i = 0; i < n; i++) {
+    int kc = ast_const_read(nt, c->classes[ks[i]].name), no = nt_new_node(nt, "FalseNode");
+    comp_node_set_class(c, kc, ks[i]);
+    int same = ast_call_args(nt, nt_clone_subtree(nt, recv), "equal?", &kc, 1);
+    nt_mark_builtin_call(nt, same);
+    int ifn = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, ifn, "predicate", same);
+    nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &no, 1));
+    nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &ask, 1));
+    nt_node_set_ref(nt, ifn, "subsequent", el);
+    ask = ifn;
+  }
+  return ask;
+}
 /* Beside a respond_to? of the program's own: may respond_to? call id run one? A call on self asks
    rto_user_answers_self. A receiver typed as an instance of class k runs one where k's chain or the chain of a
    class below k has one. A receiver of another kind (a class) may. A boxed value runs one only where its class
@@ -469,11 +502,8 @@ static int rtm_user_respond_to_runs(Compiler *c, int id) {
   }
   /* (a class value: as a boxed one, on the class side) */
   if (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(c->nt, recv))) {
-    if (rto_object_side_answers(c, id)) return 1;
-    for (int j = 0; j < c->nclasses; j++)
-      if (call_target(c, id, j, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0 &&
-          call_target(c, id, j, RESPOND_TO_MISSING_NAME, CT_CMETHOD, NULL) >= 0) return 1;
-    return 0;
+    int ks[RTM_BOTH];
+    return rto_object_side_answers(c, id) || rtm_both_classes(c, id, ks) < 0;
   }
   if (!ty_is_object(rt)) return 1;
   int k = ty_object_class(rt);
@@ -522,6 +552,8 @@ int desugar_respond_to_missing(Compiler *c) {
     snprintf(tr, sizeof tr, "__rtm_r%s", comp_node_tag(c, id));
     snprintf(ti, sizeof ti, "__rtm_i%s", comp_node_tag(c, id));
     snprintf(tn, sizeof tn, "__rtm_n%s", comp_node_tag(c, id));
+    TyKind recv_t = recv >= 0 ? infer_type(c, recv) : TY_NIL;
+    int recv_const = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv));
     int base = nt->count;
     int rw = -1, iw = -1, nw = -1;
     int rtemp = recv >= 0 ? rtm_hold(c, nt, id, recv, tr, &rw) : 0;
@@ -568,7 +600,10 @@ int desugar_respond_to_missing(Compiler *c) {
     nt_node_set_str(nt, mc, "send_blind", "1");
     int orn = nt_new_node(nt, "OrNode");
     nt_node_set_ref(nt, orn, "left", keep);
-    int answer = rtm_bool_of(nt, mc);
+    int answer = rtm_bool_of(nt, mc), ks[RTM_BOTH], nks = 0;
+    /* (a class value or a boxed one: not of a class whose own respond_to? has answered) */
+    if (own_rto && rtemp && (recv_t == TY_POLY || (recv_t == TY_CLASS && !recv_const)) && (nks = rtm_both_classes(c, id, ks)) > 0)
+      answer = rtm_not_both(c, nt, rr, ks, nks, answer);
     if (version) {
       int want = ast_int(nt, version);
       int live = ast_call_args(nt, ast_gvar_read(nt, cell), "==", &want, 1);
