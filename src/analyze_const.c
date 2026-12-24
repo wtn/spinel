@@ -627,6 +627,8 @@ void an_const_presence(Compiler *c) {
        modules own an X) asks the slot A's chain finds; a receiver known
        only at run time asks each constant of that leaf */
     int leaf_q = !lv && rn && cn && is_const_query_name(cn) && !strstr(rn, "::");
+    /* (a path through a class value the program picks by: any owner's constant of the name may be the one read) */
+    if (rn && nt_int(nt, id, "reads_leaf", 0)) { lv = NULL; leaf_q = 1; }
     if (leaf_q) {
       int r = nt_ref(nt, id, "receiver");
       NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
@@ -639,7 +641,7 @@ void an_const_presence(Compiler *c) {
     for (int i = lv ? cw_index(&w, lv) : 0, end = lv ? i + 1 : c->nconsts; i < end; i++) {
       if (leaf_q) {
         const char *kn = c->consts[i].name, *lf = const_key_leaf(kn);
-        if (lf == kn || !sp_streq(lf, rn)) continue;
+        if ((lf == kn && !nt_int(nt, id, "reads_leaf", 0)) || !sp_streq(lf, rn)) continue;
       }
       if (!first_settled[i] && !an_const_read_finds(c, id, c->consts[i].name))
         early_reads[i] |= listed ? 2 : computed ? 4 : 1;

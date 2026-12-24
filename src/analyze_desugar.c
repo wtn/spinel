@@ -51055,6 +51055,168 @@ static int scg_qual_reaches(const NodeTable *nt, const int *parent, const ScgQua
   return scg_qual_reaches(nt, parent, q, scg_qual_super(nt, parent, q, g), og, seen);
 }
 
+/* May the program answer `const_get(:cname)` of a class otherwise than the path does, or leave a class's own
+   cname unwritten in a way the path does not see? */
+static int scg_path_differs(const NodeTable *nt, const char *cname) {
+  for (int m = 0; m < nt->count; m++) {
+    NodeKind k = nt_kind(nt, m);
+    const char *nm = k == NK_DefNode ? nt_str(nt, m, "name") : k == NK_SymbolNode ? nt_str(nt, m, "value") : NULL;
+    /* (a hook or a listing which would see the reader) */
+    if (nm && (sp_streq(nm, "const_get") || sp_streq(nm, "const_missing") || sp_streq(nm, "method_missing") ||
+               sp_streq(nm, "method_added") || sp_streq(nm, "private_methods") ||
+               sp_streq(nm, "private_instance_methods"))) return 1;
+    if ((k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode) && sp_streq(nt_str(nt, m, "name"), cname))
+      return 1;
+  }
+  return 0;
+}
+/* Does the top level write cname (`at_top`), or is a class's or module's own written (`in_body`: in its body,
+   by a path or by const_set)? Neither, where the name opens a class or module somewhere, or only nil literals
+   are written to it: a path through a class value does not serve those. */
+static void scg_where_written(const NodeTable *nt, const int *parent, const char *cname, int *at_top, int *in_body) {
+  *at_top = *in_body = 0;
+  int valued = 0;
+  for (int m = 0; m < nt->count; m++) {
+    NodeKind k = nt_kind(nt, m);
+    if (class_def_opens_frame(nt, m)) {
+      const char *h = class_def_name(nt, m), *seg = h ? strrchr(h, ':') : NULL;
+      if (h && sp_streq(seg ? seg + 1 : h, cname)) { *at_top = *in_body = 0; return; }
+    }
+    int cp = nt_is_class_or_mod_kind(k) ? nt_ref(nt, m, "constant_path") : -1;
+    const char *wn = k == NK_ConstantWriteNode || k == NK_ConstantTargetNode ? nt_str(nt, m, "name")
+                   : cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+    int owned = 0, value = -1;
+    if (k == NK_ConstantPathWriteNode) { wn = nt_str(nt, nt_ref(nt, m, "target"), "name"); owned = 1; }
+    else if (k == NK_CallNode && nt_str(nt, m, "name") && sp_streq(nt_str(nt, m, "name"), "const_set")) {
+      int an = 0;
+      const int *av = nt_call_args(nt, m, &an);
+      wn = an == 2 ? sym_or_str_literal(nt, av[0]) : NULL;
+      owned = 1;
+      value = an == 2 ? av[1] : -1;
+    }
+    if (!wn || !sp_streq(wn, cname)) continue;
+    if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) value = nt_ref(nt, m, "value");
+    valued |= value < 0 || nt_kind(nt, value) != NK_NilNode;
+    /* (`KV = Struct.new(:a)`: a class the write makes) */
+    if (value >= 0 && nt_kind(nt, value) == NK_CallNode) {
+      int r = nt_ref(nt, value, "receiver");
+      const char *on = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+      if (on && (sp_streq(on, "Struct") || sp_streq(on, "Data") || sp_streq(on, "Class") || sp_streq(on, "Module"))) {
+        *at_top = *in_body = 0;
+        return;
+      }
+    }
+    if (owned) { *in_body = 1; continue; }
+    int p = parent[m];
+    while (p >= 0 && !class_def_opens_frame(nt, p)) p = parent[p];
+    if (p < 0) *at_top = 1;
+    else *in_body = 1;
+  }
+  if (!valued) *at_top = *in_body = 0;
+}
+/* `def name(k) = defined?(k::cname) ? k::cname : ::cname`, at the head of the program. Its paths are marked
+   reads_leaf (an_const_presence) */
+static void scg_add_leaf_reader(NodeTable *nt, int prog, const char *cname, int line, int file) {
+  SP_NAME(hbuf);
+  const char *name = sp_namef(&hbuf, "__kv %s", cname);
+  int path[2];
+  for (int i = 0; i < 2; i++) {
+    path[i] = nt_new_node(nt, "ConstantPathNode");
+    nt_node_set_str(nt, path[i], "name", cname);
+    nt_node_set_ref(nt, path[i], "parent", cdef_local(nt, "LocalVariableReadNode", "__kv_k"));
+    nt_node_set_int(nt, path[i], "reads_leaf", 1);
+  }
+  int top = nt_new_node(nt, "ConstantPathNode");
+  nt_node_set_str(nt, top, "name", cname);
+  nt_node_set_ref(nt, top, "parent", -1);
+  int asked = nt_new_node(nt, "DefinedNode");
+  nt_node_set_ref(nt, asked, "value", path[0]);
+  int other = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, other, "statements", cdef_stmts(nt, top));
+  int pick = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, pick, "predicate", asked);
+  nt_node_set_ref(nt, pick, "statements", cdef_stmts(nt, path[1]));
+  nt_node_set_ref(nt, pick, "subsequent", other);
+  int params = nt_new_node(nt, "ParametersNode"), rp = cdef_local(nt, "RequiredParameterNode", "__kv_k");
+  nt_node_set_arr(nt, params, "requireds", &rp, 1);
+  int def = nt_new_node(nt, "DefNode");
+  nt_node_set_str(nt, def, "name", name);
+  nt_node_set_ref(nt, def, "receiver", -1);
+  nt_node_set_ref(nt, def, "parameters", params);
+  nt_node_set_ref(nt, def, "body", cdef_stmts(nt, pick));
+  int made[] = { def, asked, top, pick, path[0], path[1] };
+  for (int i = 0; i < 6; i++) {
+    if (line) nt_node_set_int(nt, made[i], "node_line", line);
+    if (file) nt_node_set_int(nt, made[i], "node_file", file);
+  }
+  int stmts = nt_ref(nt, prog, "statements"), n = 0;
+  const int *body = nt_arr(nt, stmts, "body", &n);
+  int *with = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  with[0] = def;
+  memcpy(with + 1, body, sizeof(int) * (size_t)n);
+  nt_node_set_arr(nt, stmts, "body", with, n + 1);
+  free(with);
+}
+
+/* `self.class.const_get(:X)` where the top level holds X and a class or module body does too: the literal rule
+   reads the top-level one, while the object's class finds its own first, once written: the call goes to one
+   top-level method per name (scg_add_leaf_reader) */
+int desugar_self_class_const_get(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (an_calls_named_first(c, "const_get") < 0) return 0;
+  int n0 = nt->count, changed = 0, *parent = NULL, prog = -1;
+  struct { char *name; int goes; } *seen = NULL;   /* each name's decision, made once */
+  int nseen = 0, cseen = 0;
+  NT_FOREACH_KIND(nt, NK_ProgramNode, p) prog = p;
+  if (prog < 0) return 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "const_get"))
+      continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_name_is(nt, recv, SYM_CLASS) ||
+        nt_ref(nt, recv, "arguments") >= 0 || nt_ref(nt, recv, "receiver") < 0 ||
+        nt_kind(nt, nt_ref(nt, recv, "receiver")) != NK_SelfNode ||
+        nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an != 1) continue;
+    const char *lit = sym_or_str_literal(nt, av[0]);
+    if (!lit || lit[0] < 'A' || lit[0] > 'Z' || strstr(lit, "::") || is_builtin_toplevel_const(lit)) continue;
+    SP_NAME(nbuf);
+    const char *cname = sp_namef(&nbuf, "%s", lit);
+    int at = 0;
+    while (at < nseen && !sp_streq(seen[at].name, cname)) at++;
+    if (at == nseen) {
+      int at_top = 0, in_body = 0;
+      if (!parent && !(parent = an_parent_map(nt))) break;
+      if (!scg_path_differs(nt, cname) && !scg_any_privatizes(nt, cname, n0))
+        scg_where_written(nt, parent, cname, &at_top, &in_body);
+      SP_VEC_ENSURE(seen, cseen, nseen + 1, 4);
+      seen[nseen].name = sp_xstrdup(cname);
+      seen[nseen++].goes = at_top && in_body;
+      if (seen[at].goes) scg_add_leaf_reader(nt, prog, cname, (int)nt_int(nt, id, "node_line", 0), (int)nt_int(nt, id, "node_file", 0));
+    }
+    if (!seen[at].goes) continue;
+    int line = (int)nt_int(nt, id, "node_line", 0), file = (int)nt_int(nt, id, "node_file", 0);
+    SP_NAME(hbuf);
+    const char *helper = sp_namef(&hbuf, "__kv %s", cname)   /* (spaced: no listing shows it) */;
+    int args = nt_new_node(nt, "ArgumentsNode");
+    nt_node_set_arr(nt, args, "arguments", &recv, 1);
+    nt_node_reset(nt, id, "CallNode");
+    nt_node_set_str(nt, id, "name", helper);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_ref(nt, id, "arguments", args);
+    nt_node_set_ref(nt, id, "block", -1);
+    if (line) nt_node_set_int(nt, id, "node_line", line);
+    if (file) nt_node_set_int(nt, id, "node_file", file);
+    changed = 1;
+  }
+  for (int i = 0; i < nseen; i++) free(seen[i].name);
+  free(seen);
+  free(parent);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 int desugar_self_const_get(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
