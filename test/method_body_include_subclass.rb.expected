@@ -1,0 +1,22 @@
+[false, false, false, [:k, :none], :none]
+[false, false, false, :none, :none]
+[false, false, false, [:k, :none], :none]
+[false, false, false, :none, :none]
+false
+false
+nil
+P
+[true, true, true, [:k, [:m, :none]], "told by K1"]
+[true, true, true, [:m, :none], "told by K2"]
+[true, true, true, [:k, [:m, :none]], "told by K3"]
+[true, true, true, [:m, :none], "told by P"]
+[K3, K1, P, Two]
+true
+true
+1
+true
+"r q"
+:none
+"r front q"
+"told by R"
+[R, Front, Q, Two]

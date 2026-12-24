@@ -1,0 +1,32 @@
+NameError: undefined method 'b' for class 'Sub'
+NameError: undefined method 'b' for class 'Sub'
+NameError: undefined method 'b' for class 'Sub'
+NameError: undefined method 'b' for class 'Sub'
+NoMethodError: undefined method 'b' for an instance of Sub
+false
+Inner
+:inner
+Inner
+:inner
+:inner
+true
+Outer
+[:outer, :inner]
+Outer
+[:outer, :inner]
+[:outer, :inner]
+true
+NameError: undefined method 'd' for class 'Leaf'
+NoMethodError: undefined method 'd' for an instance of Leaf
+false
+Mid
+NoMethodError: super: no superclass method 'd' for an instance of Leaf
+true
+Mid
+[:mid, [:deep, 2]]
+true
+Mid
+[:mid, [:deep, 2]]
+true
+NameError: undefined method 'b' for class 'Ghost'
+Inner

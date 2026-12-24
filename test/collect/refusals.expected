@@ -3724,6 +3724,32 @@ spinel: test/reject/merge_boxed_block_param_shapes.rb:9: a merge! conflict block
 spinel: test/reject/merge_boxed_block_param_shapes.rb:13: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
 spinel: test/reject/merge_boxed_block_param_shapes.rb:17: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
 spinel: 4 refusals, nothing written
+== test/reject/method_body_include_comparable_subclass.rb [default] rc=1
+spinel: test/reject/method_body_include_comparable_subclass.rb:5: P.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class P ... end` (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_body_include_comparable_subclass.rb [promote] rc=1
+spinel: test/reject/method_body_include_comparable_subclass.rb:5: P.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class P ... end` (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_body_include_const_subclass.rb [default] rc=1
+spinel: test/reject/method_body_include_const_subclass.rb:5: P.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class P ... end` (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_body_include_const_subclass.rb [promote] rc=1
+spinel: test/reject/method_body_include_const_subclass.rb:5: P.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class P ... end` (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_body_include_super_method.rb [default] rc=1
+spinel: test/reject/method_body_include_super_method.rb:5: include of a module that defines methods, in a method body, is not supported yet (until link cells, #10866 step 7): the mixin takes effect only when the method runs, and the class's ancestry has no version for it yet. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_body_include_super_method.rb [promote] rc=1
+spinel: test/reject/method_body_include_super_method.rb:5: include of a module that defines methods, in a method body, is not supported yet (until link cells, #10866 step 7): the mixin takes effect only when the method runs, and the class's ancestry has no version for it yet. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_body_include_twice_method.rb [default] rc=1
+spinel: test/reject/method_body_include_twice_method.rb:6: K.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class K ... end` (see docs/limitations.md)
+spinel: test/reject/method_body_include_twice_method.rb:10: unsupported call: node N (CallNode `owner`) recv=CallNode/ty44 argc=0
+spinel: 2 refusals, nothing written
+== test/reject/method_body_include_twice_method.rb [promote] rc=1
+spinel: test/reject/method_body_include_twice_method.rb:6: K.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class K ... end` (see docs/limitations.md)
+spinel: test/reject/method_body_include_twice_method.rb:10: unsupported call: node N (CallNode `owner`) recv=CallNode/ty44 argc=0
+spinel: 2 refusals, nothing written
 == test/reject/method_called_reaches_its_target.rb [default] rc=1
 spinel: test/reject/method_called_reaches_its_target.rb:5: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
 spinel: test/reject/method_called_reaches_its_target.rb:5: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)

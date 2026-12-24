@@ -1680,6 +1680,8 @@ int desugar_ostruct_boxed_writer(Compiler *c);
 int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instance_exec(&<stored>) -> self.instance_exec */
 int desugar_binding_lvget(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
+int desugar_body_mixin_value(Compiler *c);
+int desugar_body_include_again(Compiler *c);
 int desugar_mixin_args_split(Compiler *c);
 int desugar_mixin_ternary_arg(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);

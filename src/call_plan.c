@@ -2534,6 +2534,16 @@ static int exc_super_method(Compiler *c, int id, const Scope *s, const char *nam
 
 static int super_layer_entry(Compiler *c, int id, int t);
 static int super_guard_entry(Compiler *c, int id, int t);
+static int ver_entry_is_guard(const Compiler *c, int e);
+static int conditional_guard_method_side(Compiler *c, int cls, int sg, const char *name);
+/* The guarded copy that mi, a guard's entry (the table's, or one for a call's argument count), tests first; mi itself
+   for any other method */
+static int guard_front_copy(Compiler *c, int mi) {
+  const Scope *m = &c->scopes[mi];
+  int t = m->entry == ENTRY_DISPATCH && ver_entry_is_guard(c, mi)
+            ? conditional_guard_method_side(c, m->class_id, m->is_cmethod, comp_scope_user_name(m)) : mi;
+  return t >= 0 && c->scopes[t].entry == ENTRY_TABLE && c->scopes[t].mixin_guarded ? c->scopes[t].guard_behind : mi;
+}
 static int super_through_guard(Compiler *c, int t);
 int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
   const Scope *s = comp_super_site(c, s0);
@@ -2558,7 +2568,7 @@ int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
   }
   int mi = cplan_super_chain_mi(c, id, s, par, uname, ml);
   /* (a guarded copy the chain reaches: its entry for a super, whose miss raises super's own NoMethodError) */
-  int e = mi >= 0 && id >= 0 && c->ver_built ? super_guard_entry(c, id, c->scopes[mi].entry == ENTRY_TABLE && c->scopes[mi].mixin_guarded ? c->scopes[mi].guard_behind : mi) : -1;
+  int e = mi >= 0 && id >= 0 && c->ver_built ? super_guard_entry(c, id, guard_front_copy(c, mi)) : -1;
   if (e >= 0) { ml->kind = ML_ENTRY; ml->why = 0; return e; }
   /* no method of the program's answers: the builtin's does, if one, unless the program has a top-level def of the
      name that the lookup could not rule out (below) */
@@ -16343,7 +16353,8 @@ static int cplan_capture_absent(Compiler *c, int id, int mi) {
   const char *name = NULL;
   const Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
   int cls = m ? m->class_id : cm_capture_class(c, id, &name), sg = m ? m->is_cmethod : 1;
-  if (capture_absent_hooked(c, cls, sg)) return 0;
+  int unbound = nt_name_is2(c->nt, id, SYM_INSTANCE_METHOD, SYM_PUBLIC_INSTANCE_METHOD);   /* (asks no respond_to_missing?) */
+  if (!(unbound && m && ver_entry_is_guard(c, mi)) && capture_absent_hooked(c, cls, sg)) return 0;
   if (m) {
     name = method_sym_arg(c, id);
     if (m->entry != ENTRY_DISPATCH && m->entry != ENTRY_TABLE && m->entry != ENTRY_NAMED) return 0;
@@ -16357,10 +16368,14 @@ static int cplan_capture_absent(Compiler *c, int id, int mi) {
         if (comp_class_is_module(c, &c->classes[k]) && c->classes[k].name && is_builtin_module_name(c->classes[k].name))
           return 0;
       }
-    if (nt_name_is2(c->nt, id, SYM_INSTANCE_METHOD, SYM_PUBLIC_INSTANCE_METHOD) && ver_entry_is_guard(c, mi)) {
+    if (unbound && ver_entry_is_guard(c, mi)) {
       CplanCells cs;
       if (!cplan_guarded_presence(c, cls, name, 0, &cs) || cs.els) return 0;
-    } else if ((m->entry == ENTRY_TABLE ? cplan_entry_finds(c, mi) : entry_end_finds(c, mi)) != VER_FINDS_NONE) return 0;
+    } else if ((m->entry == ENTRY_TABLE ? cplan_entry_finds(c, mi) : entry_end_finds(c, mi)) != VER_FINDS_NONE) {
+      /* (a guard whose lookup goes on to the superclass's guard ends where that one does) */
+      CplanCells cs;
+      if (sg || !ver_entry_is_guard(c, mi) || !cplan_guarded_presence(c, cls, name, 0, &cs) || cs.els) return 0;
+    }
   }
   else if (cls < 0 || !(ct_undefined_at(c, id, cls, name, CT_CMETHOD, -1) || cm_capture_never_made(c, id, cls, name)) ||
            cm_builtin_answers(c, cls, name)) return 0;
@@ -21235,7 +21250,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   if (!why && mixin > 0 &&
       (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && !ty_is_object(comp_ntype(c, recv)))) &&
       call_in_def_body(nt, id) &&
-      (((mixin_args_bring_methods(c, id) || nt_int(nt, id, "body_mixin_declined", 0)) && !elab_body_mixin_guarded(c, id)) ||
+      (((mixin_args_bring_methods(c, id) || nt_int(nt, id, "body_mixin_declined", 0) ||
+         nt_int(nt, id, "body_mixin_valued", 0)) && !elab_body_mixin_guarded(c, id)) ||
        (elab_body_mixin_guarded(c, id) && cplan_definer_value_used(c, id))) &&
       cplan_reachable(c, id)) {
     snprintf(buf, cap, "%s of a module that defines methods, in a method body, is not supported yet "
@@ -28630,7 +28646,19 @@ static int guard_behind_finds_none(Compiler *c, int behind, int cls, int sg, con
   }
   return 1;
 }
-/* The face of call id where guard mi's arms to[0..n) end in a lookup that finds no method (guard_behind_finds_none)
+/* ...or goes on to the guarded copies of a superclass (behind's super reaches one), whose own end finds none */
+static int guard_end_finds_none(Compiler *c, int behind, int cls, int sg, const char *name) {
+  for (int d = 0; d <= c->nclasses; d++) {
+    if (guard_behind_finds_none(c, behind, cls, sg, name)) return 1;
+    const Scope *s = &c->scopes[behind];
+    int up = s->super_behind ? cplan_super_target(c, -1, s, NULL) : -1, to[VER_MAX_ARMS + 1];
+    if (up < 0 || !c->scopes[up].mixin_guarded || c->scopes[up].class_id == s->class_id) return 0;
+    cls = c->scopes[up].class_id;
+    behind = to[guard_chain(c, up, to, NULL, NULL) - 1];
+  }
+  return 0;
+}
+/* The face of call id where guard mi's arms to[0..n) end in a lookup that finds no method (guard_end_finds_none)
    and the call's raise there is not a plain call's NoMethodError: VF_SUPER for a super, whose raise is super's
    NoMethodError and whose call of the class's method_missing tells it a super's reason (its own entry,
    super_guard_entry); VF_VCALL for a variable-like call (`f`, no receiver, arguments or parentheses: nt_vcall), whose
@@ -28641,7 +28669,7 @@ static int guard_miss_face(Compiler *c, int id, int mi, const int *to, int n) {
   const Scope *m = &c->scopes[mi];
   int super = id >= 0 && nt_is_super_kind(nt_kind(c->nt, id));
   if (id < 0 || n <= 0 || (!super && !nt_vcall(c->nt, id)) ||
-      !guard_behind_finds_none(c, to[n - 1], m->class_id, m->is_cmethod, comp_scope_user_name(m)))
+      !guard_end_finds_none(c, to[n - 1], m->class_id, m->is_cmethod, comp_scope_user_name(m)))
     return VF_NONE;
   if (super) return VF_SUPER;
   int mm = cplan_mm_method(c, -1, m->class_id, m->is_cmethod);
@@ -28707,7 +28735,7 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
   if (mi < 0) return 0;
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, mi, to, NULL, NULL);
   if (!guard_is_conditional(c, to, n) && !guard_vis_runs(c, to, n) && !guard_cond_include(c, cls, to, n) &&
-      !guard_behind_finds_none(c, to[n - 1], cls, sg, name)) {
+      !guard_end_finds_none(c, to[n - 1], cls, sg, name)) {
     /* Even two fixed visibilities can differ on either side of a late prepend. */
     if (n < 2) return 0;
     int last = guard_visibility(c, to[n - 1]), i = 0;
@@ -28736,6 +28764,21 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
   }
   const Scope *s = &c->scopes[last];
   if (guard_behind_finds_none(c, last, cls, sg, name)) return 1;
+  /* (the superclass's method behind the class's own copy may be guarded too: the class has it where its cells tell) */
+  int up = !own && s->super_behind ? cplan_super_target(c, -1, s, NULL) : -1;
+  if (up >= 0 && c->scopes[up].class_id != cls && c->scopes[up].class_id >= 0 && c->scopes[up].is_cmethod == sg) {
+    CplanCells more;
+    if (cplan_guarded_presence_side(c, id, c->scopes[up].class_id, sg, name, 0, &more) && out->n + more.n <= VER_MAX_ARMS) {
+      for (int i = 0; i < more.n; i++, out->n++) {
+        memcpy(out->cell[out->n], more.cell[i], sizeof out->cell[0]);
+        memcpy(out->vis[out->n], more.vis[i], sizeof out->vis[0]);
+        out->val[out->n] = more.val[i];
+        out->ans[out->n] = more.ans[i];
+      }
+      out->els = more.els;
+      return 1;
+    }
+  }
   if (!own || (!s->super_behind && s->class_id == cls && !s->is_include_copy && !s->is_prepend_copy && !s->is_extend_copy)) {
     /* (where a word a body runs sets the visibility of the method behind them all, `private_class_method` in a
        parent's class method: the visibility cell of its version, which the word writes, as the entry's else arm
@@ -29176,6 +29219,15 @@ static int guard_entry_make(Compiler *c, int mi, int ar, int face, int *behind) 
     int fnd = VER_FINDS_NONE;
     int ce = ver_entry_make(c, 0, bh->class_id, bh->class_id, gm->is_cmethod, comp_scope_user_name(gm), to[n - 1], ar, 1, af[n - 1], NULL, &fnd, NULL, gm->class_id);
     if (ce >= 0) behind_e = ce, else_vis = 0;
+  }
+  /* (a stand-in whose super reaches the superclass's guard, whose lookup may find none: that guard's entry for this
+     call, whose raise names the call and not the stand-in's super) */
+  if (behind_e == to[n - 1] && c->scopes[behind_e].super_behind && (face == VF_NONE || face == VF_VCALL)) {
+    const Scope *st = &c->scopes[behind_e];
+    int up = cplan_super_target(c, -1, st, NULL);
+    if (up >= 0 && c->scopes[up].mixin_guarded && c->scopes[up].class_id != st->class_id &&
+        guard_end_finds_none(c, behind_e, st->class_id, st->is_cmethod, comp_scope_user_name(st)))
+      behind_e = pos_guard(c, up, ar, face);
   }
   to[n - 1] = behind_e;
   for (int k = 0; k < n; k++) {
@@ -30819,6 +30871,25 @@ int cplan_method_arms(Compiler *c, int e, int cap, int *out, int *tests) {
     }
     if (ns || m >= 2 * (VER_MAX_ARMS + 1)) continue;
     int sup = to[k] >= 0 && c->scopes[to[k]].super_behind ? cplan_super_target(c, -1, &c->scopes[to[k]], NULL) : -1;
+    /* (the superclass's own guard entry: its arms in turn, behind the class's) */
+    int up = t[k] < 0 ? sup >= 0 ? sup : to[k] : -1, none = 0;
+    for (; !none && ver_entry_is_guard(c, up); up = sup) {
+      ns = ver_entry_targets(c, up, sub, st);
+      for (int j = 0; j < ns - 1 && m < 2 * (VER_MAX_ARMS + 1) - 1; j++, m++) {
+        if (tests) tests[2 * m] = st[j], tests[2 * m + 1] = -1;
+        out[m] = sub[j];
+      }
+      to[k] = ns > 0 && sub[ns - 1] >= 0 ? sub[ns - 1] : capture_else_arm(c, up, cap);
+      if (to[k] == up) to[k] = e;
+      none = to[k] == CPLAN_ARM_NONE;
+      sup = !none && to[k] != e && ver_entry_is_guard(c, to[k]) ? to[k]
+          : !none && c->scopes[to[k]].super_behind ? cplan_super_target(c, -1, &c->scopes[to[k]], NULL) : -1;
+    }
+    if (none) {
+      if (tests) tests[2 * m] = tests[2 * m + 1] = -1;
+      out[m++] = CPLAN_ARM_NONE;
+      continue;
+    }
     if (tests) tests[2 * m] = t[k], tests[2 * m + 1] = -1;
     out[m++] = sup >= 0 ? sup : to[k] >= 0 ? to[k] : ver_arm_undef(c, e, k) && cap >= 0 ? CPLAN_ARM_NONE : capture_else_arm(c, e, cap);
   }

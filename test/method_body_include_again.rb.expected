@@ -1,0 +1,18 @@
+:p
+true
+false
+K1
+:p
+[K1, P, Two]
+1
+false
+false
+false
+true
+false
+[:m, :none]
+true
+[:m, [:m, :none]]
+[:m, :none]
+[B, Two, A, Two]
+2

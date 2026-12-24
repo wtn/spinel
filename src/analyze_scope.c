@@ -11609,7 +11609,9 @@ static void prepend_copy_name(Compiler *c, int mi);
    the builtin's that answers, as CRuby lists them, disp_builtin_params;
    else the module method's), so the guard entry keeps that arity, as a
    later prepend's does: a call that passes them by position reaches it as
-   it reached the method. The entry's else arm calls it by its hidden name. */
+   it reached the method. Where a method body mixes the superclass's method
+   in, that one's own entry counts the arguments: it takes `*r, **k`.
+   The entry's else arm calls it by its hidden name. */
 static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, int builtin_arity) {
   NodeTable *nt = (NodeTable *)c->nt;
   char shadow[320];
@@ -11635,9 +11637,10 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
     if (bp == -2 && bo && sp_streq(bo, "BasicObject") && sp_streq(name, "initialize")) bp = -1;
     int lp = nt_ref(nt, sm >= 0 ? c->scopes[sm].def_node : like, "parameters");
     /* (a send's re-sends a name of the send family itself: the run-time-name send its super is lists none) */
-    def = disp_def_build(nt, like, name, 0, 0, 0, NULL, 0, bp >= 0 && is_send_family(name) ? disp_send_behind_body(nt, call) : call);
+    int pass = elab_super_body_mixes(c, ci, name);
+    def = disp_def_build(nt, like, name, 0, pass ? -1 : 0, 0, NULL, 0, bp >= 0 && is_send_family(name) ? disp_send_behind_body(nt, call) : call);
     nt_node_set_int(nt, def, "behind_super", call + 1);
-    nt_node_set_ref(nt, def, "parameters", bp != -2 ? bp : lp >= 0 ? nt_clone_subtree(nt, lp) : -1);
+    if (!pass) nt_node_set_ref(nt, def, "parameters", bp != -2 ? bp : lp >= 0 ? nt_clone_subtree(nt, lp) : -1);
   }
   nt_node_set_int(nt, call, "node_line", line);
   nt_node_set_int(nt, nt_ref(nt, def, "body"), "node_line", line);

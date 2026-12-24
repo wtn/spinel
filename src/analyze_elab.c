@@ -5638,6 +5638,19 @@ int elab_chain_may_mixin(Compiler *c, int cls, const char *nm, int in_body) {
   }
   return 0;
 }
+static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* See analyze.h. */
+int elab_super_body_mixes(Compiler *c, int cls, const char *nm) {
+  if (!c->lrec || !c->lrec->recorded) return 0;
+  ElabVersion hv[1];
+  for (int a = lr_super(c, cls), d = 0; a >= 0 && a < c->nclasses && d < lr_chain_bound(c); a = lr_super(c, a), d++) {
+    const LrClass *kc = lr_class(c->lrec, a);
+    for (int i = 0; kc && i < kc->nmix; i++)
+      if (kc->mix[i].body && (kc->mix[i].kind == LR_INCLUDE || kc->mix[i].kind == LR_PREPEND) && kc->mix[i].mod >= 0 &&
+          lr_chain_versions(c, kc->mix[i].mod, 0, nm, hv, 1) != 0) return 1;
+  }
+  return 0;
+}
 /* See analyze.h. */
 int elab_chain_cut_mixin_has(Compiler *c, int node, int cls, const char *nm) {
   if (!c->lrec || !c->lrec->recorded || !nm) return 0;
@@ -11035,6 +11048,8 @@ typedef struct {
   signed char *sc_super;
   int scopes_built, hist_built;
   LrModMemo m1, m2;
+  ANameHash syms; int syms_built;       /* the program's symbols */
+  ANameHash cread; int cread_built;   /* the constants read by name below a class with a superclass, or by a path */
 } LrBodyModIdx;
 
 static void lr_body_idx_init(LrBodyModIdx *ix) {
@@ -11053,6 +11068,8 @@ static void lr_body_idx_free(LrBodyModIdx *ix) {
   free(ix->acc_head); free(ix->acc_next);
   free(ix->hdef_head); free(ix->hdef_next);
   free(ix->sc_super);
+  anh_free(&ix->cread);
+  anh_free(&ix->syms);
   lr_memo_free(&ix->m1);
   lr_memo_free(&ix->m2);
 }
@@ -11441,9 +11458,178 @@ static int lr_const_ref_sure_before(Compiler *c, int ref, int cm, int depth) {
       st->may || st->partial || st->bmay || st->fmay || st->fpartial || st->kept) return 0;
   return 1;
 }
+/* Does each call of class method nm in the program name class cls, and nothing else name nm? */
+static int lr_body_called_on(LrBodyModIdx *ix, Compiler *c, const char *nm, int cls) {
+  const NodeTable *nt = c->nt;
+  const int *par = lr_par(c, 0);
+  if (!nm) return 0;
+  for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
+    int rv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+    const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!cn || !sp_streq(cn, nm)) continue;
+    if (rv < 0) {   /* (main's own call) */
+      int p = par[id];
+      while (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode && nt_kind(nt, p) != NK_SingletonClassNode &&
+             nt_kind(nt, p) != NK_BlockNode && nt_kind(nt, p) != NK_LambdaNode) p = par[p];
+      if (p < 0) continue;
+      return 0;
+    }
+    if (!nt_is_const_ref_kind(nt_kind(nt, rv)) || !lr_const_ref_final(c, rv) || const_node_class_index(c, rv) != cls) return 0;
+  }
+  if (!ix->syms_built) {
+    ix->syms_built = 1;
+    NT_FOREACH_KIND(nt, NK_SymbolNode, y) { const char *v = nt_str(nt, y, "value"); if (v && !anh_has(&ix->syms, v)) anh_add(&ix->syms, v); }
+  }
+  if (anh_has(&ix->syms, nm)) return 0;
+  static const char *const sends[] = { "send", "__send__", "public_send" };
+  for (int k = 0; k < 3; k++)
+    for (int id = an_calls_named_first(c, sends[k]), at; id >= 0; id = an_calls_named_next(id))
+      if (nt_kind(nt, id) == NK_CallNode && !call_sent_name(nt, id, &at)) return 0;
+  return 1;
+}
+/* The constant names a subclass's code may look up in a module its superclass has: those read in the body of a class
+   with a superclass or in a block, and those a path or const_get reads off a constant that names no module */
+static void lr_body_idx_ensure_cread(LrBodyModIdx *ix, Compiler *c) {
+  if (ix->cread_built) return;
+  ix->cread_built = 1;
+  const NodeTable *nt = c->nt;
+  const int *par = lr_par(c, 0);
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
+    int p = par[id];
+    while (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode && nt_kind(nt, p) != NK_BlockNode) p = par[p];
+    if (p < 0 || nt_kind(nt, p) == NK_ModuleNode || (nt_kind(nt, p) == NK_ClassNode && nt_ref(nt, p, "superclass") < 0)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && !anh_has(&ix->cread, nm)) anh_add(&ix->cread, nm);
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) {
+    int q = nt_ref(nt, id, "parent"), k = q >= 0 && nt_is_const_ref_kind(nt_kind(nt, q)) ? const_node_class_index(c, q) : -1;
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && !(k >= 0 && comp_class_is_module(c, &c->classes[k])) && !anh_has(&ix->cread, nm)) anh_add(&ix->cread, nm);
+  }
+  for (int id = an_calls_named_first(c, "const_get"); id >= 0; id = an_calls_named_next(id)) {
+    int ac = 0;
+    const int *av = nt_kind(nt, id) == NK_CallNode ? nt_call_args(nt, id, &ac) : NULL;
+    const char *nm = ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
+    if (nm && !anh_has(&ix->cread, nm)) anh_add(&ix->cread, nm);
+  }
+}
+/* Is a constant with a name in `names` made in the code at n (a module's body, its defs apart)? */
+static int lr_makes_const(const NodeTable *nt, int n, const ANameHash *names) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  if (k == NK_DefNode) return 0;
+  const char *nm = k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantTargetNode ? nt_str(nt, n, "name") :
+                   nt_is_class_or_mod_kind(k) ? class_def_name(nt, n) : NULL;
+  if (nm && anh_has(names, nm)) return 1;
+  if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); n >= 0 && nt_child_next(nt, &it, &ch); ) if (lr_makes_const(nt, ch, names)) return 1;
+  return 0;
+}
+/* Does the program take a Method or UnboundMethod by name? */
+static int lr_takes_methods(Compiler *c) {
+  static const char *const of[] = { "method", "public_method", "instance_method", "public_instance_method", NULL };
+  for (int k = 0; of[k]; k++)
+    for (int id = an_calls_named_first(c, of[k]); id >= 0; id = an_calls_named_next(id)) if (nt_kind(c->nt, id) == NK_CallNode) return 1;
+  return 0;
+}
+static int lr_code_yields(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  if (k == NK_YieldNode || (k == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), "block_given?"))) return 1;
+  if (n < 0 || k == NK_DefNode) return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (lr_code_yields(nt, ch)) return 1;
+  return 0;
+}
+/* Does module mod, or one it mixes in, define a method that yields, one that a super of the program's reaches by name
+   (sup)? */
+static int lr_mod_yields(LrBodyModIdx *ix, Compiler *c, int mod, int sup) {
+  lr_body_idx_ensure_scopes(ix, c);
+  lr_memo_reset(&ix->m1);
+  if (lr_mod_closure(c, mod, 0, &ix->m1)) return 1;
+  for (int i = 0; i < ix->m1.n; i++)
+  for (int k = ix->m1.slots[i].key, s = k >= 0 && k < ix->nc ? ix->im_head[k] : -1; s >= 0; s = ix->im_next[s]) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->yields && !sc->blk_param && !lr_code_yields(c->nt, sc->body)) continue;
+    if (!sup) return 1;
+    for (int o = an_scopes_named_first(c, sc->name); o >= 0; o = an_scopes_named_next(c, sc->name, o))
+      if (c->scopes[o].body >= 0 && lr_node_has_super(c->nt, c->scopes[o].body)) return 1;
+  }
+  return 0;
+}
+/* Does module mod, or one it mixes in, bring what the cells do not settle for a subclass: a builtin module, whose
+   methods the class would have from the start or never, a constant that a subclass's code may read, a method_missing,
+   or a method that yields to a super's block? */
+static int lr_mod_unsettled_below(LrBodyModIdx *ix, Compiler *c, int mod) {
+  lr_body_idx_ensure_cread(ix, c);
+  if (an_calls_named_first(c, "super_method") >= 0) return 1;   /* (one from the superclass's own method finds none) */
+  ElabVersion hv[1];
+  if (lr_named(c, "method_missing") && lr_chain_versions(c, mod, 0, "method_missing", hv, 1) != 0) return 1;
+  if (lr_named(c, "respond_to_missing?") && lr_chain_versions(c, mod, 0, "respond_to_missing?", hv, 1) != 0) return 1;
+  if (lr_mod_yields(ix, c, mod, 1)) return 1;
+  lr_memo_reset(&ix->m1);
+  if (lr_mod_closure(c, mod, 0, &ix->m1)) return 1;
+  for (int i = 0; i < ix->m1.n; i++) {
+    const LrClass *k = lr_class(c->lrec, ix->m1.slots[i].key);
+    for (int j = 0; k && j < k->nmix; j++) {
+      int m = k->mix[j].mod;
+      if ((k->mix[j].kind == LR_INCLUDE || k->mix[j].kind == LR_PREPEND) &&
+          (m < 0 || c->classes[m].is_builtin_const || is_builtin_module_name(c->classes[m].name))) return 1;
+    }
+    for (int j = 0; ix->cread.n && k && j < k->nopen; j++) if (lr_makes_const(c->nt, k->open[j].body, &ix->cread)) return 1;
+  }
+  return 0;
+}
+/* Does the body of module mod declare accessors? */
+static int lr_mod_declares_attr(Compiler *c, int mod) {
+  const LrClass *k = lr_class(c->lrec, mod);
+  for (int i = 0; k && i < k->nopen; i++) {
+    int n = 0;
+    const int *st = k->open[i].body >= 0 ? nt_arr(c->nt, k->open[i].body, "body", &n) : NULL;
+    for (int j = 0; j < n; j++) {
+      const char *nm = nt_kind(c->nt, st[j]) == NK_CallNode ? nt_str(c->nt, st[j], "name") : NULL;
+      if (nm && (is_attr_decl_reader(nm) || is_attr_decl_writer(nm))) return 1;
+    }
+  }
+  return 0;
+}
+static int lr_is_body_mix(const LrMixin *m) { return m->body && (m->kind == LR_INCLUDE || m->kind == LR_PREPEND); }
+/* A class and a superclass that method bodies mix the same module into: declined where the program takes Method objects
+   (one names the class's copy alone), or where a method of the module yields */
+static void lr_body_mixins_twice(Compiler *c, LrBodyModIdx *ix) {
+  LoadRecord *r = c->lrec;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int bound = lr_chain_bound(c), any = 0, takes = -1;
+  for (int cls = 0; cls < c->nclasses && cls + 1 < r->ncls; cls++) {
+    LrClass *kc = &r->cls[cls + 1];
+    int body = 0;
+    for (int i = 0; i < kc->nmix; i++) body |= lr_is_body_mix(&kc->mix[i]);
+    for (int a = body ? lr_super(c, cls) : -1, d = 0; a >= 0 && d < bound; a = lr_super(c, a), d++) {
+      LrClass *ka = lr_class(r, a);
+      for (int i = 0; i < kc->nmix; i++)
+        for (int j = 0; ka && lr_is_body_mix(&kc->mix[i]) && j < ka->nmix; j++) {
+          if (!lr_is_body_mix(&ka->mix[j]) || !lr_mods_share_mod(ix, c, kc->mix[i].mod, ka->mix[j].mod)) continue;
+          if (takes < 0) takes = lr_takes_methods(c);
+          if (!takes && !lr_mod_yields(ix, c, kc->mix[i].mod, 0)) continue;
+          nt_node_set_int(nt, kc->mix[i].node, "body_mixin_declined", 1);
+          nt_node_set_int(nt, ka->mix[j].node, "body_mixin_declined", 1);
+          any = 1;
+        }
+    }
+  }
+  for (int cls = 0; any && cls < c->nclasses && cls + 1 < r->ncls; cls++) {
+    LrClass *kc = &r->cls[cls + 1];
+    int w = 0;
+    for (int i = 0; i < kc->nmix; i++)
+      if (!lr_is_body_mix(&kc->mix[i]) || !nt_int(nt, kc->mix[i].node, "body_mixin_declined", 0)) kc->mix[w++] = kc->mix[i];
+    if (w == kc->nmix) continue;
+    kc->nmix = w;
+    lr_chain_invalidate(r, cls, 0);
+    r->hgen++;
+  }
+}
 /* Method-body `include M` and `prepend M` calls targeting a fixed program
-   class (no subclasses, constant program-module arguments, no included/
-   prepended hook) — either receiverless / `self.` in a class method, explicit
+   class (constant program-module arguments, no included/prepended hook, and
+   where the class has subclasses, nothing lr_mod_unsettled_below names) — either receiverless / `self.` in a class method, explicit
    `K.include(M)` / `K.prepend(M)` in any method body, or receiverless / `self.`
    inside `K.class_eval` / `K.module_eval` in a method body: recorded as
    conditional LrMixin entries with .body = cm so register_includes /
@@ -11454,6 +11640,10 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
   const int *par = lr_par(c, 0);
+  /* (the calls to mark, once the walk is over: a mark is an edit, and the walk's questions keep their indexes while the
+     tree stands) */
+  struct { int id, no; } *mark = NULL;
+  int nmark = 0, cmark = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= r->n) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -11506,6 +11696,8 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
         int sg = 0;
         lr_call_side(c, par, r->n, id, -1, &cls, &sg);
         if (sg) continue;
+        /* (the method called on a subclass mixes into the subclass) */
+        if (lr_class_has_descendant(ix, c, cls) && !lr_body_called_on(ix, c, nt_str(nt, cm, "name"), cls)) continue;
       }
     } else {
       continue;
@@ -11513,7 +11705,6 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
     if (cls < 0 || cls >= c->nclasses || comp_class_is_module(c, &c->classes[cls]) || lr_chain_open(c, cls)) continue;
     const char *cn = c->classes[cls].name;
     if (!cn || builtin_class_id(cn) || is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME)) continue;
-    if (lr_class_has_descendant(ix, c, cls)) continue;
     if (an_user_method_reaches(c, nm, 1)) continue;
     LrClass *kc0 = lr_class(r, cls);
     if (!kc0 || kc0->nopen < 1) continue;
@@ -11535,13 +11726,18 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
           !lr_class_first_open_sure_before(c, mod, cm) ||
           !lr_const_ref_sure_before(c, av[i], cm, 0) ||
           lr_mod_has_unscoped_members(ix, c, mod) ||
+          (lr_class_has_descendant(ix, c, cls) && ((kind == LR_PREPEND && lr_mod_declares_attr(c, mod)) || lr_mod_unsettled_below(ix, c, mod))) ||
           (lr_named(c, hook) && lr_chain_versions(c, mod, 1, hook, hv, 1) != 0)) { ok = 0; break; }
       if (lr_named(c, feat) && lr_chain_versions(c, mod, 1, feat, hv, 1) != 0) {
         ok = 0; feat_blocked = 1; break;
       }
       mods[i] = mod;
     }
-    if (feat_blocked) nt_node_set_int((NodeTable *)nt, id, "body_mixin_declined", 1);
+    if (feat_blocked || ok) {
+      SP_VEC_ENSURE(mark, cmark, nmark + 1, 16);
+      mark[nmark].id = id;
+      mark[nmark++].no = feat_blocked;
+    }
     if (ok) {
       LrClass *kc = lr_class(r, cls);
       for (int i = ac - 1; kc && i >= 0; i--) {
@@ -11551,10 +11747,11 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
         r->hgen++;
         lr_chain_invalidate(r, cls, elab_mix_on_singleton(kind));
       }
-      nt_node_set_int((NodeTable *)nt, id, "body_mixin_recorded", 1);
     }
     free(mods);
   }
+  for (int k = 0; k < nmark; k++) nt_node_set_int((NodeTable *)nt, mark[k].id, mark[k].no ? "body_mixin_declined" : "body_mixin_recorded", 1);
+  free(mark);
   /* Decline a method-body include or prepend when another mixin of the same
      kind on the same class creates a call-order-dependent MRO or ancestor
      order (two distinct method-body mixin sites of the same kind with
@@ -11606,6 +11803,7 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
       r->hgen++;
     }
   }
+  lr_body_mixins_twice(c, ix);
 }
 /* Method-body `extend M` (and `self.extend M`) calls, and `prepend M` and
    `include M` in a `class << self` there (of a module too), in class methods of a

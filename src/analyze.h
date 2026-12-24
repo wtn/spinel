@@ -1039,6 +1039,8 @@ int elab_chain_cut_mixin_has(Compiler *c, int node, int cls, const char *nm);
    its body does (elab_mixin_may_not_run, elab_mixin_may), one that brings nm (NULL: any)? in_body: only one its body
    may not run, behind a condition or a part of its statement that may raise first (LrMixin.cond, LrMixin.may) */
 int elab_chain_may_mixin(Compiler *c, int cls, const char *nm, int in_body);
+/* Does a method body's include or prepend bring a superclass of cls a method nm? */
+int elab_super_body_mixes(Compiler *c, int cls, const char *nm);
 /* Does some class or module body hold an include or prepend of module mod that the body may not run (behind a
    condition or a part of its statement that may raise first: LrMixin.cond, LrMixin.may)? */
 int elab_body_may_mixes(Compiler *c, int mod);

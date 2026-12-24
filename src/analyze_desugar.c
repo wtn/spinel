@@ -46493,6 +46493,142 @@ int desugar_mixin_args_split(Compiler *c) {
   return changed;
 }
 
+/* Does the program make a method named include (*inc) or prepend (*prep) of its own, by a def or by a symbol? */
+static void own_mixin_methods(const NodeTable *nt, int *inc, int *prep) {
+  *inc = *prep = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *nm = nt_str(nt, d, "name");
+    if (nm && is_include_name(nm)) *inc = 1;
+    if (nm && is_prepend_name(nm)) *prep = 1;
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
+    const char *nm = nt_str(nt, y, "value");
+    if (nm && is_include_name(nm)) *inc = 1;
+    if (nm && is_prepend_name(nm)) *prep = 1;
+  }
+}
+/* Are mixin call id's arguments constants, at least one? */
+static int mixin_args_const(const NodeTable *nt, int id) {
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  for (int i = 0; i < ac; i++) if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) return 0;
+  return ac > 0 && nt_ref(nt, id, "block") < 0;
+}
+/* An include or prepend that ends a method's body, a branch there or a class_eval block there gives its class as the
+   value, which the call, made a cell's write, does not: the class is read after it (`def m = K.include(M)` ->
+   `K.include(M); K`). */
+int desugar_body_mixin_value(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, *hit = NULL, chit = 0, nhit = 0;
+  const int *par = NULL;
+  int own_inc, own_prep;
+  own_mixin_methods(nt, &own_inc, &own_prep);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int rv = nt_ref(nt, id, "receiver"), n = 0;
+    if (!nm || !(is_include_name(nm) || is_prepend_name(nm)) || nt_safe_nav(nt, id)) continue;
+    if (!mixin_args_const(nt, id) || (is_include_name(nm) ? own_inc : own_prep)) continue;
+    if (rv >= 0 && !nt_is_const_ref_kind(nt_kind(nt, rv)) && nt_kind(nt, rv) != NK_SelfNode) continue;
+    if (!par) par = comp_parent_map(c);
+    int list = par[id], d = list, eval = 0;
+    const int *st = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? nt_arr(nt, list, "body", &n) : NULL;
+    if (!n || st[n - 1] != id || nt_is_class_or_mod_kind(nt_kind(nt, par[list])) || nt_kind(nt, par[list]) == NK_SingletonClassNode) continue;
+    for (; d >= 0 && nt_kind(nt, d) != NK_DefNode; d = par[d]) {
+      const char *en = nt_kind(nt, d) == NK_BlockNode && !eval && nt_kind(nt, par[d]) == NK_CallNode ? nt_str(nt, par[d], "name") : NULL;
+      if (en && (is_class_exec_name(en) || is_code_eval_name(en))) eval = 1;
+    }
+    if (d < 0 || ((rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && !eval && nt_ref(nt, d, "receiver") < 0)) continue;
+    SP_VEC_ENSURE(hit, chit, nhit + 1, 8);
+    hit[nhit++] = 2 * id + eval;
+  }
+  for (int i = 0; i < nhit; i++) {
+    int id = hit[i] / 2, rv = nt_ref(nt, id, "receiver"), list = par[id], n = 0;
+    int v = rv >= 0 ? nt_clone_subtree(nt, rv) : fwd_new_node_like(nt, id, "SelfNode");
+    if (hit[i] & 1) nt_node_set_int(nt, id, "body_mixin_valued", 1);   /* (refused where the record does not hold it, feature_limit) */
+    const int *st = nt_arr(nt, list, "body", &n);
+    int *out = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+    memcpy(out, st, sizeof(int) * (size_t)n);
+    out[n] = v;
+    nt_node_set_arr(nt, list, "body", out, n + 1);
+    free(out);
+  }
+  if (nt->count > n0) comp_grow_node_arrays(c);
+  free(hit);
+  return nhit > 0;
+}
+/* `K.include(M)` as a statement of a method body, where K has a superclass in the program and another such mixin
+   is there: CRuby includes nothing where K, or a superclass, has M by then. The include becomes
+   `if K.include?(M) then K else K.include(M); K end`, so that K's cell for M is set only where the include adds M. */
+int desugar_body_include_again(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, *hit = NULL, chit = 0, nhit = 0, nmix = 0;
+  const int *par = NULL;
+  int own_inc, own_prep;
+  own_mixin_methods(nt, &own_inc, &own_prep);
+  if (own_inc) return 0;
+  ANameHash subs = { 0 };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int rv = nt_ref(nt, id, "receiver"), ac = 0;
+    if (!nm || rv < 0 || !(is_include_name(nm) || is_prepend_name(nm)) || !nt_is_const_ref_kind(nt_kind(nt, rv))) continue;
+    if (!par) par = comp_parent_map(c);
+    int list = par[id], d = list;
+    if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) continue;
+    while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
+    if (d < 0) continue;
+    nmix++;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (!is_include_name(nm) || ac != 1 || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0 || !nt_is_const_ref_kind(nt_kind(nt, av[0]))) continue;
+    SP_VEC_ENSURE(hit, chit, nhit + 1, 8);
+    hit[nhit++] = id;
+  }
+  if (nmix < 2 || !nhit) { free(hit); return 0; }
+  /* (the classes with a superclass, by leaf name) */
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    const char *nm = nt_ref(nt, k, "superclass") >= 0 ? class_def_name(nt, k) : NULL;
+    if (nm && !anh_has(&subs, nm)) anh_add(&subs, nm);
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    int v = nt_ref(nt, w, "value"), ac = 0;
+    if (v < 0 || nt_kind(nt, v) != NK_CallNode || !nt_name_is(nt, v, SYM_NEW)) continue;
+    nt_call_args(nt, v, &ac);
+    const char *nm = nt_str(nt, w, "name");
+    if (ac == 1 && nm && !anh_has(&subs, nm)) anh_add(&subs, nm);
+  }
+  int changed = 0;
+  for (int i = 0; i < nhit; i++) {
+    int id = hit[i], rv = nt_ref(nt, id, "receiver"), ac = 0, n = 0, at = 0, list = par[id];
+    const char *leaf = nt_str(nt, rv, "name");
+    if (!leaf || !anh_has(&subs, leaf)) continue;
+    int mod = nt_call_args(nt, id, &ac)[0];
+    int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode"), ma = nt_clone_subtree(nt, mod);
+    nt_node_set_str(nt, q, "name", "include?");
+    nt_node_set_ref(nt, q, "receiver", nt_clone_subtree(nt, rv));
+    nt_node_set_ref(nt, q, "block", -1);
+    nt_node_set_arr(nt, qa, "arguments", &ma, 1);
+    nt_node_set_ref(nt, q, "arguments", qa);
+    int own = nt_clone_subtree(nt, rv), got = nt_clone_subtree(nt, rv), last[2] = { id, got }, yes = fwd_new_node_like(nt, id, "StatementsNode"), no = fwd_new_node_like(nt, id, "StatementsNode");
+    int el = fwd_new_node_like(nt, id, "ElseNode"), sel = fwd_new_node_like(nt, id, "IfNode");
+    nt_node_set_arr(nt, yes, "body", &own, 1);
+    nt_node_set_arr(nt, no, "body", last, 2);
+    nt_node_set_ref(nt, el, "statements", no);
+    nt_node_set_ref(nt, sel, "predicate", q);
+    nt_node_set_ref(nt, sel, "statements", yes);
+    nt_node_set_ref(nt, sel, "subsequent", el);
+    nt_node_set_int(nt, id, "include_again", 1);
+    const int *st = nt_arr(nt, list, "body", &n);
+    int *out = sp_xmalloc(sizeof(int) * (size_t)n);
+    for (at = 0; at < n; at++) out[at] = st[at] == id ? sel : st[at];
+    nt_node_set_arr(nt, list, "body", out, n);
+    free(out);
+    changed = 1;
+  }
+  if (nt->count > n0) comp_grow_node_arrays(c);
+  free(hit);
+  anh_free(&subs);
+  return changed;
+}
+
 /* ---- a reader over a method an ancestor defines ----
  *
  * `class Node; def receiver = nil; end; class Send < Node; attr_reader
