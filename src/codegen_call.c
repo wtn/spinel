@@ -10542,7 +10542,11 @@ static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *arg
   Buf ib; memset(&ib, 0, sizeof ib);
   if (ret == TY_POLY && bt != TY_POLY) emit_boxed_text(c, bt, nb.p ? nb.p : "0", &ib);
   else buf_puts(&ib, nb.p ? nb.p : "0");
-  buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { %s _t%d = %s; }\nelse ", tv, arm_pre ? arm_pre : "", tr, ib.p);
+  /* (a writer in `x = v` is called for effect: the form declares no result slot) */
+  if (argc == 1 && call_is_setter_assign(nt, id) && nt_ref(nt, id, "block") < 0)
+    buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { %s (void)(%s); }\nelse ", tv, arm_pre ? arm_pre : "", ib.p);
+  else
+    buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { %s _t%d = %s; }\nelse ", tv, arm_pre ? arm_pre : "", tr, ib.p);
   free(nb.p); free(ib.p); free(arm_pre);
   return 1;
 }
@@ -27840,9 +27844,11 @@ static int emit_call_bool_sides(Compiler *c, int id, Buf *b) {
   int sv_bsp = g_bool_side_proc;
   g_bool_side_proc = keeps ? hoist_block_proc(c, bblk) : 0;
   Repr result = repr_of(c, id);
-  int handle = result.kind != RK_BOXED && result.as_ty == TY_STRING;
-  int boxed = result.kind == RK_BOXED || handle;
-  int ow = !boxed && repr_opt_producer(c, id);
+  /* (an assignment's writer call: what the two sides return is dropped) */
+  int drop = g_cg.arm.setter_value_inner && an_builtin_setter_value(c, id) >= 0;
+  int handle = !drop && result.kind != RK_BOXED && result.as_ty == TY_STRING;
+  int boxed = !drop && (result.kind == RK_BOXED || handle);
+  int ow = !drop && !boxed && repr_opt_producer(c, id);
   int tb = ++g_tmp;
   Buf pre; memset(&pre, 0, sizeof pre);
   Buf *sv = g_pre; g_pre = &pre;
@@ -27856,8 +27862,9 @@ static int emit_call_bool_sides(Compiler *c, int id, Buf *b) {
   if (handle) buf_puts(b, "sp_poly_as_strbuf(");
   buf_printf(b, "({ int _t%d = ", tb);
   emit_expr(c, recv, b);
-  buf_printf(b, "; _t%d ? ({ %s%s; }) : ({ %s%s; }); })", tb,
-             pre.p ? pre.p : "", tv.p ? tv.p : "0", fpre.p ? fpre.p : "", fv.p ? fv.p : "0");
+  const char *cast = drop ? "(void)" : "";
+  buf_printf(b, "; _t%d ? ({ %s%s(%s); }) : ({ %s%s(%s); }); })", tb,
+             pre.p ? pre.p : "", cast, tv.p ? tv.p : "0", fpre.p ? fpre.p : "", cast, fv.p ? fv.p : "0");
   if (handle) buf_puts(b, ")");
   free(pre.p); free(fpre.p); free(tv.p); free(fv.p);
   return 1;
@@ -29276,6 +29283,19 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
      emit_call_kernel_arms') */
   if (dedit_edit_call(c, id) >= DEDIT_VIS && emit_dedit_undef(c, id, b)) return;
   if (emit_call_recv_held_first(c, id, b)) return;
+  if (!g_cg.arm.setter_value_inner && id != g_cg.fn.setter_stmt_id) {
+    int val = an_builtin_setter_value(c, id);
+    Buf v = {0};
+    if (val >= 0 && emit_setter_assign_value(c, id, &val, &v)) {
+      /* (a `&.` call is typed boxed, the nil it may answer) */
+      TyKind vt = repr_as_ty(c, val);
+      if (repr_of(c, id).kind == RK_BOXED && vt != TY_POLY) emit_boxed_text(c, vt, v.p, b);
+      else buf_puts(b, v.p);
+      free(v.p);
+      return;
+    }
+    free(v.p);
+  }
   if (g_plan_check) ucall_emitted(id);
   if (g_repr_check) repr_check_ask(c, id);
   if (emit_call_non_proc_block(c, id, b)) return;

@@ -3066,7 +3066,10 @@ static void emit_setter_call_for_effect(Compiler *c, int id, int shr, Buf *b) {
   if (shr) g_cg.fn.setter_stmt_id = id;
   g_cg.arm.setter_value_inner++;
   Buf call = {0};
-  emit_call_body(c, id, &call);
+  /* (a builtin receiver's writer may be picked above the body: both sides
+     of a `true` or `false`) */
+  if (an_builtin_setter_value(c, id) >= 0) emit_call(c, id, &call);
+  else emit_call_body(c, id, &call);
   g_cg.arm.setter_value_inner--;
   g_cg.fn.setter_stmt_id = saved;
   /* (what the writer returns is discarded: no TypeError for the nil it may be) */
@@ -3085,7 +3088,7 @@ static void emit_setter_call_for_effect(Compiler *c, int id, int shr, Buf *b) {
    (#4516). A side-effect-free argument (a literal, a variable) is
    re-emitted after the call; any other is bound once to a temp `_tN`
    that the call reads through `g_argov`. Returns 0 where the argument has no type yet. */
-static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b) {
+int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
   int arg = argv[0];
   NodeKind ak = nt_kind(nt, arg);

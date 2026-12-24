@@ -5123,7 +5123,77 @@ int an_time_self_call(Compiler *c, int id) {
   return time_name_has_one_def(c, name) && !an_time_sub_has_own(c, ty_object_class(rt), name);
 }
 
+/* Does a value of type rt reach a writer `name` the program gives a builtin
+   class or module? Its own class need not be reopened for Numeric's or
+   Object's. */
+static int an_builtin_writer_reached(Compiler *c, int id, int recv, TyKind rt, const char *name) {
+  static const char *const above[] = { "Numeric", "Comparable", "Enumerable", "Object", "Kernel", "BasicObject" };
+  int core = object_fallback_class_of_type(rt);
+  if (an_builtin_reopen_answers(c, id, name, recv, rt, 0)) return 1;
+  /* (true, false and nil: one kind here, two or three classes there) */
+  if (rt == TY_BOOL || rt == TY_NIL) {
+    static const char *const own[] = { "TrueClass", "FalseClass", "NilClass" };
+    for (int i = 0; i < 3; i++) {
+      int k = (i == 2) == (rt == TY_NIL) ? comp_class_at_ruby_path(c, own[i]) : -1;
+      if (k >= 0 && call_target(c, id, k, name, 0, NULL) >= 0) return 1;
+    }
+  }
+  else if (core < 0) return 0;
+  int numeric = rt == TY_INT || rt == TY_BIGINT || rt == TY_FLOAT || rt == TY_RATIONAL || rt == TY_COMPLEX;
+  int enumerable = ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE;
+  int comparable = numeric ? rt != TY_COMPLEX : rt == TY_STRING;
+  for (int i = 0; i < 6; i++) {
+    if ((i == 0 && !numeric) || (i == 1 && !comparable) || (i == 2 && !enumerable)) continue;
+    int k = comp_class_at_ruby_path(c, above[i]);
+    if (k >= 0 && call_target(c, id, k, name, 0, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+/* Is the writer an object of class cid finds the one a builtin superclass
+   of cid has (`class A < Array`)? */
+static int an_builtin_writer_inherited(Compiler *c, int id, int cid, const char *name) {
+  MethodLookup ml = { .def_class = -1 };
+  if (call_target(c, id, cid, name, 0, &ml) < 0 || ml.def_class < 0) return 0;
+  const char *dn = c->classes[ml.def_class].name;
+  return sp_streq(dn, "Array") || sp_streq(dn, "Hash") || sp_streq(dn, "String") || sp_streq(dn, "Numeric");
+}
+/* The argument holding v in `recv.x = v` on a value of a builtin class the
+   program gives the writer `x=`, or of a subclass, or -1: the assignment's
+   value is v, whatever that writer returns. An Integer's or a Float's call
+   may have become its helper's (desugar_builtin_scalar_calls), the receiver
+   first. A boxed receiver and any other object of a program class are not
+   asked: their dispatch has its own rule. */
+static int an_setter_value_arg(Compiler *c, int id, int typing) {
+  const NodeTable *nt = c->nt;
+  if (!nt_attr_write(nt, id) || nt_int(nt, id, "own_value", 0) || nt_ref(nt, id, "block") >= 0) return -1;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (recv < 0) {
+    const char *bn = nt_str(nt, id, "bx_name");
+    return bn && name_is_plain_setter(bn) && argc == 2 ? argv[1] : -1;
+  }
+  if (!call_is_setter_assign(nt, id) || argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode) return -1;
+  /* (codegen reads the settled type: asking the inference there would record) */
+  TyKind rt = typing ? infer_type(c, recv) : comp_ntype(c, recv);
+  const char *name = nt_str(nt, id, "name");
+  if (ty_is_object(rt)) return an_builtin_writer_inherited(c, id, ty_object_class(rt), name) ? argv[0] : -1;
+  if (ty_is_untyped(rt)) return -1;
+  return an_builtin_writer_reached(c, id, recv, rt, name) ? argv[0] : -1;
+}
+int an_builtin_setter_value(Compiler *c, int id) {
+  return an_setter_value_arg(c, id, 0);
+}
+static TyKind infer_call_answer(Compiler *c, int id);
 TyKind infer_call(Compiler *c, int id) {
+  TyKind t = infer_call_answer(c, id);
+  int val = an_setter_value_arg(c, id, 1);
+  if (val < 0) return t;
+  TyKind v = infer_type(c, val);
+  if (v == TY_UNKNOWN) return t;
+  /* (a skipped `&.` answers nil) */
+  return nt_safe_nav(c->nt, id) ? TY_POLY : v;
+}
+static TyKind infer_call_answer(Compiler *c, int id) {
   { int rm = (int)nt_int(c->nt, id, "const_removes", 0);
     if (rm) return c->consts[rm - 1].type; }
   if (an_time_self_call(c, id)) return comp_ntype(c, nt_ref(c->nt, id, "receiver"));

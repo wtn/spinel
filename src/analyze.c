@@ -12482,6 +12482,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     nt_node_set_str(nt, call, "name", slice_alias ? "[]" : sym);
     nt_node_set_ref(nt, call, "receiver", rread);
     if (name_is_plain_setter(sym)) nt_set_attr_write(nt, call, 1);   /* `__bam_r.attr = __bam_a` */
+    nt_node_set_int(nt, call, "own_value", 1);   /* (a Method's call answers what its method does) */
     /* a Method calls its method whatever its visibility, as send does */
     nt_set_ignore_visibility(nt, call, 1);
     if (main_sg || bsm) nt_mark_builtin_call(nt, call);   /* the builtin's, whatever Object's (or the class's) table holds */

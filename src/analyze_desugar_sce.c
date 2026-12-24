@@ -7005,6 +7005,7 @@ static int fw_build_def(NodeTable *nt, const char *r, size_t rl, const char *met
     int target_writer = ml > 1 && meth[ml - 1] == '=' && fw_word_char(meth[ml - 2]);
     body = fw_new_call(nt, fw_build_recv(nt, r, rl, at), meth, fw_new_lvar(nt, "_fw_v", at), 0, at);
     if (target_writer) nt_set_attr_write(nt, body, 1);
+    nt_node_set_int(nt, body, "own_value", 1);   /* (a delegator answers what its target does) */
   } else {
     int rp = fw_new_at(nt, "RestParameterNode", at);
     nt_node_set_str(nt, rp, "name", "_fw_a");

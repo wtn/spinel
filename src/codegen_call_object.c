@@ -2964,6 +2964,8 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
            above does: a lowering that hoists statements (`v&.then { }`
            inlines its block) would otherwise run them ahead of the guard, on
            the very nil it stops. When it hoists, the guard becomes an `if`. */
+        int sn_drop = (g_cg.arm.setter_value_inner || id == g_cg.fn.setter_stmt_id) && an_builtin_setter_value(c, id) >= 0;
+        if (sn_drop) nilv = "0";
         Buf vbs = {0}, preb2 = {0};
         Buf *sv_pre2 = g_pre;
         g_pre = &preb2;
@@ -2985,7 +2987,8 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
              somewhere to live; the value arm still renders the bool. Emit it
              under its natural type and box the text. */
           TyKind nat2 = ret2 == TY_POLY ? cg_natural_type(c, id) : ret2;
-          int sn_box = (ret2 == TY_POLY && nat2 != TY_POLY &&
+          /* (an assignment's writer call: what it returns is dropped) */
+          int sn_box = !sn_drop && (ret2 == TY_POLY && nat2 != TY_POLY &&
                         !ty_is_unknown_or_void(nat2));
           int vw = sn_box ? view_push(c, id, nat2) : -1;
           Buf vb; memset(&vb, 0, sizeof vb);
@@ -3007,7 +3010,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         /* a method answering nothing has no C value to hold (a spliced one
            holds its body's value boxed): the guarded call runs for its
            effect, and the `&.` answers its nil arm */
-        int no_value = !ty_is_object(ret2) && !oint_kind(ret2) && !c_type_name(ret2);
+        int no_value = sn_drop || (!ty_is_object(ret2) && !oint_kind(ret2) && !c_type_name(ret2));
         if ((!preb2.p || !preb2.p[0]) && no_value)
           buf_printf(b, "(%s ? %s : ((void)(%s), %s))", nilt, nilv, vbs.p ? vbs.p : "0", nilv);
         else if (!preb2.p || !preb2.p[0])
@@ -3057,6 +3060,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         TyKind ret3 = ret3r.as_ty;
         TyKind nat3 = ret3r.kind == RK_BOXED ? cg_natural_type(c, id) : ret3;
         if (ret3r.kind == RK_BOXED && g_cg.arm.sn_skip != id &&
+            !(g_cg.arm.setter_value_inner && an_builtin_setter_value(c, id) >= 0) &&
             nat3 != TY_POLY && nat3 != TY_UNKNOWN && nat3 != TY_VOID) {
           int sv_skip3 = g_cg.arm.sn_skip; g_cg.arm.sn_skip = id;
           int vw = view_push(c, id, nat3);

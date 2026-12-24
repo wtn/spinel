@@ -319,6 +319,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
                                   const int *argv, Buf *b);
 void ffi_check_buffer_bounds(Compiler *c, int id, int arg, const char *kind, int off, const char *dir);
 int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b);
+int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b);   /* codegen_call_class.c */
 int ctor_alloc_decl(Compiler *c, int cid, const char *rtid, Buf *b);
 char *ctor_self_text(Compiler *c, int cid, int initm, int t);
 int ctor_run_allocates(Compiler *c, int id, CtorRun run);
