@@ -8,3 +8,7 @@ body
 not defined
 :unbound
 :after
+name
+body
+[:z]
+:early

@@ -22022,8 +22022,20 @@ static int struct_hash_used(Compiler *c) {
     if (c->classes[k].instantiated && (c->classes[k].is_struct || c->classes[k].is_data)) return 1;
   return 0;
 }
+/* The `&` operand of the call below, run for its effect; one the compiler refuses is left out, as the call raises */
+static void emit_hook_blk_operand(Compiler *c, int op, Buf *b) {
+  Buf *nb = sp_xcalloc(1, sizeof *nb), *pre = sp_xcalloc(1, sizeof *pre);
+  ArmProbe p;
+  volatile int ok = 0;
+  arm_probe_begin(c, &p, pre);
+  if (setjmp(g_unsup.recover) == 0) { emit_missing_operand(c, op, 0, nb); ok = 1; }
+  else arm_probe_dropped(&p);
+  arm_probe_end(c, &p, ok);
+  if (ok && nb->p) buf_puts(b, nb->p);
+  free(nb->p); free(nb); free(pre->p); free(pre);
+}
 /* A define_method by a computed name in a method hook (dm_hook): the warning of the call and the
-   NotImplementedError it raises when it is reached, after its arguments have run in order */
+   NotImplementedError it raises when it is reached, after its arguments and its `&` operand have run in order */
 void emit_hook_define_method(Compiler *c, int id, Buf *b) {
   const char *msg = "Module#define_method with a non-literal name is not supported; "
                     "use a literal Symbol or String (see docs/limitations.md)";
@@ -22034,6 +22046,8 @@ void emit_hook_define_method(Compiler *c, int id, Buf *b) {
   buf_puts(b, "(sp_raise_unrouted(\"NotImplementedError\", ({ ");
   for (int k = 0; k < an; k++)
     if (!order_operand_inert(c, id, av[k], 0)) emit_missing_operand(c, av[k], 0, b);
+  int held = nt_ref(c->nt, id, "dm_held_blk"), blk = held >= 0 ? nt_ref(c->nt, held, "expression") : -1;
+  if (blk >= 0 && !order_operand_inert(c, id, blk, 0)) emit_hook_blk_operand(c, blk, b);
   buf_puts(b, "\"");
   { int ln; const char *file = unsup_pos(c, id, &ln); char at[600]; snprintf(at, sizeof at, "%s:%d: %s", file, ln, msg); emit_c_escaped(b, at); }
   buf_printf(b, "\"; })), %s)", raise_tail_value_node(c, id));

@@ -40,8 +40,9 @@ method, this holds for a call whose value is not used and that is not in a
 with `alias_method`, through `singleton_class`, by an alias of an alias, or by
 an alias in a module that a class extends; the call in a `class_eval` block, or
 with `&` of a Proc, in a hook that is itself made with `define_method` or
-`define_singleton_method`; and the call with `&` of a Proc that is not a
-literal. `Class.new` and `Module.new` blocks that capture outer locals
+`define_singleton_method`; and the call whose only body is `&` of a Proc that
+is not a literal (beside a second argument, which is the body, the `&` operand
+runs after the arguments). `Class.new` and `Module.new` blocks that capture outer locals
 are refused at compile time unless `--defer-refusals` is supplied.
 A successful compile does not establish CRuby-compatible behavior.
 Separately, `--defer-refusals` explicitly turns eligible compile-time

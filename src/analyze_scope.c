@@ -3470,9 +3470,24 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
 static int is_method_hook_name(const char *n) {
   return n && (sp_streq(n, "method_added") || sp_streq(n, "singleton_method_added"));
 }
+/* The segments of constant path p where it starts at `::`, leaf first, after the `at` of part (the leaf alone where
+   `leaf` is set): the new count, 0 for another path */
+static int rooted_path_parts(Compiler *c, int p, int leaf, const char **part, int at, int cap) {
+  const NodeTable *nt = c->nt;
+  int n = at;
+  for (; p >= 0; p = nt_ref(nt, p, "parent")) {
+    const char *k = nt_is_const_ref_kind(nt_kind(nt, p)) ? const_key_at(c, p) : NULL;
+    if (!k || n >= cap) return 0;
+    if (n == at || !leaf) part[n++] = k;
+    /* (a `::X` the passes ahead made plain) */
+    if (nt_kind(nt, p) != NK_ConstantPathNode) return nt_int(nt, p, "root_anchored", 0) ? n : 0;
+  }
+  return n > at ? n : 0;
+}
 /* "<class> <name>" where node n, a def or an alias, gives the class's singleton method `name`, from the class and
-   module headers around it; 0 where it gives none, or one of an object no header names */
-static int singleton_method_key(Compiler *c, const NodeTable *nt, const int *par, int n, const char *name, char *out, size_t cap) {
+   module headers around it; 0 where it gives none, or one of an object no header names. A path from `::` is of no
+   header around it: its key is the path, or with `leaf` its last name, as a `class M::K` header's is */
+static int singleton_method_key(Compiler *c, const NodeTable *nt, const int *par, int n, const char *name, int leaf, char *out, size_t cap) {
   int on = nt_kind(nt, n) == NK_DefNode ? nt_ref(nt, n, "receiver") : -1, h = par[n], parts = 0;
   const char *part[32];
   while (h >= 0 && !nt_is_module_body_kind(nt_kind(nt, h))) {
@@ -3487,14 +3502,19 @@ static int singleton_method_key(Compiler *c, const NodeTable *nt, const int *par
   if (on < 0) return 0;
   const char *k = nt_is_const_ref_kind(nt_kind(nt, on)) ? const_key_at(c, on) : NULL;
   if (!k && nt_kind(nt, on) != NK_SelfNode) return 0;
+  int root = k ? rooted_path_parts(c, on, leaf, part, 0, 32) : 0;
+  parts = root;
   for (; h >= 0; h = par[h]) {
     NodeKind hk = nt_kind(nt, h);
     if (hk == NK_DefNode || hk == NK_SingletonClassNode || nt_is_block_kind(hk)) return 0;
-    if (hk != NK_ClassNode && hk != NK_ModuleNode) continue;
-    const char *hn = const_key_at(c, nt_ref(nt, h, "constant_path"));
+    if (root || (hk != NK_ClassNode && hk != NK_ModuleNode)) continue;
+    int cp = nt_ref(nt, h, "constant_path");
+    const char *hn = const_key_at(c, cp);
     if (!hn || parts >= 31) return 0;
     if (!parts && k && !sp_streq(k, hn)) part[parts++] = k;
-    part[parts++] = hn;
+    root = rooted_path_parts(c, cp, leaf, part, parts, 32);
+    if (root) parts = root;
+    else part[parts++] = hn;
   }
   if (!parts && k) part[parts++] = k;
   size_t at = 0;
@@ -3518,13 +3538,15 @@ static void hook_defs_build(Compiler *c) {
     const char *o = to >= 0 && from >= 0 && is_method_hook_name(nt_str(nt, to, "value")) ? nt_str(nt, from, "value") : NULL;
     if (!o) continue;
     if (!par) par = comp_parent_map(c);
-    if (singleton_method_key(c, nt, par, a, o, key, sizeof key)) sp_strint_put_copy(&hooks, key, 1, 64);
+    for (int leaf = 0; leaf < 2; leaf++)
+      if (singleton_method_key(c, nt, par, a, o, leaf, key, sizeof key)) sp_strint_put_copy(&hooks, key, 1, 64);
   }
   if (par) {
     c->hook_defs = sp_xcalloc((size_t)nt->count + 1, 1);
     NT_FOREACH_KIND(nt, NK_DefNode, d) {
       const char *dn = nt_str(nt, d, "name");
-      if (dn && singleton_method_key(c, nt, par, d, dn, key, sizeof key) && sp_strint_get(&hooks, key, 0)) c->hook_defs[d] = 1;
+      for (int leaf = 0; dn && leaf < 2; leaf++)
+        if (singleton_method_key(c, nt, par, d, dn, leaf, key, sizeof key) && sp_strint_get(&hooks, key, 0)) c->hook_defs[d] = 1;
     }
   }
   sp_strint_free_owned(&hooks);
@@ -3962,7 +3984,10 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
         NodeTable *nt = (NodeTable *)c->nt;
         int hook = !proc_ref && in_method_hook(c, scope_idx), umk_kept = umk_edit_begin(c, id);
         int ds = detached_scope(c);
-        file_detached(c, nt_ref(nt, id, "block"), ds, 0);
+        /* (`&` of a value beside a second argument, which is the body: its code runs too) */
+        int held_blk = hook && bx >= 0 && nt_kind(nt, bx) != NK_SymbolNode;
+        if (held_blk) nt_node_set_ref(nt, id, "dm_held_blk", bk);
+        else file_detached(c, nt_ref(nt, id, "block"), ds, 0);
         /* (in a method hook the call raises where it runs, after its arguments: they stay the method's) */
         if (hook) {
           nt_node_set_int(nt, id, "dm_hook", 1);
