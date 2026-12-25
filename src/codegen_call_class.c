@@ -7066,7 +7066,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
        without one, emit_poly_cls_value_builtin, which faces it a Class) */
     int fnode = -1; TyKind fkind = TY_UNKNOWN;
     int cls_face = view_face_top(&fnode, &fkind) && fnode == recv && fkind == TY_CLASS;
-    if (!cls_shadowed && !cls_face && is_name_reader(name) &&
+    if (!cls_shadowed && !cls_face && !cplan_builtin_call(c, id) && is_name_reader(name) &&
         (argc == 0 || class_name_reader_argc_raises(c, id, name, argc, argv))) {
       int ncc = 0;
       if (class_recv_user_cmethod(c, id, recv, name) >= 0) cls_shadowed = 1;
@@ -7106,7 +7106,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int boxed = cls_reader_box_open(c, id, name, hdl, b);
       buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
       buf_printf(b, "; %s(_cl%d); })",
-                 comp_class_reader_fn(c, name, 0), _clt);
+                 comp_class_reader_fn(c, name, cplan_builtin_call(c, id)), _clt);
       if (hdl) buf_puts(b, "))");
       for (int q = 0; q < boxed; q++) buf_puts(b, ")");
       return 1;

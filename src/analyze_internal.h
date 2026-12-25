@@ -1735,6 +1735,7 @@ int desugar_nil_count_arg(Compiler *c);
 int desugar_defined_method_call(Compiler *c);
 int desugar_respond_to_flag(Compiler *c);
 int desugar_respond_to_missing(Compiler *c);
+int desugar_cvalue_gone_method(Compiler *c);
 int desugar_respond_to_probe(Compiler *c);
 int desugar_call_op_write(Compiler *c, int settled);
 int desugar_program_name_op_write(Compiler *c);

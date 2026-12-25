@@ -877,6 +877,9 @@ ahead-of-time model:
   `remove_method :a, :b` checks each literal name in the receiver's own
   method table. The hook for `:a` runs before the check for `:b`. A missing
   name or a hook that raises stops the list and keeps earlier removals.
+  A zero-argument call such as `k.name` on a class value can follow a
+  statically placed class-method removal or undefinition. A removal can
+  expose the builtin method, while an undefinition raises NoMethodError.
   Undefining `method_missing` takes a
   superclass's hook away from the class: a call no method answers raises
   NoMethodError naming the call. With a rescue modifier, `undef_method

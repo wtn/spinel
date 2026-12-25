@@ -774,6 +774,74 @@ int desugar_respond_to_missing(Compiler *c) {
   return changed;
 }
 
+/* `k.name` on a class held in a value, where a removal or an undef has taken the class method `name` from some class C
+   and a builtin has the name too: C.name raises, or reaches the builtin past a removal, as the call on the constant
+   does, and the other classes keep the call as written. The call becomes
+     (t = k; t.equal?(C) ? C.name : t.name)
+   with a test for each such class (up to CV_GONE), and where no class has a method of the name left, the last call is the builtin's. */
+enum { CV_GONE = 8 };
+int desugar_cvalue_gone_method(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = 0, changed = 0, n0 = nt->count;
+  for (int k = 0; k < c->nclasses && !any; k++) any = c->classes[k].has_cm_undef_remove;
+  if (!any) return 0;
+  elab_hold(c, 1);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), argc, ks[CV_GONE], rest = 0;
+    nt_call_args(nt, id, &argc);
+    if (!nm || recv < 0 || argc || nt_ref(nt, id, "block") >= 0 || cplan_builtin_call(c, id) ||
+        nt_int(nt, id, "cv_gone", 0) || nt_int(nt, id, "dyn_arm", 0) || nt_kind(nt, recv) == NK_SelfNode ||
+        nt_is_const_ref_kind(nt_kind(nt, recv)) || an_scopes_named_first(c, nm) < 0 || !comp_scope_of(c, id)) continue;
+    TyKind rt = infer_type(c, recv);
+    if (rt != TY_CLASS && rt != TY_POLY) continue;
+    int n = cplan_cvalue_gone(c, id, nm, ks, CV_GONE, &rest);
+    if (!n) continue;
+    for (int s = an_scopes_named_first(c, nm); s >= 0 && !rest; s = an_scopes_named_next(c, nm, s)) rest = !c->scopes[s].is_cmethod;
+    char tr[64];
+    snprintf(tr, sizeof tr, "__cvg_r%s", comp_node_tag(c, id));
+    int base = nt->count, rw = -1;
+    int temp = rtm_hold(c, nt, id, recv, tr, &rw);
+    int keep = nt_clone_subtree(nt, id);
+    nt_node_set_ref(nt, keep, "receiver", rtm_read(c, nt, id, recv, tr, temp));
+    nt_node_set_int(nt, keep, "cv_gone", 1);
+    if (!rest) nt_mark_builtin_call(nt, keep);
+    int last = keep;
+    for (int i = n - 1; i >= 0; i--) {
+      int gone = nt_clone_subtree(nt, id), kr = ast_const_read(nt, c->classes[ks[i]].name), kt = nt_clone_subtree(nt, kr);
+      comp_node_set_class(c, kr, ks[i]);
+      comp_node_set_class(c, kt, ks[i]);
+      nt_node_set_ref(nt, gone, "receiver", kr);
+      nt_set_safe_nav(nt, gone, 0);   /* (the class is no nil) */
+      int test = ast_call_args(nt, rtm_read(c, nt, id, recv, tr, temp), "equal?", &kt, 1);
+      nt_mark_builtin_call(nt, test);
+      int ifn = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, ifn, "predicate", test);
+      nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &gone, 1));
+      nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &last, 1));
+      nt_node_set_ref(nt, ifn, "subsequent", el);
+      last = ifn;
+    }
+    int stm[2], ns = 0;
+    if (rw >= 0) stm[ns++] = rw;
+    stm[ns++] = last;
+    int body = ast_stmts(nt, stm, ns);
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) {
+      c->nscope[j] = c->nscope[id];
+      if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+      if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+    }
+    changed = 1;
+  }
+  elab_hold(c, 0);
+  return changed;
+}
+
 /* `recv.respond_to?(:m, flag)` where flag is no literal: CRuby answers by the
    flag's truthiness, which is one of the two answers the literals give. The
    call becomes

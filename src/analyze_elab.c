@@ -13581,7 +13581,8 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
      chain's own, ver_named_kind) */
   if (str_reader || of_classes || beside || lr_body_word_of(h)) return 1;
   if (cside)
-    return lr_class_reader(x->name, comp_class_is_module(c, &c->classes[h->a])) || elab_record_cmethod(c, h->a, x->name) || is_definition_hook_name(x->name) ||
+    return lr_class_reader(x->name, comp_class_is_module(c, &c->classes[h->a])) || is_identity_value_name(x->name) ||
+           elab_record_cmethod(c, h->a, x->name) || is_definition_hook_name(x->name) ||
            (is_new_name(x->name) && !comp_class_is_module(c, &c->classes[h->a]) && (lr_hist_unsure_version(h) || lr_code_ahead_of(c, h->a, fv))) ||
            !(builtin_object_method_known(x->name) || core_class_value_answers("Module#", x->name) ||
              (!comp_class_is_module(c, &c->classes[h->a]) &&

@@ -12623,6 +12623,7 @@ static int ct_builtin_own(Compiler *c, int id, const char *name, unsigned flags)
   const char *own = call_node_own_name(c->nt, id), *orig = nt_str(c->nt, id, "orig_name");
   return ((own && sp_streq(own, name)) || (orig && sp_streq(orig, name))) && !ct_native_twin_call(c, id);
 }
+static int cls_builtin_answers(const char *name);
 /* The class side's ct_removed_at: a remove_method or an undef there. Only where the call's own point proves it: one in
    a method that may run before or after takes the entry, whose cells tell. Nor for a send by a run-time name, which asks
    which names get an arm: the arm, a call of the name, raises. */
@@ -12634,6 +12635,20 @@ static int ct_cmethod_gone_at(Compiler *c, int id, int cls, const char *name) {
   elab_call_meet(c, id, cls, name, 1, ct_meet_how(c, id), &m, ds, 2);
   if (framed) elab_plan_leave(c);
   return m.at == ELAB_NO && m.d && (m.d->kind == LR_REMOVE || m.d->kind == LR_UNDEF);
+}
+/* See call_plan.h. */
+int cplan_cvalue_gone(Compiler *c, int id, const char *name, int *out, int cap, int *rest) {
+  int n = 0;
+  *rest = 0;
+  if (!name || !cls_builtin_answers(name)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!ct_cmethod_gone_at(c, id, k, name)) continue;
+    if (n == cap || !c->classes[k].name || comp_class_anonymous(c, k) || c->classes[k].core_slot >= 0) return 0;
+    out[n++] = k;
+  }
+  for (int k = 0; n && !*rest && k < c->nclasses; k++)
+    *rest = !ct_cmethod_gone_at(c, id, k, name) && call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0;
+  return n;
 }
 /* See call_plan.h. */
 int cplan_cmethod_gone(Compiler *c, int id, int cls, const char *name) {
@@ -28547,7 +28562,11 @@ static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, in
     return disp_raise_no_method_recv_desc(c, name, msg, ar, vcall);
   }
   else if (nd || (mod && !sg) || comp_class_anonymous(c, cls)) {
-    snprintf(msg, sizeof msg, "%s '%s'%s for %s", what, name, verb, sg ? "class " : "an instance of ");
+    /* (the class as the runtime describes it: a class whose to_s the program defines is not written through it. The
+       runtime asks the class's own `name`, which is not there where the call is of `name` itself) */
+    int desc = sg && !is_class_name_name(name);
+    snprintf(msg, sizeof msg, "%s '%s'%s for %s", what, name, verb, desc ? "" : sg ? "class " : "an instance of ");
+    if (desc) return disp_raise_no_method_recv_desc(c, name, msg, ar, vcall);
     return disp_raise_no_method_self(c, name, msg, !sg, ar, vcall);
   }
   else if (sg) snprintf(msg, sizeof msg, "%s '%s'%s for %s %s", what, name, verb, mod ? "module" : "class", class_ruby_name(c, cls));
@@ -31157,6 +31176,8 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   /* (a record class's own builtin takes `*r, **k` passed on too: ar -1) */
   if (sg && cls >= 0 && (ver_class_reader(c, cls, name, ar, blk) || elab_record_cmethod(c, cls, name) ||
                          ver_builtin_cside(c, cls, name, ar).answer == BSA_YES)) return VK_BUILTIN;
+  /* (Object's hash and object_id, which a class object has of its own identity) */
+  if (sg && cls >= 0 && !ar && !blk && !farther && !c->classes[cls].is_builtin_const && is_identity_value_name(name)) return VK_BUILTIN;
   /* (a class's `new`, asked late only where a def of it may not have run, lr_late_asked: with no version run, the
      class's constructor, at any count) */
   if (sg && cls >= 0 && is_new_name(name) && !comp_class_is_module(c, &c->classes[cls])) return VK_BUILTIN;

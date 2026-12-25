@@ -1,0 +1,41 @@
+"own name"
+"own name"
+"Other"
+"own to_s"
+"own to_s"
+"Other"
+no name
+no to_s
+no inspect
+no name
+no to_s
+no inspect
+"Other"
+"Other"
+"Other"
+no hash
+no hash
+no name
+"Other"
+no name
+nil
+"Other"
+no name
+no name
+no to_s
+no hash
+pick
+no name
+pick
+no name
+pick
+"Other"
+"Back"
+"Back2"
+a hash
+a hash
+"Back"
+a hash
+undefined method 'to_s' for class Text
+"top"
+no name
