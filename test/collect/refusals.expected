@@ -3238,6 +3238,14 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/enum_alias_of_hash_own_method.rb:5: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
 == test/reject/enum_alias_of_hash_own_method.rb [promote] rc=1
 spinel: test/reject/enum_alias_of_hash_own_method.rb:5: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
+== test/reject/enum_alias_of_range_to_a.rb [default] rc=1
+spinel: test/reject/enum_alias_of_range_to_a.rb:5: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
+== test/reject/enum_alias_of_range_to_a.rb [promote] rc=1
+spinel: test/reject/enum_alias_of_range_to_a.rb:5: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
+== test/reject/enum_alias_on_float_step.rb [default] rc=1
+spinel: test/reject/enum_alias_on_float_step.rb:5: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
+== test/reject/enum_alias_on_float_step.rb [promote] rc=1
+spinel: test/reject/enum_alias_on_float_step.rb:5: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
 == test/reject/enum_alias_then_def_of_old_name.rb [default] rc=1
 spinel: test/reject/enum_alias_then_def_of_old_name.rb:8: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
 == test/reject/enum_alias_then_def_of_old_name.rb [promote] rc=1

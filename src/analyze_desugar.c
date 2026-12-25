@@ -43016,11 +43016,25 @@ static int enum_reopen_alias_owns(Compiler *c, int id, int cn) {
   return an_reopen_owner_named(c, id, cn, ci->alias_old[ai]) >= 0;
 }
 
+/* Is call id's receiver a literal whose class has its own method nm, one
+   that does not go on to Enumerable's? (A receiver the analysis types an
+   Array or a Range may be an Enumerator in CRuby; of Range's own names only
+   size is let through, as min, max, to_a and others call super.) */
+static int enum_literal_recv_owns(Compiler *c, int id, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int lit = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
+  if (lit < 0) return 0;
+  const char *cls = nt_kind(nt, lit) == NK_ArrayNode ? "Array" : nt_kind(nt, lit) == NK_HashNode ? "Hash" :
+                    nt_kind(nt, lit) == NK_RangeNode && sp_streq(nm, "size") ? "Range" : NULL;
+  return cls && enum_class_owns(cls, nm, nt_ref(nt, id, "block") >= 0);
+}
+
 /* A call, on an Array, a Hash, a Range or an Enumerator, of a name a
    `module Enumerable` body aliases with no def to copy (g_enum_alias_bare)
    is refused: the receiver has no method of the name, and CRuby runs the
    aliased one. A name the receiver's reopen or a def of the reopened
-   Enumerable has is that method's call. */
+   Enumerable has is that method's call, and so is a literal's own
+   (enum_literal_recv_owns). */
 static void enum_alias_bare_refuse(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   for (int k = 0; k < g_enum_alias_bare_n; k++) {
@@ -43033,7 +43047,9 @@ static void enum_alias_bare_refuse(Compiler *c) {
       int cn = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH :
                (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) ? CORE_RANGE :
                rt == TY_ENUMERATOR ? CORE_ENUMERATOR : -1;
-      if (cn < 0 || an_reopen_owner(c, id, cn) >= 0 || enum_reopen_alias_owns(c, id, cn)) continue;
+      const char *written = nt_str(nt, id, "orig_name");
+      if (cn < 0 || an_reopen_owner(c, id, cn) >= 0 || enum_reopen_alias_owns(c, id, cn) ||
+          enum_literal_recv_owns(c, id, written ? written : nm)) continue;
       nt_node_set_int(nt, id, "enum_alias_refused", 1);
       unsupported_feature_collect(c, id, "an alias in a reopened Enumerable of a method the same body does not define, "
                                          "called on an Array, a Hash, a Range or an Enumerator, is not supported");
