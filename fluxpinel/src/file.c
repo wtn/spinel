@@ -448,7 +448,8 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   if ((FX_IS("expand_path") || FX_IS("absolute_path")) && (argc == 1 || argc == 2)) {
     const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
-    *out = sp_box_str_new(sp_file_expand_path(path, argc == 2 && argv[1].tag != SP_TAG_NIL ? sp_poly_arg_path(argv[1]) : NULL));
+    const char *base = argc == 2 && argv[1].tag != SP_TAG_NIL ? sp_poly_arg_path(argv[1]) : NULL;
+    *out = sp_box_str_new(FX_IS("absolute_path") ? sp_file_absolute_path(path, base) : sp_file_expand_path(path, base));
     return 1;
   }
   if (FX_IS("absolute_path?") && argc == 1) {
