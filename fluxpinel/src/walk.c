@@ -2625,7 +2625,7 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   sp_RbVal self = f->self, out;
   /* an undefined name is not Kernel's or Module's to run: a method the program still has, method_missing, or a
      NoMethodError */
-  if (L.nundefs && fx_undef_hides(self, s) && !fx_main_own(self, name) &&
+  if (fx_undef_name(s) && fx_undef_hides(self, s) && !fx_main_own(self, name) &&
       !(self.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(self), s) : fx_find_method(fx_lookup_class(self), s))) {
     if (fx_method_missing(self, name, argc, argv, blk, why, &out)) return out;
     if (why == FX_MISS_VCALL) {   /* (NameError#local_variables, as at the end) */

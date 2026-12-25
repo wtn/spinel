@@ -32,10 +32,30 @@ static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name) {
   return NULL;
 }
 
+/* Whether a table has or had an undef entry of name. A name stays when its
+   entry goes: the lookup then finds none. */
+static inline int fx_undef_name(sp_sym name) {
+  size_t i = (size_t)name >> 3;
+  return i < L.undefs_cap && (L.undefs[i] >> (name & 7) & 1);
+}
+
+static void fx_undef_name_add(sp_sym name) {
+  size_t i = (size_t)name >> 3;
+  if (i >= L.undefs_cap) {
+    size_t cap = L.undefs_cap ? L.undefs_cap : 256;
+    while (cap <= i) cap *= 2;
+    L.undefs = realloc(L.undefs, cap);
+    memset(L.undefs + L.undefs_cap, 0, cap - L.undefs_cap);
+    L.undefs_cap = cap;
+  }
+  L.undefs[i] |= (unsigned char)(1 << (name & 7));
+}
+
 static const FxClass *fx_builtin_method_owner(const FxClass *start, sp_sym name, int is_meta);
 static void fx_display_note(const FxMethod *m);
 static void fx_table_put(FxMethodTable *t, FxMethod *m) {
   fx_methods_gen++;
+  if (m->kind == FX_M_UNDEF) fx_undef_name_add(m->name);
   fx_display_note(m);
   static sp_sym const_added = -1;
   if (const_added < 0) const_added = sp_sym_intern("const_added");
@@ -293,7 +313,6 @@ static void fx_undef(FxClass *k, int singleton, sp_sym name) {
     sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n,
                                          k->is_module && !singleton ? "module" : "class", k->name));
   fx_table_put(singleton ? &k->smethods : &k->methods, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
-  L.nundefs++;
   if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;
   if (!singleton) {
     sp_RbVal owner;
@@ -336,7 +355,7 @@ static const FxMethodTable *fx_entry_table(const FxEntry *e);
 static int fx_entry_meta(const FxEntry *e);
 static int fx_builtin_entry_has(const FxClass *mod, sp_sym name);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
-  if (!L.nundefs) return 0;
+  if (!fx_undef_name(name)) return 0;
   if (singleton) {
     /* the entries of the singleton class, as fx_find_smethod walks them: an
        undef in a module that a class extends is one of them */
@@ -365,7 +384,7 @@ static int fx_builtin_anc_has(const FxClass *k, sp_sym name) {
 }
 
 static int fx_undef_hides(sp_RbVal recv, sp_sym name) {
-  if (!L.nundefs) return 0;
+  if (!fx_undef_name(name)) return 0;
   if (recv.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(recv);
     return k && fx_undef_in(k, name, 1);

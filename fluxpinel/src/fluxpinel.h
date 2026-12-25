@@ -517,8 +517,10 @@ typedef struct {
                             missed (FX_MISS_*), for a super from the hook */
   int nusing;            /* the refinements active in all files: zero means no
                             call looks for one */
-  int nundefs;           /* the undef entries of all tables: zero means no call
-                            looks for one */
+  unsigned char *undefs; /* the names of the undef entries of all tables, a
+                            bit for each Symbol: a call of another name does
+                            not look for one (fx_undef_name) */
+  size_t undefs_cap;     /* in bytes */
 } Fluxpinel;
 
 static Fluxpinel L;
