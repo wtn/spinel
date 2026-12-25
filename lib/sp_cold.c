@@ -6069,6 +6069,8 @@ sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool con
   /* the windows of an endless Integer Range are endless too */
   else if (e && e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_RANGE && e->source.v.p &&
            ((sp_Range *)e->source.v.p)->noend) size = sp_box_float(1.0 / 0.0);
+  /* the windows of an Enumerator of endless size are endless too */
+  else if (e && !e->items && e->size.tag == SP_TAG_FLT && isinf(e->size.v.f) && e->size.v.f > 0) size = e->size;
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_regroup_pull, n, cons, size);
   SP_GC_ROOT(r);
   const char *m = sp_sprintf(cons ? "each_cons(%lld)" : "each_slice(%lld)", (long long)n);
