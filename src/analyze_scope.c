@@ -3116,8 +3116,10 @@ static int record_write_class(Compiler *c, int id, int hdr) {
   ClassInfo *cls = comp_class_new(c, an, id);
   cls->is_anon_struct = 1;
   c->anon_struct_ids_valid = 0;
-  elab_header_opened(c, id, cls->idx, 1);
-  return cls->idx;
+  int ci_new = cls->idx;
+  elab_header_opened(c, id, ci_new, 1);
+  if (nt_int(c->nt, id, "struct_parent_node", -1) >= 0) lr_fire_inherited(c, id);   /* (`x = K.new(:a)`: K's hook) */
+  return ci_new;
 }
 
 /* Is call a define_singleton_method that replaces the method it stands in,
@@ -5451,6 +5453,19 @@ int struct_member_names(Compiler *c, int val, const char **out, int cap) {
     for (int i = 0; i < count && n < cap; i++) if (names[i]) out[n++] = names[i];
   }
   return n;
+}
+
+/* Can registration read each member name of Struct.new call val? */
+int struct_members_readable(Compiler *c, int val) {
+  const NodeTable *nt = c->nt;
+  int an; const int *argv = nt_call_args(nt, val, &an);
+  for (int a = 0; a < an; a++) {
+    const char *names[128];
+    NodeKind k = nt_kind(nt, argv[a]);
+    if (k == NK_KeywordHashNode || (!a && k == NK_NilNode)) continue;
+    if (struct_arg_members(c, argv[a], !a, names) < (k == NK_SplatNode ? 0 : 1)) return 0;
+  }
+  return 1;
 }
 
 /* The builder installs its accessors before running the block. The load

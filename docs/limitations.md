@@ -350,7 +350,9 @@ the program (`class RetryOptions < Options.new(:max, :interval)`, or
 `RetryOptions = Options.new(:max, :interval)`, after `class Options < Struct`,
 where no class from Options up to Struct defines its own `new`): the class is
 a Struct with those members below Options, and Options' methods answer with
-its members. As with `class S < Struct.new(:a)`, its `superclass` and
+its members. `Options.new(:max, :interval)` in a local, an argument or a
+method's result makes the class too, where the compiler can read the member
+names; each evaluation of one such call answers the same class. As with `class S < Struct.new(:a)`, its `superclass` and
 `ancestors` are refused, since no class object stands for the anonymous
 Struct between. `class S < Class.new(Base) { ... }` works too, with
 the limits given below for a block.

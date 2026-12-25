@@ -1,0 +1,26 @@
+5
+"hi 5"
+"hi 7"
+Opts
+[:z]
+true
+true
+2
+"hi 1"
+Opts
+[:z, :w]
+"yo 1 hi 1"
+"hi 1"
+"hi 3"
+[:z]
+[:z, :w]
+"hi 4"
+Deep
+Opts
+"hi 8"
+"hi 1"
+Opts
+"hi 6"
+"hi 4"
+[:z, :y]
+2

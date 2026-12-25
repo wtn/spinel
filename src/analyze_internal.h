@@ -710,6 +710,7 @@ void register_struct_members(Compiler *c, ClassInfo *cls, int val);
 /* The member names a splat's list resolves to (`Struct.new(*KEYS)`), or -1 */
 int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int depth);
 int struct_member_names(Compiler *c, int val, const char **out, int cap);   /* a record call's member names, as registered */
+int struct_members_readable(Compiler *c, int val);
 int struct_member_accessor(Compiler *c, int val, const char *name);
 void register_structs(Compiler *c);
 void register_singleton_defs(Compiler *c);
@@ -1452,6 +1453,8 @@ LowerFn desugar_const_set_write_at, desugar_const_set_write_left;
 LowerFn desugar_top_const_path_write_at, desugar_top_const_path_write_left;
 LowerFn desugar_const_picked_value_at, desugar_const_picked_value_left;   /* analyze_desugar.c */
 LowerFn desugar_struct_subclass_new_write_at, desugar_struct_subclass_new_write_left;
+LowerGate desugar_struct_subclass_new_write_gate;
+void lr_fire_inherited(Compiler *c, int node);   /* analyze_elab.c */
 LowerFn refuse_superclass_exprs_at, desugar_sym_to_proc_call_at, desugar_sym_to_proc_lambda_at, desugar_builtin_kwsplat_at;
 LowerGate desugar_user_backtick_gate;
 LowerFn desugar_user_backtick_at;                                            /* analyze.c */

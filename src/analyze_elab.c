@@ -24115,7 +24115,7 @@ static int lr_hook_call(Compiler *c, int like, int recv, const char *hook, int a
    hook the program has, or is a no-op row (builtin_ops.c). A core class the
    program does not reopen fires nothing. */
 static int lr_hook_body_def(Compiler *c, int cls, const char *hook);
-static void lr_fire_inherited(Compiler *c, int node) {
+void lr_fire_inherited(Compiler *c, int node) {
   LoadRecord *r = c->lrec;
   NodeTable *nt = (NodeTable *)c->nt;
   HostStep *h = elab_walk_host(c);

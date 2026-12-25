@@ -56684,9 +56684,12 @@ static int struct_maker_const(Compiler *c, int rv) {
   }
   return 0;
 }
+/* The last names of the classes whose superclass constants, by last name,
+   lead to Struct: struct_maker_const is asked of these alone */
+static SpStrSet struct_base_names;
 /* `RetryOptions = Options.new(:max, :interval)` where Options < Struct:
    the Struct.new class below Options, as in superclass position below */
-/* the Struct subclass K a `X = K.new(..)` write at id makes a class below, or
+/* the Struct subclass K a `X = K.new(..)` or `x = K.new(..)` write at id makes a class below, or
    NULL; a class builder's write (`X = Class.new do ... end`) defines its
    class itself */
 static const char *struct_new_write_class(Compiler *c, int id) {
@@ -56695,14 +56698,74 @@ static const char *struct_new_write_class(Compiler *c, int id) {
   if (v < 0 || class_def_builder(ntc, id) >= 0 || nt_kind(ntc, v) != NK_CallNode || !nt_name_is(ntc, v, SYM_NEW)) return NULL;
   int rv = nt_ref(ntc, v, "receiver");
   if (rv < 0 || (!nt_is_const_ref_kind(nt_kind(ntc, rv)))) return NULL;
+  if (!sp_strset_has(&struct_base_names, nt_str(ntc, rv, "name"))) return NULL;
+  /* (a constant's class whose members the compiler cannot read is refused; another's call is left as written) */
+  if (nt_kind(ntc, id) != NK_ConstantWriteNode && !struct_members_readable(c, v)) return NULL;
   return struct_maker_const(c, rv) ? nt_str(ntc, rv, "name") : NULL;
 }
+int desugar_struct_subclass_new_write_gate(Compiler *c, LowerCtx *lc) {
+  const NodeTable *nt = c->nt;
+  int ndk = 0, any = 0, more = 1;
+  const NodeKind *dk = class_def_kinds(&ndk);
+  sp_strset_clear_owned(&struct_base_names);
+  while (more) {
+    more = 0;
+    for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id) {
+      int sc = class_def_is_class(nt, id) ? class_def_super(nt, id) : -1;
+      if (sc < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc))) continue;
+      const char *cn = class_def_name(nt, id), *sn = nt_str(nt, sc, "name");
+      if (!cn || !sn || sp_strset_has(&struct_base_names, cn)) continue;
+      if (!sp_streq(sn, "Struct") && !sp_strset_has(&struct_base_names, sn)) continue;
+      sp_strset_add_copy(&struct_base_names, cn, 64);
+      any = more = 1;
+    }
+  }
+  return any;
+}
+/* Is call id a `K.new(..)` that no write and no class header has as its value (an argument, a receiver, a method's
+   last statement)? */
+static int struct_new_value_call(Compiler *c, LowerCtx *lc, int id) {
+  const NodeTable *nt = c->nt;
+  if (!nt_name_is(nt, id, SYM_NEW)) return 0;
+  int rv = nt_ref(nt, id, "receiver");
+  if (rv < 0 || !nt_is_const_ref_kind(nt_kind(nt, rv)) || !sp_strset_has(&struct_base_names, nt_str(nt, rv, "name"))) return 0;
+  int p = lower_parents(c, lc)[id];
+  NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
+  if (pk == NK_ConstantWriteNode || pk == NK_ConstantPathWriteNode || pk == NK_LocalVariableWriteNode) return 0;
+  if (p >= 0 && class_def_is_class(nt, p) && class_def_super(nt, p) == id) return 0;
+  return struct_members_readable(c, id) && struct_maker_const(c, rv);
+}
 int desugar_struct_subclass_new_write_left(Compiler *c, LowerCtx *lc, int id) {
+  if (nt_kind(c->nt, id) == NK_CallNode) return struct_new_value_call(c, lc, id);
   return struct_new_write_class(c, id) != NULL;
+}
+/* K.new(..) as a value -> (__ksn = K.new(..); __ksn): the class is the local write's, as `x = K.new(..)` makes it */
+static int struct_new_value_to_write(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, call = nt_clone_subtree(nt, id);
+  if (call < 0) return -1;
+  char tname[64];
+  snprintf(tname, sizeof tname, "__ksn_%s", comp_node_tag(c, id));
+  int w = ast_lvar_write(nt, tname, call);
+  int two[2] = { w, ast_lvar_read(nt, tname) };
+  int st = ast_stmts(nt, two, 2);
+  comp_grow_node_arrays(c);
+  for (int k = base; k < nt->count; k++) {
+    if (nt_int(nt, k, "node_line", 0) <= 0) nt_copy_loc(nt, k, id);
+    c->nscope[k] = c->nscope[id];
+  }
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", st);
+  return w;
 }
 int desugar_struct_subclass_new_write_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *ntc = (NodeTable *)c->nt;
-  if (!struct_new_write_class(c, id)) return 0;
+  if (nt_kind(ntc, id) == NK_CallNode) {
+    if (!struct_new_value_call(c, lc, id)) return 0;
+    id = struct_new_value_to_write(c, id);
+    if (id < 0) return 0;
+  }
+  else if (!struct_new_write_class(c, id)) return 0;
   int v = nt_ref(ntc, id, "value");
   int rv = nt_ref(ntc, v, "receiver");
   int st = nt_new_node(ntc, "ConstantReadNode");
