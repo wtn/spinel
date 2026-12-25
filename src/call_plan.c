@@ -7564,6 +7564,9 @@ int cplan_eqq_method(Compiler *c, int site, int op, int cls, MethodLookup *ml) {
   MethodLookup own = { .def_class = -1 }, *m = ml ? ml : &own;
   int mi = cplan_implied_target(c, site, op, cls, "===", 0, m);
   if (mi >= 0 || m->why == MLW_RECORD || class_is_blank_slate(c, cls)) return mi;
+  /* (a builtin superclass with a === of its own, String or Range, comes ahead of Object) */
+  const char *root = comp_super_builtin_root(c, cls, NULL);
+  if (root && builtin_answers_ahead_of(root, "===", "Object")) return mi;
   static const int slots[] = { CORE_OBJECT, CORE_KERNEL };
   for (int i = 0; i < 2; i++) {
     int ci = comp_core_class(c, slots[i]);

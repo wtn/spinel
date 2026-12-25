@@ -8491,6 +8491,20 @@ sp_int sp_poly_Integer(sp_RbVal v) {
   return 0;
 }
 
+static SP_INLINE sp_int sp_eq_walk_len(sp_RbVal v) {
+  v = sp_arr_res(v);
+  if (v.cls_id == SP_BUILTIN_POLY_ARRAY && v.v.p) return ((sp_PolyArray *)v.v.p)->len;
+  if (v.cls_id == SP_BUILTIN_PTR_ARRAY && v.v.p) return ((sp_PtrArray *)v.v.p)->len;
+  return sp_poly_length(v);
+}
+/* Is x's == the builtin's, x a boxed String or Array? */
+static SP_INLINE int sp_eq_walk_builtin(sp_RbVal x) {
+  return !sp_user_binop_hook || (!sp_bsub_cls_fn && !sp_poly_kernel_op_recv(x, "=="));
+}
+static SP_INLINE int sp_eq_walk_strings(sp_RbVal x, sp_RbVal y) {
+  return x.cls_id == SP_BUILTIN_STRBUF && y.tag == SP_TAG_OBJ && y.cls_id == SP_BUILTIN_STRBUF && x.v.p && y.v.p &&
+         sp_String_cstr((sp_String *)x.v.p) && sp_String_cstr((sp_String *)y.v.p) && sp_eq_walk_builtin(x);
+}
 sp_bool sp_poly_eq_deep(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b);
   if (sp_poly_recur_seen(SP_POLY_RECUR_EQ, a.v.p, b.v.p)) return TRUE;
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);  /* as sp_PolyArray_eq */
@@ -8499,8 +8513,30 @@ sp_bool sp_poly_eq_deep(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_
   if (sp_poly_is_array_kind(a.cls_id)) {
     sp_int n = sp_poly_length(a);
     r = (n == sp_poly_length(b));
-    for (sp_int i = 0; r && i < n; i++)
-      r = sp_poly_rb_equal(sp_poly_arr_get(a, i), sp_poly_arr_get(b, i));
+    for (sp_int i = 0; r && i < n; i++) {
+      sp_RbVal x = sp_poly_arr_get(a, i), y = sp_poly_arr_get(b, i);
+      if (x.tag == SP_TAG_INT && y.tag == SP_TAG_INT) { r = x.v.i == y.v.i; continue; }
+      if (x.tag == SP_TAG_FLT && y.tag == SP_TAG_FLT) {
+        r = x.v.f == y.v.f || memcmp(&x.v.f, &y.v.f, sizeof x.v.f) == 0;   /* (the same NaN: sp_poly_rb_equal) */
+        continue;
+      }
+      if (x.tag != SP_TAG_OBJ) {
+        r = sp_poly_rb_equal(x, y);
+        if (!r || y.tag != SP_TAG_OBJ) continue;
+      }
+      else if (x.cls_id >= 0) r = sp_poly_rb_equal(x, y);
+      else if (sp_eq_walk_strings(x, y)) {
+        r = sp_str_eq(sp_String_cstr((sp_String *)x.v.p), sp_String_cstr((sp_String *)y.v.p));
+        continue;
+      }
+      else if (y.tag == SP_TAG_OBJ && sp_poly_is_array_kind(x.cls_id) && sp_poly_is_array_kind(y.cls_id) && sp_eq_walk_builtin(x)) {
+        x = sp_arr_res(x); y = sp_arr_res(y);
+        r = (x.cls_id == y.cls_id && x.v.p == y.v.p) || sp_poly_eq_deep(x, y);
+      }
+      else r = sp_poly_rb_equal(x, y);
+      /* (an object's == may change a length, as in sp_PolyArray_eq) */
+      if (r) { n = sp_eq_walk_len(a); r = (n == sp_eq_walk_len(b)); }
+    }
   }
   else if (sp_poly_is_hash_kind(a.cls_id)) {
     /* The same dispatch the caller had, only guarded. Two hashes of DIFFERENT

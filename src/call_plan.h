@@ -1205,7 +1205,8 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
    the same object. The case lowering calls it, and make_yield_proc_forms clones a yielding one it answers. *ml and
    via_eq may be NULL */
 /* The === an object of class cls runs: its class chain's, else one the program
-   gives Object or Kernel. -1: none of the program's. */
+   gives Object or Kernel where no builtin superclass has its own. -1: none of
+   the program's. */
 int cplan_eqq_method(Compiler *c, int site, int op, int cls, MethodLookup *ml);
 int cplan_case_eqq_target(Compiler *c, int site, int op, int cls, MethodLookup *ml, int *via_eq);
 /* The scope the display of operand node site (the part, argument or

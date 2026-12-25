@@ -5996,8 +5996,25 @@ static int pm_pin_runs_code(Compiler *c, int v) {
 /* Pin check: the pinned value ex's === with the subject in temp t, a program object's own (the pin's row), else ==;
    a pinned Regexp matches a String subject */
 static int emit_pm_range_test(Compiler *c, int pat, int t, TyKind pt, Buf *b);
+/* `ex` as a pattern on the subject in temp t, where it is an instance of a String or Range subclass: the builtin's
+   ===, which the boxed case equality answers. 0: ex is another value. */
+static int emit_builtin_sub_eqq(Compiler *c, int ex, int t, TyKind pt, Buf *b) {
+  TyKind et = repr_of(c, ex).as_ty;
+  int k = ty_is_object(et) ? ty_object_class(et) : -1;
+  if (!comp_ary_is_str(c, k) && !comp_ary_is_range(c, k)) return 0;
+  int tp = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tp);
+  emit_boxed(c, ex, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq_match(_t%d, ", tp, tp);
+  char sv[24]; snprintf(sv, sizeof sv, "_t%d", t);
+  if (t == g_pm_sentinel_t && oint_kind(pt)) buf_printf(b, "%s(_o%d)", oint_box(pt), t);
+  else emit_boxed_text(c, pt, sv, b);
+  buf_puts(b, "); })");
+  return 1;
+}
 static void emit_pm_pin_check(Compiler *c, PmCx *px, int ex, int t, TyKind pt, Buf *b) {
   if (emit_when_user_eq(c, ex, t, pt, px->elem_ty, b)) return;
+  if (emit_builtin_sub_eqq(c, ex, t, pt, b)) return;
   /* a pinned Range covers, as a range pattern does */
   if (repr_of(c, ex).kind != RK_BOXED && ty_is_range(repr_of(c, ex).as_ty)) { emit_pm_range_test(c, ex, t, pt, b); return; }
   /* A pinned Regexp matches via === (Regexp#===), not equality: the pinned
@@ -9866,7 +9883,7 @@ static void emit_when_class_label(Compiler *c, int cond, const char *klass, int 
 static void emit_when_string_subject(Compiler *c, int cond, int t, Buf *b) {
   TyKind wat = repr_of(c, cond).as_ty;
   if (when_is_container_lit(c, cond) || (wat != TY_STRING && wat != TY_POLY && wat != TY_UNKNOWN)) {
-    if (!emit_when_user_eq(c, cond, t, TY_STRING, TY_UNKNOWN, b)) {
+    if (!emit_when_user_eq(c, cond, t, TY_STRING, TY_UNKNOWN, b) && !emit_builtin_sub_eqq(c, cond, t, TY_STRING, b)) {
       buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, cond, b); buf_puts(b, "), 0)");
     }
   }
@@ -10138,6 +10155,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
              Hash#=== are Object#===, which is ==) */
           else if (emit_case_container_eq(c, conds[j], t, pt, b)) { }
           else if (emit_when_user_eq(c, conds[j], typed_t, typed_pt, TY_UNKNOWN, b)) { }
+          else if (pt == TY_POLY && emit_builtin_sub_eqq(c, conds[j], t, pt, b)) { }
           else if (pt == TY_POLY) {
             buf_puts(b, "sp_poly_eq("); emit_boxed(c, conds[j], b); buf_printf(b, ", _t%d)", t);
           }
@@ -10490,6 +10508,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         else if (pt == TY_STRING) emit_when_string_subject(c, conds[j], t, b);
         else if (emit_case_container_eq(c, conds[j], t, pt, b)) { }
         else if (emit_when_user_eq(c, conds[j], typed_t, typed_pt, TY_UNKNOWN, b)) { }
+        else if (pt == TY_POLY && emit_builtin_sub_eqq(c, conds[j], t, pt, b)) { }
         else if (pt == TY_POLY) { buf_puts(b, "sp_poly_eq("); emit_boxed(c, conds[j], b); buf_printf(b, ", _t%d)", t); }
         else emit_case_obj_eq(c, conds[j], t, pt, b);
         } /* close non-ConstantReadNode else */

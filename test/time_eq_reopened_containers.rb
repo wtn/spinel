@@ -19,3 +19,11 @@ end
 y = [a, a, a]
 $shrink = [b, b, b]
 p y == $shrink, $shrink.size
+
+# the same walk through a boxed Array (a poly parameter)
+def same(x, y) = x == y
+p same(1, 1), same("a", "a")
+$shrink = [b, 2]
+p same([a, 2], $shrink), $shrink.size
+$shrink = [b]
+p same([a], $shrink), $shrink.size
