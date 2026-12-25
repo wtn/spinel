@@ -1,0 +1,17 @@
+false
+false
+:none
+[Custom, false, false, false]
+[Sub, false, false, false]
+[Early, true, true, true]
+[Hidden, false, false, true]
+[KeyError, true, true, true]
+[Custom, true, true, true]
+[Sub, true, true, true]
+[Early, false, false, true]
+[Hidden, true, true, true]
+[KeyError, true, true, true]
+false
+false
+true
+true

@@ -1352,14 +1352,17 @@ static int emit_exc_respond_to(Compiler *c, int id, int recv, const char *qm, in
   int xn;
   CplanExcArm *xr = cplan_exc_arms(c, -1, qm, EXC_CALL, -1, &xn);
   int held = 0;
-  const ExcRespond *er = xn ? cplan_exc_respond(c, id, qm, xr, xn, &held) : NULL;
-  if (!xn || (all >= 0 && !er)) { free(xr); return 0; }
+  if (!xn || (!cplan_exc_respond(c, id, qm, xr, &xn, &held) && all >= 0)) { free(xr); return 0; }
   int xt = ++g_tmp;
   buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", xt);
   emit_expr(c, recv, b);
   buf_puts(b, "); ");
   /* (include_all, where given: a private method of the program's answers to it) */
-  if (all >= 0) { buf_printf(b, "int _ia%d = ", xt); emit_cond(c, all, b); buf_puts(b, "; "); }
+  if (all >= 0) {
+    if (operand_may_allocate(c, all)) buf_printf(b, "SP_GC_ROOT(_t%d); ", xt);
+    buf_printf(b, "int _ia%d = ", xt); emit_cond(c, all, b); buf_puts(b, "; ");
+  }
+  const ExcRespond *er = cplan_exc_respond(c, id, qm, xr, &xn, &held);   /* (after the code above, which may ask of another name) */
   char xcls[64]; snprintf(xcls, sizeof xcls, "(_t%d ? _t%d->cls_name : NULL)", xt, xt);
   int pk = emit_exc_reopen_pick_head(c, xr, xn, xcls, b);
   /* (a reopening that makes the name private or protected shows it to include_all alone, but for a name

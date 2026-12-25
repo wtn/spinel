@@ -1971,14 +1971,14 @@ typedef struct { int body, plain, next; } OrderTouch;   /* body: -1 where it is 
 struct ExcOrder {
   OrderBody *body; int nbody, cbody;
   OrderTouch *touch; int ntouch, ctouch;
-  SpStrIntMap names;   /* the name ("" for one the program computes) to its last touch */
+  SpStrIntMap names;   /* the name ("" for one the program computes), its own copy, to its last touch */
   ANameHash defs;
   int hooks, at, quiet;   /* (the walk's: a hook runs at a declaration; the statement; a file of builtins/) */
 };
 void exc_order_free(Compiler *c) {
   struct ExcOrder *o = c->exc_order;
   if (!o) return;
-  sp_strint_free_refs(&o->names);
+  sp_strint_free_owned(&o->names);
   anh_free(&o->defs);
   free(o->body); free(o->touch); free(o);
   c->exc_order = NULL;
@@ -1986,7 +1986,7 @@ void exc_order_free(Compiler *c) {
 static void order_touch(struct ExcOrder *o, const char *name, int body, int plain) {
   SP_VEC_ENSURE(o->touch, o->ctouch, o->ntouch + 1, 64);
   o->touch[o->ntouch] = (OrderTouch){ body, plain, sp_strint_get(&o->names, name, -1) };
-  sp_strint_put_ref(&o->names, name, o->ntouch++, 64);
+  sp_strint_put_copy(&o->names, name, o->ntouch++, 64);
 }
 static const char *order_literal(const NodeTable *nt, int v) {
   return nt_kind(nt, v) == NK_SymbolNode ? nt_str(nt, v, "value") : nt_kind(nt, v) == NK_StringNode ? nt_str(nt, v, "content") : NULL;
@@ -2162,22 +2162,46 @@ void exc_responds_free(Compiler *c) {
   free(m->first); free(m->key); free(m->e); free(m);
   c->exc_responds = NULL;
 }
-static void exc_respond_make(Compiler *c, const int *first, const char *qm, const CplanExcArm *arms, int n, ExcRespond *r) {
-  int any = 0, nxs = 0;
+static int ct_after_point(Compiler *c, int id);
+static int pr_in_untyped_block(Compiler *c, int id);
+/* Does query id run at its point in the load alone, and does no method body make a method of the name? */
+static int exc_respond_placed(Compiler *c, int id, const char *name) {
+  if (elab_point_of(c, id).region < 0 || pr_in_untyped_block(c, id)) return 0;
+  for (int s = an_scopes_named_first(c, name); s >= 0; s = an_scopes_named_next(c, name, s))
+    if (c->scopes[s].def_node >= 0 && elab_in_method_body(c, c->scopes[s].def_node)) return 0;
+  int framed = elab_plan_enter(c, id);
+  int placed = !ct_after_point(c, id) && elab_blocks_run_at_once(c, id);
+  if (framed) elab_plan_leave(c);
+  return placed;
+}
+/* What class k has of qm: by the final tables, or for id >= 0 where that query runs. 0 where the record cannot tell. */
+static int exc_respond_presence(Compiler *c, int id, int k, const char *qm, CplanPresence *pr) {
+  PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, pr);
+  if (id < 0 || !pr->table) return 1;
+  if (pk == PR_ABSENT || elab_instance_missing_at(c, k, qm, id)) { pr->table = 0; return 1; }
+  LoadPoint p = elab_point_of(c, id);
+  int vis = elab_method_vis_at(c, k, qm, 0, p);
+  if (pk == PR_CELLS || vis < 0 || elab_method_body_word(c, qm, 0) || elab_method_at(c, k, qm, 0, p, NULL) != ELAB_YES) return 0;
+  pr->vis = vis;
+  return 1;
+}
+static void exc_respond_make(Compiler *c, const int *first, int id, const char *qm, const CplanExcArm *arms, int n, ExcRespond *r) {
+  int any = 0, nxs = 0, told = 1;
   Buf arm, hidden, own[2];
   memset(&arm, 0, sizeof arm); memset(&hidden, 0, sizeof hidden); memset(own, 0, sizeof own);
   for (int q = 0; q < n; q++) {
     CplanPresence pr;
-    presence_at(c, -1, arms[q].cls, CT_REACH, qm, &pr);
+    told &= exc_respond_presence(c, id, arms[q].cls, qm, &pr);
+    if (id >= 0 && !pr.table) continue;   /* (cplan_exc_respond drops the arm) */
     int priv = pr.table && pr.vis != SP_VIS_PUBLIC;
     any |= priv;
-    buf_printf(&arm, "%s%d", q ? ", " : "", priv);
+    buf_printf(&arm, "%s%d", arm.len ? ", " : "", priv);
   }
   const int *xs = comp_exc_subclasses(c, &nxs);
   for (int i = 0; i < nxs; i++) {
     int k = xs[i];
     CplanPresence pr;
-    presence_at(c, -1, k, CT_REACH, qm, &pr);
+    told &= exc_respond_presence(c, id, k, qm, &pr);
     const char *kn = class_ruby_name(c, k);
     if (!kn) kn = c->classes[k].name;
     if (!is_builtin_reopen(c->classes[k].name) && (pr.undef || (pr.table && pr.vis != SP_VIS_PUBLIC))) buf_printf(&hidden, "\"%s\", ", kn);
@@ -2185,6 +2209,7 @@ static void exc_respond_make(Compiler *c, const int *first, const char *qm, cons
   }
   if (!any) { free(arm.p); arm.p = NULL; }
   r->arms_priv = arm.p; r->hidden = hidden.p; r->own[0] = own[0].p; r->own[1] = own[1].p;
+  r->told = told;
   r->from = exc_order_from(c, first, qm);
   /* (a builtin class that undefines the name has no arm to say so) */
   int nre;
@@ -2202,10 +2227,14 @@ static struct ExcRespondsMemo *exc_responds_sync(Compiler *c) {
   if (!c->exc_responds) { c->exc_responds = sp_xcalloc(1, sizeof *c->exc_responds); memcpy(c->exc_responds->of, st, sizeof st); }
   return c->exc_responds;
 }
-static const ExcRespond *exc_respond_of(Compiler *c, const char *name, const CplanExcArm *arms, int n) {
+static const ExcRespond *exc_respond_of(Compiler *c, int id, const char *name, const CplanExcArm *arms, int n) {
   struct ExcRespondsMemo *m = exc_responds_sync(c);
-  int ix = anh_find(&m->names, name);
-  if (ix >= 0) { imemo_deps_join(m->e[ix].dep, m->e[ix].ndep); return &m->e[ix].r; }
+  size_t len = strlen(name) + 16;
+  char *key = sp_xmalloc(len);   /* (the name, behind the query's id where it is asked there) */
+  if (id < 0) snprintf(key, len, "%s", name);
+  else snprintf(key, len, "%d %s", id, name);
+  int ix = anh_find(&m->names, key);
+  if (ix >= 0) { free(key); imemo_deps_join(m->e[ix].dep, m->e[ix].ndep); return &m->e[ix].r; }
   ExcRespond r;
   int *first = m->first ? m->first : exc_order_first(c);   /* (held here: an ask may drop the entries) */
   m = exc_responds_sync(c);
@@ -2213,7 +2242,7 @@ static const ExcRespond *exc_respond_of(Compiler *c, const char *name, const Cpl
   unsigned long of[EXC_WRITERS_STAMP];
   memcpy(of, m->of, sizeof of);
   int dep[IMEMO_DEPS_MAX] = { 0 }, rec = imemo_sub_open();
-  exc_respond_make(c, first, name, arms, n, &r);
+  exc_respond_make(c, first, id, name, arms, n, &r);
   int ndep = imemo_sub_close(rec, dep);
   m = exc_responds_sync(c);
   if (!memcmp(m->of, of, sizeof of)) m->first = first; else free(first);
@@ -2223,8 +2252,8 @@ static const ExcRespond *exc_respond_of(Compiler *c, const char *name, const Cpl
     m->e = sp_xrealloc(m->e, sizeof *m->e * (size_t)m->cap);
   }
   ix = m->names.n;
-  m->key[ix] = name_dup(name);
-  anh_add(&m->names, m->key[ix]);
+  m->key[ix] = key;
+  anh_add(&m->names, key);
   m->e[ix].r = r; m->e[ix].ndep = ndep;
   memcpy(m->e[ix].dep, dep, sizeof dep);
   return &m->e[ix].r;
@@ -2239,20 +2268,30 @@ static int exc_respond_booted(Compiler *c, const CplanExcArm *arms, int n) {
   return 0;
 }
 /* See call_plan.h. */
-const ExcRespond *cplan_exc_respond(Compiler *c, int id, const char *name, const CplanExcArm *arms, int n, int *held) {
-  int at = (int)nt_int(c->nt, id, "respond_at", 0) - 1, boot = exc_respond_booted(c, arms, n);
+const ExcRespond *cplan_exc_respond(Compiler *c, int id, const char *name, CplanExcArm *arms, int *n, int *held) {
+  int at = (int)nt_int(c->nt, id, "respond_at", 0) - 1, boot = exc_respond_booted(c, arms, *n);
   *held = 0;
   if (!boot && (at < 0 || !c->exc_order)) return NULL;
-  const ExcRespond *r = exc_respond_of(c, name, arms, n);
+  const ExcRespond *r = exc_respond_of(c, -1, name, arms, *n);
   *held = at >= 0 && at >= r->from;
-  return *held || boot ? r : NULL;
+  if (*held || !boot) return *held ? r : NULL;
+  if (!exc_respond_placed(c, id, name) || !exc_respond_of(c, id, name, arms, *n)->told) return exc_respond_of(c, -1, name, arms, *n);
+  *held = 1;
+  int m = 0;
+  for (int q = 0; q < *n; q++) {
+    CplanPresence pr;
+    exc_respond_presence(c, id, arms[q].cls, name, &pr);
+    if (pr.table) arms[m++] = arms[q];
+  }
+  *n = m;
+  return exc_respond_of(c, id, name, arms, m);   /* (last: an ask may drop the entries) */
 }
 /* Is the condition e.respond_to?(name) on a rescued value, which folds to true, asked of the value's class? */
 static int exc_respond_cond_runs(Compiler *c, int id, const char *name) {
   int n, held;
   if (!cplan_exc_reopened(c, name, -1) && !exc_subclass_defines(c, name)) return 0;
   CplanExcArm *arms = cplan_exc_arms(c, id, name, EXC_CALL, -1, &n);
-  int runs = cplan_exc_respond(c, id, name, arms, n, &held) != NULL;
+  int runs = cplan_exc_respond(c, id, name, arms, &n, &held) != NULL;
   free(arms);
   return runs;
 }
