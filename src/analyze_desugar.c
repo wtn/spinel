@@ -13493,6 +13493,84 @@ static int engine_surely_top_stmt(Compiler *c, int id) {
          elab_point_from(c, id).region == 0 && !elab_point_may(c, id) && !elab_point_partial(c, id);
 }
 
+/* Is `id` a statement of a file's top level that surely runs whenever its
+   file does (an autoload's or a lazy require's file included)? */
+static int engine_surely_file_top_stmt(Compiler *c, int id) {
+  int n = 0;
+  const int *par = elab_node_parents(c, &n);
+  return id >= 0 && id < n && prog_is_root_stmts(c, par[id]) &&
+         elab_point_from(c, id).region >= 0 && !elab_point_may(c, id) && !elab_point_partial(c, id);
+}
+
+/* Does the program define method `m` (a def, an alias, a define_method or an
+   alias_method of the literal name)? */
+static int engine_method_written(NodeTable *nt, const char *m) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), m)) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    const char *nn = vis_arg_name(nt, nt_ref(nt, a, "new_name"));
+    if (nn && sp_streq(nn, m)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int ac = 0, via = 0;
+    const int *av = call_args(nt, id, &ac);
+    const char *nm = call_sent_name(nt, id, &via);
+    if (!nm || (!is_define_method_name(nm) && !is_define_singleton_method_name(nm) && !sp_streq(nm, "alias_method"))) continue;
+    const char *w = ac > via ? vis_arg_name(nt, av[via]) : NULL;
+    if (w && sp_streq(w, m)) return 1;
+  }
+  return 0;
+}
+
+static int mo_program_hooks(const NodeTable *nt);
+/* Is class `cls` of a library the compiler carries, whose file runs no code
+   of the program's ahead of it, and is loaded by the require that names it?
+   Not where the program defines a require, a load hook or a word the
+   library's class body calls, or names $LOADED_FEATURES. */
+static int engine_carried_lib(Compiler *c, int cls) {
+  static const char *const words[] = { "require", "require_relative", "attr_reader", "attr_accessor", "private",
+                                       "module_function", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  int root = cls;
+  while (par[root] >= 0) root = par[root];
+  int tier = nt_file_tier(nt, (int)nt_int(nt, root, "node_file", -1));
+  if ((tier != SP_LIB_LIB && tier != SP_LIB_BUILTIN && tier != SP_LIB_PACKAGE) || mo_program_hooks(nt)) return 0;
+  for (int i = 0; words[i]; i++) if (engine_method_written(nt, words[i])) return 0;
+  NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, id) {
+    const char *g = nt_str(nt, id, "name");
+    if (g && (sp_streq(g, "$LOADED_FEATURES") || sp_streq(g, "$\""))) return 0;
+  }
+  return 1;
+}
+
+/* Has carried library class `cls` run by guard `in` because the guard's own
+   file requires the library ahead of the guard, whichever require loaded it
+   first? The require is of a literal path, a statement of the file's top
+   level that surely runs. */
+static int engine_required_before(Compiler *c, int in, int cls) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  if (in < 0) return 0;
+  int gs = in, cr = cls;
+  while (par[gs] >= 0 && !prog_is_root_stmts(c, par[gs])) gs = par[gs];
+  while (par[cr] >= 0) cr = par[cr];
+  int to = -1;
+  for (int f = 0; f < nt_nroots(nt); f++) if (nt_root(nt, f) == cr) to = f;
+  if (to < 0 || par[gs] < 0) return 0;
+  int sn = 0; const int *sv = nt_arr(nt, par[gs], "body", &sn);
+  for (int i = 0; i < sn && sv[i] != gs; i++) {
+    int ld = sv[i];
+    if (nt_kind(nt, ld) != NK_LoadNode || nt_int(nt, ld, "target_file", -1) != to) continue;
+    const char *m = nt_str(nt, ld, "method"), *how = nt_str(nt, ld, "how");
+    if (!m || (!sp_streq(m, "require") && !sp_streq(m, "require_relative"))) continue;
+    if (!how || !sp_streq(how, "file") || nt_int(nt, ld, "req_deferred", 0) || nt_int(nt, ld, "boot", 0)) continue;
+    if (!nt_int(nt, ld, "path_fzl", 0) || nt_ref(nt, ld, "argument") >= 0 || nt_int(nt, ld, "autoload", 0) ||
+        nt_int(nt, ld, "kernel_recv", 0)) continue;   /* (a literal path of the program's own require) */
+    if (engine_surely_file_top_stmt(c, ld)) return 1;
+  }
+  return 0;
+}
+
 /* Could call `id` remove library `h` or its constant `x`? A remove_const, or
    a send of it (`Object.send(:remove_const, :ERB)`), could when it names `h`
    or `x` or names no literal; a removal of some other constant
@@ -13512,11 +13590,12 @@ static int engine_removes_const(NodeTable *nt, int id, const char *h, const char
    unconditionally, every writer of `h` is such a class, nothing removes `h`
    or `X` (engine_removes_const), and the load record orders that class ahead
    of the guard (the order the program runs them in, whichever file holds the
-   class and however its require stands, a BEGIN block included). A guard
-   inside the class itself is not asked. */
+   class and however its require stands, a BEGIN block included), or the
+   guard's own file requires a library the compiler carries ahead of it
+   (engine_required_before). A guard inside the class itself is not asked. */
 static int engine_source_lib_defines(Compiler *c, const char *h, const char *x, int in) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int first = -1, nk = 0;
+  int first = -1, nk = 0, placed = 1;   /* (placed: the record places each writer in the program's own load) */
   NT_FOREACH_KIND(nt, NK_CallNode, id)
     if (engine_removes_const(nt, id, h, x)) return 0;
   const NodeKind *kinds = elab_const_write_kinds(&nk);
@@ -13525,7 +13604,8 @@ static int engine_source_lib_defines(Compiler *c, const char *h, const char *x, 
       const char *wn = engine_written(nt, id);
       if (!wn || !sp_streq(wn, h)) continue;
       int cp = nt_is_class_or_mod_kind(nt_kind(nt, id)) ? nt_ref(nt, id, "constant_path") : -1;
-      if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !engine_surely_top_stmt(c, id)) return 0;
+      if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !engine_surely_file_top_stmt(c, id)) return 0;
+      placed &= engine_surely_top_stmt(c, id);
       int bn = 0; const int *b = nt_arr(nt, nt_ref(nt, id, "body"), "body", &bn);
       for (int i = 0; i < bn && first < 0; i++) {
         int bp = nt_is_class_or_mod_kind(nt_kind(nt, b[i])) ? nt_ref(nt, b[i], "constant_path") : -1;
@@ -13533,7 +13613,10 @@ static int engine_source_lib_defines(Compiler *c, const char *h, const char *x, 
       }
     }
   const int *par = nt_parents(nt);
-  return first >= 0 && !(in >= 0 && nt_within(par, in, first)) && elab_order(c, first, in) == PROG_BEFORE;
+  if (first < 0 || (in >= 0 && nt_within(par, in, first))) return 0;
+  int before = elab_order(c, first, in) == PROG_BEFORE;
+  if (placed && before) return 1;
+  return (before || engine_required_before(c, in, first)) && engine_carried_lib(c, first);
 }
 
 /* Is `id` inside a guarded branch body (`statements`, `subsequent`, or
