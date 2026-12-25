@@ -9371,39 +9371,52 @@ static int refl_md_main_has(Compiler *c, const char *qm) {
   CplanPresence pr;
   return c->toplevel_class >= 0 && (cplan_table_presence(c, c->toplevel_class, 0, qm, &pr), pr.table);
 }
+static int refl_md_top_name(Compiler *c, int kernel, const char *qm) {
+  return (cplan_kernel_def(c, qm) != 0) == kernel && refl_md_main_has(c, qm);
+}
 static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **names, int nn) {
   int oc = comp_core_class(c, CORE_OBJECT);
   const NodeTable *nt = c->nt;
   memset(td, 0, sizeof *td);
   ReflNames off = {0};   /* (names whose callers disagree, or that the record cannot tell) */
+  const char **candidates = NULL;
+  int ncandidates = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!method_defined_vis_mask(nm ? nm : "")) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an < 1 || !av) continue;
-    /* (a caller naming its method by a value may ask any of the table's names) */
+    /* Build the name list once for computed calls. Visibility still depends on the call site. */
     int lit = nt_kind(nt, av[0]) == NK_SymbolNode;
-    for (int ni = 0; ni < (lit ? 1 : nn + c->nscopes); ni++) {
-    const char *qm = lit ? nt_str(nt, av[0], "value") : ni < nn ? names[ni] :
-                     c->scopes[ni - nn].class_id < 0 && c->scopes[ni - nn].def_node >= 0 ? c->scopes[ni - nn].name : NULL;
-    if (!qm || refl_names_has(&off, qm) || !cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) continue;
-    int v = -1;
-    if (!kernel) v = elab_main_method_vis_at(c, id, qm);
-    else {
-      int kv = elab_kernel_def_vis_at(c, id, qm);
-      if (kv < 0 && oc >= 0 && call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0) kv = cplan_program_method_vis(c, id, oc, qm, 0);
-      v = kv >= 0 ? core_bit_of_vis(kv) : -1;
+    if (!lit && !candidates) {
+      candidates = sp_xmalloc(sizeof *candidates * ((size_t)nn + c->nscopes + 1));
+      for (int ni = 0; ni < nn + c->nscopes; ni++) {
+        const Scope *sc = ni < nn ? NULL : &c->scopes[ni - nn];
+        const char *qm = ni < nn ? names[ni] : sc->class_id < 0 && sc->def_node >= 0 ? sc->name : NULL;
+        if (qm && refl_md_top_name(c, kernel, qm)) candidates[ncandidates++] = qm;
+      }
     }
-    int i = 0;
-    while (i < td->n && !sp_streq(td->v[i], qm)) i++;
-    if (v <= 0 || (i < td->n && td->show[i] != v)) {
-      refl_note(&off, qm, 0);
-      if (i < td->n) td->show[i] = 0;
-      continue;
-    }
-    if (i == td->n && refl_note(td, qm, 0)) td->show[td->n - 1] = (unsigned char)v;
+    for (int ni = 0; ni < (lit ? 1 : ncandidates); ni++) {
+      const char *qm = lit ? nt_str(nt, av[0], "value") : candidates[ni];
+      if (!qm || refl_names_has(&off, qm) || (lit && !refl_md_top_name(c, kernel, qm))) continue;
+      int v = -1;
+      if (!kernel) v = elab_main_method_vis_at(c, id, qm);
+      else {
+        int kv = elab_kernel_def_vis_at(c, id, qm);
+        if (kv < 0 && oc >= 0 && call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0) kv = cplan_program_method_vis(c, id, oc, qm, 0);
+        v = kv >= 0 ? core_bit_of_vis(kv) : -1;
+      }
+      int i = 0;
+      while (i < td->n && !sp_streq(td->v[i], qm)) i++;
+      if (v <= 0 || (i < td->n && td->show[i] != v)) {
+        refl_note(&off, qm, 0);
+        if (i < td->n) td->show[i] = 0;
+        continue;
+      }
+      if (i == td->n && refl_note(td, qm, 0)) td->show[td->n - 1] = (unsigned char)v;
     }
   }
+  free(candidates);
   refl_free(&off);
 }
 /* ...their rows: where yes, each inherited at its visibility (the tail every class below Object reaches); else
