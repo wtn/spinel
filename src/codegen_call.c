@@ -1853,7 +1853,7 @@ static int included_behind_builtin(Compiler *c, int ci, const char *cls, const c
   int mi = call_target(c, -1, ci, name, 0, NULL);
   if (mi < 0 || (!builtin_method_known(cls, name) && !core_method_vis(cls, name, 1, NULL))) return 0;
   const Scope *m = &c->scopes[mi];
-  return m->is_include_copy || (m->class_id != ci && !m->is_prepend_copy);
+  return !m->is_prepend_copy && (m->is_include_copy || m->class_id != ci);
 }
 
 /* The names a reopened Enumerator's or Random's method may be reached by
@@ -1908,14 +1908,226 @@ static void add_load_order(const NodeTable *nt, int root, char *seen, int **st, 
   }
 }
 
+/* What is known of the reopenings that give Enumerator or Random a name: the statement that gives it first (-1:
+   not known), whether one of them sets a version's cell, whether the code ahead of that statement runs none of the
+   program's methods, and reopened_ahead_in's answer. */
+typedef struct { int given, cell, quiet, ahead; } ReopenFact;
+/* ...by name, with the nodes that define or may call each name, linked by next[], and the side of the statement
+   (ReopenSide) the calls of a method are on, by "<statement> <method>" */
+typedef enum { RS_BEFORE = -1, RS_OPEN, RS_AFTER } ReopenSide;
+static struct {
+  const Compiler *c;
+  int count, *next, nfact, cfact;
+  ReopenFact *fact;
+  SpStrIntMap at[2], uses, defs, side;
+} g_reopened;
+
+static void reopened_free(void) {
+  for (int i = 0; i < 2; i++) sp_strint_free_owned(&g_reopened.at[i]);
+  sp_strint_free_owned(&g_reopened.uses);
+  sp_strint_free_owned(&g_reopened.defs);
+  sp_strint_free_owned(&g_reopened.side);
+  free(g_reopened.next);
+  free(g_reopened.fact);
+  memset(&g_reopened, 0, sizeof g_reopened);
+}
+static void reopened_index_kind(Compiler *c, SpStrIntMap *m, NodeKind k, const char *key) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, k, n) {
+    const char *s = nt_str(nt, n, key);
+    if (!s || (k == NK_DefNode && ext_def_in_builtins(nt, n))) continue;   /* (the program's defs alone) */
+    g_reopened.next[n] = sp_strint_get(m, s, 0);
+    sp_strint_put_copy(m, s, n + 1, 256);
+  }
+}
+static void reopened_index(Compiler *c) {
+  if (g_reopened.c == c && g_reopened.count == c->nt->count) return;
+  reopened_free();
+  g_reopened.c = c;
+  g_reopened.count = c->nt->count;
+  g_reopened.next = sp_xcalloc((size_t)c->nt->count + 1, sizeof(int));
+  reopened_index_kind(c, &g_reopened.defs, NK_DefNode, "name");
+  reopened_index_kind(c, &g_reopened.uses, NK_CallNode, "name");
+  reopened_index_kind(c, &g_reopened.uses, NK_SymbolNode, "value");
+  reopened_index_kind(c, &g_reopened.uses, NK_StringNode, "value");
+  reopened_index_kind(c, &g_reopened.uses, NK_CallOperatorWriteNode, "read_name");
+  reopened_index_kind(c, &g_reopened.uses, NK_CallAndWriteNode, "read_name");
+  reopened_index_kind(c, &g_reopened.uses, NK_CallOrWriteNode, "read_name");
+  reopened_index_kind(c, &g_reopened.uses, NK_CallTargetNode, "name");
+}
+
+/* May the runtime call a method of this name itself: a construction, a conversion, an operator, a hook? */
+static int called_unwritten(const char *name) {
+  static const char *const own[] = {
+    "initialize_copy", "initialize_dup", "initialize_clone", "method_missing", "respond_to_missing?", "const_missing",
+    "call", "succ", "deconstruct", "deconstruct_keys", "exception", "message", "read", "write", "close", NULL };
+  for (int i = 0; own[i]; i++) if (sp_streq(own[i], name)) return 1;
+  return run_without_a_call(name) || is_definition_hook_name(name) || !strncmp(name, "to_", 3) || strchr(name, '=') ||
+         !(isalpha((unsigned char)name[0]) || name[0] == '_' || (name[0] & 0x80));
+}
+
+/* Is Symbol n the operand of a visibility word (`private :t`), which calls nothing? */
+static int symbol_of_visibility(const NodeTable *nt, const int *par, int n) {
+  int a = nt_kind(nt, n) == NK_SymbolNode ? par[n] : -1;
+  int p = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
+  return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_str(nt, p, "name") && visibility_of_name(nt_str(nt, p, "name"));
+}
+
+/* The side of statement `given` that node n runs on, by the statement of the top level or of a class body it is in.
+   In a def: RS_OPEN, and the def in *def. *plain is cleared where a block holds n, or outside a def a loop or a
+   condition. */
+static ReopenSide node_side(Compiler *c, int n, int given, int *def, int *plain) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int st = -1, a = n, blk = 0;
+  *def = -1;
+  *plain = 1;
+  for (int p = par[a]; p >= 0; a = p, p = par[a]) {
+    NodeKind k = nt_kind(nt, p);
+    blk |= nt_is_block_kind(k) || k == NK_LambdaNode;
+    if (k == NK_DefNode) { *def = p; *plain = !blk; return RS_OPEN; }
+    if (st < 0 && k == NK_StatementsNode && par[p] >= 0 &&
+        (nt_kind(nt, par[p]) == NK_ProgramNode || nt_is_module_body_kind(nt_kind(nt, par[p])))) st = a;
+    if (blk || nt_is_loop_kind(k) || nt_is_cond_kind(k) || k == NK_BeginNode ||
+        k == NK_RescueModifierNode || k == NK_AndNode || k == NK_OrNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
+        k == NK_PostExecutionNode) *plain = 0;
+    if (k == NK_PreExecutionNode) return RS_OPEN;
+  }
+  if (st < 0 || nt_kind(nt, a) != NK_ProgramNode) return RS_OPEN;
+  int o = elab_cmp(elab_point_of(c, st), elab_point_of(c, given));
+  if (o == PROG_AFTER) return RS_AFTER;
+  return o == PROG_BEFORE && *plain && nt_int(nt, st, "node_file", 0) == nt_int(nt, given, "node_file", 0) ? RS_BEFORE : RS_OPEN;
+}
+
+/* The side of `given` the methods named `name` run on: that of each of their calls, RS_OPEN where the calls differ or
+   one may be unwritten. */
+static ReopenSide method_side(Compiler *c, const char *name, int given, int depth);
+static ReopenSide method_side_of(Compiler *c, const char *name, int given, int depth) {
+  const NodeTable *nt = c->nt;
+  int side = RS_OPEN;
+  if (depth > 64 || called_unwritten(name) || c->names_by_value || elab_runs_unseen(c)) return RS_OPEN;
+  for (int n = sp_strint_get(&g_reopened.uses, name, 0) - 1; n >= 0; n = g_reopened.next[n] - 1) {
+    if (symbol_of_visibility(nt, comp_parent_map(c), n)) continue;
+    if (nt_kind(nt, n) != NK_CallNode) return RS_OPEN;
+    int def, plain;
+    ReopenSide s = node_side(c, n, given, &def, &plain);
+    if (def >= 0) {
+      const char *dn = nt_str(nt, def, "name");
+      if (!dn) return RS_OPEN;
+      if (sp_streq(dn, name)) continue;   /* (its own call of itself) */
+      s = method_side(c, dn, given, depth + 1);
+      if (s == RS_BEFORE && !plain) return RS_OPEN;
+    }
+    if (s == RS_OPEN || (side != RS_OPEN && s != side)) return RS_OPEN;
+    side = s;
+  }
+  return side;
+}
+static ReopenSide method_side(Compiler *c, const char *name, int given, int depth) {
+  char key[256];
+  if ((size_t)snprintf(key, sizeof key, "%d %s", given, name) >= sizeof key) return RS_OPEN;
+  int got = sp_strint_get(&g_reopened.side, key, 9);
+  if (got != 9) return got;
+  sp_strint_put_copy(&g_reopened.side, key, RS_OPEN, 64);   /* (a cycle of calls is open) */
+  ReopenSide s = method_side_of(c, name, given, depth);
+  sp_strint_put_copy(&g_reopened.side, key, s, 64);
+  return s;
+}
+
+/* May the code under `root` that runs where it is written (no def's body) run a method of the program's? */
+static int runs_program_code(Compiler *c, int root) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = root >= 0 ? nt_kind(nt, root) : NK_DefNode;
+  if (k == NK_DefNode || ext_def_in_builtins(nt, root)) return 0;
+  const char *m = k == NK_CallNode ? nt_str(nt, root, "name") : k == NK_SymbolNode ? nt_str(nt, root, "value") : NULL;
+  if (m && sp_strint_get(&g_reopened.defs, m, 0) && !symbol_of_visibility(nt, comp_parent_map(c), root)) return 1;
+  if (k == NK_LoadNode) return 1;
+  if (k == NK_CallNode && m && (is_send_or_method(m) || is_core_change_call(m))) {
+    int an = 0; const int *av = nt_call_args(nt, root, &an);
+    if (!is_include_name(m) && !is_prepend_name(m) && (an < 1 || !an_literal_name(nt, av[0]))) return 1;
+  }
+  if (k == NK_CallNode && m && sp_streq(m, "new")) {
+    int recv = nt_ref(nt, root, "receiver");
+    if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv)) ||
+        !(is_builtin_class_name(nt_str(nt, recv, "name")) && const_node_class_index(c, recv) < 0)) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, root); nt_child_next(nt, &it, &ch); ) if (runs_program_code(c, ch)) return 1;
+  return 0;
+}
+
+/* May a call whose effect the source does not tell give a class `name`: by a computed or evaluated definition, or by
+   a def of it that is no class body's? */
+static int given_unwritten(Compiler *c, const char *name) {
+  static const char *const evals[] = { "eval", "class_eval", "module_eval", "instance_eval", "class_exec", "module_exec", "instance_exec", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (c->names_by_value || elab_runs_unseen(c)) return 1;
+  for (int i = 0; evals[i]; i++)
+    for (int n = sp_strint_get(&g_reopened.uses, evals[i], 0) - 1; n >= 0; n = g_reopened.next[n] - 1)
+      if (!ext_def_in_builtins(nt, n)) return 1;
+  for (int n = sp_strint_get(&g_reopened.uses, name, 0) - 1; n >= 0; n = g_reopened.next[n] - 1)
+    if (nt_kind(nt, n) != NK_CallNode && !ext_def_in_builtins(nt, n)) return 1;
+  for (int n = sp_strint_get(&g_reopened.defs, name, 0) - 1; n >= 0; n = g_reopened.next[n] - 1) {
+    int p = par[n];
+    while (p >= 0 && !nt_is_module_body_kind(nt_kind(nt, p)) && !nt_is_callable_kind(nt_kind(nt, p))) p = par[p];
+    if (p < 0 || nt_kind(nt, p) != NK_ClassNode) return 1;
+  }
+  return 0;
+}
+
+/* Does statement st of a body of core class cn give the class `name`: a def, an alias or a definer of it, or the
+   mixin of a module that has it (an included one stands behind the class's own method)? -1: it may. */
+static int stmt_gives(Compiler *c, const char *cn, int st, const char *name) {
+  static const char *const hooks[] = { "included", "prepended", "append_features", "prepend_features", NULL };
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode) return nt_ref(nt, st, "receiver") < 0 && sp_streq(nt_str(nt, st, "name"), name);
+  if (k == NK_AliasMethodNode) {
+    const char *to = an_literal_name(nt, nt_ref(nt, st, "new_name"));
+    return to && sp_streq(to, name);
+  }
+  const char *m = k == NK_CallNode ? nt_str(nt, st, "name") : NULL;
+  if (!m) return 0;
+  int an = 0; const int *av = nt_call_args(nt, st, &an);
+  int vis = visibility_of_name(m) != 0, mix = is_include_name(m) || is_prepend_name(m);
+  int def = is_define_method_name(m) || is_alias_method_name(m), rd = is_attr_decl_reader(m), wr = is_attr_decl_writer(m);
+  size_t len = strlen(name);
+  if (nt_ref(nt, st, "receiver") < 0 && !sp_strint_get(&g_reopened.defs, m, 0) && (vis || mix || def || rd || wr)) {
+    int may = 0;
+    if (def && an > 1) an = 1;
+    for (int i = 0; i < an; i++) {
+      const char *lit = an_literal_name(nt, av[i]);
+      NodeKind ak = nt_kind(nt, av[i]);
+      if (vis) {
+        int g = ak == NK_DefNode || ak == NK_CallNode ? stmt_gives(c, cn, av[i], name) : 0;
+        if (g > 0) return 1;
+        may |= g < 0;
+      }
+      else if (mix) {
+        int mod = nt_is_const_ref_kind(ak) ? const_node_class_index(c, av[i]) : -1;
+        int behind = is_include_name(m) && (builtin_method_known(cn, name) || core_method_vis(cn, name, 1, NULL));
+        if (mod >= 0 && !behind && call_answers(c, -1, mod, name, 0, NULL)) return 1;
+        may |= mod < 0;
+      }
+      else if (!lit) may = 1;
+      else if ((def || rd) && sp_streq(lit, name)) return 1;
+      else if (wr && len && name[len - 1] == '=' && strlen(lit) == len - 1 && !strncmp(lit, name, len - 1)) return 1;
+    }
+    for (int i = 0; mix && hooks[i]; i++) may |= sp_strint_get(&g_reopened.defs, hooks[i], 0) != 0;
+    if (!may) return 0;
+  }
+  return given_unwritten(c, name) ? -1 : 0;
+}
+
 /* Is class ci given `name` ahead of each call of it that can run, its
    reopenings plain statements of the program's top level with nothing
    conditional in them? Its boxed values have no record of when a method
    arrives, so the program's runs only where that is never asked. */
-static int reopened_ahead_in(Compiler *c, int ci, const char *name, const int *st, int ns, int all) {
+static int reopened_ahead_in(Compiler *c, int ci, const char *name, const int *st, int ns, int all, ReopenFact *f) {
   const NodeTable *nt = c->nt;
   const char *cn = c->classes[ci].name;
-  int last = -1, here = 0;
+  int last = -1, here = 0, gives = 0, cell = 0;
   for (int i = 0; i < ns; i++) {
     if (nt_kind(nt, st[i]) != NK_ClassNode || ext_def_in_builtins(nt, st[i])) continue;
     int cp = nt_ref(nt, st[i], "constant_path");
@@ -1931,12 +2143,21 @@ static int reopened_ahead_in(Compiler *c, int ci, const char *name, const int *s
         brings |= dn && (!name || sp_streq(dn, name));
       }
       else if (bk == NK_CallNode || bk == NK_AliasMethodNode) brings = 1;   /* (include, define_method) */
+      else if (bk == NK_GlobalVariableWriteNode && !strncmp(nt_str(nt, bs[j], "name"), "$__spinel_ver_", 14)) cell = 1;   /* (a version placed here) */
       else return 0;
+      if (name && !gives && (gives = stmt_gives(c, cn, bs[j], name)) > 0) {
+        f->given = bs[j];
+        f->quiet = 1;
+        for (int k = 0; f->quiet && k < i; k++) f->quiet = !runs_program_code(c, st[k]);
+        for (int k = 0; f->quiet && k < j; k++) f->quiet = !runs_program_code(c, bs[k]);
+      }
     }
     here++;
     if (brings && last < 0) last = i;
   }
-  if (last < 0 || here != all) return 0;
+  if (here != all) f->given = -1;
+  f->cell = cell;
+  if (last < 0 || here != all || cell) return 0;
   /* (nothing but definitions ahead of it can ask at all) */
   int inert = 1;
   for (int i = 0; inert && i < last; i++) {
@@ -1967,23 +2188,46 @@ static int reopened_ahead_in(Compiler *c, int ci, const char *name, const int *s
   return 1;
 }
 
-static int reopened_ahead_of_calls(Compiler *c, int ci, const char *name) {
+/* Does the program's `name` answer a boxed value of core class cn (class ci) at call id? By the side of the statement
+   that gives it where the call's is known, else by reopened_ahead_in. A prepended method in front of a builtin one,
+   and one with a cell, runs from an open call only where no method of the program's runs ahead of it. */
+static int reopened_ahead_of_call(Compiler *c, int id, int ci, const char *cn, const char *name) {
   const NodeTable *nt = c->nt;
-  int all = 0, ns = 0, cap = 0, *st = NULL;
-  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
-    int cp = nt_ref(nt, k, "constant_path");
-    const char *kn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
-    if (kn && sp_streq(kn, c->classes[ci].name) && !ext_def_in_builtins(nt, k)) all++;
+  const char *key = name ? name : "";
+  int w = sp_streq(cn, "Random");
+  reopened_index(c);
+  int at = sp_strint_get(&g_reopened.at[w], key, -1);
+  if (at < 0) {
+    int all = 0, ns = 0, cap = 0, *st = NULL;
+    ReopenFact f = { -1, 0, 0, 0 };
+    NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+      int cp = nt_ref(nt, k, "constant_path");
+      const char *kn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      if (kn && sp_streq(kn, c->classes[ci].name) && !ext_def_in_builtins(nt, k)) all++;
+    }
+    char *seen = sp_xcalloc((size_t)nt_nroots(nt), 1);
+    add_load_order(nt, 0, seen, &st, &ns, &cap);
+    free(seen);
+    f.ahead = reopened_ahead_in(c, ci, name, st, ns, all, &f);
+    free(st);
+    SP_VEC_ENSURE(g_reopened.fact, g_reopened.cfact, g_reopened.nfact + 1, 16);
+    at = g_reopened.nfact++;
+    g_reopened.fact[at] = f;
+    sp_strint_put_copy(&g_reopened.at[w], key, at, 16);
   }
-  char *seen = sp_xcalloc((size_t)nt_nroots(nt), 1);
-  add_load_order(nt, 0, seen, &st, &ns, &cap);
-  free(seen);
-  int ahead = reopened_ahead_in(c, ci, name, st, ns, all);
-  free(st);
-  return ahead;
+  ReopenFact f = g_reopened.fact[at];
+  int def = -1, plain = 1, open = id >= 0 && id < g_reopened.count && f.given >= 0;
+  if (open) {
+    ReopenSide s = node_side(c, id, f.given, &def, &plain);
+    if (def >= 0 && nt_str(nt, def, "name")) s = method_side(c, nt_str(nt, def, "name"), f.given, 0);
+    if (s == RS_AFTER || (s == RS_BEFORE && plain)) return s == RS_AFTER;
+  }
+  int mi = name ? call_target(c, -1, ci, name, 0, NULL) : -1;
+  int front = mi >= 0 && c->scopes[mi].is_prepend_copy && (builtin_method_known(cn, name) || core_method_vis(cn, name, 1, NULL));
+  return f.cell || front ? open && def >= 0 && f.quiet : f.ahead;
 }
 
-static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int prim_cand, int exc_cand,
+static void emit_poly_dispatch_key_pick(Compiler *c, int id, int tv, int key_guard, int prim_cand, int exc_cand,
                                         const char *pick_name, Buf *b);
 static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guard, int prim_cand, int exc_cand,
                                        const char *pick_name, Buf *b);
@@ -2244,7 +2488,7 @@ static int g_poly_key_builtin;
 static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guard, int prim_cand, int exc_cand,
                                        const char *pick_name, Buf *b) {
   if (!program_has_arysub(c)) {
-    emit_poly_dispatch_key_pick(c, tv, key_guard, prim_cand, exc_cand, pick_name, b);
+    emit_poly_dispatch_key_pick(c, id, tv, key_guard, prim_cand, exc_cand, pick_name, b);
     return;
   }
   int kt = ++g_tmp;
@@ -2257,7 +2501,7 @@ static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guar
   for (int k = 0; pick_name && k < c->nclasses; k++)
     if (comp_arysub_name_is_array(c, id, k, pick_name)) buf_printf(b, " && _t%d != %d", kt, k);
   buf_printf(b, " ? _t%d : ", kt);
-  emit_poly_dispatch_key_pick(c, tv, key_guard, prim_cand, exc_cand, pick_name, b);
+  emit_poly_dispatch_key_pick(c, id, tv, key_guard, prim_cand, exc_cand, pick_name, b);
   buf_puts(b, "; })");
 }
 void emit_poly_dispatch_key(Compiler *c, int tv, int key_guard, int prim_cand, int exc_cand, Buf *b) {
@@ -2314,7 +2558,7 @@ static int poly_key_reopen(Compiler *c, int cls, const char *nm) {
    its own for pick_name (when given) re-keyed to the builtin exception
    reopening defining it that is nearest the runtime class up its ancestry,
    or to no arm when none is above it (NoMethodError). */
-static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int prim_cand, int exc_cand,
+static void emit_poly_dispatch_key_pick(Compiler *c, int id, int tv, int key_guard, int prim_cand, int exc_cand,
                                         const char *pick_name, Buf *b) {
   /* a boxed IO handle keys by its kind to the reopening that has the method */
   static int io_done = 0;
@@ -2326,7 +2570,7 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
       free(io.arm);
       buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO) ? %s : ", tv, tv, ib.p);
       io_done = 1;
-      emit_poly_dispatch_key_pick(c, tv, key_guard, prim_cand, exc_cand, pick_name, b);
+      emit_poly_dispatch_key_pick(c, id, tv, key_guard, prim_cand, exc_cand, pick_name, b);
       io_done = 0;
       buf_puts(b, ")");
       free(ib.p);
@@ -2345,7 +2589,7 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
          the name takes the nearest reopening's arm */
       int kt = ++g_tmp;
       buf_printf(b, "({ int _k%d = ", kt);
-      emit_poly_dispatch_key_pick(c, tv, key_guard, prim_cand, exc_cand, NULL, b);
+      emit_poly_dispatch_key_pick(c, id, tv, key_guard, prim_cand, exc_cand, NULL, b);
       buf_printf(b, "; if (_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_EXCEPTION", tv, tv);
       for (int k = 0; k < c->nclasses; k++)
         if (class_is_exc_subclass(c, k)) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
@@ -2376,7 +2620,7 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
     for (int k = 0; k < c->nclasses; k++)
       if (class_is_exc_subclass(c, k)) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
     buf_printf(b, ")) ? sp_exc_user_cls_id(_t%d) : ", tv);
-    emit_poly_dispatch_key_pick(c, tv, key_guard, prim_cand, 0, NULL, b);
+    emit_poly_dispatch_key_pick(c, id, tv, key_guard, prim_cand, 0, NULL, b);
     buf_puts(b, ")");
     return;
   }
@@ -2436,8 +2680,8 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
       if (fbi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FIBER) ? %d : ", tv, tv, fbi); }
       if (mdi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA) ? %d : ", tv, tv, mdi); }
       int eni = poly_key_reopen(c, CORE_ENUMERATOR, pick_name), rni = poly_key_reopen(c, CORE_RANDOM, pick_name);
-      if (eni >= 0 && !reopened_ahead_of_calls(c, comp_core_class(c, CORE_ENUMERATOR), pick_name)) eni = -1;
-      if (rni >= 0 && !reopened_ahead_of_calls(c, comp_core_class(c, CORE_RANDOM), pick_name)) rni = -1;
+      if (eni >= 0 && !reopened_ahead_of_call(c, id, eni, "Enumerator", pick_name)) eni = -1;
+      if (rni >= 0 && !reopened_ahead_of_call(c, id, rni, "Random", pick_name)) rni = -1;
       /* (an included module's stands behind the class's own method) */
       if (eni >= 0 && pick_name && included_behind_builtin(c, eni, "Enumerator", pick_name)) eni = -1;
       if (rni >= 0 && pick_name && included_behind_builtin(c, rni, "Random", pick_name)) rni = -1;
@@ -35116,6 +35360,7 @@ void codegen_call_caches_free(const Compiler *c) {
   if (!c) return;
   for (int i = 0; i < bi_n; i++) free(bi_tab[i].name);
   free(bi_tab); bi_tab = NULL; bi_n = bi_cap = 0;
+  if (g_reopened.c == c) reopened_free();
   if (g_sdefs_nt == c->nt) {
     for (int i = 0; i < g_nsdefs; i++) { free(g_sdefs[i].cn); free(g_sdefs[i].name); }
     free(g_sdefs); free(g_sdefs_head);
