@@ -5154,6 +5154,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   SP_GC_ROOT_RBVAL(fz);
   SP_GC_ROOT_RBVAL(kw);
   FxClass *d = fx_class_anon(k->is_module, k->super, k->lexical);
+  d->copying = 1;
   if (k->mod_class) fx_module_instance(d, k->mod_class);
   sp_RbVal dv = fx_class_box(d);
   SP_GC_ROOT_RBVAL(dv);
@@ -5204,6 +5205,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
     }
   }
   fx_copy_added(dv, &d->methods);
+  d->copying = 0;   /* (CRuby lists it after the hooks too) */
   const char *hook = clone ? "initialize_clone" : "initialize_dup";
   if (fx_find_hook(dv, hook)) {
     sp_RbVal av[2] = { r, kw };
@@ -5725,14 +5727,15 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   /* subclasses: the classes of the program whose superclass is kc, the
      latest first, as CRuby lists them. Singleton classes have no
      subclasses (CRuby excludes singleton classes from Class#subclasses),
-     and a module's singleton class is a Class, not a Module. */
+     and a module's singleton class is a Class, not a Module. A class that a
+     stack overflow left without its name or its copied tables is left out. */
   if (argc == 0 && !strcmp(name, "subclasses") && !kc->is_module) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     if (!kc->singleton) {
       for (int i = L.nclasses - 1; i >= 0; i--) {
         const FxClass *c = L.classes[i];
-        if (c->super == kc && !c->is_module && !c->singleton) sp_PolyArray_push(a, fx_class_box((FxClass *)c));
+        if (c->super == kc && !c->is_module && !c->singleton && c->name && !c->copying) sp_PolyArray_push(a, fx_class_box((FxClass *)c));
       }
     }
     *out = sp_box_poly_array(a);

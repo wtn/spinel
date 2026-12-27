@@ -10757,8 +10757,9 @@ static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
     sp_ivtbl_put(key, t);
     sp_ivtbl_inspect_fn = sp_bivar_tbl_inspect;
   }
-  sp_SymPolyHash_set(t, k, v);
+  /* (the cut first: a stack overflow between the two leaves no name without its place) */
   if (cut >= 0) sp_SymPolyHash_set(t, sp_bivar_marker_of(k), sp_box_int(cut));
+  sp_SymPolyHash_set(t, k, v);
   sp_ivtbl_tables_unlock();
   return v;
 }
