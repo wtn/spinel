@@ -16925,17 +16925,127 @@ static int emit_protected_self_open(Compiler *c, int id, int k, const char *vnm,
    the protected NoMethodError, under cond (self is no instance of the owner), and `open` is the call. Each form
    evaluates the receiver and the arguments, and one of them runs. Statements a form hoisted (cpre, opre) run with
    their form: the closed form's under cond, ahead of its raise, and the open form's after the test. */
-void emit_protected_self_split(const char *cond, Buf *closed, Buf *cpre, Buf *open, Buf *opre, Buf *b) {
-  if (!(cpre->p && cpre->p[0]) && !(opre->p && opre->p[0])) {
+static void emit_protected_self_split_staged(const Buf *stage, const char *cond, Buf *closed, Buf *cpre, Buf *open, Buf *opre, Buf *b) {
+  int has_stage = stage && stage->p && stage->p[0];
+  int has_pre = has_stage || (cpre->p && cpre->p[0]) || (opre->p && opre->p[0]);
+  if (!has_pre) {
     buf_printf(b, "({ if (%s) (void)%s; %s; })", cond, closed->p ? closed->p : "0", open->p ? open->p : "");
     return;
   }
+  if (!g_pre) {
+    buf_puts(b, "({ ");
+    if (has_stage) buf_puts(b, stage->p);
+    buf_printf(b, "if (%s) { ", cond);
+    if (cpre->p) buf_puts(b, cpre->p);
+    buf_printf(b, "(void)%s; } ", closed->p ? closed->p : "0");
+    if (opre->p) buf_puts(b, opre->p);
+    buf_printf(b, "%s; })", open->p ? open->p : "");
+    return;
+  }
+  if (has_stage) buf_puts(g_pre, stage->p);
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "if (%s) {\n", cond);
   if (cpre->p) buf_puts(g_pre, cpre->p);
   emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "(void)%s;\n", closed->p ? closed->p : "0");
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (opre->p) buf_puts(g_pre, opre->p);
   buf_puts(b, open->p ? open->p : "");
+}
+void emit_protected_self_split(const char *cond, Buf *closed, Buf *cpre, Buf *open, Buf *opre, Buf *b) {
+  emit_protected_self_split_staged(NULL, cond, closed, cpre, open, opre, b);
+}
+static int vis_guard_node_trivial(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || view_ran_first(n)) return 1;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_SelfNode || k == NK_IntegerNode || k == NK_FloatNode ||
+      k == NK_SymbolNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_NilNode ||
+      k == NK_ConstantReadNode) return 1;
+  if (k == NK_ConstantPathNode && class_recv_static_ci(c, n) >= 0) return 1;
+  return an_bare_empty_container(c, n);
+}
+static int vis_guard_hold_one(Compiler *c, int node) {
+  if (node < 0 || view_ran_first(node)) return 1;
+  if (g_argov.n >= MAX_ARG_OVERRIDE) return 0;
+  Repr r = repr_of(c, node);
+  TyKind ty = r.as_ty;
+  if (ty == TY_UNKNOWN) return 0;
+  if (r.kind != RK_BOXED && ty_is_nil_or_void(ty)) {
+    Buf vb = {0};
+    emit_expr(c, node, &vb);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "(void)(%s);\n", (vb.p && vb.p[0]) ? vb.p : "0");
+    free(vb.p);
+    int slot = view_bind(node, "0");
+    g_argov.flag[slot] |= ARGOV_RAN;
+    return 1;
+  }
+  hold_and_bind_pre(c, node, 1);
+  return 1;
+}
+/* Stage the receiver and operands of call `id` once ahead of a visibility
+   guard so nested guarded calls stay linear and side effects run once in
+   source order. */
+static void vis_guard_stage_operands(Compiler *c, int id, Buf *stage_pre, int indent) {
+  const NodeTable *nt = c->nt;
+  int ops[64], nops = 0, stopped = 0;
+  int recv = nt_ref(nt, id, "receiver");
+  int recv_from_arm = g_cg.self.inline_recv_expr != NULL;
+  if (recv >= 0 && !recv_from_arm && !vis_guard_node_trivial(c, recv)) ops[nops++] = recv;
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  for (int i = 0; i < argc && !stopped && nops < 64; i++) {
+    int a = argv[i];
+    NodeKind ak = nt_kind(nt, a);
+    if (ak == NK_SplatNode) {
+      int ex = nt_ref(nt, a, "expression");
+      if (ex >= 0 && nops < 64) ops[nops++] = ex;
+    } else if (ak == NK_KeywordHashNode) {
+      int en = 0; const int *es = nt_arr(nt, a, "elements", &en);
+      for (int j = 0; j < en && !stopped && nops < 64; j++) {
+        NodeKind ek = nt_kind(nt, es[j]);
+        if (ek == NK_AssocNode) {
+          int key = nt_ref(nt, es[j], "key"), val = nt_ref(nt, es[j], "value");
+          if (key >= 0 && nt_kind(nt, key) != NK_SymbolNode && nops < 64) ops[nops++] = key;
+          if (val >= 0 && nops < 64) ops[nops++] = val;
+        } else if (ek == NK_AssocSplatNode) {
+          if (j + 1 < en) { stopped = 1; break; }
+          int val = nt_ref(nt, es[j], "value");
+          if (val >= 0 && nops < 64) ops[nops++] = val;
+        } else {
+          stopped = 1;
+        }
+      }
+    } else if (ak == NK_ForwardingArgumentsNode || ak == NK_BlockArgumentNode) {
+      stopped = 1;
+    } else {
+      ops[nops++] = a;
+    }
+  }
+  if (!stopped && nops < 64) {
+    int vblk = nt_ref(nt, id, "block");
+    int vbx = vblk >= 0 && nt_kind(nt, vblk) == NK_BlockArgumentNode ? nt_ref(nt, vblk, "expression") : -1;
+    if (vbx >= 0 && nt_kind(nt, vbx) != NK_SymbolNode && nt_kind(nt, vbx) != NK_LocalVariableReadNode)
+      ops[nops++] = vbx;
+  }
+  int last_complex = -1;
+  for (int i = 0; i < nops; i++)
+    if (!vis_guard_node_trivial(c, ops[i]) && !repr_var_read_kind(nt_kind(nt, ops[i])))
+      last_complex = i;
+  if (last_complex < 0) return;
+  CgPre sv_pre = cg_pre_enter(stage_pre, indent);
+  const char *sv_arm_recv = g_cg.self.inline_recv_expr;
+  int sv_arm_cls = g_cg.self.inline_recv_class;
+  for (int i = 0; i <= last_complex; i++) {
+    if (i > 0 || recv_from_arm || ops[i] != recv) {
+      g_cg.self.inline_recv_expr = NULL;
+      g_cg.self.inline_recv_class = -1;
+    }
+    if (vis_guard_node_trivial(c, ops[i])) continue;
+    if (!vis_guard_hold_one(c, ops[i])) break;
+  }
+  g_cg.self.inline_recv_expr = sv_arm_recv;
+  g_cg.self.inline_recv_class = sv_arm_cls;
+  cg_pre_leave(sv_pre);
 }
 /* A typed receiver's call of a protected method whose owner is below the caller's class: the call runs when self is an
    instance of the owner, else raises the protected NoMethodError. 1 when it wrote the call. */
@@ -16977,7 +17087,7 @@ static int protected_rself_cond(Compiler *c, int id, const CplanVisRefusal *vr, 
                 "_sk%d >= 0 && sp_class_le((sp_Class){_sk%d}, (sp_Class){%d}); })", t, t, t, t, owner);
   return 1;
 }
-static int protected_self_closed(Compiler *c, int id, Buf *cond, Buf *closed, Buf *cpre) {
+static int protected_self_guard_cond(Compiler *c, int id, Buf *cond) {
   if (g_cg.arm.prot_guard_id == id || !g_cg.self.self) return 0;
   /* (a `&.` call's nil test goes first: the guard re-enters on its non-nil path, sn_guard_pending) */
   if (sn_guard_pending(c, id)) return 0;
@@ -16985,30 +17095,35 @@ static int protected_self_closed(Compiler *c, int id, Buf *cond, Buf *closed, Bu
   cplan_call_vis(c, id, CVIS_GUARD | CVIS_SKIP_ROOT, &vr);
   if (vr.protected_guard < 0 && protected_rself_cond(c, id, &vr, cond)) {
     /* (the open arm is the call as written, not refused: g_prot_rself_open, read by emit_protected_self_guard) */
+    return 1;
   }
-  else if (vr.protected_guard < 0 || !vr.plain || vr.at_main) return 0;
-  else if (!protected_self_cond(c, id, vr.protected_guard, vr.vcid, cond)) return 0;
+  if (vr.protected_guard < 0 || !vr.plain || vr.at_main) return 0;
+  return protected_self_cond(c, id, vr.protected_guard, vr.vcid, cond);
+}
+static void protected_self_emit_closed(Compiler *c, int id, Buf *closed, Buf *cpre) {
   Buf *sv_pre = g_pre;
   int sv_pd2 = g_prot_declared; g_prot_declared = id;
   g_pre = cpre;
   emit_vis_refusal_guard_vis(c, id, SP_VIS_PROTECTED, closed);
   g_prot_declared = sv_pd2;
   g_pre = sv_pre;
-  return 1;
 }
 /* A call that a path ahead of emit_call writes itself (an attr writer's field store, the inlined body of a yielding
    method): the closed form of its test of self, as a statement into out at indent, ahead of what the path writes,
    which is the open form. 1 when it wrote it. */
 int emit_protected_self_closed_ahead(Compiler *c, int id, Buf *out, int indent) {
-  Buf cond = {0}, closed = {0}, cpre = {0};
-  int r = protected_self_closed(c, id, &cond, &closed, &cpre);
+  Buf cond = {0}, stage = {0}, closed = {0}, cpre = {0};
+  int r = protected_self_guard_cond(c, id, &cond);
   if (r) {
+    vis_guard_stage_operands(c, id, &stage, indent);
+    protected_self_emit_closed(c, id, &closed, &cpre);
+    if (stage.p) buf_puts(out, stage.p);
     emit_indent(out, indent); buf_printf(out, "if (%s) {\n", cond.p);
     if (cpre.p) buf_puts(out, cpre.p);
     emit_indent(out, indent + 1); buf_printf(out, "(void)%s;\n", closed.p ? closed.p : "0");
     emit_indent(out, indent); buf_puts(out, "}\n");
   }
-  free(cond.p); free(closed.p); free(cpre.p);
+  free(cond.p); free(stage.p); free(closed.p); free(cpre.p);
   return r;
 }
 /* ...pcond, a protected word's test, made to hold only where self, which a superclass's method runs with, is no
@@ -17062,7 +17177,9 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
   if (pself >= 0 && !forwarding_self_cond(c, id, pself, vr.vcid, pcond, sizeof pcond)) return 0;
   /* (forced where the table's answer is none: the instance's, or a class method's on cm_cls) */
   int forced = cm ? cm_cls >= 0 : 1;
-  Buf closed = {0}, cpre = {0}, open = {0}, opre = {0};
+  Buf stage = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
+  int sv_argov = g_argov.n;
+  vis_guard_stage_operands(c, id, &stage, g_pre ? g_indent : 1);
   if (cond[0] && pcond[0]) {
     Buf c1 = {0}, p1 = {0}, c2 = {0}, p2 = {0};
     forwarding_closed_form(c, id, cm_cls, forced, SP_VIS_PRIVATE, &c1, &p1);
@@ -17085,8 +17202,9 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
     emit_call(c, id, &open);
     g_vis_skip_call = sv_skip;
     g_pre = sv_pre;
-    emit_protected_self_split(both, &closed, &cpre, &open, &opre, b);
-    free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+    view_unbind(sv_argov);
+    emit_protected_self_split_staged(&stage, both, &closed, &cpre, &open, &opre, b);
+    free(stage.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
     return 1;
   }
   forwarding_closed_form(c, id, cm_cls, forced, cond[0] ? SP_VIS_PRIVATE : SP_VIS_PROTECTED, &closed, &cpre);
@@ -17097,13 +17215,17 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
   emit_call(c, id, &open);
   g_vis_skip_call = sv_skip;
   g_pre = sv_pre;
-  emit_protected_self_split(cond[0] ? cond : pcond, &closed, &cpre, &open, &opre, b);
-  free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+  view_unbind(sv_argov);
+  emit_protected_self_split_staged(&stage, cond[0] ? cond : pcond, &closed, &cpre, &open, &opre, b);
+  free(stage.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
   return 1;
 }
 static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
-  Buf cond = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
-  if (!protected_self_closed(c, id, &cond, &closed, &cpre)) { free(cond.p); free(closed.p); free(cpre.p); return 0; }
+  Buf cond = {0}, stage = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
+  if (!protected_self_guard_cond(c, id, &cond)) { free(cond.p); return 0; }
+  int sv_argov = g_argov.n;
+  vis_guard_stage_operands(c, id, &stage, g_pre ? g_indent : 1);
+  protected_self_emit_closed(c, id, &closed, &cpre);
   Buf *sv_pre = g_pre;
   int sv_gid = g_cg.arm.prot_guard_id, sv_ro = g_prot_rself_open;
   g_cg.arm.prot_guard_id = id;
@@ -17113,8 +17235,9 @@ static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
   g_cg.arm.prot_guard_id = sv_gid;
   g_prot_rself_open = sv_ro;
   g_pre = sv_pre;
-  emit_protected_self_split(cond.p, &closed, &cpre, &open, &opre, b);
-  free(cond.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+  view_unbind(sv_argov);
+  emit_protected_self_split_staged(&stage, cond.p, &closed, &cpre, &open, &opre, b);
+  free(cond.p); free(stage.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
   return 1;
 }
 /* The statements that list a setter's value, held in _t<tval>, for NoMethodError#args. */

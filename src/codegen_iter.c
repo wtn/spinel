@@ -984,8 +984,6 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
       return 1;
     }
     free(vb.p);
-    if (!as_expr || g_pre != NULL)
-      emit_protected_self_closed_ahead(c, id, as_expr ? g_pre : b, as_expr ? g_indent : indent);
   }
 
   InlineFwdBlock fb;
@@ -1014,6 +1012,9 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   g_inline_depth++;
 
   int parked = view_bind_park(c, m, id);
+  int prot_argov = g_argov.n;
+  if (!as_expr || g_pre != NULL)
+    emit_protected_self_closed_ahead(c, id, g_pre ? g_pre : b, g_pre ? g_indent : indent);
   int saved_nren = g_ren.n;
   CgYieldState sv_yield = g_cg.yield;
   CgSelfState sv_self = g_cg.self;
@@ -1035,6 +1036,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   int din = indent + 1;
   inline_emit_prologue(c, nt, id, m, &it, &fb, recv, tag, saved_nren, din, &callee_bc,
                        selfbuf, sizeof selfbuf, &recv_self_deref, b);
+  view_unbind(prot_argov);
 
   if (recv_self_deref) {
     g_cg.self.self = selfbuf;
@@ -3569,6 +3571,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     /* an arm's value form: the raise under the test of self goes in the arm, ahead of the store, where the arm's
        receiver is declared (the inlined value's own goes to the caller's prelude, outside the switch) */
     int sv_gid = g_cg.arm.prot_guard_id;
+    int sv_prot_argov = g_argov.n;
     if (result >= 0 && emit_protected_self_closed_ahead(c, id, &sw, indent + 1)) g_cg.arm.prot_guard_id = id;
     /* what the inlined call puts ahead of itself (its arguments, the
        count check of this arm's method) is this arm's: ahead of the
@@ -3578,6 +3581,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     CgPre sv_arm_pre = cg_pre_enter(&ap, indent + 1);
     int armed = emit_inline_call_x(c, id, &ab, indent + 1, result >= 0);
     cg_pre_leave(sv_arm_pre);
+    view_unbind(sv_prot_argov);
     if (ap.len) buf_puts(&sw, ap.p);
     if (result >= 0) buf_printf(&sw, "_t%d = ", result);
     if (ab.len) buf_puts(&sw, ab.p);

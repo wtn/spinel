@@ -21064,7 +21064,8 @@ static int emit_call_stmt_attr_writer_direct(Compiler *c, int id, int recv, TyKi
   Buf vb = {0};
   if (emit_buf_stmt(b, indent, NULL, &vb, emit_vis_refusal(c, id, &vb))) return 1;
   if (an < 1) return 0;
-  emit_protected_self_closed_ahead(c, id, b, indent);
+  int sv_prot_argov = g_argov.n;
+  emit_protected_self_closed_ahead(c, id, g_pre ? g_pre : b, g_pre ? g_indent : indent);
   int rc = ty_object_class(rt);
   const char *ivn = ivar_name_of(base);
   MethodLookup wml = { .def_class = -1 };
@@ -21084,6 +21085,7 @@ static int emit_call_stmt_attr_writer_direct(Compiler *c, int id, int recv, TyKi
     if (!emit_attr_writer_splat_store(c, id, &h, ivc, rc, tw, twn, argv[0], b))
       buf_puts(b, "0; })");
     buf_puts(b, ";\n");
+    view_unbind(sv_prot_argov);
     return 1;
   }
   emit_indent(b, indent);
@@ -21117,6 +21119,7 @@ static int emit_call_stmt_attr_writer_direct(Compiler *c, int id, int recv, TyKi
       buf_drain_to(&svb, b);
       view_unwind(mark);
       buf_puts(b, ";\n");
+      view_unbind(sv_prot_argov);
       return 1;
     }
     sv_pre = cg_pre_capture(&rhs_pre);
@@ -21148,6 +21151,7 @@ static int emit_call_stmt_attr_writer_direct(Compiler *c, int id, int recv, TyKi
   buf_drain_to(&rhs, b);
   if (hold_recv) buf_puts(b, "; })");
   buf_puts(b, ";\n");
+  view_unbind(sv_prot_argov);
   return 1;
 }
 
