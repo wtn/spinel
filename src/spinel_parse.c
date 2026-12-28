@@ -1161,6 +1161,47 @@ static void emit_index_write_fields(int id, const pm_node_t *node, pm_node_t *re
  * missing libraries, widen inference, or pollute g_require_unread, while
  * preserving Ruby's lexical local variable declarations (`dead_locals`). */
 
+typedef struct { char **v; int n, cap, sorted; } SpNames;
+
+static void sp_names_add(SpNames *s, const char *tag, const char *b, size_t blen) {
+  if (s->n == s->cap) {
+    s->cap = s->cap ? s->cap * 2 : 256;
+    s->v = realloc(s->v, sizeof *s->v * (size_t)s->cap);
+    if (!s->v) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  }
+  size_t tl = strlen(tag);
+  char *k = malloc(tl + blen + 1);
+  if (!k) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  memcpy(k, tag, tl); memcpy(k + tl, b, blen); k[tl + blen] = '\0';
+  s->v[s->n++] = k;
+  s->sorted = 0;
+}
+
+static int sp_names_cmp(const void *x, const void *y) {
+  return strcmp(*(char *const *)x, *(char *const *)y);
+}
+
+/* (sorted once per batch of adds, a name kept once) */
+static int sp_names_has(SpNames *s, const char *key) {
+  if (!s->sorted) {
+    qsort(s->v, (size_t)s->n, sizeof *s->v, sp_names_cmp);
+    int k = 0;
+    for (int i = 0; i < s->n; i++) {
+      if (k && strcmp(s->v[k - 1], s->v[i]) == 0) { free(s->v[i]); continue; }
+      s->v[k++] = s->v[i];
+    }
+    s->n = k;
+    s->sorted = 1;
+  }
+  return bsearch(&key, s->v, (size_t)s->n, sizeof *s->v, sp_names_cmp) != NULL;
+}
+
+static void sp_names_free(SpNames *s) {
+  for (int i = 0; i < s->n; i++) free(s->v[i]);
+  free(s->v);
+  memset(s, 0, sizeof *s);
+}
+
 /* A frame (a file's top level, a method, a class body) of a scanned file, and
    whether it reads the match state (`$~`, `$1`, `Regexp.last_match`): a match
    in such a frame is run, not folded, since it sets `$~` for the frame. */
@@ -1181,13 +1222,137 @@ struct SpPreFileCtx {
   SpPreFrame *frames;   /* the frames of the files scanned so far */
   int nframes, capframes;
   int match_aliased;    /* a global aliases a match global (English's `$MATCH`): every frame may read one */
+  SpNames alias_facts;  /* "c:<name>" core-alias const, "a:<from> <to>" const alias edge, "r:<name>" op-reopened const */
+  int n_core_alias;     /* number of "c:" entries added */
+  int n_op_reopen;      /* number of "r:" entries added */
+  int alias_checked_n;  /* alias_facts.n when last propagated */
 };
 
 static void sp_pre_ctx_free(SpPreFileCtx *c) {
   if (!c) return;
   free(c->def_shadowed);
   free(c->frames);
+  sp_names_free(&c->alias_facts);
   memset(c, 0, sizeof *c);
+}
+
+static void sp_pre_alias_add(SpPreFileCtx *c, const char *tag, const char *b, size_t blen) {
+  if (!c || c->core_ops_reopened || !b || !blen) return;
+  sp_names_add(&c->alias_facts, tag, b, blen);
+  if (tag[0] == 'c') c->n_core_alias++;
+  else if (tag[0] == 'r') c->n_op_reopen++;
+}
+
+static void sp_pre_alias_edge(SpPreFileCtx *c, const char *from, size_t flen, const char *to, size_t tlen) {
+  if (!c || c->core_ops_reopened || !from || !flen || !to || !tlen) return;
+  if (flen == tlen && memcmp(from, to, flen) == 0) return;
+  size_t need = flen + 1 + tlen;
+  char sbuf[512];
+  char *buf = need < sizeof sbuf ? sbuf : malloc(need + 1);
+  if (!buf) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  memcpy(buf, from, flen);
+  buf[flen] = ' ';
+  memcpy(buf + flen + 1, to, tlen);
+  buf[need] = '\0';
+  sp_names_add(&c->alias_facts, "a:", buf, need);
+  if (buf != sbuf) free(buf);
+}
+
+static int sp_pre_names_has_prefixed(char *const *v, int lo, int hi, const char *name) {
+  int l = lo, r = hi - 1;
+  while (l <= r) {
+    int m = l + (r - l) / 2;
+    int cmp = strcmp(v[m] + 2, name);
+    if (cmp == 0) return 1;
+    if (cmp < 0) l = m + 1;
+    else r = m - 1;
+  }
+  return 0;
+}
+
+static int sp_pre_names_lower_edge(char *const *v, int lo, int hi, const char *from, size_t flen) {
+  int l = lo, r = hi;
+  while (l < r) {
+    int m = l + (r - l) / 2;
+    const char *s = v[m] + 2;
+    int cmp = strncmp(s, from, flen);
+    if (cmp == 0) cmp = (unsigned char)s[flen] - (unsigned char)' ';
+    if (cmp < 0) l = m + 1;
+    else r = m;
+  }
+  return l;
+}
+
+static int sp_pre_str_seen(const char **tbl, size_t mask, const char *s) {
+  uint64_t h = 14695981039346656037ULL;
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+    h ^= *p;
+    h *= 1099511628211ULL;
+  }
+  size_t idx = (size_t)h & mask;
+  for (;;) {
+    if (!tbl[idx]) { tbl[idx] = s; return 0; }
+    if (strcmp(tbl[idx], s) == 0) return 1;
+    idx = (idx + 1) & mask;
+  }
+}
+
+/* Propagate constant aliases ("c:<name>" core-alias seed, "a:<from> <to>"
+   edge) and set `core_ops_reopened` when any reachable name is in
+   "r:<name>" (a class/module body or mutator call that touches folded ops). */
+static void sp_pre_ctx_propagate(SpPreFileCtx *c) {
+  if (!c || c->core_ops_reopened || !c->n_core_alias || !c->n_op_reopen) return;
+  if (c->alias_facts.sorted && c->alias_facts.n == c->alias_checked_n) return;
+  sp_names_has(&c->alias_facts, "");
+  char *const *v = c->alias_facts.v;
+  int n = c->alias_facts.n;
+  int a_lo = 0, a_hi = 0, c_lo = 0, c_hi = 0, r_lo = 0, r_hi = 0;
+  int i = 0;
+  a_lo = i; while (i < n && v[i][0] == 'a') i++; a_hi = i;
+  c_lo = i; while (i < n && v[i][0] == 'c') i++; c_hi = i;
+  r_lo = i; while (i < n && v[i][0] == 'r') i++; r_hi = i;
+  if (c_lo == c_hi || r_lo == r_hi) {
+    c->alias_checked_n = n;
+    return;
+  }
+  int hit = 0;
+  for (int ci = c_lo; ci < c_hi; ci++) {
+    if (sp_pre_names_has_prefixed(v, r_lo, r_hi, v[ci] + 2)) { hit = 1; break; }
+  }
+  if (!hit && a_lo < a_hi) {
+    size_t maxn = (size_t)(c_hi - c_lo) + (size_t)(a_hi - a_lo);
+    size_t cap = 16;
+    while (cap < maxn * 2) cap *= 2;
+    const char **vis = calloc(cap, sizeof *vis);
+    const char **q = malloc(maxn * sizeof *q);
+    if (!vis || !q) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+    size_t qh = 0, qt = 0;
+    for (int ci = c_lo; ci < c_hi; ci++) {
+      const char *nm = v[ci] + 2;
+      if (!sp_pre_str_seen(vis, cap - 1, nm)) q[qt++] = nm;
+    }
+    while (qh < qt && !hit) {
+      const char *cur = q[qh++];
+      size_t clen = strlen(cur);
+      for (int e = sp_pre_names_lower_edge(v, a_lo, a_hi, cur, clen); e < a_hi; e++) {
+        const char *s = v[e] + 2;
+        if (strncmp(s, cur, clen) != 0 || s[clen] != ' ') break;
+        const char *to = s + clen + 1;
+        if (sp_pre_names_has_prefixed(v, r_lo, r_hi, to)) { hit = 1; break; }
+        if (!sp_pre_str_seen(vis, cap - 1, to)) q[qt++] = to;
+      }
+    }
+    free(vis);
+    free(q);
+  }
+  if (hit) {
+    c->core_ops_reopened = 1;
+    sp_names_free(&c->alias_facts);
+    c->n_core_alias = c->n_op_reopen = c->alias_checked_n = 0;
+  }
+  else {
+    c->alias_checked_n = n;
+  }
 }
 
 static void sp_pre_frame_add(SpPreFileCtx *c, const SpPreFrame *f) {
@@ -1217,6 +1382,17 @@ static int sp_pre_pm_match_hot(const SpPreFileCtx *ctx, const pm_parser_t *p, co
   return in ? in->hot : 1;
 }
 
+static void sp_pre_alias_merge(SpPreFileCtx *dst, const SpPreFileCtx *src) {
+  if (dst->core_ops_reopened || !src->alias_facts.n) return;
+  for (int i = 0; i < src->alias_facts.n; i++) {
+    const char *s = src->alias_facts.v[i];
+    sp_names_add(&dst->alias_facts, "", s, strlen(s));
+    if (s[0] == 'c') dst->n_core_alias++;
+    else if (s[0] == 'r') dst->n_op_reopen++;
+  }
+  sp_pre_ctx_propagate(dst);
+}
+
 /* Merge `src` into `dst`. Returns 1 if `dst` was already initialized and any
    permissive flag became more restrictive (cross-file shadowing / reopening). */
 static int sp_pre_ctx_merge(SpPreFileCtx *dst, const SpPreFileCtx *src) {
@@ -1235,6 +1411,9 @@ static int sp_pre_ctx_merge(SpPreFileCtx *dst, const SpPreFileCtx *src) {
     for (int i = 0; i < src->nframes; i++) sp_pre_frame_add(dst, &src->frames[i]);
     dst->cli_defined_only = 0;
     dst->ndefs = src->ndefs;
+    dst->alias_facts = (SpNames){ 0 };
+    dst->n_core_alias = dst->n_op_reopen = dst->alias_checked_n = 0;
+    sp_pre_alias_merge(dst, src);
     if (src->ndefs > 0) {
       dst->def_shadowed = calloc((size_t)src->ndefs, 1);
       if (!dst->def_shadowed) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
@@ -1249,7 +1428,16 @@ static int sp_pre_ctx_merge(SpPreFileCtx *dst, const SpPreFileCtx *src) {
   if (!src->allow_object && dst->allow_object) { dst->allow_object = 0; tightened = 1; }
   if (!src->allow_rbconfig && dst->allow_rbconfig) { dst->allow_rbconfig = 0; tightened = 1; }
   if (src->has_remove_const && !dst->has_remove_const) { dst->has_remove_const = 1; tightened = 1; }
-  if (src->core_ops_reopened && !dst->core_ops_reopened) { dst->core_ops_reopened = 1; tightened = 1; }
+  if (src->core_ops_reopened && !dst->core_ops_reopened) {
+    dst->core_ops_reopened = 1;
+    sp_names_free(&dst->alias_facts);
+    dst->n_core_alias = dst->n_op_reopen = dst->alias_checked_n = 0;
+    tightened = 1;
+  }
+  else if (!dst->core_ops_reopened && src->alias_facts.n > 0) {
+    sp_pre_alias_merge(dst, src);
+    if (dst->core_ops_reopened) tightened = 1;
+  }
   if (src->match_aliased && !dst->match_aliased) { dst->match_aliased = 1; tightened = 1; }
   for (int i = 0; i < src->nframes; i++) sp_pre_frame_add(dst, &src->frames[i]);
   for (int i = 0; i < dst->ndefs && i < src->ndefs; i++)
@@ -1749,7 +1937,153 @@ typedef struct {
   int nest_depth;
   unsigned char *def_guarded_call;   /* guarded by a predicate that makes a call */
   int in_cli_def_dead_call;
+  const char *cur_cls_nm;
+  size_t cur_cls_len;
+  int cur_cls_is_core;
+  int cur_cls_in_def;
 } SpPreScan;
+
+static const pm_node_t *sp_pre_pm_unwrap_parens(const pm_node_t *n) {
+  while (n && PM_NODE_TYPE(n) == PM_PARENTHESES_NODE) {
+    const pm_node_t *b = ((const pm_parentheses_node_t *)n)->body;
+    if (!b || PM_NODE_TYPE(b) != PM_STATEMENTS_NODE || ((const pm_statements_node_t *)b)->body.size != 1)
+      break;
+    n = ((const pm_statements_node_t *)b)->body.nodes[0];
+  }
+  return n;
+}
+
+/* Leaf name of a static constant reference (`Foo`, `::Foo`, `A::B::Foo`). */
+static int sp_pre_pm_static_const_leaf(const pm_parser_t *p, const pm_node_t *node,
+                                       const char **out, size_t *len) {
+  if (!node) return 0;
+  pm_constant_id_t cid = 0;
+  if (PM_NODE_TYPE(node) == PM_CONSTANT_READ_NODE) {
+    cid = ((const pm_constant_read_node_t *)node)->name;
+  }
+  else if (PM_NODE_TYPE(node) == PM_CONSTANT_PATH_NODE) {
+    const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)node;
+    cid = cp->name;
+    const pm_node_t *cur = cp->parent;
+    while (cur) {
+      if (PM_NODE_TYPE(cur) == PM_CONSTANT_READ_NODE) break;
+      if (PM_NODE_TYPE(cur) == PM_CONSTANT_PATH_NODE) {
+        cur = ((const pm_constant_path_node_t *)cur)->parent;
+        continue;
+      }
+      return 0;
+    }
+  }
+  else return 0;
+  const pm_constant_t *nm = sp_pm_constant(p, cid);
+  *out = (const char *)nm->start;
+  *len = nm->length;
+  return 1;
+}
+
+/* 1 if `v` cannot evaluate to an existing core op owner class/module
+   (pure literals, Struct.new, Class.new, Module.new, Data.define, Proc). */
+static int sp_pre_pm_is_nonclass_rhs(const pm_parser_t *p, const pm_node_t *v) {
+  v = sp_pre_pm_unwrap_parens(v);
+  if (!v) return 0;
+  switch (PM_NODE_TYPE(v)) {
+    case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_RATIONAL_NODE: case PM_IMAGINARY_NODE:
+    case PM_STRING_NODE: case PM_INTERPOLATED_STRING_NODE:
+    case PM_X_STRING_NODE: case PM_INTERPOLATED_X_STRING_NODE:
+    case PM_SYMBOL_NODE: case PM_INTERPOLATED_SYMBOL_NODE:
+    case PM_TRUE_NODE: case PM_FALSE_NODE: case PM_NIL_NODE:
+    case PM_REGULAR_EXPRESSION_NODE: case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+    case PM_ARRAY_NODE: case PM_HASH_NODE: case PM_RANGE_NODE: case PM_LAMBDA_NODE:
+      return 1;
+    case PM_CALL_NODE: {
+      const pm_call_node_t *c = (const pm_call_node_t *)v;
+      if (c->receiver && !c->arguments && !c->block && sp_pm_name_is(p, c->name, "freeze"))
+        return sp_pre_pm_is_nonclass_rhs(p, c->receiver);
+      const char *rn = NULL; size_t rl = 0;
+      if (c->receiver && sp_pre_pm_const_name(p, c->receiver, &rn, &rl, 1)) {
+        if (sp_pm_name_is(p, c->name, "new") &&
+            ((rl == 6 && memcmp(rn, "Struct", 6) == 0) ||
+             (rl == 5 && memcmp(rn, "Class", 5) == 0) ||
+             (rl == 6 && memcmp(rn, "Module", 6) == 0) ||
+             (rl == 4 && memcmp(rn, "Proc", 4) == 0 && c->block)))
+          return 1;
+        if (sp_pm_name_is(p, c->name, "define") && rl == 4 && memcmp(rn, "Data", 4) == 0)
+          return 1;
+      }
+      if (c->block && (sp_pm_name_is(p, c->name, "proc") || sp_pm_name_is(p, c->name, "lambda"))) {
+        if (!c->receiver) return 1;
+        if (sp_pre_pm_const_name(p, c->receiver, &rn, &rl, 1) && rl == 6 && memcmp(rn, "Kernel", 6) == 0)
+          return 1;
+      }
+      return 0;
+    }
+    default: return 0;
+  }
+}
+
+static int sp_pre_pm_str_is_folded_op(const char *s, size_t len) {
+  char buf[32];
+  if (!s || !len || len >= sizeof buf) return 0;
+  memcpy(buf, s, len);
+  buf[len] = '\0';
+  return sp_pre_is_folded_op(buf);
+}
+
+static int sp_pre_pm_id_is_folded_op(const pm_parser_t *p, pm_constant_id_t cid) {
+  const pm_constant_t *nm = sp_pm_constant(p, cid);
+  return sp_pre_pm_str_is_folded_op((const char *)nm->start, nm->length);
+}
+
+static int sp_pre_pm_sym_is_folded_op(const pm_node_t *n) {
+  if (!n) return 0;
+  const pm_string_t *u = PM_NODE_TYPE(n) == PM_SYMBOL_NODE ? &((const pm_symbol_node_t *)n)->unescaped
+                       : PM_NODE_TYPE(n) == PM_STRING_NODE ? &((const pm_string_node_t *)n)->unescaped : NULL;
+  return u && sp_pre_pm_str_is_folded_op((const char *)pm_string_source(u), pm_string_length(u));
+}
+
+static int sp_pre_pm_args_name_folded(const pm_call_node_t *c, int first) {
+  if (!c->arguments) return 0;
+  const pm_node_list_t *al = &c->arguments->arguments;
+  for (size_t i = (size_t)first; i < al->size; i++) {
+    const pm_node_t *a = al->nodes[i];
+    if (sp_pre_pm_sym_is_folded_op(a)) return 1;
+    if (a && PM_NODE_TYPE(a) == PM_ARRAY_NODE) {
+      const pm_node_list_t *el = &((const pm_array_node_t *)a)->elements;
+      for (size_t j = 0; j < el->size; j++)
+        if (sp_pre_pm_sym_is_folded_op(el->nodes[j])) return 1;
+    }
+  }
+  return 0;
+}
+
+static void sp_pre_scan_note_alias(SpPreScan *s, const char *lhs, size_t llen, const pm_node_t *rhs) {
+  if (s->ctx->core_ops_reopened || !lhs || !llen) return;
+  if (!rhs) {
+    sp_pre_alias_add(s->ctx, "c:", lhs, llen);
+    return;
+  }
+  rhs = sp_pre_pm_unwrap_parens(rhs);
+  if (sp_pre_pm_is_nonclass_rhs(s->p, rhs)) return;
+  const char *rn = NULL; size_t rl = 0;
+  if (sp_pre_pm_static_const_leaf(s->p, rhs, &rn, &rl)) {
+    if (sp_pre_is_core_op_owner(rn, rl)) sp_pre_alias_add(s->ctx, "c:", lhs, llen);
+    else sp_pre_alias_edge(s->ctx, rn, rl, lhs, llen);
+    return;
+  }
+  sp_pre_alias_add(s->ctx, "c:", lhs, llen);
+}
+
+static void sp_pre_scan_note_op_reopen(SpPreScan *s, const char *nm, size_t len, int is_core) {
+  if (s->ctx->core_ops_reopened) return;
+  if (is_core) {
+    s->ctx->core_ops_reopened = 1;
+    sp_names_free(&s->ctx->alias_facts);
+    s->ctx->n_core_alias = s->ctx->n_op_reopen = s->ctx->alias_checked_n = 0;
+  }
+  else if (nm && len) {
+    sp_pre_alias_add(s->ctx, "r:", nm, len);
+  }
+}
 
 static void sp_pre_scan_note_const(SpPreScan *s, const char *nm, size_t len, int is_class_or_mod) {
   if (!nm || !len) return;
@@ -1852,8 +2186,13 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
                            : t == PM_CONSTANT_OR_WRITE_NODE ? ((const pm_constant_or_write_node_t *)node)->name
                            : t == PM_CONSTANT_AND_WRITE_NODE ? ((const pm_constant_and_write_node_t *)node)->name
                            : ((const pm_constant_target_node_t *)node)->name;
+      const pm_node_t *rhs = t == PM_CONSTANT_WRITE_NODE ? ((const pm_constant_write_node_t *)node)->value
+                           : t == PM_CONSTANT_OR_WRITE_NODE ? ((const pm_constant_or_write_node_t *)node)->value
+                           : t == PM_CONSTANT_AND_WRITE_NODE ? ((const pm_constant_and_write_node_t *)node)->value
+                           : NULL;
       const pm_constant_t *nm = sp_pm_constant(s->p, cid);
       sp_pre_scan_note_const(s, (const char *)nm->start, nm->length, 0);
+      sp_pre_scan_note_alias(s, (const char *)nm->start, nm->length, rhs);
       break;
     }
     case PM_CONSTANT_PATH_WRITE_NODE:
@@ -1866,12 +2205,17 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
                            : t == PM_CONSTANT_PATH_OR_WRITE_NODE ? (const pm_node_t *)((const pm_constant_path_or_write_node_t *)node)->target
                            : t == PM_CONSTANT_PATH_AND_WRITE_NODE ? (const pm_node_t *)((const pm_constant_path_and_write_node_t *)node)->target
                            : node;
+      const pm_node_t *rhs = t == PM_CONSTANT_PATH_WRITE_NODE ? ((const pm_constant_path_write_node_t *)node)->value
+                           : t == PM_CONSTANT_PATH_OR_WRITE_NODE ? ((const pm_constant_path_or_write_node_t *)node)->value
+                           : t == PM_CONSTANT_PATH_AND_WRITE_NODE ? ((const pm_constant_path_and_write_node_t *)node)->value
+                           : NULL;
       if (t == PM_CONSTANT_PATH_TARGET_NODE) {
         const pm_constant_path_target_node_t *cpt = (const pm_constant_path_target_node_t *)node;
         const pm_constant_t *cn = sp_pm_constant(s->p, cpt->name);
         const char *pn = NULL; size_t pl = 0;
         int is_top = !cpt->parent || (sp_pre_pm_const_name(s->p, cpt->parent, &pn, &pl, 1) && pl == 6 && memcmp(pn, "Object", 6) == 0);
         sp_pre_scan_note_const(s, (const char *)cn->start, cn->length, !is_top);
+        sp_pre_scan_note_alias(s, (const char *)cn->start, cn->length, NULL);
       }
       else if (tgt && PM_NODE_TYPE(tgt) == PM_CONSTANT_PATH_NODE) {
         const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)tgt;
@@ -1879,6 +2223,7 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
         const char *tn = NULL; size_t tl = 0;
         int is_top = sp_pre_pm_const_name(s->p, tgt, &tn, &tl, 1);
         sp_pre_scan_note_const(s, (const char *)cn->start, cn->length, !is_top);
+        sp_pre_scan_note_alias(s, (const char *)cn->start, cn->length, rhs);
       }
       break;
     }
@@ -1889,39 +2234,94 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
       const pm_node_t *sup = is_cls ? ((const pm_class_node_t *)node)->superclass : NULL;
       const pm_node_t *body = is_cls ? ((const pm_class_node_t *)node)->body
                                      : ((const pm_module_node_t *)node)->body;
+      const char *leaf_nm = NULL; size_t leaf_len = 0;
       if (cp && PM_NODE_TYPE(cp) == PM_CONSTANT_READ_NODE) {
         const pm_constant_t *cn = sp_pm_constant(s->p, ((const pm_constant_read_node_t *)cp)->name);
-        sp_pre_scan_note_const(s, (const char *)cn->start, cn->length, 1);
+        leaf_nm = (const char *)cn->start; leaf_len = cn->length;
+        sp_pre_scan_note_const(s, leaf_nm, leaf_len, 1);
       }
       else if (cp && PM_NODE_TYPE(cp) == PM_CONSTANT_PATH_NODE) {
         const pm_constant_t *cn = sp_pm_constant(s->p, ((const pm_constant_path_node_t *)cp)->name);
-        sp_pre_scan_note_const(s, (const char *)cn->start, cn->length, 1);
+        leaf_nm = (const char *)cn->start; leaf_len = cn->length;
+        sp_pre_scan_note_const(s, leaf_nm, leaf_len, 1);
       }
       const char *top_nm = NULL; size_t top_len = 0;
       int opens_top = sp_pre_pm_const_name(s->p, cp, &top_nm, &top_len, s->nest_depth == 0);
-      if (!s->ctx->core_ops_reopened && body && opens_top && sp_pre_is_core_op_owner(top_nm, top_len)) {
-        SpPreOpScan os = { s->p, 0 };
-        pm_visit_node(body, sp_pre_pm_op_visit, &os);
-        if (os.hit) s->ctx->core_ops_reopened = 1;
-      }
+      int is_core = opens_top && sp_pre_is_core_op_owner(top_nm, top_len);
       if (cp) pm_visit_node(cp, sp_pre_scan_visit, s);
       if (sup) pm_visit_node(sup, sp_pre_scan_visit, s);
       int is_bo = sp_pm_enters_basic_object(s->p, node);
       int is_top_obj = is_cls && opens_top && top_len == 6 && memcmp(top_nm, "Object", 6) == 0;
+      const char *prev_cls_nm = s->cur_cls_nm;
+      size_t prev_cls_len = s->cur_cls_len;
+      int prev_cls_is_core = s->cur_cls_is_core;
+      int prev_cls_in_def = s->cur_cls_in_def;
+      s->cur_cls_nm = is_core ? top_nm : leaf_nm;
+      s->cur_cls_len = is_core ? top_len : leaf_len;
+      s->cur_cls_is_core = is_core;
+      s->cur_cls_in_def = 0;
       s->in_bo += is_bo;
       if (!is_top_obj) s->nest_depth++;
       if (body) pm_visit_node(body, sp_pre_scan_visit, s);
       if (!is_top_obj) s->nest_depth--;
       s->in_bo -= is_bo;
+      s->cur_cls_nm = prev_cls_nm;
+      s->cur_cls_len = prev_cls_len;
+      s->cur_cls_is_core = prev_cls_is_core;
+      s->cur_cls_in_def = prev_cls_in_def;
       return false;
     }
     case PM_SINGLETON_CLASS_NODE: {
       const pm_singleton_class_node_t *sc = (const pm_singleton_class_node_t *)node;
       if (sc->expression) pm_visit_node(sc->expression, sp_pre_scan_visit, s);
+      const char *prev_cls_nm = s->cur_cls_nm;
+      size_t prev_cls_len = s->cur_cls_len;
+      int prev_cls_is_core = s->cur_cls_is_core;
+      int prev_cls_in_def = s->cur_cls_in_def;
+      s->cur_cls_nm = NULL;
+      s->cur_cls_len = 0;
+      s->cur_cls_is_core = 0;
+      s->cur_cls_in_def = 0;
       s->nest_depth++;
       if (sc->body) pm_visit_node(sc->body, sp_pre_scan_visit, s);
       s->nest_depth--;
+      s->cur_cls_nm = prev_cls_nm;
+      s->cur_cls_len = prev_cls_len;
+      s->cur_cls_is_core = prev_cls_is_core;
+      s->cur_cls_in_def = prev_cls_in_def;
       return false;
+    }
+    case PM_DEF_NODE: {
+      const pm_def_node_t *d = (const pm_def_node_t *)node;
+      if (!s->ctx->core_ops_reopened && !s->cur_cls_in_def && s->cur_cls_nm && !d->receiver &&
+          sp_pre_pm_id_is_folded_op(s->p, d->name))
+        sp_pre_scan_note_op_reopen(s, s->cur_cls_nm, s->cur_cls_len, s->cur_cls_is_core);
+      if (d->receiver) pm_visit_node(d->receiver, sp_pre_scan_visit, s);
+      int prev_in_def = s->cur_cls_in_def;
+      s->cur_cls_in_def = 1;
+      if (d->parameters) pm_visit_node((const pm_node_t *)d->parameters, sp_pre_scan_visit, s);
+      if (d->body) pm_visit_node(d->body, sp_pre_scan_visit, s);
+      s->cur_cls_in_def = prev_in_def;
+      return false;
+    }
+    case PM_ALIAS_METHOD_NODE: {
+      const pm_alias_method_node_t *a = (const pm_alias_method_node_t *)node;
+      if (!s->ctx->core_ops_reopened && !s->cur_cls_in_def && s->cur_cls_nm &&
+          sp_pre_pm_sym_is_folded_op(a->new_name))
+        sp_pre_scan_note_op_reopen(s, s->cur_cls_nm, s->cur_cls_len, s->cur_cls_is_core);
+      break;
+    }
+    case PM_UNDEF_NODE: {
+      const pm_undef_node_t *u = (const pm_undef_node_t *)node;
+      if (!s->ctx->core_ops_reopened && !s->cur_cls_in_def && s->cur_cls_nm) {
+        for (size_t i = 0; i < u->names.size; i++) {
+          if (sp_pre_pm_sym_is_folded_op(u->names.nodes[i])) {
+            sp_pre_scan_note_op_reopen(s, s->cur_cls_nm, s->cur_cls_len, s->cur_cls_is_core);
+            break;
+          }
+        }
+      }
+      break;
     }
     /* `RbConfig::CONFIG["host_os"] += s`, `||=`, `&&=`, and a target of a
        multiple assignment write the table as its `[]=` does */
@@ -1947,7 +2347,16 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
     case PM_CALL_NODE: {
       const pm_call_node_t *c = (const pm_call_node_t *)node;
       const char *mn = NULL; size_t ml = 0; int via = 0;
-      if (!sp_pre_pm_sent_name(s->p, c, &mn, &ml, &via)) break;
+      if (!sp_pre_pm_sent_name(s->p, c, &mn, &ml, &via)) {
+        if (!s->ctx->core_ops_reopened && c->receiver) {
+          const char *rnm = NULL; size_t rlen = 0;
+          if (sp_pre_pm_is_core_op_owner(s->p, c->receiver))
+            sp_pre_scan_note_op_reopen(s, NULL, 0, 1);
+          else if (sp_pre_pm_static_const_leaf(s->p, c->receiver, &rnm, &rlen))
+            sp_pre_scan_note_op_reopen(s, rnm, rlen, 0);
+        }
+        break;
+      }
       if (c->receiver && sp_pre_pm_is_rbconfig_config(s->p, c->receiver, 1) && sp_pre_is_hash_mutator(mn, ml))
         s->ctx->allow_rbconfig = 0;
       if (ml == 12 && memcmp(mn, "remove_const", 12) == 0) {
@@ -1956,29 +2365,47 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
       else if (ml == 9 && memcmp(mn, "const_set", 9) == 0) {
         size_t ai = (size_t)via;
         const pm_node_t *a0 = c->arguments && c->arguments->arguments.size > ai ? c->arguments->arguments.nodes[ai] : NULL;
+        const pm_node_t *a1 = c->arguments && c->arguments->arguments.size > ai + 1 ? c->arguments->arguments.nodes[ai + 1] : NULL;
         const pm_string_t *u = a0 && PM_NODE_TYPE(a0) == PM_SYMBOL_NODE ? &((const pm_symbol_node_t *)a0)->unescaped
                              : a0 && PM_NODE_TYPE(a0) == PM_STRING_NODE ? &((const pm_string_node_t *)a0)->unescaped : NULL;
-        if (u) sp_pre_scan_note_const(s, (const char *)pm_string_source(u), pm_string_length(u), 0);
+        if (u) {
+          sp_pre_scan_note_const(s, (const char *)pm_string_source(u), pm_string_length(u), 0);
+          sp_pre_scan_note_alias(s, (const char *)pm_string_source(u), pm_string_length(u), a1);
+        }
         else if (s->ctx->ndefs > 0) memset(s->ctx->def_shadowed, 1, (size_t)s->ctx->ndefs);
       }
-      else if (!s->ctx->core_ops_reopened && c->receiver &&
-               ((ml == 13 && memcmp(mn, "define_method", 13) == 0) ||
-                (ml == 12 && memcmp(mn, "alias_method", 12) == 0) ||
-                (ml == 12 && memcmp(mn, "undef_method", 12) == 0) ||
-                (ml == 13 && memcmp(mn, "remove_method", 13) == 0) ||
-                (ml == 7 && memcmp(mn, "include", 7) == 0) ||
-                (ml == 7 && memcmp(mn, "prepend", 7) == 0) ||
-                (ml == 10 && memcmp(mn, "class_eval", 10) == 0) ||
-                (ml == 11 && memcmp(mn, "module_eval", 11) == 0)) &&
-               sp_pre_pm_is_core_op_owner(s->p, c->receiver)) {
-        /* (`Object.class_eval do ... end` that only defines methods writes them where they can be read) */
-        if ((ml == 10 || ml == 11) && !c->arguments && c->block && PM_NODE_TYPE(c->block) == PM_BLOCK_NODE &&
-            sp_pm_body_only_defs(((const pm_block_node_t *)c->block)->body)) {
-          SpPreOpScan os = { s->p, 0 };
-          if (((const pm_block_node_t *)c->block)->body) pm_visit_node(((const pm_block_node_t *)c->block)->body, sp_pre_pm_op_visit, &os);
-          if (os.hit) s->ctx->core_ops_reopened = 1;
+      else if (!s->ctx->core_ops_reopened) {
+        int is_mut = (ml == 13 && memcmp(mn, "define_method", 13) == 0) ||
+                     (ml == 12 && memcmp(mn, "alias_method", 12) == 0) ||
+                     (ml == 12 && memcmp(mn, "undef_method", 12) == 0) ||
+                     (ml == 13 && memcmp(mn, "remove_method", 13) == 0) ||
+                     (ml == 7 && memcmp(mn, "include", 7) == 0) ||
+                     (ml == 7 && memcmp(mn, "prepend", 7) == 0);
+        int is_eval = (ml == 10 && memcmp(mn, "class_eval", 10) == 0) ||
+                      (ml == 11 && memcmp(mn, "module_eval", 11) == 0);
+        int is_vis = (ml == 7 && memcmp(mn, "private", 7) == 0) ||
+                     (ml == 9 && memcmp(mn, "protected", 9) == 0);
+        if ((!c->receiver || PM_NODE_TYPE(c->receiver) == PM_SELF_NODE) && !s->cur_cls_in_def && s->cur_cls_nm) {
+          size_t argc = c->arguments ? c->arguments->arguments.size : 0;
+          int is_nonblock_eval = is_eval && !(argc <= (size_t)via && c->block && PM_NODE_TYPE(c->block) == PM_BLOCK_NODE);
+          if (is_mut || is_nonblock_eval || (is_vis && sp_pre_pm_args_name_folded(c, via)))
+            sp_pre_scan_note_op_reopen(s, s->cur_cls_nm, s->cur_cls_len, s->cur_cls_is_core);
         }
-        else s->ctx->core_ops_reopened = 1;
+        else if (c->receiver && (is_mut || is_eval || (is_vis && sp_pre_pm_args_name_folded(c, via)))) {
+          int is_core = sp_pre_pm_is_core_op_owner(s->p, c->receiver);
+          const char *rnm = NULL; size_t rlen = 0;
+          if (is_core || sp_pre_pm_static_const_leaf(s->p, c->receiver, &rnm, &rlen)) {
+            /* (`Object.class_eval do ... end` that only defines methods writes them where they can be read) */
+            size_t argc = c->arguments ? c->arguments->arguments.size : 0;
+            if (is_eval && argc <= (size_t)via && c->block && PM_NODE_TYPE(c->block) == PM_BLOCK_NODE &&
+                sp_pm_body_only_defs(((const pm_block_node_t *)c->block)->body)) {
+              SpPreOpScan os = { s->p, 0 };
+              if (((const pm_block_node_t *)c->block)->body) pm_visit_node(((const pm_block_node_t *)c->block)->body, sp_pre_pm_op_visit, &os);
+              if (os.hit) sp_pre_scan_note_op_reopen(s, rnm, rlen, is_core);
+            }
+            else sp_pre_scan_note_op_reopen(s, rnm, rlen, is_core);
+          }
+        }
       }
       break;
     }
@@ -2013,9 +2440,10 @@ static void sp_pre_scan_file(const pm_parser_t *p, const pm_node_t *root,
   unsigned char *all_shad = nd > 0 ? malloc((size_t)nd) : NULL;
   if (nd > 0 && (!guarded || !guarded_call || !all_shad)) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
   if (all_shad) memset(all_shad, 1, (size_t)nd);
-  SpPreScan s = { p, out, guarded, all_shad, 0, 0, 0, 0, guarded_call, 0 };
+  SpPreScan s = { p, out, guarded, all_shad, 0, 0, 0, 0, guarded_call, 0, NULL, 0, 0, 0 };
   pm_visit_node(root, sp_pre_scan_visit, &s);
   sp_pre_note_frame(p, out, root);
+  sp_pre_ctx_propagate(out);
   /* The guards were decided as if no core operator were reopened: one that
      made a call (Object.const_defined?(:NAME)) is not trusted once one is */
   if (out->has_remove_const || out->core_ops_reopened || !out->allow_object) {
@@ -4761,47 +5189,6 @@ static int sp_load_resolve(SpLoadGraph *g, int from, const char *method, const c
  *       such a call (cf_collect_dyn): a name built at run time is not seen.
  * A String an `eval` family call is given is read as the code it is, an
  * interpolation in it as a name. */
-typedef struct { char **v; int n, cap, sorted; } SpNames;
-
-static void sp_names_add(SpNames *s, const char *tag, const char *b, size_t blen) {
-  if (s->n == s->cap) {
-    s->cap = s->cap ? s->cap * 2 : 256;
-    s->v = realloc(s->v, sizeof *s->v * (size_t)s->cap);
-    if (!s->v) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  }
-  size_t tl = strlen(tag);
-  char *k = malloc(tl + blen + 1);
-  if (!k) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
-  memcpy(k, tag, tl); memcpy(k + tl, b, blen); k[tl + blen] = '\0';
-  s->v[s->n++] = k;
-  s->sorted = 0;
-}
-
-static int sp_names_cmp(const void *x, const void *y) {
-  return strcmp(*(char *const *)x, *(char *const *)y);
-}
-
-/* (sorted once per batch of adds, a name kept once) */
-static int sp_names_has(SpNames *s, const char *key) {
-  if (!s->sorted) {
-    qsort(s->v, (size_t)s->n, sizeof *s->v, sp_names_cmp);
-    int k = 0;
-    for (int i = 0; i < s->n; i++) {
-      if (k && strcmp(s->v[k - 1], s->v[i]) == 0) { free(s->v[i]); continue; }
-      s->v[k++] = s->v[i];
-    }
-    s->n = k;
-    s->sorted = 1;
-  }
-  return bsearch(&key, s->v, (size_t)s->n, sizeof *s->v, sp_names_cmp) != NULL;
-}
-
-static void sp_names_free(SpNames *s) {
-  for (int i = 0; i < s->n; i++) free(s->v[i]);
-  free(s->v);
-  memset(s, 0, sizeof *s);
-}
-
 /* `name` (len bytes) under the tag a lowering's target takes: a constant's
    for a capitalized one (Set), a helper's for a `__` one, else a method's */
 static const char *sp_names_target_tag(const char *name) {

@@ -1492,20 +1492,29 @@ static int pre_nt_body_redefines_op(NodeTable *nt, int id, int depth) {
     return 0;
   }
   if (k == NK_CallNode) {
-    const char *cn = nt_str(nt, id, "name");
+    int via = 0;
+    const char *cn = call_sent_name(nt, id, &via);
     /* (`include` and `prepend` in the body: pre_nt_scan_ctx reads them) */
     if (cn && (is_include_name(cn) || is_prepend_name(cn))) return 0;
     if (pre_nt_is_method_mutator(cn)) {
       int ac = 0; const int *av = call_args(nt, id, &ac);
-      if (ac == 0) return 1;
-      const char *mn = vis_arg_name(nt, av[0]);
+      if (ac <= via) return 1;
+      const char *mn = vis_arg_name(nt, av[via]);
       if (!mn || sp_pre_is_folded_op(mn)) return 1;
+    }
+    if (cn && (sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval"))) {
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+        int ac = 0; call_args(nt, id, &ac);
+        int blk = nt_ref(nt, id, "block");
+        if (!(ac <= via && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)) return 1;
+      }
     }
     /* `private :==`; `private def helper` and a bare `private` name no
        operator, and the def is read by itself */
     if (pre_nt_is_visibility_name(cn)) {
       int ac = 0; const int *av = call_args(nt, id, &ac);
-      for (int i = 0; i < ac; i++) {
+      for (int i = via; i < ac; i++) {
         if (nt_kind(nt, av[i]) == NK_DefNode) continue;
         const char *mn = vis_arg_name(nt, av[i]);
         if (!mn || sp_pre_is_folded_op(mn)) return 1;
