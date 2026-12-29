@@ -48228,6 +48228,30 @@ static void bx_free_anchor(BxAnchor *A) {
   free(A->fld);
 }
 
+static void bx_push_opaque(NodeTable *nt, BxTables *T, int bx, const char *name, int def) {
+  int bi = sp_builtin_extra_name_index(bx, name);
+  if (bi >= 0 && T->gdef[bx]) {
+    int op = nt_new_node(nt, "NilNode");
+    if (op < 0) return;
+    nt_pass_flag_set(nt, op, NT_PF_BX_OPAQUE);
+    nt_node_set_int(nt, op, "bx_orig_def", def + 1);
+    int g = T->gdef[bx][bi];
+    if (g >= 0 && nt_int(nt, g, "bx_orig_def", 0)) nt_node_set_int(nt, op, "bx_prev", g + 1);
+    else if (g >= 0) nt_subtree_blank(nt, g);
+    T->gdef[bx][bi] = op;
+  } else {
+    for (int m = 0; m < T->odef_n[bx]; m++)
+      if (T->odef_def[bx][m] >= 0 && sp_streq(T->odef_name[bx][m], name)) {
+        int op = nt_new_node(nt, "NilNode");
+        if (op < 0) return;
+        nt_pass_flag_set(nt, op, NT_PF_BX_OPAQUE);
+        nt_node_set_int(nt, op, "bx_orig_def", def + 1);
+        nt_node_set_int(nt, op, "bx_prev", T->odef_def[bx][m] + 1);
+        T->odef_def[bx][m] = op;
+      }
+  }
+}
+
 static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def, int ocls,
                                   int xcount, const unsigned char *xnest) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -48239,6 +48263,18 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
   if (nt_ref(nt, def, "receiver") >= 0) return 0;
   const char *name = nt_str(nt, def, "name");
   if (!name) return 0;
+  /* An arm of a conditional def (`m#__condN`) redefines base method `m` where
+     it runs, ahead of the dispatcher placed at a later reopen: stand `m`'s
+     earlier scalar version down as bx_opaque at this def. */
+  if (nt_pass_flag(nt, def, NT_PF_COND_ARM)) {
+    int blen = mf_arm_base_len(name);
+    if (blen > 0 && blen < 256) {
+      char base[256];
+      memcpy(base, name, (size_t)blen);
+      base[blen] = '\0';
+      bx_push_opaque(nt, T, bx, base, def);
+    }
+  }
   /* a method the body leaves private or protected (`private :m`, a bare `private`
      above it): its copy serves the class's own calls (bare, `self.`), and a call
      with another receiver keeps its name, so the visibility check refuses it
@@ -48260,22 +48296,7 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
     /* A reopen this registration cannot clone (post-splat parameters) still
        REPLACES the name for the program. Stand the generic down as a version
        with no clone (bx_opaque), so calls at or after it take the ordinary path. */
-    int op = nt_new_node(nt, "NilNode");
-    if (op < 0) return 0;
-    nt_pass_flag_set(nt, op, NT_PF_BX_OPAQUE);
-    nt_node_set_int(nt, op, "bx_orig_def", def + 1);
-    if (bi >= 0 && T->gdef[bx]) {
-      int g = T->gdef[bx][bi];
-      if (g >= 0 && nt_int(nt, g, "bx_orig_def", 0)) nt_node_set_int(nt, op, "bx_prev", g + 1);
-      else if (g >= 0) nt_subtree_blank(nt, g);
-      T->gdef[bx][bi] = op;
-    } else {
-      for (int m = 0; m < T->odef_n[bx]; m++)
-        if (T->odef_def[bx][m] >= 0 && sp_streq(T->odef_name[bx][m], name)) {
-          nt_node_set_int(nt, op, "bx_prev", T->odef_def[bx][m] + 1);
-          T->odef_def[bx][m] = op;
-        }
-    }
+    bx_push_opaque(nt, T, bx, name, def);
     return 0;
   }
   int clone = nt_clone_subtree(nt, def);
@@ -48348,12 +48369,23 @@ static void bx_mark_unseen_reopens(Compiler *c, BxAnchor *A, BxTables *T, int xc
       while (p >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_ProgramNode) p = par[p];
       if (p >= 0 && nt_kind(nt, p) != NK_ProgramNode && nt_kind(nt, p) != NK_DefNode) continue;
     }
-    int bi = sp_builtin_extra_name_index(bx, name);
-    if (bi >= 0 && T->gdef[bx] && T->gdef[bx][bi] >= 0)
-      T->gdef[bx][bi] = bx_insert_opaque(c, A, T->gdef[bx][bi], d);
-    for (int m = 0; m < T->odef_n[bx]; m++)
-      if (T->odef_def[bx][m] >= 0 && sp_streq(T->odef_name[bx][m], name))
-        T->odef_def[bx][m] = bx_insert_opaque(c, A, T->odef_def[bx][m], d);
+    int blen = nt_pass_flag(nt, d, NT_PF_COND_ARM) ? mf_arm_base_len(name) : -1;
+    char base[256];
+    const char *bname = NULL;
+    if (blen > 0 && blen < (int)sizeof base) {
+      memcpy(base, name, (size_t)blen);
+      base[blen] = '\0';
+      bname = base;
+    }
+    for (int pass = 0; pass < (bname ? 2 : 1); pass++) {
+      const char *nm = pass ? bname : name;
+      int bi = sp_builtin_extra_name_index(bx, nm);
+      if (bi >= 0 && T->gdef[bx] && T->gdef[bx][bi] >= 0)
+        T->gdef[bx][bi] = bx_insert_opaque(c, A, T->gdef[bx][bi], d);
+      for (int m = 0; m < T->odef_n[bx]; m++)
+        if (T->odef_def[bx][m] >= 0 && sp_streq(T->odef_name[bx][m], nm))
+          T->odef_def[bx][m] = bx_insert_opaque(c, A, T->odef_def[bx][m], d);
+    }
   }
 }
 

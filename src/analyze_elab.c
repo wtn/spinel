@@ -16556,6 +16556,28 @@ static int lr_has_kernel_entry(const Compiler *c, const LrHist *h) {
     if (lr_kernel_entry(c, &h->v[j])) return 1;
   return 0;
 }
+static int lr_point_order(Compiler *c, LoadPoint a, LoadPoint b) {
+  if (a.region < 0 || b.region < 0) return PROG_UNKNOWN;
+  LoadRecord *r = c->lrec;
+  if (a.region == b.region) return a.seq < b.seq ? PROG_BEFORE : a.seq > b.seq ? PROG_AFTER : PROG_SAME;
+  if (elab_req_before(c, r, a.seq, b.seq) || elab_loaded_after(c, r, a.seq, b.seq)) return PROG_BEFORE;
+  if (elab_req_before(c, r, b.seq, a.seq) || elab_loaded_after(c, r, b.seq, a.seq)) return PROG_AFTER;
+  return PROG_UNKNOWN;
+}
+static int lr_arm_overwrites(Compiler *c, const LrHist *h, const LrDef *v, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  LoadPoint pv = v && !v->body ? elab_point_of(c, v->node) : (LoadPoint){ -1, -1, -1 };
+  for (int i = 0; h && i < h->n; i++) {
+    if (!h->v[i].arm1 || &h->v[i] == v || h->v[i].unplaced || h->v[i].absent) continue;
+    for (int a = h->v[i].arm1; a > 0; a = nt_int(nt, a, "cond_next_arm", 0)) {
+      LoadPoint pa = elab_point_of(c, a);
+      if (lr_point_order(c, pa, p) == PROG_AFTER) continue;
+      if (pv.region >= 0 && lr_point_order(c, pa, pv) == PROG_BEFORE) continue;
+      return 1;
+    }
+  }
+  return 0;
+}
 int lr_own(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late, int vis, const LrDef **out) {
   const LrDef *v = NULL;
   int o = lr_last_before(c, h, t, p, late, !vis, &v);
@@ -16581,6 +16603,8 @@ int lr_own(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late,
   }
   if (out && v) *out = v;
   if (!late && (lr_hist_runs_again(c, h, p, !vis) || lr_hist_runs_again(c, t, p, !vis))) return ELAB_UNKNOWN;
+  if (!late && p.region >= 0 && o == ELAB_YES && (lr_arm_overwrites(c, h, v, p) || lr_arm_overwrites(c, t, v, p)))
+    return ELAB_UNKNOWN;
   if (vis == LR_ENTRY_VIS && o == ELAB_YES && v->inherited)
     return v->inherited == ELAB_YES ? ELAB_NO : ELAB_UNKNOWN;
   return o != ELAB_YES ? o : v->kind == LR_UNDEF ? LR_STOP : v->kind == LR_REMOVE ? ELAB_NO : ELAB_YES;

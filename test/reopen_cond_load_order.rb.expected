@@ -1,0 +1,4 @@
+[:in_a_before, :c, :fc, :uc]
+[:in_a_after, :a, :ta, :fa, :ua]
+[:after_a, :a, :ta, :fa, :ua]
+[:after_b, :a, :tb, :fa, :ua]
