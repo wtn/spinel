@@ -8174,6 +8174,44 @@ static int cf_alias_local_el(CF *f, int s, int i) {
     return -1;
   return e;
 }
+/* Mark in held the containers that element e, a slot an RBS signature types
+   t, may hold; 1 when t is a container. */
+static int cf_hold_rbs(CF *f, int e, TyKind t, unsigned char *held) {
+  if (!ty_is_array(t) && !ty_is_hash(t)) return 0;
+  for (int j = 0; e >= 0 && e < f->nel && j < f->npts[e]; j++) held[f->pts[e][j]] = 1;
+  return 1;
+}
+/* Set LocalVar.ctr_rbs_held: may the local hold a container that a parameter,
+   an ivar or a return typed by an RBS signature holds too? Such a slot keeps
+   its kind, and a container of another kind is copied into it. A local whose
+   containers the walk does not track may, where the program has such a slot. */
+static void cf_mark_rbs_held(CF *f) {
+  Compiler *c = f->c;
+  unsigned char *held = sp_xcalloc((size_t)f->nobj + 1, 1);
+  int slots = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->ret_rbs_seeded) slots |= cf_hold_rbs(f, f->ret_el[s], sc->ret_rbs_type, held);
+    for (int i = 0; i < sc->nlocals; i++)
+      if (sc->locals[i].rbs_seeded)
+        slots |= cf_hold_rbs(f, f->nlv && i < f->nlv[s] && f->lv_el[s] ? f->lv_el[s][i] : -1, sc->locals[i].rbs_type, held);
+  }
+  for (int i = 0; i < f->ent_cap; i++) {
+    const CFEntry *en = &f->ent[i];
+    if (!en->name || en->cls < 0 || en->cls >= c->nclasses || !class_ivar_pinned(&c->classes[en->cls], en->name)) continue;
+    int iv = comp_ivar_index(&c->classes[en->cls], en->name);
+    if (iv >= 0) slots |= cf_hold_rbs(f, en->el, c->classes[en->cls].ivar_types[iv], held);
+  }
+  for (int s = 0; s < c->nscopes; s++)
+    for (int i = 0; i < c->scopes[s].nlocals; i++) {
+      LocalVar *lv = &c->scopes[s].locals[i];
+      int e = slots ? cf_alias_local_el(f, s, i) : -1;
+      lv->ctr_rbs_held = slots && !lv->nctr_sites;
+      for (int j = 0; e >= 0 && j < f->npts[e] && !lv->ctr_rbs_held; j++)
+        lv->ctr_rbs_held = held[f->pts[e][j]] || f->obj_gsum[f->pts[e][j]];
+    }
+  free(held);
+}
 static void cf_alias_groups(CF *f) {
   Compiler *c = f->c;
   int ns = c->nscopes;
@@ -8238,6 +8276,7 @@ static void cf_alias_groups(CF *f) {
       if (o >= 0 && o < f->nobj && oidx[o] >= 0) c->ctr_site_excl[oidx[o]] = 1;
     }
   }
+  cf_mark_rbs_held(f);
   free(osite); free(nhold); free(oidx);
 }
 

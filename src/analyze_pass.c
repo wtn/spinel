@@ -1424,6 +1424,20 @@ int unassigned_param_read(Compiler *c, Scope *sc, int n) {
   int k = unassigned_param_or_kwarg_read(c, sc, n);
   return k >= 0 && callee_param_is_declared_kwarg(c, sc, sc->pnames[k]) ? -1 : k;
 }
+/* The same for a parameter whose Array or Hash an instance variable's
+   widening may widen for the callers: a keyword is left out where a slot
+   an RBS signature types may hold that container too (cf_mark_rbs_held),
+   and where a call passes one that cannot be built as the general kind,
+   which the widened keyword would be refused. */
+static int param_args_widenable(Compiler *c, Scope *s, const char *pn, VoMemo *m, int depth);
+static int widening_param_read(Compiler *c, Scope *sc, int n) {
+  int k = unassigned_param_or_kwarg_read(c, sc, n);
+  if (k < 0 || !callee_param_is_declared_kwarg(c, sc, sc->pnames[k])) return k;
+  const LocalVar *lv = scope_local(sc, sc->pnames[k]);
+  if (!lv || !c->ctr_site_excl || lv->ctr_rbs_held) return -1;
+  int open = ty_is_array(lv->type) ? lv->type != TY_POLY_ARRAY : ty_is_hash(lv->type) && lv->type != TY_POLY_POLY_HASH;
+  return !open || param_args_widenable(c, sc, sc->pnames[k], NULL, 0) ? k : -1;
+}
 /* Is n a read of a local whose every write is a read of such a parameter
    (`list = items; list << :x`)? It holds what the caller passes, as the
    parameter does. */
@@ -5214,7 +5228,7 @@ static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int c
     Scope *ws = comp_scope_of(c, wi);
     if (!ws || ws->class_id != cls) continue;
     int wv = nt_ref(nt, wi, "value");
-    if (unassigned_param_read(c, ws, wv) >= 0) changed |= widen_arg_array(c, wv);
+    if (widening_param_read(c, ws, wv) >= 0) changed |= widen_arg_array(c, wv);
   }
   return changed;
 }
@@ -5251,6 +5265,104 @@ static int param_from_rbs_caller(Compiler *c, Scope *s, const char *pn, int dept
   }
   return 0;
 }
+static int value_node_or_self(const NodeTable *nt, int v);
+/* Is each Array or Hash that an argument a in scope s may hold proven to be one that can be built as the general kind? It is
+   followed to its literals, through a parameter to that method's callers. A value whose kind is open is not proven: it
+   may settle as a typed row. */
+static int arg_widenable(Compiler *c, Scope *s, int a, VoMemo *m, int depth) {
+  const NodeTable *nt = c->nt;
+  a = value_node_or_self(nt, a);
+  NodeKind k = nt_kind(nt, a);
+  const char *an = k == NK_LocalVariableReadNode ? nt_str(nt, a, "name") : NULL;
+  LocalVar *al = an ? scope_local(s, an) : NULL;
+  if (al && al->is_param)
+    return !al->rbs_seeded && !al->is_block_param && unassigned_param_or_kwarg_read(c, s, a) >= 0 && param_args_widenable(c, s, an, m, depth + 1);
+  if (k == NK_NilNode || k == NK_ArrayNode || is_fresh_hash(c, a) || is_fresh_array(c, a) || (al && local_all_writes_fresh_array(c, s, an))) return 1;
+  if (g_infer_optimistic) return 0;
+  TyKind t = infer_type(c, a);
+  if (!ty_is_hash(t)) return ty_is_array(t) && t != TY_POLY_ARRAY && array_sources_widenable(c, a);
+  SrcWalk st;
+  src_walk_init(&st, 0);
+  int ok = t != TY_POLY_POLY_HASH && hash_src_walk(c, a, 0, &st, 0);
+  src_walk_free(&st);
+  return ok;
+}
+/* The same for what call id passes parameter pi of method s: nothing, or an argument it writes out. */
+static int call_param_widenable(Compiler *c, Scope *s, int pi, int id, VoMemo *m, int depth) {
+  const NodeTable *nt = c->nt;
+  Scope *as = comp_scope_of(c, id);
+  const char *pn = s->pnames[pi];
+  if (!as) return 0;
+  if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
+    LocalVar *al = as == s ? NULL : scope_local(as, pn);
+    return al && al->is_param ? param_args_widenable(c, as, pn, m, depth + 1) : as->rest_idx < 0 && as->kwrest_idx < 0;
+  }
+  int an = 0, a = -1, kw = callee_param_is_declared_kwarg(c, s, pn);
+  const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_ForwardingArgumentsNode || (k == NK_SplatNode && !kw && i <= pi)) return 0;
+    if (kw && k == NK_KeywordHashNode) a = alias_kwarg_value(nt, av[i], pn);
+    else if (!kw && i == pi) a = av[i];
+  }
+  /* (a method that hands its parameter to itself passes what it was passed) */
+  if (a == -1 || (a >= 0 && as == s && nt_kind(nt, a) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, a, "name"), pn))) return 1;
+  return a >= 0 && arg_widenable(c, as, a, m, depth);
+}
+/* The same for parameter pn of method s: its default, and what the calls by the method's name pass. */
+static int param_calls_widenable(Compiler *c, Scope *s, int pi, VoMemo *m, int depth) {
+  const NodeTable *nt = c->nt;
+  if (s->pdefault && s->pdefault[pi] >= 0 && !arg_widenable(c, s, s->pdefault[pi], m, depth)) return 0;
+  if (scope_is_initialize(s)) {
+    const NewCallIndex *ix = an_new_call_idx(c);
+    int mod = s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id]), nd = 0;
+    const int *ds = mod ? NULL : comp_descendants(c, s->class_id, &nd);
+    for (int q = -1; q < (mod ? c->nclasses : nd); q++) {
+      int k = q < 0 ? s->class_id : mod ? q : ds[q];
+      const NewCallBucket *b[5] = { q < 0 ? &ix->dyn : NULL, k < 0 ? NULL : &ix->by_cls[k], k < 0 ? NULL : &ix->self_cls[k],
+                                    k < 0 ? NULL : &ix->init_super[k], k < 0 ? NULL : &ix->init_zsuper[k] };
+      for (int t = 0; t < 5; t++)
+        for (int i = 0; b[t] && i < b[t]->n; i++)
+          if (!call_param_widenable(c, s, pi, b[t]->ids[i], m, depth)) return 0;
+    }
+    /* (an ancestor's class method calls `new` on the class it runs for) */
+    for (int k = mod ? -1 : c->classes[s->class_id].parent, d = 0; k >= 0 && d < c->nclasses; k = c->classes[k].parent, d++)
+      for (int i = 0; i < ix->self_cls[k].n; i++)
+        if (!call_param_widenable(c, s, pi, ix->self_cls[k].ids[i], m, depth)) return 0;
+    return 1;
+  }
+  /* (by its name, and by an alias of it) */
+  const ClassInfo *ci = s->class_id >= 0 ? &c->classes[s->class_id] : NULL;
+  for (int q = -1; q < (ci ? ci->naliases : 0); q++) {
+    if (q >= 0 && !(ci->alias_old[q] && sp_streq(ci->alias_old[q], s->name))) continue;
+    for (int id = an_calls_named_first(c, q < 0 ? s->name : ci->alias_new[q]); id >= 0; id = an_calls_named_next(id))
+      if (!call_param_widenable(c, s, pi, id, m, depth)) return 0;
+  }
+  static const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int q = 0; q < 2; q++) NT_FOREACH_KIND(nt, sk[q], id) {
+    Scope *as = comp_scope_of(c, id);
+    if (as && as->name && sp_streq(as->name, s->name) && !call_param_widenable(c, s, pi, id, m, depth)) return 0;
+  }
+  return 1;
+}
+/* The same by the parameter's name. m keeps the answer for each parameter of one walk (NULL starts one): many paths may
+   lead to a method. More than 8 methods in a row, or a cycle of them, is not proven. */
+static int param_args_widenable(Compiler *c, Scope *s, const char *pn, VoMemo *m, int depth) {
+  int pi = -1;
+  for (int i = 0; i < s->nparams; i++) if (s->pnames[i] && sp_streq(s->pnames[i], pn)) pi = i;
+  if (pi < 0 || !s->name) return 0;
+  VoMemo own;
+  if (!m) {
+    vo_memo_init_pred(&own, 8, /*absorb=*/0, /*capped_val=*/0, /*cycle_val=*/0);
+    own.exact_cap = 1;
+  }
+  VoMemo *w = m ? m : &own;
+  VoFrame fr;
+  int r = vo_pred_enter(w, vo_key_param((int)(s - c->scopes), pi), depth, &fr);
+  if (r == VOR_EXPLORE) r = vo_pred_leave(w, &fr, param_calls_widenable(c, s, pi, w, depth));
+  if (!m) vo_memo_free(w);
+  return r;
+}
 static int widen_general_ivar_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -5258,11 +5370,11 @@ static int widen_general_ivar_params(Compiler *c) {
   for (int q = 0; q < 3; q++) NT_FOREACH_KIND(nt, kinds[q], wi) {
     Scope *ws = comp_scope_of(c, wi);
     int wv = nt_ref(nt, wi, "value"), cls = ivar_node_class(c, wi);
-    if (!ws || cls < 0 || unassigned_param_read(c, ws, wv) < 0) continue;
+    if (!ws || cls < 0 || unassigned_param_or_kwarg_read(c, ws, wv) < 0) continue;
     int iv = comp_ivar_index(&c->classes[cls], nt_str(nt, wi, "name"));
     TyKind t = infer_type(c, wv);
     if (iv < 0 || c->classes[cls].ivar_types[iv] != TY_POLY_ARRAY || !ty_is_array(t) || t == TY_POLY_ARRAY ||
-        ty_is_ptr_array(t) || param_from_rbs_caller(c, ws, nt_str(nt, wv, "name"), 0)) continue;
+        ty_is_ptr_array(t) || widening_param_read(c, ws, wv) < 0 || param_from_rbs_caller(c, ws, nt_str(nt, wv, "name"), 0)) continue;
     changed |= widen_arg_array(c, wv);
   }
   return changed;
@@ -5334,7 +5446,7 @@ static int ivar_has_param_write(Compiler *c, const IvarWriteIndex *ivw, int cls,
     if (!wnm || !sp_streq(wnm, inm) || nt_kind(nt, wi) != NK_InstanceVariableWriteNode) continue;
     Scope *ws = comp_scope_of(c, wi);
     if (!ws || ws->class_id != cls) continue;
-    if (unassigned_param_read(c, ws, nt_ref(nt, wi, "value")) >= 0) return 1;
+    if (widening_param_read(c, ws, nt_ref(nt, wi, "value")) >= 0) return 1;
   }
   return 0;
 }
@@ -5355,7 +5467,7 @@ static void widen_ivar_hash_literals(Compiler *c, const IvarWriteIndex *ivw, int
     int wv = nt_ref(nt, wi, "value");
     if (wv >= 0 && wv < c->node_cap && nt_kind(nt, wv) == NK_HashNode)
       comp_set_hash_want(c, wv, TY_POLY_POLY_HASH);
-    else if (unassigned_param_read(c, ws, wv) >= 0)
+    else if (widening_param_read(c, ws, wv) >= 0)
       widen_arg_hash(c, wv);
     /* the hash a user method answers (`@c = Store.str_hash`): built as the
        same variant, as an argument's is */
@@ -28638,7 +28750,7 @@ static int bind_zsuper_params(Compiler *c, int id, Scope *s, Scope *pm) {
     }
     LocalVar *src = scope_local(s, pm->pnames[i]);
     if (!src || src->type == TY_UNKNOWN) continue;
-    if (lv_widen(dst, src->type)) changed = 1;
+    changed |= zsuper_param_take(dst, src);
   }
   int srest = s->rest_idx;
   if (srest < 0 || !s->pnames[srest]) {

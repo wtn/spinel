@@ -549,6 +549,7 @@ typedef struct {
                        type, so its nil mark is left as the callers make it (mark_nullable_pattern_locals) */
   int owner;        /* the scope that holds the slot (Scope.idx), -1 for a global
                        or a constant: the owner its writes move (comp_touch_scope) */
+  unsigned char ctr_rbs_held;  /* may hold a container that a slot typed by an RBS signature holds too (cf_mark_rbs_held) */
   int *ctr_sites, nctr_sites;  /* (#10930) the allocation sites (indices
                        into Compiler.ctr_site_node) of the containers this
                        slot may hold that another slot may hold too (the
