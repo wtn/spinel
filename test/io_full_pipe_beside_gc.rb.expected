@@ -1,0 +1,14 @@
+write: 200000 "a"
+puts: 200001 "a\n"
+print: 200000 "a"
+<<: 200001 "ab"
+small writes: 240000 "abcdefghabcdefghabcd"
+syswrite: 200000 "a"
+flush: 4 "kept"
+close: 4 "kept"
+sync=: 4 "kept"
+dup: 4 "kept"
+[0]
+200000
+File.write: 200000 200000
+IO.copy_stream: 200000 200000

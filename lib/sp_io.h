@@ -29,6 +29,13 @@
 #define SP_NO_NONBLOCK_STDOUT 1
 #endif
 #include "sp_array.h"   /* sp_IntArray (for #winsize) */
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__)
+/* fileno(3) takes the stream's lock here, which another thread's write to a
+   full pipe holds for as long as it waits; the number does not change under it */
+#undef fileno
+static inline int sp_io_fileno(const FILE *fp) { return fp->_file == -1 ? -1 : (int)(unsigned short)fp->_file; }
+#define fileno(fp) sp_io_fileno(fp)
+#endif
 
 /* File.fnmatch's flags: CRuby's File::FNM_* values, which codegen emits by
    these names and sp_file_fnmatch (lib/sp_cold.c) reads */
@@ -171,6 +178,8 @@ const char *sp_stat_inspect(sp_File *f);   /* NULL for a handle that is no File:
 sp_File *sp_File_open(const char *path, const char *mode);
 /* pipe(2) wrapper. 0 ok, -1 error. */
 int sp_io_make_pipe(int fds[2]);
+int sp_io_can_wait(sp_File *f);   /* asked before a use is taken: whether sp_io_out_enter leaves the world */
+int sp_io_fflush(FILE *fp, int waits);
 void sp_io_check_fd(int fd);   /* lib/sp_cold.c: raises for a descriptor of the runtime */
 void sp_io_pipe_or_raise(int fds[2]);   /* the pipe, or CRuby's Errno for one the system refuses */
 /* IO.pipe end: wrap a raw pipe fd in a GC-managed sp_File. */

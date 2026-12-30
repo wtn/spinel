@@ -772,6 +772,54 @@ static int sp_io_parkable(sp_File *f) {
   return k == 2;
 }
 
+/* A stdio write or flush of a pipe or a device waits in the kernel for room,
+   and a wait for the stream's lock lasts as long as another thread's write.
+   The thread that would read the pipe may need a GC first, so both leave the
+   world, like sp_File_flock. `waits` is sp_io_can_wait's answer: it asks for
+   the stack, so it comes before the use of the handle. The caller roots what
+   it still holds. */
+int sp_io_can_wait(sp_File *f) {
+  if (!sp_io_parkable(f)) return 0;
+  SP_STACK_ASK(2048);
+  return 1;
+}
+static void sp_io_out_enter(int waits) { if (waits) sp_native_enter(); }
+static void sp_io_out_leave(int waits) {
+  if (!waits) return;
+  int e = errno;   /* sp_native_leave may run GC work that changes it */
+  sp_native_leave();
+  errno = e;
+}
+/* No thread comes back to the world with the stream's lock: a collection
+   would hold it there while another thread waits for the lock in the world. */
+static void sp_io_lock(FILE *fp, int waits) {
+  if (!waits) { flockfile(fp); return; }
+  while (ftrylockfile(fp) != 0) {
+    sp_io_out_enter(1);
+    flockfile(fp);
+    funlockfile(fp);
+    sp_io_out_leave(1);
+  }
+}
+int sp_io_fflush(FILE *fp, int waits) {
+  sp_io_out_enter(waits);
+  int r = fflush(fp);
+  sp_io_out_leave(waits);
+  return r;
+}
+/* The flush, and then the lock with nothing left in the buffer, for a caller
+   whose next calls would flush again. Answers fflush's result. */
+static int sp_io_fflush_lock(FILE *fp, int waits) {
+  const char *base;
+  for (;;) {
+    int r = sp_io_fflush(fp, waits), e = errno;
+    sp_io_lock(fp, waits);
+    errno = e;
+    if (r != 0 || !waits || !sp_io_output(fp, &base)) return r;
+    funlockfile(fp);
+  }
+}
+
 /* Does a read(2) of this handle run under the stream's lock? A regular file
    that holds bytes: one of size 0 can be regular by its mode and still wait,
    as /proc/kmsg does. */
@@ -2064,9 +2112,11 @@ void sp_io_write_settle(sp_File *f) {
   if (e) sp_io_raise_write(f, e);
 }
 static sp_int sp_io_write_raw(sp_File *f, const char *s, size_t n) {
+  int waits = sp_io_can_wait(f);
   FILE *fp = sp_io_enter(f);
   int fd = fileno(fp);
   size_t off = 0;
+  sp_io_out_enter(waits);
   flockfile(fp);   /* (the descriptor's offset and the stream's move together) */
   /* Flush whatever stdio still holds: a previous buffered write would
      otherwise land after this direct write and reorder the bytes. A
@@ -2091,6 +2141,7 @@ static sp_int sp_io_write_raw(sp_File *f, const char *s, size_t n) {
   int e = errno;
   funlockfile(fp);
   errno = e;
+  sp_io_out_leave(waits);
   sp_io_leave(f);
   if (bad) sp_file_raise_errno("write", "file");
   sp_io_read_settle(f);
@@ -2152,9 +2203,11 @@ void sp_io_fd_unuse(sp_File *f) {
    writable stream is checked: BSD stdio's fflush on a read-only stream
    fails with EBADF, whatever the descriptor's own mode. */
 void sp_io_flush_for_size(sp_File *f) {
+  SP_GC_ROOT(f);
   SP_IO_OPEN(f);
+  int waits = sp_io_can_wait(f);
   FILE *fp = sp_io_use(f);
-  int bad = fflush(fp) != 0 && sp_io_mode_allows(f, 1);
+  int bad = sp_io_fflush(fp, waits) != 0 && sp_io_mode_allows(f, 1);
   int e = bad ? (errno ? errno : EIO) : 0;
   sp_io_unuse(f);
   if (bad) {
@@ -2213,6 +2266,27 @@ static void sp_io_write_stopped(sp_File *f) {SP_GC_ROOT(f);
   errno = e;
   sp_file_raise_errno("write", f->path && f->path[0] ? f->path : "pipe");
 }
+/* fwrite on a stream that can wait. Bytes that fit in the buffer do not reach
+   the descriptor, so their write stays in the world. */
+static size_t sp_io_fwrite_wait(sp_File *f, FILE *fp, const char *s, size_t n) {
+  sp_io_lock(fp, 1);
+#if defined(__GLIBC__)
+  int fits = fp->_IO_write_end > fp->_IO_write_ptr && (size_t)(fp->_IO_write_end - fp->_IO_write_ptr) > n;
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__)
+  int fits = fp->_w > 0 && (size_t)fp->_w > n;
+#else
+  int fits = 0;
+#endif
+  sp_io_out_enter(!fits);
+  size_t put = fwrite(s, 1, n, fp);
+  int e = errno;
+  funlockfile(fp);
+  sp_io_out_leave(!fits);
+  /* a close that found the lock taken left its flush to this write (sp_io_close_flush) */
+  if (put == n && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->uses, __ATOMIC_SEQ_CST) & SP_IO_CLOSING)) sp_io_fflush(fp, 1);
+  errno = e;
+  return put;
+}
 static sp_int sp_File_write_len(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   /* the raw loop is what fwrite would do on an unbuffered stream, and it can
      park between attempts. Flush stdio output buffered before the handle
@@ -2226,7 +2300,9 @@ static sp_int sp_File_write_len(sp_File *f, const char *s, size_t n) {SP_GC_ROOT
   }
   if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0))
     sp_io_flush_pending(f);
-  size_t put = fwrite(s, 1, n, sp_io_enter(f));
+  int waits = sp_io_can_wait(f);
+  FILE *fp = sp_io_enter(f);
+  size_t put = waits ? sp_io_fwrite_wait(f, fp, s, n) : fwrite(s, 1, n, fp);
   sp_io_leave(f);
   if (SP_UNLIKELY(put < n)) sp_io_write_stopped(f);
   return (sp_int)put;
@@ -2670,9 +2746,25 @@ static void sp_io_close_std_finish(void *p) {
   sp_sched_ev_forget(fileno(fp));
 }
 
+/* What a pipe's stream still holds goes out before the release of the FILE,
+   which may not wait (sp_sched_finish). Answers the errno of a failure.
+   PRE: the close has the handle. */
+static int sp_io_close_flush(sp_File *f) {
+  FILE *fp = SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
+  const char *base;
+  int e = 0;
+  sp_io_out_enter(1);
+  if (ftrylockfile(fp) == 0) {   /* (else another thread's write is under way, and flushes at its end) */
+    if (sp_io_output(fp, &base) && fflush(fp) != 0) e = errno;
+    funlockfile(fp);
+  }
+  sp_io_out_leave(1);
+  return e;
+}
 /* The close itself, once the handle is known not to be a standard stream. */
 static int sp_io_close_handle(sp_File *f) {
   if (f->popen_pid > 0) SP_STACK_ASK(2048);   /* (it waits for the child) */
+  int waits = !f->own_buf && sp_io_mode_allows(f, 1) && sp_io_can_wait(f);
   SP_STACK_TOUCH();
   /* made now, so the release below never has to open it */
   (void)sp_io_closed_sentinel();
@@ -2687,9 +2779,11 @@ static int sp_io_close_handle(sp_File *f) {
     if (u & SP_IO_REOPENING) { u = sp_io_uses_settled(f); continue; }
     if (SP_ATOMIC_CAS(&f->uses, &u, (u + 1) | SP_IO_CLOSING, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) break;
   }
+  int bad = waits ? sp_io_close_flush(f) : 0;
   sp_io_closing c = { f, 0 };
   sp_sched_finish(sp_io_close_finish, &c);
   int r = c.r;
+  if (bad) { r = -1; errno = bad; }
   /* the child of an IO.popen with no block is reaped by the close that
      owns it, which sets $? as CRuby's IO#close does */
   if (f->popen_pid > 0) {
@@ -2769,7 +2863,7 @@ sp_int sp_File_close(sp_File *f) {
     if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED) && fp != stdout && fp != stderr && fp != stdin)
       r = sp_io_close_handle(f);
     else if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {
-      fflush(fp);
+      sp_io_fflush(fp, sp_io_can_wait(f));
       sp_io_wbuf_release(f);
       SP_STACK_TOUCH();
       sp_sched_finish(sp_io_close_std_finish, f);
@@ -2780,7 +2874,7 @@ sp_int sp_File_close(sp_File *f) {
   if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED) && fp != stdout && fp != stderr && fp != stdin)
     return sp_io_close_handle(f);
   if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {
-    fflush(fp);
+    sp_io_fflush(fp, sp_io_can_wait(f));
     /* the bare-output flag first, then the handle reads as closed (a release
        the reopen's acquire pairs with: a reopen that finds the handle closed
        clears both, after both were set), then the parked readers are woken,
@@ -8087,6 +8181,7 @@ void sp_File_print(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
 }
 
 sp_int sp_File_flush(sp_File *f) {
+  SP_GC_ROOT(f);
   SP_IO_OPEN(f);
   if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0) ||
       (!f->own_buf && sp_io_write_parks(f))) {
@@ -8096,7 +8191,8 @@ sp_int sp_File_flush(sp_File *f) {
   /* a flush that fails raises as the write would (EPIPE: the pipe's reader
      is gone), as CRuby's IO#flush does; a handle open for reading alone
      has nothing to flush and answers EBADF on some libcs */
-  int r = fflush(sp_io_enter(f));
+  int waits = sp_io_can_wait(f);
+  int r = sp_io_fflush(sp_io_enter(f), waits);
   sp_io_leave(f);
   if (r != 0 && errno != EBADF) sp_io_write_stopped(f);
   return 0;
@@ -8327,8 +8423,9 @@ static void sp_io_flush_opaque(sp_File *f) {
   SP_GC_ROOT(f);
   double deadline = sp_io_deadline(f);
   for (;;) {
+    int waits = sp_io_can_wait(f);
     FILE *fp = sp_io_use(f);
-    flockfile(fp);
+    sp_io_lock(fp, waits);
     const char *base;
     size_t now = sp_io_output(fp, &base);
     int nb = now ? sp_io_nb_now_fd(f, fileno(fp)) : 1;
@@ -8337,6 +8434,7 @@ static void sp_io_flush_opaque(sp_File *f) {
     if (!now) return;
     if (!nb) sp_io_write_wait(f, deadline);
     fp = sp_io_use(f);
+    sp_io_out_enter(waits);
     flockfile(fp);
     now = sp_io_output(fp, &base);
     int r = now ? fflush(fp) : 0;
@@ -8344,6 +8442,7 @@ static void sp_io_flush_opaque(sp_File *f) {
     if (r != 0) clearerr(fp);
     size_t after = r != 0 ? sp_io_output(fp, &base) : 0;
     funlockfile(fp);
+    sp_io_out_leave(waits);
     sp_io_unuse(f);
     if (!now || r == 0 || err == EBADF) return;
     if (err == EINTR) continue;
@@ -8411,8 +8510,9 @@ void sp_io_flush_pending(sp_File *f) {
   char *copy = NULL; SP_GC_ROOT_STR(copy);
   for (int taken = 0; !taken;) {
     copy = sp_str_alloc(len);
+    int waits = sp_io_can_wait(f);
     fp = sp_io_use(f);
-    flockfile(fp);
+    sp_io_lock(fp, waits);
     size_t now = sp_io_output(fp, &base);
     if (now <= len) {
       if (now) memcpy(copy, base, now);
@@ -8755,6 +8855,7 @@ sp_int sp_File_lineno(sp_File *f) { sp_io_check_readable(f); return f->lineno; }
 sp_int sp_File_set_lineno(sp_File *f, sp_int n) { SP_IO_OPEN(f); f->lineno = n; return n; }
 sp_bool sp_File_sync_p(sp_File *f) { SP_IO_OPEN(f); return (f->is_sock || f->sync_on) ? 1 : 0; }
 sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
+  SP_GC_ROOT(f);
   SP_IO_OPEN(f);
   f->sync_on = on ? 1 : 0;
   /* A sync handle is unbuffered, as in CRuby: every write reaches the
@@ -8770,8 +8871,9 @@ sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
      the stream would reach the pipe after them. So does a handle whose
      descriptor is O_NONBLOCK (cached in wnb_gen, read via sp_io_wnb_is_nb),
      where a flush of a full pipe fails with EAGAIN. */
+  int waits = sp_io_can_wait(f);
   FILE *fp = sp_io_enter(f);
-  fflush(fp);
+  sp_io_fflush_lock(fp, waits);
   if (fp != sp_io_closed_sentinel()) {
     /* FreeBSD's setvbuf drops what a read had buffered without seeking
        back, so a seekable stream holding such bytes is put back at its
@@ -8781,6 +8883,7 @@ sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
     setvbuf(fp, NULL, (on || f->wown || sp_io_nb_now_fd(f, fd) || isatty(fd)) ? _IONBF : _IOFBF, 0);
     if (pos >= 0) fseeko(fp, pos, SEEK_SET);
   }
+  funlockfile(fp);
   sp_io_leave(f);
   sp_io_stdout_raw_note(f);
   return on;
@@ -8834,7 +8937,8 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   SP_IO_OPEN(f);
   SP_IO_OPEN(other);
   sp_stack_ask(2048);
-  fflush(sp_io_enter(f));
+  int waits = sp_io_can_wait(f), other_waits = sp_io_can_wait(other);
+  sp_io_fflush(sp_io_enter(f), waits);
   sp_io_leave(f);
   int was_tty = f->fp == stdout && isatty(fileno(stdout));
   /* and the other's side, as CRuby's reopen takes its mode: STDIN moved
@@ -8857,7 +8961,7 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   /* (its buffered output too: unheld, the stream could be one a close had
      already released, sp_io_retire; flushed after the side check, which
      raises with no use taken, as CRuby's flushes after its own) */
-  fflush(ofp);
+  sp_io_fflush(ofp, other_waits);
   if ((ofl & O_ACCMODE) != (nfl & O_ACCMODE)) {
     int take = dup(fileno(ofp)), e = errno;
     sp_io_release(other);
@@ -8954,8 +9058,12 @@ sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
      stream fails with EBADF, whatever the descriptor's own mode. The flush
      comes first: NetBSD's ftello flushes too, and the failed write it made
      left the fflush after it nothing to fail on. */
+  int waits = sp_io_can_wait(f);
   FILE *fp = sp_io_enter(f);
-  if (fflush(fp) != 0 && f->mode && strpbrk(f->mode, "wa+")) {
+  if (sp_io_fflush_lock(fp, waits) != 0 && f->mode && strpbrk(f->mode, "wa+")) {
+    int e = errno;
+    funlockfile(fp);
+    errno = e;
     sp_io_leave(f);
     sp_file_raise_errno("rb_sys_fail_on_write", f->path ? f->path : "");
   }
@@ -8970,7 +9078,9 @@ sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
 #else
   (void)pos;
 #endif
-  int d = dup(fileno(fp));
+  int d = dup(fileno(fp)), e = errno;
+  funlockfile(fp);
+  errno = e;
   sp_io_leave(f);
   if (d < 0) sp_file_raise_errno("dup", f->path ? f->path : "");
   { int fdf = fcntl(d, F_GETFD); if (fdf >= 0) fcntl(d, F_SETFD, fdf | FD_CLOEXEC); }
@@ -9095,8 +9205,9 @@ void sp_io_set_nonblock(sp_File *f, int on) { sp_io_fcntl_nb(f, F_SETFL, on ? O_
 sp_int sp_File_pwrite_n(sp_File *f, const char *s, size_t n, sp_int off) {
   SP_GC_ROOT(f); SP_GC_ROOT_STR(s);
   SP_IO_OPEN(f);
+  int waits = sp_io_can_wait(f);
   FILE *fp = sp_io_enter(f);
-  fflush(fp);
+  sp_io_fflush(fp, waits);
   ssize_t put = pwrite(fileno(fp), s ? s : "", n, (off_t)off);
   sp_io_leave(f);
   if (put < 0) sp_file_raise_errno("pwrite", f->path ? f->path : "");
@@ -9420,7 +9531,8 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
      CRuby's does, which flushes first */
   int open_stream = (!f->closed || std_closed) && f->fp;
   if (open_stream) {
-    fflush(sp_io_enter(f));
+    int waits = sp_io_can_wait(f);
+    sp_io_fflush(sp_io_enter(f), waits);
     sp_io_leave(f);
   }
   /* the file is opened first, as CRuby's rb_io_reopen opens before it

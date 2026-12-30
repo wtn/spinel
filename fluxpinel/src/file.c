@@ -111,7 +111,12 @@ static int fx_file_write(int argc, sp_RbVal *argv, sp_RbVal *out) {
   SP_GC_ROOT_STR(path);
   const char *data = sp_poly_to_s(argv[1]);
   SP_GC_ROOT_STR(data);
-  if (argc == 2 || argv[2].tag == SP_TAG_NIL) { *out = sp_box_int(sp_file_write(path, data)); return 1; }
+  if (argc == 2 || argv[2].tag == SP_TAG_NIL) {
+    sp_int n;
+    FX_UNLOCKED(n = sp_file_write(path, data));   /* a FIFO's write waits */
+    *out = sp_box_int(n);
+    return 1;
+  }
   if (!fx_is_kwargs(argv[2])) {
     *out = sp_box_int(sp_file_write_at(path, data, sp_poly_arg_int_chk(argv[2])));
     return 1;
@@ -1678,7 +1683,7 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
         f->path = SPL("/dev/tty");   /* a literal with the marker byte: nothing to collect */
         f->is_file = 1;
         setvbuf(f->fp, NULL, _IONBF, 0);
-        sp_File_set_sync(f, 1);
+        FX_UNLOCKED(sp_File_set_sync(f, 1));
         L.console = sp_box_obj(f, SP_BUILTIN_IO);
       }
       *out = argc == 0 ? L.console : fx_send(L.console, fx_name_arg(argv[0]), argc - 1, argv + 1);

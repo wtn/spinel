@@ -2895,7 +2895,8 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
   if (sp_file_directory(path)) {
     sp_raise_cls("Errno::EISDIR", sp_sprintf("Is a directory @ rb_sysopen - %s", path));
   }
-  FILE *f = fopen(path, "wb");
+  SP_STACK_ASK(2048);
+  FILE *f = sp_fopen_waits(path, "wb");
   if (!f) {
     sp_file_raise_errno("rb_sysopen", path);
     return 0;
@@ -2903,9 +2904,11 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
   size_t n = sp_str_byte_len(data);
   /* a short write or a failed close is the write's error, not a count:
      CRuby raises the errno (a full disk is Errno::ENOSPC) */
+  sp_native_enter();   /* (a FIFO's write waits, sp_io_can_wait) */
   size_t w = fwrite(data, 1, n, f);
   int err = (w < n || ferror(f)) ? (errno ? errno : EIO) : 0;
   if (fclose(f) != 0 && !err) err = errno ? errno : EIO;
+  sp_native_leave();
   if (err) {
     errno = err;
     sp_raise_cls(err == ENOSPC ? "Errno::ENOSPC" : "SystemCallError",
@@ -4561,9 +4564,11 @@ int sp_io_ioctl(sp_File *f, sp_int req, sp_int n, char *buf) {
   return r;
 }
 sp_int sp_File_fsync(sp_File *f) {
+  SP_GC_ROOT(f);
   SP_IO_OPEN(f);
+  int waits = sp_io_can_wait(f);
   FILE *fp = sp_io_enter(f);
-  fflush(fp);
+  sp_io_fflush(fp, waits);
   fsync(fileno(fp));
   sp_io_leave(f);
   return 0;
@@ -4817,13 +4822,16 @@ sp_int sp_file_write_at(const char *path, const char *data, sp_int off) {SP_GC_R
   return w < 0 ? 0 : (sp_int)w;
 }
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(data); sp_file_path_nil(path);
+  SP_STACK_ASK(2048);
   FILE *fp = sp_fopen_waits(path ? path : "", mode && mode[0] ? mode : "w");
   if (!fp)
     sp_file_raise_errno("rb_sysopen", path ? path : "");
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);
+  sp_native_enter();
   size_t w = fwrite(data ? data : "", 1, n, fp);
   int err = (w < n || ferror(fp)) ? (errno ? errno : EIO) : 0;
   if (fclose(fp) != 0 && !err) err = errno ? errno : EIO;
+  sp_native_leave();
   if (err) {
     errno = err;
     sp_raise_cls(err == ENOSPC ? "Errno::ENOSPC" : "SystemCallError",
@@ -4836,8 +4844,11 @@ sp_int sp_file_write_perm(const char *path, const char *data, const char *mode, 
   sp_File *f = sp_File_open_perm(path, mode, perm);
   SP_GC_ROOT(f);
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);
+  SP_STACK_ASK(2048);
+  sp_native_enter();
   size_t w = fwrite(data ? data : "", 1, n, f->fp);
   int err = (w < n || ferror(f->fp) || fflush(f->fp) != 0) ? (errno ? errno : EIO) : 0;
+  sp_native_leave();
   if (sp_File_close(f) != 0 && !err) err = errno ? errno : EIO;
   if (err) {
     errno = err;
@@ -5465,8 +5476,9 @@ sp_int sp_File_size(sp_File *f) {SP_GC_ROOT(f);
 sp_int sp_File_truncate(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   SP_IO_OPEN(f);
   if (!f || !f->fp) sp_raise_cls("IOError", "closed stream");
+  int waits = sp_io_can_wait(f);
   FILE *fp = sp_io_enter(f);
-  fflush(fp);
+  sp_io_fflush(fp, waits);
   int r = ftruncate(fileno(fp), (off_t)n);
   sp_io_leave(f);
   if (r != 0)
@@ -7083,15 +7095,24 @@ const char *sp_io_copy_stream_read(sp_File *f) {SP_GC_ROOT(f);
 
 /* IO.copy_stream(src_path, dst_path): stream one file to another, byte count. */
 sp_int sp_io_copy_stream(const char *src, const char *dst) {SP_GC_ROOT_STR(src);SP_GC_ROOT_STR(dst);
+  SP_STACK_ASK(2048);
   FILE *in = sp_fopen_waits(src ? src : "", "rb");
   if (!in)
     sp_file_raise_errno("rb_sysopen", src ? src : "");
   FILE *out = sp_fopen_waits(dst ? dst : "", "wb");
   if (!out) { int e = errno; fclose(in); errno = e; sp_file_raise_errno("rb_sysopen", dst ? dst : ""); }
   char buf[8192]; size_t got; sp_int total = 0;
-  while ((got = SP_SIG_BLOCKING(fread(buf, 1, sizeof buf, in))) > 0) { fwrite(buf, 1, got, out); total += (sp_int)got; }
+  while ((got = SP_SIG_BLOCKING(fread(buf, 1, sizeof buf, in))) > 0) {
+    sp_native_enter();
+    fwrite(buf, 1, got, out);
+    sp_native_leave();
+    total += (sp_int)got;
+  }
   if (ferror(in)) { int e = errno; fclose(in); fclose(out); sp_io_copy_stream_raise(e); }
-  fclose(in); fclose(out);
+  fclose(in);
+  sp_native_enter();
+  fclose(out);
+  sp_native_leave();
   return total;
 }
 
