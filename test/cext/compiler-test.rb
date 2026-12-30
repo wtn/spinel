@@ -179,6 +179,7 @@ cruby_oracle('categories') do |tmp, _|
   expected = "warning: new 1\nwarning: old 2\nwarning: slow 2\n"
   raise "unexpected category warnings: #{warnings}" unless status.success? && warnings == expected
 end
+cruby_oracle('warnio')
 cruby_oracle('hidden_ivars')
 cruby_oracle('errraise')
 cruby_oracle('attrget')
