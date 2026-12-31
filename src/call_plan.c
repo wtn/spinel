@@ -15579,6 +15579,37 @@ static int cplan_main_chain_unsure(Compiler *c, int id) {
          !(cplan_builtin_call(c, id) || nt_int(c->nt, id, "kernel_recv", 0)) &&
          ct_main_chain(c, id, name, 0, &step, &d) == ELAB_UNKNOWN && step == EMC_UNSURE;
 }
+/* Does call id, in a method or a block of main's self, call a name that an `extend` of main gives another answer
+   while the body may already run (`def go = m; go; extend M; go`)? Main's chain is one table here, the last one. */
+/* The node of the lambda or proc around call id, whose body runs no earlier than the node does; -1 for none */
+static int cplan_kept_body(Compiler *c, int id) {
+  int np;
+  const int *par = elab_node_parents(c, &np);
+  for (int a = id; a >= 0 && a < np; a = par[a]) {
+    if (nt_kind(c->nt, a) == NK_LambdaNode) return a;
+    const char *nm = a != id && nt_kind(c->nt, a) == NK_CallNode ? nt_str(c->nt, a, "name") : NULL;
+    if (nm && nt_ref(c->nt, a, "receiver") < 0 && (sp_streq(nm, "lambda") || sp_streq(nm, "proc"))) return a;
+  }
+  return -1;
+}
+static int cplan_main_extend_moves(Compiler *c, int id) {
+  const char *name = nt_str(c->nt, id, "name");
+  if (nt_kind(c->nt, id) != NK_CallNode || !name || nt_ref(c->nt, id, "receiver") >= 0) return 0;
+  int n = 0, i = 0;
+  const LrMixin *mx = elab_class_mixins(c, -1, &n);
+  while (i < n && mx[i].kind != LR_EXTEND) i++;
+  if (i == n) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || s->class_id >= 0 || cplan_builtin_call(c, id)) return 0;
+  int kept = cplan_kept_body(c, id), self_block = ct_block_self_call(c, id);
+  if (self_block >= 0 && self_block != kept) return 0;
+  ElabWindow w = { .from = elab_point_of(c, kept >= 0 ? kept : id) };
+  if (kept >= 0 ? w.from.region < 0 : w.from.region >= 0 || elab_call_window(c, id, &w) != ELAB_YES || w.never) return 0;
+  const LrDef *d = NULL, *last = NULL;
+  int step = EMC_NONE, last_step = EMC_NONE;
+  return ct_main_chain_win(c, name, w, 0, &step, &d) == MCH_MOVES &&
+         elab_main_chain_at(c, name, (LoadPoint){ -1, -1, -1 }, 0, &last, &last_step) == ELAB_YES && last_step == EMC_EXTEND;
+}
 /* Does the main-chain fact put a mixin's method ahead of main's and Object's own at call id (an extend, an Object
    prepend), so that the top-level def of the name does not answer where the ask goes to the mixin (CT_TOP | CT_INCLUDED;
    CT_TOP alone keeps the top-level def)? Not an extend over a top-level def of the name that CT_TOP alone binds (an
@@ -30148,6 +30179,12 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
   if ((what = cplan_runtime_send_what(c, id))) from = CRF_SEND;
   else if ((what = cplan_runtime_const_get_what(c, id))) from = CRF_CONST_GET;
   else if ((what = cplan_binding_what(c, id))) from = CRF_BINDING;
+  if (!what && cplan_main_extend_moves(c, id)) {
+    cplan_refuse_set(p, CRF_MAIN_CHAIN, CR_FEATURE,
+                     "a call in a method or a block that may run both before and after the `extend` that gives main this "
+                     "method: CRuby finds the module's method only once main has extended it", buf, cap);
+    return;
+  }
   if (!what && cplan_top_self_gap(c, id)) {
     cplan_refuse_set(p, CRF_TOP_SELF, CR_FEATURE,
                      "a top-level method's self is not modelled: this call finds main's singleton method when the "
