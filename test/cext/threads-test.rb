@@ -42,6 +42,13 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     actual = run(parked_exe, env: {'SPINEL_WORKERS' => workers.to_s})
     raise "unexpected parked output: #{actual}" unless actual == PARKED
   end
+  source = File.join(tmp, 'select.rb')
+  FileUtils.cp(File.join(ROOT, 'test/cext/threads/select.rb'), source)
+  select_exe = File.join(tmp, 'select')
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'cxl_sample.a'), '-o', select_exe)
+  selected = [1, 2, 4].flat_map do |workers|
+    [{}, {'SPINEL_GC_STRESS' => '1'}].map { |env| run(select_exe, env: env.merge('SPINEL_WORKERS' => workers.to_s)) }
+  end
   source = File.join(tmp, 'schednames.rb')
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/schednames.rb'), source)
   names_exe = File.join(tmp, 'schednames')
@@ -50,7 +57,7 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
   raise 'GC stress changed class handles' unless run(names_exe, env: {'SPINEL_GC_STRESS' => '1'}) == names
   native = File.join(tmp, 'native'); FileUtils.mkdir_p(native)
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/sample.c'), File.join(native, 'cxl_sample.c'))
-  %w[program interrupt parked schednames].each do |name|
+  %w[program interrupt parked select schednames].each do |name|
     FileUtils.cp(File.join(ROOT, "test/cext/threads/#{name}.rb"), File.join(native, "#{name}.rb"))
   end
   Dir.chdir(native) do
@@ -59,6 +66,7 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     raise 'CRuby serialization differs' unless run(RbConfig.ruby, 'program.rb') == "80\n"
     raise 'CRuby interruption differs' unless run(RbConfig.ruby, 'interrupt.rb') == "kill ensured\ninterrupted\nraise ensured\n1\n"
     raise 'CRuby class handles differ' unless run(RbConfig.ruby, 'schednames.rb') == names
+    raise "select differs from CRuby: #{selected.uniq}" unless selected.uniq == [run(RbConfig.ruby, 'select.rb')]
     raise 'CRuby parked differs' unless run(RbConfig.ruby, 'parked.rb') == PARKED
   end
 end

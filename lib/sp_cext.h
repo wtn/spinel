@@ -68,6 +68,7 @@ void sp_cext_unlock(void);
 unsigned sp_cext_lock_depth(void);
 unsigned sp_cext_lock_suspend(void);
 void sp_cext_lock_resume(unsigned);
+int sp_cext_unlocked(int (*)(void *), void *);
 int sp_cext_register_address(VALUE *);
 int sp_cext_unwinding(void);
 void sp_cext_resume_unwind(void);
