@@ -21236,7 +21236,7 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
     int boxed = repr_of(c, id).kind == RK_BOXED;
     buf_puts(b, boxed ? "sp_box_poly_array(sp_poly_zip_n(" : "sp_poly_zip_n(");
     emit_boxed(c, recv, b);
-    buf_puts(b, boxed ? ", sp_PolyArray_new()))" : ", sp_PolyArray_new())");
+    buf_puts(b, boxed ? ", NULL))" : ", NULL)");
     return 1;
   }
   int one = kinds && !(kinds & (kinds - 1)), misfit = one && face_args_misfit(c, id, kinds);

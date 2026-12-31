@@ -13560,6 +13560,7 @@ sp_RbVal sp_poly_insert_n(sp_RbVal v, sp_int i, sp_PolyArray *xs) { v = sp_arr_r
 sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT(ops);
+  if (!ops) ops = sp_PolyArray_new();   /* (a bare zip: made here, where the receiver has a root) */
   /* (a receiver that is no Array, a Hash's, a Range's, a Set's or a Struct's Enumerable#zip, walks its
      items: its Array length was 0, and the zip answered []) */
   a = sp_arr_res(a);

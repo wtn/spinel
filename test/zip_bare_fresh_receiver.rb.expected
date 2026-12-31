@@ -1,0 +1,12 @@
+[["bbb"], ["aa"], ["cc"]]
+[[["kk", "vv"]], [["jj", "ww"]]]
+[["a"], ["b"], ["c"]]
+["# spinel: gc-stress\n"]
+[["bbb"], ["aa"], ["cc"]]
+"ddd"
+[["bbb"], ["aa"], ["cc"]]
+[[["kk", "vv"]], [["jj", "ww"]]]
+[["a"], ["b"], ["c"]]
+["# spinel: gc-stress\n"]
+[["bbb"], ["aa"], ["cc"]]
+"ddd"
