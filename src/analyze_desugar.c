@@ -44518,9 +44518,14 @@ int desugar_singleton_behinds(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
-/* What a def takes: its parameters node (or -1), and whether it takes a block (a `&b`, or a yield in the body). */
+/* The parameters node of a def, or of the block of a define_singleton_method call; -1 for none. */
+static int sg_def_params(const NodeTable *nt, int def) {
+  int ps = nt_ref(nt, nt_kind(nt, def) == NK_CallNode ? nt_ref(nt, def, "block") : def, "parameters");
+  return ps >= 0 && nt_kind(nt, ps) == NK_BlockParametersNode ? nt_ref(nt, ps, "parameters") : ps;
+}
+/* Whether a def takes a block (a `&b`, or a yield in the body). */
 static int sg_def_takes_block(const NodeTable *nt, int def) {
-  int ps = nt_ref(nt, def, "parameters"), body = nt_ref(nt, def, "body");
+  int ps = sg_def_params(nt, def), body = nt_ref(nt, def, "body");
   return (ps >= 0 && nt_ref(nt, ps, "block") >= 0) || (body >= 0 && nt_subtree_yields(nt, body, 1));
 }
 /* Does a call of def a's name mean the same to def b, whatever arguments it passes: the same counts and keywords, each
@@ -44528,7 +44533,7 @@ static int sg_def_takes_block(const NodeTable *nt, int def) {
 static int def_params_agree(const NodeTable *nt, int a, int b) {
   static const char *const refs[] = { "rest", "keyword_rest", NULL };
   static const char *const arrs[] = { "requireds", "optionals", "posts", "keywords", NULL };
-  int pa = nt_ref(nt, a, "parameters"), pb = nt_ref(nt, b, "parameters");
+  int pa = sg_def_params(nt, a), pb = sg_def_params(nt, b);
   if (sg_def_takes_block(nt, a) != sg_def_takes_block(nt, b)) return 0;
   for (int i = 0; refs[i]; i++)
     if ((pa >= 0 && nt_ref(nt, pa, refs[i]) >= 0) != (pb >= 0 && nt_ref(nt, pb, refs[i]) >= 0)) return 0;
@@ -44567,22 +44572,157 @@ static void sg_class_defs(Compiler *c, SgClassDefs *t, int n0) {
   }
   if (t->n) qsort(t->v, (size_t)t->n, sizeof *t->v, sg_class_def_cmp);
 }
+/* The def, class or module body node n stands in, or -1 at the top level */
+static int sg_body_of(const NodeTable *nt, const int *up, int n) {
+  int p = up[n];
+  if (p >= 0 && (nt_ref(nt, p, "receiver") == n || nt_ref(nt, p, "expression") == n)) p = up[p];   /* (`def o.m`, `class << o`) */
+  while (p >= 0 && nt_kind(nt, p) != NK_DefNode && !nt_is_module_body_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_SingletonClassNode) p = up[p];
+  return p;
+}
 /* The constant X where every write of the variable rv reads is `X.new`; -1 for any other receiver. */
-static int sg_recv_new_of(Compiler *c, int rv) {
+static int sg_recv_new_in(Compiler *c, int rv, int here) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, rv, "name");
   NodeKind k = nt_kind(nt, rv);
   int local = k == NK_LocalVariableReadNode, cls = -1;
   NodeKind wk = k == NK_InstanceVariableReadNode ? NK_InstanceVariableWriteNode : NK_ConstantWriteNode;
   if (!nm || (!local && k != NK_InstanceVariableReadNode && k != NK_ConstantReadNode)) return -1;
+  const int *up = here && local ? comp_parent_map(c) : NULL;
+  int in = up ? sg_body_of(nt, up, rv) : -1;
   for (int w = local ? an_local_writes_named_first(c, nm) : comp_kind_first(c, wk); w >= 0;
        w = local ? an_local_writes_named_next(w) : comp_kind_next(c, w)) {
     if (!sp_streq(nt_str(nt, w, "name"), nm)) continue;
+    if (up && sg_body_of(nt, up, w) != in) continue;   /* (another method's local of the name) */
     int v = nt_ref(nt, w, "value"), r = v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_name_is(nt, v, SYM_NEW) ? nt_ref(nt, v, "receiver") : -1;
     if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || (cls >= 0 && !sp_streq(nt_str(nt, cls, "name"), nt_str(nt, r, "name")))) return -1;
     cls = r;
   }
   return cls;
+}
+static int sg_recv_new_of(Compiler *c, int rv) { return sg_recv_new_in(c, rv, 0); }
+/* The definitions of objects' own methods by name: each def, or define_singleton_method with a block, and what it gives
+   its method to */
+typedef struct { const char *name; int def, rv; } SgOwn;
+typedef struct { SgOwn *v; int n, cap; } SgOwns;
+static int sg_own_cmp(const void *a, const void *b) {
+  const SgOwn *x = a, *y = b;
+  int r = strcmp(x->name, y->name);
+  return r ? r : (x->def > y->def) - (x->def < y->def);
+}
+static void sg_owns(Compiler *c, SgOwns *t, int n0) {
+  const NodeTable *nt = c->nt;
+  for (int k = 0; k < 2; k++)
+    for (int d = comp_kind_first(c, k ? NK_CallNode : NK_DefNode); d >= 0 && d < n0; d = comp_kind_next(c, d)) {
+      const char *nm = k ? NULL : nt_str(nt, d, "name");
+      int an = 0, rv = k ? nt_ref(nt, d, "receiver") : sg_def_receiver(c, d);
+      if (k) {
+        int blk = nt_name_is(nt, d, SYM_DEFINE_SINGLETON_METHOD) ? nt_ref(nt, d, "block") : -1;
+        const int *av = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_call_args(nt, d, &an) : NULL;
+        if (an == 1) nm = vis_arg_name(nt, av[0]);
+      }
+      if (!nm || !sg_own_receiver(c, rv) || nt_int(nt, d, "mixin_behind", 0)) continue;
+      SP_VEC_ENSURE(t->v, t->cap, t->n + 1, 32);
+      t->v[t->n++] = (SgOwn){ nm, d, rv };
+    }
+  if (t->n) qsort(t->v, (size_t)t->n, sizeof *t->v, sg_own_cmp);
+}
+/* Is definition i of t one of two or more of the name on the same object? */
+static int sg_own_again(Compiler *c, const SgOwns *t, int i) {
+  const SgOwn *o = &t->v[i];
+  for (int k = i - 1; k >= 0 && sp_streq(t->v[k].name, o->name); k--) if (nt_nodes_equal(c->nt, t->v[k].rv, o->rv)) return 1;
+  for (int k = i + 1; k < t->n && sp_streq(t->v[k].name, o->name); k++) if (nt_nodes_equal(c->nt, t->v[k].rv, o->rv)) return 1;
+  return 0;
+}
+/* Does definition i of t stand over an earlier one of the name on the same object that takes other parameters
+   (`def o.m = 0; def o.m(x = 5) = x`)? A super of the program's own skips the one replaced (sg_replaces). */
+static int sg_own_params_differ(Compiler *c, const SgOwns *t, int i, int *takes_block) {
+  const NodeTable *nt = c->nt;
+  const SgOwn *o = &t->v[i];
+  int differ = 0;
+  for (int k = i - 1; k >= 0 && sp_streq(t->v[k].name, o->name); k--) {
+    if (!nt_nodes_equal(nt, t->v[k].rv, o->rv)) continue;
+    differ |= !def_params_agree(nt, o->def, t->v[k].def);
+    *takes_block |= sg_def_takes_block(nt, t->v[k].def);
+  }
+  return differ && !nt_subtree_has_kind(nt, o->def, NK_SuperNode) && !nt_subtree_has_kind(nt, o->def, NK_ForwardingSuperNode);
+}
+/* Does the program make an enumerator of method name: `each`, or one to_enum or enum_for names (or may, where its first
+   argument is no literal)? */
+static int sg_enum_name(Compiler *c, const char *name) {
+  static const char *const makers[] = { "to_enum", "enum_for" };
+  if (sp_streq(name, "each")) return 1;
+  for (int q = 0; q < 2; q++)
+    for (int id = an_calls_named_first(c, makers[q]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0;
+      const int *av = nt_call_args(c->nt, id, &an);
+      const char *nm = an ? vis_arg_name(c->nt, av[0]) : NULL;
+      if (an && (!nm || sp_streq(nm, name))) return 1;
+    }
+  return 0;
+}
+/* Is definition i of t one of such a name over an earlier one on the object that takes a block, and takes its own as `&b`
+   or not at all? An enumerator runs the method with a block that writes its locals, which a super handing on a `&b` has
+   no place for: such a def keeps the earlier one's class. */
+static int sg_enum_shares(Compiler *c, const SgOwns *t, int i) {
+  const NodeTable *nt = c->nt;
+  const SgOwn *o = &t->v[i];
+  int ps = sg_def_params(nt, o->def);
+  if (!sg_enum_name(c, o->name) || (sg_def_takes_block(nt, o->def) && (ps < 0 || nt_ref(nt, ps, "block") < 0))) return 0;
+  for (int k = i - 1; k >= 0 && sp_streq(t->v[k].name, o->name); k--)
+    if (nt_nodes_equal(nt, t->v[k].rv, o->rv) && sg_def_takes_block(nt, t->v[k].def)) return 1;
+  return 0;
+}
+static int sg_asks_block(const NodeTable *nt, int node) {
+  const char *nm = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  if (nm && (sp_streq(nm, "block_given?") || sp_streq(nm, "iterator?"))) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch);) if (sg_asks_block(nt, ch)) return 1;
+  return 0;
+}
+/* `o.define_singleton_method(:m) { |x = 5| x }` -> `def o.m(x = 5) = x`, whose head can test whether it has run: only
+   for a block that reads nothing of the code around it and leaves by no `break`. */
+static int sg_block_to_def(Compiler *c, int id, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const NodeKind leave[] = { NK_BreakNode, NK_RedoNode, NK_NumberedParametersNode, NK_ItParametersNode };
+  int blk = nt_ref(nt, id, "block"), rv = nt_ref(nt, id, "receiver"), body = nt_ref(nt, blk, "body"), bp = nt_ref(nt, blk, "parameters"), n = 0, ln = 0;
+  for (size_t k = 0; k < sizeof leave / sizeof *leave; k++) if (nt_subtree_has_kind(nt, blk, leave[k])) return 0;
+  /* (a definer of the program's own takes the block as a block, and block_given? in a block asks of the method around it) */
+  if (an_user_method_kinds(c, "define_singleton_method") || sg_asks_block(nt, blk)) return 0;
+  if (an_block_captures(nt, blk, 0) || (bp >= 0 && (nt_kind(nt, bp) != NK_BlockParametersNode || (nt_arr(nt, bp, "locals", &n), n)))) return 0;
+  int ps = sg_def_params(nt, id);
+  char *nm = sp_xstrdup(name);
+  method_body_next_to_return(nt, body);
+  nt_rekey_scope(nt, blk, blk, id);   /* (the block's own variables are the def's: plain names) */
+  const char *const *own = nt_scope_locals(nt, blk, &ln);
+  const char **ls = sp_xmalloc(sizeof *ls * (size_t)(ln + 1));
+  if (ln) memcpy(ls, own, sizeof *ls * (size_t)ln);
+  nt_node_reset_kind_keep_loc(nt, id, NK_DefNode);
+  nt_node_set_str(nt, id, "name", nm);
+  free(nm);
+  nt_node_set_ref(nt, id, "receiver", rv);
+  if (ps >= 0) nt_node_set_ref(nt, id, "parameters", ps);
+  if (body >= 0) nt_node_set_ref(nt, id, "body", body);
+  nt_scope_locals_set(nt, id, ls, ln);
+  free(ls);
+  return 1;
+}
+/* Where the methods of the program's classes named nm begin in t */
+static int sg_class_defs_at(Compiler *c, SgClassDefs *t, int n0, const char *nm) {
+  int lo = 0;
+  if (!t->made) sg_class_defs(c, t, n0);
+  for (int hi = t->n; lo < hi;) {
+    int mid = lo + (hi - lo) / 2;
+    if (strcmp(t->v[mid].name, nm) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+/* May class def f be a method of the class cls names (sg_recv_new_of; -1: not told)? */
+static int sg_class_def_reached(Compiler *c, const SgClassDef *f, int cls) {
+  const NodeTable *nt = c->nt;
+  if (cls < 0 || f->in < 0) return 1;
+  if (nt_kind(nt, f->in) == NK_ClassNode) return class_on_named_chain(c, f->in, cls);
+  return nt_kind(nt, f->in) != NK_ModuleNode || !nt_name_is(nt, cls, SYM_OBJECT);
 }
 /* Does def d, a method of the object rv reads, stand over a method of its class's that takes other parameters? Where
    the class is not told, any of the program's. One a class of them defines twice is the version entries' to choose. *takes_block: one of them takes a block. */
@@ -44592,18 +44732,11 @@ static int sg_params_differ(Compiler *c, int d, int rv, SgClassDefs *t, int n0, 
   int lo = 0, differ = 0, cls = -2, seen[32], n = 0;
   *takes_block = 0;
   if (!nm) return 0;
-  if (!t->made) sg_class_defs(c, t, n0);
-  for (int hi = t->n; lo < hi;) {
-    int mid = lo + (hi - lo) / 2;
-    if (strcmp(t->v[mid].name, nm) < 0) lo = mid + 1;
-    else hi = mid;
-  }
-  for (; lo < t->n && sp_streq(t->v[lo].name, nm); lo++) {
+  for (lo = sg_class_defs_at(c, t, n0, nm); lo < t->n && sp_streq(t->v[lo].name, nm); lo++) {
     const SgClassDef *f = &t->v[lo];
     if (f->def == d) continue;
     if (cls == -2) cls = sg_recv_new_of(c, rv);
-    if (cls >= 0 && f->in >= 0 && nt_kind(nt, f->in) == NK_ClassNode && !class_on_named_chain(c, f->in, cls)) continue;
-    if (cls >= 0 && f->in >= 0 && nt_kind(nt, f->in) == NK_ModuleNode && nt_name_is(nt, cls, SYM_OBJECT)) continue;
+    if (!sg_class_def_reached(c, f, cls)) continue;
     if (!f->cls || n == 32) return 0;
     for (int i = 0; i < n; i++) if (sp_streq(t->v[seen[i]].cls, f->cls)) return 0;
     seen[n++] = lo;
@@ -44615,6 +44748,14 @@ static int sg_params_differ(Compiler *c, int d, int rv, SgClassDefs *t, int n0, 
 typedef struct { char p[1024]; int n; } SgText;
 static void sg_text(SgText *t, const char *fmt, const char *a) {
   if (t->n < (int)sizeof t->p) t->n += snprintf(t->p + t->n, sizeof t->p - (size_t)t->n, fmt, a);
+}
+/* Does the program use one of the names sg_guard_params gives its variables under node (blk: its block's too)? */
+static int sg_guard_name_used(const NodeTable *nt, int node, int blk) {
+  const char *nm = nt_str(nt, node, "name");
+  if (nm && (sp_streq(nm, "__sg_off") || strncmp(nm, "__sg_no", 7) == 0 || (blk && sp_streq(nm, "__sg_blk")))) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch);) if (sg_guard_name_used(nt, ch, blk)) return 1;
+  return 0;
 }
 /* def d of an object's own, `def o.m(a, b = 7)`, over a class's `def m(a)`: until d has run on the object, and for a
    dup, a call runs the class's with the arguments it passed. The test goes at the head of the body,
@@ -44633,6 +44774,7 @@ static int sg_guard_params(Compiler *c, int d, int blk, int why) {
   const char *nms[8];
   int ps = nt_ref(nt, d, "parameters"), body = nt_ref(nt, d, "body"), nopt = 0, k, ln = 0;
   int opts[4] = { -1, -1, -1, -1 };
+  if (sg_guard_name_used(nt, d, blk && !sg_def_takes_block(nt, d))) return 0;
   for (int i = 0; i < 3; i++) {
     int n = 0;
     const int *v = ps >= 0 ? nt_arr(nt, ps, arrs[i], &n) : NULL;
@@ -44778,12 +44920,47 @@ static int sg_struct_behind(Compiler *c, const char *nm) {
   }
   return any && (struct_own_method(nm) || builtin_owns_instance_method("Enumerable", nm)) ? SG_GUARD_STRUCT : 0;
 }
+/* Does the program give some class a method nm by attr_*, define_method or an alias, or answer names by method_missing? */
+static int sg_class_word_makes(Compiler *c, const char *nm) {
+  static const char *const words[] = { "attr_reader", "attr_writer", "attr_accessor", "attr", "define_method", "alias_method",
+                                       "def_delegator", "def_delegators", "def_instance_delegator", "def_instance_delegators", NULL };
+  const NodeTable *nt = c->nt;
+  size_t n = strlen(nm);
+  if (n > 1 && nm[n - 1] == '=') n--;
+  for (int w = 0; words[w]; w++)
+    for (int id = an_calls_named_first(c, words[w]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      for (int i = 0; i < an; i++) {
+        const char *m = vis_arg_name(nt, av[i]);
+        if (m ? !strncmp(m, nm, n) && (!m[n] || sp_streq(m, nm)) : i == 0) return 1;
+      }
+    }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) if (sp_streq(an_literal_name(nt, nt_ref(nt, id, "new_name")), nm)) return 1;
+  return an_user_method_kinds(c, "method_missing") != 0;
+}
+/* May the class of the object rv reads have a method nm of its own, or Object? Two defs of the object's then keep one
+   class: a super of a third would stop at the first, and a call ahead of both would meet the first's parameters. */
+static int sg_class_has(Compiler *c, const char *nm, int rv, SgClassDefs *t, int n0) {
+  if (!nm) return 0;
+  for (int i = sg_class_defs_at(c, t, n0, nm), cls = sg_recv_new_in(c, rv, 1); i < t->n && sp_streq(t->v[i].name, nm); i++)
+    if (sg_class_def_reached(c, &t->v[i], cls)) return 1;
+  return builtin_owns_instance_method("Object", nm) || builtin_owns_instance_method("Kernel", nm) ||
+         builtin_owns_instance_method("BasicObject", nm) || sg_kernel_behind(nm) || sg_struct_behind(c, nm) || sg_class_word_makes(c, nm);
+}
 /* Guards def d, a method of the object rv reads, where a method behind it needs that. */
-static int sg_guard_def(Compiler *c, int d, int rv, SgClassDefs *defs, int n0) {
-  int blk = 0, kernel = sg_kernel_behind(nt_str(c->nt, d, "name"));
-  int why = (sg_params_differ(c, d, rv, defs, n0, &blk) ? SG_GUARD_PARAMS : 0) | (kernel ? SG_GUARD_KERNEL : 0) |
+static int sg_guard_def(Compiler *c, int d, int rv, SgClassDefs *defs, int n0, int again, int blk) {
+  int kernel = sg_kernel_behind(nt_str(c->nt, d, "name"));
+  int cblk = 0;
+  int differ = sg_params_differ(c, d, rv, defs, n0, &cblk) || again;
+  blk |= cblk;
+  int why = (differ ? SG_GUARD_PARAMS : 0) | (kernel ? SG_GUARD_KERNEL : 0) |
             sg_struct_behind(c, nt_str(c->nt, d, "name"));
-  return why && sg_guard_params(c, d, blk || kernel == 2, why);
+  int own = nt_subtree_has_kind(c->nt, d, NK_SuperNode) || nt_subtree_has_kind(c->nt, d, NK_ForwardingSuperNode);
+  if (!why || !sg_guard_params(c, d, blk || kernel == 2, why)) return 0;
+  if (!own && !nt_int(c->nt, d, "sg_shares", 0) && !sg_class_has(c, nt_str(c->nt, d, "name"), rv, defs, n0))
+    nt_node_set_int((NodeTable *)c->nt, d, "sg_guard_super", 1);
+  return 1;
 }
 /* Each def of an object's own that takes other parameters than the class's method of the name, or that stands over one
    of Kernel's or Struct's, tests at its head whether it has run (sg_guard_params). Where the class's takes the same, its function
@@ -44792,10 +44969,25 @@ int desugar_singleton_param_guards(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n0 = nt->count, changed = 0;
   SgClassDefs defs = { 0 };
+  SgOwns owns = { 0 };
+  sg_owns(c, &owns, n0);
+  for (int i = 0; i < owns.n; i++)
+    if (nt_kind(nt, owns.v[i].def) == NK_CallNode && sg_own_again(c, &owns, i) && !sg_class_has(c, owns.v[i].name, owns.v[i].rv, &defs, n0))
+      changed |= sg_block_to_def(c, owns.v[i].def, owns.v[i].name);
+  /* (the last first: each is compared with the parameters the program wrote) */
+  for (int i = owns.n - 1; i > 0; i--) {
+    const SgOwn *o = &owns.v[i];
+    int blk = 0;
+    if (sg_class_has(c, o->name, o->rv, &defs, n0)) continue;
+    if (sg_enum_shares(c, &owns, i)) { nt_node_set_int((NodeTable *)nt, o->def, "sg_shares", 1); continue; }
+    if (nt_kind(nt, o->def) != NK_DefNode || nt_int(nt, o->def, "sg_guarded", 0) || !sg_own_params_differ(c, &owns, i, &blk)) continue;
+    changed |= sg_guard_def(c, o->def, o->rv, &defs, n0, 1, blk);
+  }
+  free(owns.v);
   for (int d = comp_kind_first(c, NK_DefNode); d >= 0 && d < n0; d = comp_kind_next(c, d)) {
     int rv = sg_def_receiver(c, d);
     if (!sg_own_receiver(c, rv) || nt_int(nt, d, "mixin_behind", 0) || nt_int(nt, d, "sg_guarded", 0)) continue;
-    changed |= sg_guard_def(c, d, rv, &defs, n0);
+    changed |= sg_guard_def(c, d, rv, &defs, n0, 0, 0);
   }
   /* (and each of a module an object is extended with) */
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
@@ -44812,7 +45004,7 @@ int desugar_singleton_param_guards(Compiler *c) {
         for (int i = 0; i < bn; i++) {
           int d = nt_arr(nt, body, "body", &bn)[i];
           if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0 || nt_int(nt, d, "sg_guarded", 0)) continue;
-          changed |= sg_guard_def(c, d, rv, &defs, n0);
+          changed |= sg_guard_def(c, d, rv, &defs, n0, 0, 0);
         }
       }
     }
