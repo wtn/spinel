@@ -277,6 +277,7 @@ typedef enum {
   BOPE_BOXED_ARRAY_OR_RANGE, /* a boxed read that accepts Array and Range */
   /* IO's own methods, class-side rows (codegen_call_io.c) */
   BOPE_IO_FOR_FD,         /* IO.for_fd / IO.new(fd [, mode] [, autoclose:]) */
+  BOPE_FILE_FOR_FD,       /* File.for_fd: IO's handle, a File */
   BOPE_IO_SELECT,         /* IO.select(read [, write [, error [, timeout]]]) */
   BOPE_IO_COPY_STREAM,    /* IO.copy_stream(src, dst [, length [, offset]]) */
   BOPE_IO_SYSOPEN,        /* IO.sysopen(path [, mode [, perm]]) */

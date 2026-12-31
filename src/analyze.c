@@ -19775,16 +19775,105 @@ int is_socket_constructor_class(const char *n) {
   return n && (is_socket_class_name(n));
 }
 
-/* TCPSocket.open(host, port) and the other socket classes' open without a
-   block -> .new: the same constructor by another name, which otherwise
-   reached the private Kernel#open. With a block, which gets the socket
+static int is_io_const(const NodeTable *nt, int n) {
+  const char *cn = n >= 0 ? top_level_const_name(nt, n) : NULL;
+  return cn && sp_streq(cn, "IO");
+}
+/* Does the program use IO at n, below the nodes up[0] (the nearest) and up[1], as no more than the receiver of one of
+   IO's own class methods, a class test or the scope of a constant (`IO::SEEK_SET`)? */
+static int io_use_plain(const NodeTable *nt, int n, const int *up) {
+  static const char *const calls[] = { "open", "new", "for_fd", "popen", "pipe", "read", "write", "readlines", "foreach", "select",
+    "copy_stream", "sysopen", "binread", "binwrite", "try_convert", "console", "name", "to_s", "inspect", "===", "==", "!=", NULL };
+  static const char *const tests[] = { "is_a?", "kind_of?", "instance_of?", "==", "!=", "===", NULL };
+  if (nt_kind(nt, n) == NK_ConstantPathNode && nt_ref(nt, n, "parent") >= 0) return 0;
+  const char *const *ok = NULL;
+  int call = -1;
+  switch (nt_kind(nt, up[0])) {
+  case NK_WhenNode: case NK_ConstantPathNode: return 1;
+  case NK_InNode: return nt_ref(nt, up[0], "pattern") == n;
+  case NK_CallNode: if (nt_ref(nt, up[0], "receiver") == n) { call = up[0]; ok = calls; } break;
+  case NK_ArgumentsNode: call = up[1]; ok = tests; break;
+  default: break;
+  }
+  const char *m = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+  for (int i = 0; m && ok && ok[i]; i++) if (sp_streq(m, ok[i])) return 1;
+  return 0;
+}
+/* May the constant named nm be another name for a class: does the program assign it, or set a constant by a call? */
+static int const_may_be_set(const NodeTable *nt, const char *nm) {
+  for (int id = 0; id < nt->count; id++) {
+    const char *w = nt_const_write_name(nt, id);
+    if (!w && nt_kind(nt, id) == NK_ConstantTargetNode) w = nt_str(nt, id, "name");
+    if (!w && nt_kind(nt, id) == NK_ConstantPathTargetNode) w = nt_str(nt, id, "name");
+    if (w ? sp_streq(w, nm) : nt_kind(nt, id) == NK_SymbolNode && sp_streq(nt_str(nt, id, "value"), "const_set")) return 1;
+    if (nt_kind(nt, id) == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "const_set")) return 1;
+  }
+  return 0;
+}
+/* May def n, in the body of owner (a class, a module, a def or a block; -1 for the top level), be an `open` of IO's?
+   Not an instance method of a class, nor a class method in the body of a class or module by its own name. */
+static int io_open_def(const NodeTable *nt, int n, int owner) {
+  if (!sp_streq(nt_str(nt, n, "name"), "open")) return 0;
+  int r = nt_ref(nt, n, "receiver"), cls = nt_kind(nt, owner) == NK_ClassNode;
+  if (r < 0) return owner >= 0 && !cls;
+  if (nt_kind(nt, r) != NK_SelfNode) return 1;
+  if (nt_kind(nt, owner) == NK_ModuleNode) return 0;
+  const char *cn = cls ? nt_str(nt, nt_ref(nt, owner, "constant_path"), "name") : NULL;
+  return !cn || const_may_be_set(nt, cn);
+}
+/* May IO.open be the program's? It is the builtin's where each use of IO is a plain one, and nothing else tells of an
+   `open` on a class: no def of one, no `:open` or `:IO` given to a call, no code in a String. */
+static int io_open_is_reopened;   /* the gate's answer, asked once a program */
+static int socket_open_is_own;    /* ...and a socket class's `open` of the program */
+static int io_open_reopened(const NodeTable *nt, int n, const int *up, int owner) {
+  NodeKind k = nt_kind(nt, n);
+  if (nt_file_tier(nt, (int)nt_int(nt, n, "node_file", -1)) == SP_LIB_BUILTIN) return 0;
+  const char *set = nt_const_write_name(nt, n);
+  if (set && sp_streq(set, "IO")) return 1;
+  if (nt_is_const_ref_kind(k) && sp_streq(nt_str(nt, n, "name"), "IO") && !(is_io_const(nt, n) && io_use_plain(nt, n, up))) return 1;
+  if (k == NK_DefNode && io_open_def(nt, n, owner)) return 1;
+  if (k == NK_SymbolNode || k == NK_StringNode) {
+    const char *v = sym_or_str_literal(nt, n);
+    if (v && (sp_streq(v, "open") || sp_streq(v, "IO") || (strstr(v, "open") && strstr(v, "def ")))) return 1;
+  }
+  if (nt_is_scope_owner_kind(k) || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || nt_is_block_kind(k) || k == NK_LambdaNode) owner = n;
+  int ch, in[2] = { n, up[0] };
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (io_open_reopened(nt, ch, in, owner)) return 1;
+  return 0;
+}
+
+/* IO.extend and IO.include need a reopened IO, which builtins/socket_open.rb makes of it: where only that file does,
+   beside an IO.open left to the program, they are refused as without it */
+static void io_extend_refuse(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int ext = -1, opens = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k)
+    if (is_io_const(nt, nt_ref(nt, k, "constant_path")) && nt_file_tier(nt, (int)nt_int(nt, k, "node_file", -1)) != SP_LIB_BUILTIN) return;
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *m = is_io_const(nt, nt_ref(nt, k, "receiver")) ? nt_str(nt, k, "name") : NULL;
+    int an = 0; const int *av = m && is_send_family(m) ? nt_call_args(nt, k, &an) : NULL;
+    if (an) m = sym_or_str_literal(nt, av[0]);
+    if (!m) continue;
+    if (sp_streq(m, "open")) opens = 1;
+    else if (sp_streq(m, "extend") || sp_streq(m, "include")) ext = k;
+  }
+  if (ext >= 0 && opens) unsupported_feature(c, ext, "extend or include on IO in a program which calls IO.open");
+}
+
+/* TCPSocket.open(host, port), IO.open(fd) and the other socket classes' open
+   without a block -> .new: the same constructor by another name, which
+   otherwise reached the private Kernel#open. With a block, which gets the socket
    closed after it -> IO.__sp_socket_open(TCPSocket.new(host, port)) { }
    (builtins/socket_open.rb, LR_SOCKET_OPEN_BLOCK's rows). A program defining a
    class method named open on a class of its own with one of these names
    keeps its call too. */
 int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
-  if (!sp_feature_required("socket")) return 0;
   const NodeTable *nt = c->nt;
+  io_open_is_reopened = socket_open_is_own = 0;
+  for (int r = 0; r < nt_nroots(nt) && !io_open_is_reopened; r++)
+    if (nt_root(nt, r) >= 0) io_open_is_reopened = io_open_reopened(nt, nt_root(nt, r), (const int[]){ -1, -1 }, -1);
+  if (io_open_is_reopened) io_extend_refuse(c);
   int own = 0;
   for (int id = 0; id < lc->n0 && !own; id++) {
     if (nt_kind(nt, id) != NK_DefNode) continue;
@@ -19801,15 +19890,18 @@ int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
     int nested = nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0;
     for (int p = par ? par[id] : -1; p >= 0 && !nested; p = par[p])
       if (nt_is_class_or_mod_kind(nt_kind(nt, p))) nested = 1;
-    if (!nested) return 0;
+    if (!nested) { socket_open_is_own = 1; break; }
   }
-  return 1;
+  return !(io_open_is_reopened && socket_open_is_own);
 }
 int desugar_socket_open_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !sp_streq(nm, "open")) return 0;
-  if (!is_socket_constructor_class(top_level_const_name(nt, nt_ref(nt, id, "receiver")))) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (is_io_const(nt, recv) ? io_open_is_reopened
+                            : !(sp_feature_required("socket") && !socket_open_is_own &&
+                                is_socket_constructor_class(top_level_const_name(nt, recv)))) return 0;
   return nt_ref(nt, id, "block") < 0 ||
          (lower_row_nt(nt, id, LR_SOCKET_OPEN_BLOCK) && lower_row_spliced(nt, LR_SOCKET_OPEN_BLOCK));
 }
@@ -19818,9 +19910,10 @@ int desugar_socket_open_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_ref(nt, id, "block") < 0) {
     nt_node_set_str(nt, id, "name", "new");
+    expand_static_splat_args(c, id, id + 1);   /* (open's splat was left whole) */
     return 1;
   }
-  int mk = ast_call(nt, nt_ref(nt, id, "receiver"), "new", nt_ref(nt, id, "arguments"));
+  int base = nt->count, mk = ast_call(nt, nt_ref(nt, id, "receiver"), "new", nt_ref(nt, id, "arguments"));
   int io = ast_const_read(nt, "IO");
   int args = mk >= 0 ? ast_args(nt, &mk, 1) : -1;
   if (io < 0 || args < 0) return 0;
@@ -19828,6 +19921,9 @@ int desugar_socket_open_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(nt, id, "receiver", io);
   nt_node_set_ref(nt, id, "arguments", args);
   nt_node_set_str(nt, id, "name", lower_row_of(LR_SOCKET_OPEN_BLOCK)->target);
+  comp_grow_node_arrays(c);
+  comp_stamp_nodes_from(c, base, id);
+  expand_static_splat_args(c, mk, mk + 1);   /* (made after the program's splats were laid out) */
   return 1;
 }
 
@@ -25844,6 +25940,10 @@ static int splat_recv_nil_own(Compiler *c, int id, const char *name) {
    or one taking any number, which keeps its splat call. */
 /* The counts a name taking any number has arms for: a longer list keeps the splat call */
 #define SPLAT_OPEN_COUNTS 3
+/* Is the `new` of an IO or a File the program reopens (builtins/socket_open.rb does) still the builtin's? */
+static int splat_reopened_io_new(Compiler *c, int id, const char *cn, int ci) {
+  return (sp_streq(cn, "IO") || sp_streq(cn, "File")) && call_target(c, id, ci, "initialize", 0, NULL) < 0;
+}
 static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *lo, int *hi) {
   const NodeTable *nt = c->nt;
   int l, h;
@@ -25885,7 +25985,8 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
     const char *cn = const_recv_builtin_name(c, r);
     /* (a reopening of the builtin takes the name only where it defines it) */
     int ci = cn ? const_node_class_index(c, r) : -1;
-    if (ci >= 0 && (!(is_builtin_reopen(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name)) || is_new_name(name) ||
+    if (ci >= 0 && (!(is_builtin_reopen(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name)) ||
+                  (is_new_name(name) && !splat_reopened_io_new(c, id, cn, ci)) ||
                   call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0)) return 0;
     /* (Process.exit, exit! and abort are Kernel's functions, whose counts no class method's row holds) */
     int kfn_too = cn && sp_streq(cn, "Process") && (is_exit_name(name) || sp_streq(name, "abort")) && kernel_fn_few_counts(name, &l, &h);
@@ -27666,8 +27767,9 @@ static void splat_disp_hold_operands(Compiler *c, SplatDispPlan *P, const int *a
   }
   int has_kwh = nt_argv_kwh(nt, argv, argc) >= 0;
   P->trow = has_kwh ? kwt_arm_row(c, id, P->cnm) : -1;
-  /* (File.open's and File.new's keywords stay keywords: a Hash after the path would be the mode) */
-  int file_kw = P->const_own && is_open_constructor(P->cnm) && nt_str_is(nt, nt_ref(nt, id, "receiver"), "name", "File");
+  /* (the keywords of File's and IO's open and new stay keywords: a Hash after the path would be the mode) */
+  int rcv = nt_ref(nt, id, "receiver");
+  int file_kw = P->const_own && is_open_constructor(P->cnm) && (nt_str_is(nt, rcv, "name", "File") || nt_str_is(nt, rcv, "name", "IO"));
   if (!P->ukw && P->trow < 0 && !file_kw && (P->nuser > 0 || (P->ctor != 1 && !builtin_name_takes_keywords(P->cnm))) &&
       argc > 1 && has_kwh) {
     snprintf(P->knm, sizeof P->knm, "__splk%s", comp_node_tag(c, id));

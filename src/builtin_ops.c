@@ -3991,7 +3991,14 @@ int bop_class_keywords(const char *cls, const char *name) {
   return kw;
 }
 
+/* File's handle from IO's for_fd. It has no row in the table: a count CRuby
+   rejects then raises as IO's does. */
+static const BuiltinClassOp bop_file_for_fd =
+  { "File", { TY_CLASS, "for_fd", 1, 3, BF_ANY, TY_IO, BOPE_FILE_FOR_FD, NULL, 0, 0, BOPF_OWN_CLASS | BOPF_KEYWORDS } };
+
 const BuiltinClassOp *bop_class_find(const char *cls, const char *name, int argc, int has_block) {
+  if (cls && name && sp_streq(cls, "File") && sp_streq(name, "for_fd") && bop_row_fits(&bop_file_for_fd.op, argc, has_block))
+    return &bop_file_for_fd;
   const char *own = bop_class_owner(cls, name);
   if (!own) return NULL;
   for (int k = bop_class_chain(name); k >= 0; k = bop_class_next[k]) {

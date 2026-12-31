@@ -3837,6 +3837,7 @@ int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b);
    emitter declines it: the chain goes on. */
 int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, Buf *b);
 int emit_op_io_for_fd(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_file_for_fd(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_io_select(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_io_copy_stream(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_io_sysopen(Compiler *c, const BopCtx *x, Buf *b);
