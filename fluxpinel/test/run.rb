@@ -14,6 +14,7 @@
 require "open3"
 require "tmpdir"
 require "fileutils"
+require_relative "utf8_locale"
 
 args = ARGV.dup
 # CRuby runs with frozen string literals, the default of Fluxpinel and of
