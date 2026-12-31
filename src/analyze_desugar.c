@@ -3476,7 +3476,7 @@ static int makes_own_object(const NodeTable *nt, int id) {
 static const char *path_exception_super(const char *q) {
   static const char *const by[][2] = {
     { "Errno::", "SystemCallError" }, { "Math::DomainError", "StandardError" }, { "Encoding::", "EncodingError" },
-    { "IO::TimeoutError", "IOError" }, { "IO::EAGAINWait", "Errno::EAGAIN" }, { "IO::EINPROGRESSWait", "Errno::EINPROGRESS" } };
+    { "IO::TimeoutError", "IOError" }, { "Regexp::TimeoutError", "RegexpError" }, { "IO::EAGAINWait", "Errno::EAGAIN" }, { "IO::EINPROGRESSWait", "Errno::EINPROGRESS" } };
   for (size_t i = 0; i < sizeof by / sizeof *by; i++) if (!strncmp(q, by[i][0], strlen(by[i][0]))) return by[i][1];
   return NULL;
 }
