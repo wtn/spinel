@@ -310,6 +310,13 @@ void rb_set_errinfo(VALUE value) {
     if (!NIL_P(value)) (void)exception(value);
     sp_cext_set_errinfo(value);
 }
+/* A throw, break or return on its way through C: rb_protect holds it here and
+ * rb_jump_tag sends it on. The states are CRuby's tag numbers. */
+static SP_TLS sp_unwind_state jumping;
+static int jump_state(int kind) {
+    return kind == SP_UNWIND_PROCRET ? 1 : kind == SP_UNWIND_BREAK ? 2 : kind == SP_UNWIND_THROW ? 7 : 9;
+}
+static int is_jump(int state) { return state == 1 || state == 2 || state == 7 || state == 9; }
 VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     sp_cext_exceptions_init();
     const int roots = sp_gc_nroots;
@@ -328,6 +335,14 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
         if (state) *state = 0;
         return result;
     }
+    if (sp_cext_unwinding()) {
+        jumping = sp_unwind_pause();
+        sp_exc_disarm();
+        sp_cext_arena_restore(checkpoint);
+        sp_gc_nroots = roots;
+        if (state) *state = jump_state(jumping.kind);
+        return Qnil;
+    }
     const char *cls = sp_exc_cur_cls(), *message = sp_exc_cur_msg();
     sp_Exception *object = sp_exc_cur_obj();
     sp_exc_disarm();
@@ -341,16 +356,26 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     if (state) *state = !strcmp(cls, "fatal") ? 8 : 6; /* TAG_FATAL / TAG_RAISE */
     return Qnil;
 }
-void rb_jump_tag(int state) { if (state) rb_exc_raise(errinfo); }
+void rb_jump_tag(int state) {
+    if (is_jump(state)) {
+        sp_unwind_restore(&jumping);
+        sp_cext_resume_unwind();
+    }
+    if (state) rb_exc_raise(errinfo);
+}
 VALUE rb_ensure(VALUE (*body)(VALUE), VALUE arg, VALUE (*ensure)(VALUE), VALUE ensure_arg) {
     int state;
     VALUE result = rb_protect(body, arg, &state);
     VALUE raised = errinfo;
     sp_RbVal saved = sp_cext_rbval(raised);
     SP_GC_ROOT_RBVAL(saved);
-    int handled = state ? sp_cext_handled_push(exception(raised)) : -1;
+    /* the ensure function can protect a jump of its own */
+    sp_unwind_state jump = jumping;
+    SP_GC_ROOT_RBVAL(jump.value);
+    int handled = state && !is_jump(state) ? sp_cext_handled_push(exception(raised)) : -1;
     ensure(ensure_arg); /* An exception here supersedes the body's exception. */
     if (handled >= 0) sp_cext_handled_restore(handled);
+    if (is_jump(state)) { jumping = jump; rb_jump_tag(state); }
     if (state) rb_exc_raise(sp_cext_value(saved));
     return result;
 }
@@ -361,6 +386,7 @@ static VALUE rescue(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VAL
     int state;
     VALUE result = rb_protect(body, arg, &state);
     if (!state) { if (classes) va_end(*classes); return result; }
+    if (is_jump(state)) { if (classes) va_end(*classes); rb_jump_tag(state); }
     sp_Exception *e = exception(errinfo);
     int matches = 0;
     if (classes) {
