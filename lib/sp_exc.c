@@ -1295,15 +1295,17 @@ sp_bool sp_exc_acc_gated_name(const char *acc) {
     if (!strcmp(acc, SP_EXC_ACC_OWN[i][0])) return 1;
   return 0;
 }
-sp_bool sp_exc_has_acc(sp_Exception *e, const char *acc) {
-  if (!e || !acc) return 0;
-  const char *c = e->cls_name;
+/* Does the builtin exception class c have the class-gated accessor acc? */
+sp_bool sp_exc_class_has_acc(const char *c, const char *acc) {
   if (!strcmp(acc, "receiver"))
     return sp_exc_cls_matches(c, "NameError") || sp_exc_cls_matches(c, "KeyError") ||
            sp_exc_cls_matches(c, "FrozenError");
   for (size_t i = 0; i < sizeof SP_EXC_ACC_OWN / sizeof SP_EXC_ACC_OWN[0]; i++)
     if (!strcmp(acc, SP_EXC_ACC_OWN[i][0]) && sp_exc_cls_matches(c, SP_EXC_ACC_OWN[i][1])) return 1;
   return 0;
+}
+sp_bool sp_exc_has_acc(sp_Exception *e, const char *acc) {
+  return e && acc && sp_exc_class_has_acc(e->cls_name, acc);
 }
 /* NameError#name (NoMethodError inherits it): the carried missing name.
    Any other exception class raises CRuby's NoMethodError -- the receiver

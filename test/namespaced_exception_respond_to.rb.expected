@@ -1,0 +1,59 @@
+[Errno::ECONNREFUSED, true, true, true, false, false]
+[true, true, true]
+[Errno::ENOENT, true, true, true, false, false]
+[true, true, true]
+[JSON::ParserError, true, true, true, false, false]
+[true, true, true]
+[IO::TimeoutError, true, true, true, false, false]
+[true, true, true]
+[Math::DomainError, true, true, true, false, false]
+[true, true, true]
+[Encoding::CompatibilityError, true, true, true, false, false]
+[true, true, true]
+[RuntimeError, true, true, true, false, false]
+[true, true, true]
+[SystemCallError, true, true, true, false, false]
+[true, true, true]
+[KeyError, true, true, true, false, false]
+[true, true, true]
+[StopIteration, true, true, true, false, false]
+[true, true, true]
+[JSON::GeneratorError, true, true, true, false, false]
+[true, true, true]
+[IO::EAGAINWaitReadable, true, true, true, false, false]
+[true, true, true]
+[Encoding::UndefinedConversionError, true, true, true, false, false]
+[true, true, true]
+[Errno::ECONNREFUSED, true, true, true, true, true, false]
+[JSON::ParserError, true, true, true, true, false, false]
+[IO::TimeoutError, true, true, true, true, false, false]
+[Math::DomainError, true, true, true, true, false, false]
+[Encoding::CompatibilityError, true, true, true, true, false, false]
+true
+true
+true
+true
+true
+false
+true
+true
+false
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+[true, true]
+[true, false]
+[false, false]
+true
+true
