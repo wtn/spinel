@@ -593,6 +593,9 @@ static int emit_op_string_unpack(Compiler *c, const BopCtx *x, Buf *b) {
   BuiltinOp op = *x->op;
   BopCtx y = *x;
   op.arg = repr_as_ty(c, x->id) == TY_INT_ARRAY ? "sp_str_unpack_ints($r, $s0)" : "sp_str_unpack($r, $s0)";
+  int nargs = 0;
+  const int *args = nt_arr(c->nt, nt_ref(c->nt, x->id, "arguments"), "arguments", &nargs);
+  if (nargs == 1 && unpack_fmt_is_hex(c, args[0])) op.arg = "sp_str_unpack_hex($r, 0)";
   y.op = &op;
   return emit_op_template(c, &y, b);
 }

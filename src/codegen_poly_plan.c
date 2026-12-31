@@ -2994,7 +2994,10 @@ void emit_poly_prearms_n(Compiler *c, int id, const char *name, const PolySpecia
       format = ftmp;
     }
     Buf ub = {0};
-    buf_printf(&ub, "sp_str_unpack1(sp_rbval_string_bytes(_t%d), %s)", tv, format);
+    int un = 0;
+    const int *uv = nt_arr(c->nt, nt_ref(c->nt, id, "arguments"), "arguments", &un);
+    if (un == 1 && unpack_fmt_is_hex(c, uv[0])) buf_printf(&ub, "sp_box_str_new(sp_str_unpack1_hex(sp_rbval_string_bytes(_t%d), 0))", tv);
+    else buf_printf(&ub, "sp_str_unpack1(sp_rbval_string_bytes(_t%d), %s)", tv, format);
     buf_printf(b, "_t%d = ", tr);
     if (ret == TY_POLY) buf_puts(b, ub.p ? ub.p : "");
     else emit_unbox_text(c, is_scalar_ret(ret) ? ret : TY_INT, ub.p ? ub.p : "", b);

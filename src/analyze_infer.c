@@ -2293,6 +2293,7 @@ static TyKind an_unpack1_lit_type(const NodeTable *nt, int arg) {
   const char *f = nt_str(nt, arg, "content");
   size_t flen = f ? nt_str_len(nt, arg, "content") : 0;
   if (!f || !flen || strlen(f) != flen) return TY_POLY;
+  if (sp_streq(f, "H*")) return TY_STRING;   /* (never nil) */
   const char *p = f, *end = f + flen;
   pm_pack_type type;
   pm_pack_signed signed_type;
