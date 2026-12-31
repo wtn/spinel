@@ -939,6 +939,18 @@ static sp_PolyArray *fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps
    them, else NULL. A call sets the two together, after its block argument. */
 static const void *fx_flagged_kw;
 
+/* Binds the names (patterns 0) or the patterns (1) of a list of required
+   parameters, from argv[ai] on. Answers whether the list has a pattern. */
+static int fx_bind_required(FxFrame *f, const pm_node_list_t *l, int argc, sp_RbVal *argv, int ai, int patterns) {
+  int found = 0;
+  for (size_t i = 0; i < l->size; i++, ai++) {
+    int pattern = PM_NODE_TYPE_P(l->nodes[i], PM_MULTI_TARGET_NODE);
+    found |= pattern;
+    if (pattern == patterns) fx_bind_target(f, l->nodes[i], ai < argc ? argv[ai] : sp_box_nil());
+  }
+  return found;
+}
+
 /* Binds the arguments to the parameters: the required ones, the optional
    ones (a default is evaluated in the callee frame), *rest, the required
    ones after it and &block. With loose set (a block that is not a lambda),
@@ -983,8 +995,8 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     fx_arity_error_kw(argc, npre + npost, nopt, rest, fx_required_keywords(ps));
   /* a block drops the extra arguments from the end */
   if (loose && !rest && argc > npre + nopt + npost) argc = npre + nopt + npost;
-  int ai = 0;
-  for (int i = 0; i < npre; i++, ai++) fx_bind_target(f, ps->requireds.nodes[i], ai < argc ? argv[ai] : sp_box_nil());
+  int ai = npre;
+  int patterns = fx_bind_required(f, &ps->requireds, argc, argv, 0, 0);
   int nfill = argc - npre - npost;
   int supplied = nfill < 0 ? 0 : nfill > nopt ? nopt : nfill;
   for (int i = 0; i < supplied; i++) {
@@ -1012,14 +1024,14 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     fx_unsupported(ps->rest, "rest parameter");
   }
   if (ai < argc - npost) ai = argc - npost;
-  for (int i = 0; i < npost; i++, ai++) fx_bind_target(f, ps->posts.nodes[i], ai < argc ? argv[ai] : sp_box_nil());
+  patterns |= fx_bind_required(f, &ps->posts, argc, argv, ai, 0);
   if (ps->block) {
     pm_constant_id_t bn = ((const pm_block_parameter_node_t *)ps->block)->name;
     if (bn) *fx_local(f, (const pm_node_t *)ps->block, bn, 0) = call_blk ? fx_block_proc(call_blk) : sp_box_nil();
   }
   /* Check the call and bind the supplied arguments before running defaults.
      A default can move the slots, so find the destination after fx_eval. */
-  if (!haskw && supplied == nopt) return;
+  if (!patterns && !haskw && supplied == nopt) return;
   sp_PolyArray *later = haskw ? fx_bind_keywords(f, ps, kw) : NULL;
   SP_GC_ROOT(later);
   for (int i = supplied; i < nopt; i++) {
@@ -1035,6 +1047,11 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     sp_RbVal v = fx_eval(f, opt->value);
     if (L.ctl != FX_CTL_NONE) return;
     *fx_local(f, p, opt->name, 0) = v;
+  }
+  /* A pattern takes its values after the defaults, which read nil in its names. */
+  if (patterns) {
+    fx_bind_required(f, &ps->requireds, argc, argv, 0, 1);
+    fx_bind_required(f, &ps->posts, argc, argv, ai, 1);
   }
 }
 
@@ -1133,10 +1150,9 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
   int len = (int)length;
   sp_RbVal elts[len ? len : 1];
   if (spread) {
-    sp_RbVal a = argv[0];
-    SP_GC_ROOT_RBVAL(a);
+    one = argv[0];   /* (rooted above: a root of this scope would take those of elts with it) */
     for (int i = 0; i < len; i++) {
-      elts[i] = sp_poly_arr_get(a, i);
+      elts[i] = sp_poly_arr_get(one, i);
       _sp_gc_root_push((void **)((uintptr_t)&elts[i] | (uintptr_t)1));
     }
     argc = len;
