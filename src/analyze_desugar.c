@@ -61676,6 +61676,130 @@ static int enum_struct_includes(NodeTable *nt) {
   return changed;
 }
 
+static int def_in_proc_block(const NodeTable *nt, int n0, const int *parent);
+/* The def, class or program a node stands in, for what its locals are */
+static int record_block_frame(const NodeTable *nt, const int *par, int id) {
+  int p = par[id];
+  while (p >= 0 && par[p] >= 0 && nt_kind(nt, p) != NK_DefNode && !nt_is_class_or_mod_kind(nt_kind(nt, p)) &&
+         nt_kind(nt, p) != NK_SingletonClassNode) p = par[p];
+  return p;
+}
+/* Does a `next` leave the block or lambda blk? A class body takes none (refuse_class_body_next). */
+static int record_block_next(const NodeTable *nt, const int *par, int n0, int blk) {
+  NT_FOREACH_KIND(nt, NK_NextNode, nx) {
+    int p = nx < n0 ? par[nx] : -1;
+    while (p >= 0 && nt_kind(nt, p) != NK_BlockNode && nt_kind(nt, p) != NK_LambdaNode && nt_kind(nt, p) != NK_DefNode) p = par[p];
+    if (p == blk) return 1;
+  }
+  return 0;
+}
+/* A proc or lambda literal as a call's block, taken out of the literal (move) or a copy, -1 for another value */
+static int record_literal_block(NodeTable *nt, const int *par, int n0, int v, int move) {
+  int blk = -1;
+  if (nt_kind(nt, v) == NK_LambdaNode) {
+    if (record_block_next(nt, par, n0, v)) return -1;
+    int ps = nt_ref(nt, v, "parameters"), b = nt_ref(nt, v, "body");
+    blk = nt_new_node(nt, "BlockNode");
+    if (ps >= 0) nt_node_set_ref(nt, blk, "parameters", move ? ps : nt_clone_subtree(nt, ps));
+    if (b >= 0) nt_node_set_ref(nt, blk, "body", move ? b : nt_clone_subtree(nt, b));
+    if (move) nt_node_reset(nt, v, "NilNode");
+    return blk;
+  }
+  const char *cn = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  int r = cn ? nt_ref(nt, v, "receiver") : -1;
+  if (!cn || !(r < 0 ? sp_streq(cn, "proc") || sp_streq(cn, "lambda")
+                     : sp_streq(cn, "new") && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Proc"))) return -1;
+  blk = nt_ref(nt, v, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || record_block_next(nt, par, n0, blk)) return -1;
+  if (!move) return nt_clone_subtree(nt, blk);
+  nt_node_reset(nt, v, "NilNode");
+  return blk;
+}
+/* The literal a local holds, read at `read` for statement `at` of the list `stmts`: its one write in the frame is a
+   statement of the list ahead of `at`. -1 for any other. *only: nothing else reads the local. */
+static int record_local_value(NodeTable *nt, const int *par, int n0, int read, int stmts, int at, int *only) {
+  const char *nm = nt_str(nt, read, "name");
+  int frame = record_block_frame(nt, par, read), w = -1;
+  *only = 1;
+  for (int id = 0; nm && id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (id == read || !(nt_is_lvar_kind(k) || k == NK_LocalVariableTargetNode || k == NK_RequiredParameterNode ||
+        k == NK_OptionalParameterNode || k == NK_BlockParameterNode || k == NK_RestParameterNode)) continue;
+    const char *wn = nt_str(nt, id, "name");
+    if (!wn || !sp_streq(wn, nm) || record_block_frame(nt, par, id) != frame) continue;
+    if (k == NK_LocalVariableReadNode) { *only = 0; continue; }
+    if (w >= 0 || k != NK_LocalVariableWriteNode) return -1;
+    w = id;
+  }
+  if (w < 0 || par[w] != stmts) return -1;
+  int bn, wi = -1, ai = -1;
+  const int *bv = nt_arr(nt, stmts, "body", &bn);
+  for (int i = 0; i < bn; i++) { if (bv[i] == w) wi = i; if (bv[i] == at) ai = i; }
+  return wi >= 0 && wi < ai ? nt_ref(nt, w, "value") : -1;
+}
+/* `S = Struct.new(:a, &b)` and `Data.define(:a, &b)`: the block of a record's class is a class body, which a Proc is
+   not, so the Proc never ran. A local's one literal, written ahead of the call, takes its place as the block. Any other
+   value runs on the class a constant holds,
+     $b = e; S = Struct.new(:a); S.class_exec(S, &$b) unless $b.nil?
+   and elsewhere, in a method say, where the class is a value, it does not run. */
+static int record_block_arg(const NodeTable *nt, int id) {
+  int blk = nt_kind(nt, id) == NK_CallNode && class_def_is_record_call(nt, id) ? nt_ref(nt, id, "block") : -1;
+  return blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_kind(nt, nt_ref(nt, blk, "expression")) != NK_NilNode ? blk : -1;
+}
+static void record_literal_blocks(Compiler *c, NodeTable *nt, const int *par, int n0) {
+  for (int id = 0; id < n0; id++) {
+    int blk = record_block_arg(nt, id), e = blk >= 0 ? nt_ref(nt, blk, "expression") : -1, only = 1;
+    if (e < 0) continue;
+    if (nt_kind(nt, e) == NK_LocalVariableReadNode) {
+      int at = id;
+      while (par[at] >= 0 && nt_kind(nt, par[at]) != NK_StatementsNode) at = par[at];
+      e = par[at] >= 0 ? record_local_value(nt, par, n0, e, par[at], at, &only) : -1;
+    }
+    int lit = e >= 0 ? record_literal_block(nt, par, n0, e, only && an_calls_named_first(c, "binding") < 0) : -1;
+    if (lit >= 0) nt_node_set_ref(nt, id, "block", lit);
+  }
+}
+int desugar_record_block_args(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, any = 0;
+  for (int id = 0; id < n0 && !any; id++) any = record_block_arg(nt, id) >= 0;
+  if (!any) return 0;
+  int *par = an_build_parent_index(nt, n0);
+  if (!par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  record_literal_blocks(c, nt, par, n0);
+  free(par);
+  n0 = nt->count;
+  par = an_build_parent_index(nt, n0);
+  if (!par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  /* (such a def makes the class_exec a refusal: desugar_self_eval_block_args) */
+  int in_proc = def_in_proc_block(nt, n0, par);
+  for (int id = 0; id < n0; id++) {
+    int blk = record_block_arg(nt, id);
+    if (blk < 0) continue;
+    int e = nt_ref(nt, blk, "expression");
+    int cw = par[id] >= 0 && nt_kind(nt, par[id]) == NK_ConstantWriteNode ? par[id] : -1, stmts = cw >= 0 ? par[cw] : -1;
+    if (e < 0 || stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode || in_proc) continue;
+    char g[96], text[512];
+    snprintf(g, sizeof g, "$__spinel_rcb_%s", comp_node_tag(c, id));
+    snprintf(text, sizeof text, "%s = nil\n%s.class_exec(%s, &%s) unless %s.nil?\n", g, nt_str(nt, cw, "name"), nt_str(nt, cw, "name"), g, g);
+    SnipFrame sf = { NULL, 0, 1, NULL, nt_int(nt, id, "node_line", 1), (int)nt_int(nt, id, "node_file", -1) };
+    NodeTable *tmp = sp_parse_snippet_in(text, &sf);
+    int st = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1, ns = 0, pre[2];
+    const int *ss = st >= 0 ? nt_arr(tmp, st, "body", &ns) : NULL;
+    if (ns != 2) { if (tmp) nt_free(tmp); continue; }
+    for (int k = 0; k < 2; k++) pre[k] = comp_import_subtree(c, tmp, ss[k]);
+    nt_free(tmp);
+    nt_node_set_ref(nt, pre[0], "value", e);
+    nt_node_set_ref(nt, id, "block", -1);
+    int bn, i = 0; const int *bv = nt_arr(nt, stmts, "body", &bn);
+    while (i < bn && bv[i] != cw) i++;
+    nt_arr_splice(nt, stmts, "body", i, 0, pre, 1);
+    nt_arr_splice(nt, stmts, "body", i + 2, 0, pre + 1, 1);
+  }
+  free(par);
+  return 1;
+}
+
 /* `Struct.new(:x) { ... }` / `Data.define(:a) { ... }` with a block, held by
    nothing: the class is built from a write (`Name = ...`, `k = ...`), whose
    block is the class body, so an inline one ran no statement of its block

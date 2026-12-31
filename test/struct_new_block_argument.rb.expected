@@ -1,0 +1,18 @@
+ran [:a, :b]
+8
+2
+n is 4
+n is 6
+6
+"e"
+2
+true
+hook [:a] true
+log [:x, :y]
+1
+2
+#<data Point x=1, y=2>
+ANN
+3
+6
+"abab"
