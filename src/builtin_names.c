@@ -1673,6 +1673,13 @@ int builtin_every_object_answers(const char *m, int cmeth) {
 /* CRuby's public methods of each core class or module as a value, beyond
    Class's or Module's (core_singleton_methods.inc, written by
    tools/gen_method_names.rb) */
+/* The core tables have no row for an exception class under a namespace
+   (Errno::ENOENT, JSON::ParserError): it answers as SystemCallError or
+   Exception does */
+static const char *core_row_class(const char *cls) {
+  if (!cls || !strstr(cls, "::") || !is_builtin_exception_name(cls)) return cls;
+  return !strncmp(cls, "Errno::", 7) || !strncmp(cls, "IO::E", 5) ? "SystemCallError" : "Exception";
+}
 #define CSM(k, m) { k, m },
 typedef struct { const char *cls, *m; } CoreSingletonRow;
 static const CoreSingletonRow core_singleton_methods[] = {
@@ -1694,6 +1701,7 @@ int core_class_value_answers(const char *cls, const char *m) {
   static CoreSingletonRow rows[N];
   static int sorted;
   if (!cls || !m) return 0;
+  cls = core_row_class(cls);
   if (!sorted) {
     memcpy(rows, core_singleton_methods, sizeof rows);
     qsort(rows, N, sizeof rows[0], csm_cmp);
@@ -1704,6 +1712,7 @@ int core_class_value_answers(const char *cls, const char *m) {
 }
 /* See builtin_names.h. */
 const char *core_class_value_name_next(const char *cls, int *it) {
+  cls = core_row_class(cls);
   while (cls && core_singleton_methods[*it].cls) {
     const CoreSingletonRow *r = &core_singleton_methods[(*it)++];
     if (sp_streq(r->cls, cls)) return r->m;
@@ -4572,6 +4581,20 @@ int core_method_name_any(const char *m) {
    -1 where the table does not hold `cls`. `owner`, when given, is set to
    the class or module that defines it. */
 int core_method_vis(const char *cls, const char *m, int inherit, const char **owner) {
+  /* (no own method of the class it answers as) */
+  const char *row = inherit ? core_row_class(cls) : cls;
+  if (row != cls) {
+    /* an accessor the class adds is public; another name the class above
+       does not have stays unanswered */
+    const char *const *o = gated_exception_accessor_owners(m);
+    for (; o && *o; o++)
+      if (sp_streq(cls, *o) || (sp_streq(cls, "JSON::NestingError") && sp_streq(*o, "JSON::ParserError"))) {
+        if (owner) *owner = *o;
+        return 1;
+      }
+    int v = core_method_vis(row, m, inherit, owner);
+    return v ? v : -1;
+  }
   const char *anc = core_class_ancestors(cls);
   if (!anc) return -1;
   if (!inherit) {

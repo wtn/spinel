@@ -22145,6 +22145,9 @@ int cplan_object_def_reaches(Compiler *c, int ci, const char *qm) {
 int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inherit, int mask, CplanPresArm *out) {
   int ci = out->cls = const_node_class_index(c, recv);
   const char *rn = ci < 0 ? nt_str(c->nt, recv, "name") : NULL;
+  /* (an exception class under a namespace goes by its whole path) */
+  const char *path = ci < 0 ? const_path_builtin_name(c, recv) : NULL;
+  if (path && is_builtin_exception_name(path)) rn = path;
   int bits;
   if (kernel_inner_def(c, recv, ci, qm)) {
     if (md_class_answer(c, id, comp_core_class(c, CORE_OBJECT), qm, 1, mask, out, &bits)) return 1;

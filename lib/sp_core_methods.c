@@ -4,6 +4,7 @@
 #include <string.h>
 #define SP_CORE_METHODS
 #include "spinel_rt_responds_generated.h"
+#include "sp_exc.h"
 
 static int sp_core_class_index(const char *cls) {
   int lo = 0, hi = sizeof sp_core_classes / sizeof sp_core_classes[0];
@@ -22,6 +23,14 @@ static int sp_core_class_index(const char *cls) {
    reaches Object can see a program's top-level or Kernel definitions. */
 int sp_core_method_vis(const char *cls, const char *name, int inherit, int *via_object) {
   int k = sp_core_class_index(cls);
+  /* an exception class under a namespace (Errno::ENOENT) has no row: it
+     inherits the methods of the class above it which has one */
+  if (k < 0 && inherit && strstr(cls, "::") && sp_exc_parent_of_name(cls) && sp_exc_class_has_acc(cls, name)) {
+    *via_object = 0;
+    return 1;
+  }
+  for (const char *up = cls; k < 0 && inherit && strstr(cls, "::") && (up = sp_exc_parent_of_name(up)); )
+    k = sp_core_class_index(up);
   if (k < 0) return -1;
   *via_object = 0;
   int first = sp_core_classes[k].chain;
