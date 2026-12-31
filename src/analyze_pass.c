@@ -36310,7 +36310,7 @@ static char *ple_escaped = NULL;
    one. Collected once per build so marking a bare local read doesn't rescan the whole node table per argument, and
    sorted by the variable written (ple_held_cmp), whose writes are one PleSlot: each is followed once, however many
    reads of it escape. */
-typedef struct { int name, kind /* 0 local / 1 const / 2 ivar */, idx /* its scope or class */, cid, cls_slot /* an ivar's holder */;
+typedef struct { int name, kind /* 0 local / 1 const / 2 ivar / 3 global */, idx /* its scope or class */, cid, cls_slot /* an ivar's holder */;
                  int write, value; } PleHeld;
 typedef struct { int first, end, out; } PleSlot;
 static PleHeld *ple_held = NULL;
@@ -36323,6 +36323,15 @@ static int *ple_todo = NULL, ple_ntodo = 0;   /* the slots that escape (out), to
    proc LITERAL assigned to that local too: `f = ->(a){...}; g([f])` escapes the
    literal even though the container/arg holds a reference, not the literal
    itself (#3175). */
+/* A global's key: the one an alias names (`alias $new $old`) */
+static const char *ple_global_name(Compiler *c, const char *name) { return comp_resolve_gvar(c, name[0] == '$' ? name + 1 : name); }
+/* Is the global `name` an alias, or named by one? */
+static int ple_global_aliased(Compiler *c, const char *name) {
+  const char *nm = name[0] == '$' ? name + 1 : name;
+  for (int i = 0; i < c->ngvar_aliases; i++)
+    if (sp_streq(c->gvar_alias_from[i], nm) || sp_streq(c->gvar_alias_to[i], nm)) return 1;
+  return 0;
+}
 static void ple_mark_escaped(Compiler *c, int x);
 static void ple_read_escapes(Compiler *c, int x);
 static void ple_follow(Compiler *c);
@@ -36417,8 +36426,10 @@ static void ple_slot_escapes(PleSlot *s) {
 /* What node x reads escapes: a variable or constant, with what every write of it stores */
 static void ple_read_escapes(Compiler *c, int x) {
   NodeKind xk = nt_kind(c->nt, x);
-  int kind = xk == NK_LocalVariableReadNode ? 0 : nt_is_const_ref_kind(xk) ? 1 : xk == NK_InstanceVariableReadNode ? 2 : -1;
+  int kind = xk == NK_LocalVariableReadNode ? 0 : nt_is_const_ref_kind(xk) ? 1 :
+             xk == NK_InstanceVariableReadNode ? 2 : xk == NK_GlobalVariableReadNode ? 3 : -1;
   const char *vn = kind >= 0 ? key_name(c, x) : NULL;
+  if (kind == 3 && vn) vn = ple_global_name(c, vn);
   int name = vn ? anh_find(&ple_names, vn) : -1;
   if (name < 0) return;
   Scope *sc = comp_scope_of(c, x);
@@ -36453,9 +36464,9 @@ typedef struct { Compiler *c; int *lit; int nlit, cap, nleaf, ivars; } PleLeaves
 static int ple_leaf(const VpLeaf *leaf, void *ud) {
   PleLeaves *p = ud;
   p->nleaf++;
-  /* (an ivar read among a tail's values: ple_mark_tail_literals) */
-  if (p->ivars && leaf->kind == VPK_EXPR && nt_kind(p->c->nt, leaf->node) == NK_InstanceVariableReadNode)
-    ple_mark_escaped(p->c, leaf->node);
+  /* (an ivar or global read among a tail's values: ple_mark_tail_literals) */
+  NodeKind rk = p->ivars && leaf->kind == VPK_EXPR ? nt_kind(p->c->nt, leaf->node) : NK_NONE;
+  if (rk == NK_InstanceVariableReadNode || rk == NK_GlobalVariableReadNode) ple_mark_escaped(p->c, leaf->node);
   int lnode = leaf->kind == VPK_EXPR ? ple_self_answer(p->c, leaf->node) : -1;
   /* (a write's value is the write's: `u = proc { }` or `$g = proc { }` a method
      answers hands the literal to the caller; not initialize's, whose answer new drops) */
@@ -36492,6 +36503,7 @@ static void ple_add_held(Compiler *c, int kind, int w, int value) {
   const NodeTable *nt = c->nt;
   const char *wn = nt_str(nt, nt_kind(nt, w) == NK_ConstantPathWriteNode ? nt_ref(nt, w, "target") : w, "name");
   if (!wn) return;
+  if (kind == 3) wn = ple_global_name(c, wn);
   int name = anh_find(&ple_names, wn);
   if (name < 0) {
     name = ple_names.n;
@@ -36533,7 +36545,8 @@ typedef struct { Compiler *c; int kind, w; } PleCopy;
 static int ple_copy_leaf(const VpLeaf *leaf, void *ud) {
   PleCopy *p = ud;
   NodeKind k = leaf->kind == VPK_EXPR ? nt_kind(p->c->nt, leaf->node) : NK_NONE;
-  if (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || nt_is_const_ref_kind(k))
+  if (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
+      nt_is_const_ref_kind(k))
     ple_add_held(p->c, p->kind, p->w, leaf->node);
   return 0;
 }
@@ -36572,13 +36585,14 @@ static void ple_build(Compiler *c) {
     if (wk == NK_LocalVariableWriteNode) kind = 0;
     else if (wk == NK_ConstantWriteNode || wk == NK_ConstantPathWriteNode) kind = 1;
     else if (wk == NK_InstanceVariableWriteNode) kind = 2;
-    else if (wk == NK_GlobalVariableWriteNode || wk == NK_ClassVariableWriteNode) kind = -1;
+    else if (wk == NK_GlobalVariableWriteNode) kind = 3;
+    else if (wk == NK_ClassVariableWriteNode) kind = -1;
     else continue;
     int val = nt_ref(nt, w, "value");
     if (val < 0 || val >= n || nt_kind(nt, val) == NK_NONE) continue;
     PleLeaves pl = { c, NULL, 0, 0, 0 };
     for_each_value_position(nt, val, VP_AND_LEFT | VPS_ALL, ple_leaf, &pl);
-    int found = kind >= 0 && (comp_scope_of(c, w) || kind == 1);
+    int found = kind >= 0 && (comp_scope_of(c, w) || kind == 1 || kind == 3);
     for (int q = 0; q < pl.nlit; q++) {
       /* one of several values of a join (`f && lambda { }`, `f ? lambda { } :
          nil`): the slot is shared with values this scan cannot see, and is
@@ -36619,11 +36633,23 @@ static void ple_build(Compiler *c) {
     }
   }
   /* `f.to_proc` and the like answer the Proc itself or its copy, called from wherever the answer goes (`f.to_proc.call(x)`
-     is no `.call` site of the literal), and then and tap hand it to their block */
-  static const char *const itself_names[] = { "to_proc", "itself", "freeze", "dup", "clone", "then", "yield_self", "tap", NULL };
+     is no `.call` site of the literal), then and tap hand it to their block, and a curry, a composition and a Method
+     of its call run it later */
+  static const char *const itself_names[] = { "to_proc", "itself", "freeze", "dup", "clone", "then", "yield_self", "tap", "curry",
+                                              ">>", "<<", "method", "public_method", NULL };
   for (int q = 0; itself_names[q]; q++)
     for (int id = an_calls_named_first(c, itself_names[q]); id >= 0; id = an_calls_named_next(id))
       if (nt_kind(nt, id) == NK_CallNode) ple_mark_escaped(c, nt_ref(nt, id, "receiver"));
+  /* `($h || nil).call(x)`: the receiver is one of several values, and none of them a `.call` site finds */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
+    NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
+    if (rk == NK_OrNode || rk == NK_AndNode || rk == NK_IfNode || rk == NK_UnlessNode || rk == NK_CaseNode) ple_mark_escaped(c, r);
+  }
+  /* (nor the one of a global that has an alias, read by one name and written by the other) */
+  if (c->ngvar_aliases)
+    NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, id)
+      if (ple_global_aliased(c, key_name(c, id))) ple_mark_escaped(c, id);
   /* (no `.call` site finds the literal a class variable holds) */
   NT_FOREACH_KIND(nt, NK_ClassVariableWriteNode, id) ple_mark_escaped(c, nt_ref(nt, id, "value"));
   /* `m(&callable)`: a block argument rides the block slot rather than the
