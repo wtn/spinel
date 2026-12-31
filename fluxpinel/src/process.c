@@ -523,9 +523,10 @@ static void fx_spawn_dup_floor_init(sp_RbVal opts, sp_RbVal past) {
 
 /* The options array of sp_process_spawn: [in, out, err, pgroup,
    rlimit_cpu, rlimit_as, chdir, owned, env, unsetenv_others]. opts is the options Hash or
-   nil, env the environment Hash or nil. */
-static sp_PolyArray *fx_spawn_opts(sp_RbVal opts, sp_RbVal env, sp_RbVal past) {
+   nil, dir the converted chdir: or nil, env the environment Hash or nil. */
+static sp_PolyArray *fx_spawn_opts(sp_RbVal opts, sp_RbVal dir, sp_RbVal env, sp_RbVal past) {
   SP_GC_ROOT_RBVAL(opts);
+  SP_GC_ROOT_RBVAL(dir);
   SP_GC_ROOT_RBVAL(env);
   SP_GC_ROOT_RBVAL(past);
   if (opts.tag != SP_TAG_NIL) opts = fx_spawn_opts_keys(opts);
@@ -548,8 +549,7 @@ static sp_PolyArray *fx_spawn_opts(sp_RbVal opts, sp_RbVal env, sp_RbVal past) {
     sp_PolyArray_push(a, v.tag == SP_TAG_INT ? v : sp_box_nil());
     v = fx_opt_get(opts, "rlimit_as");
     sp_PolyArray_push(a, v.tag == SP_TAG_INT ? v : sp_box_nil());
-    v = fx_opt_get(opts, "chdir");
-    sp_PolyArray_push(a, fx_is_string(v) ? v : sp_box_nil());
+    sp_PolyArray_push(a, dir);
   }
   sp_PolyArray_push(a, sp_box_int((owned[0] >= 0) | ((owned[1] >= 0) << 1) | ((owned[2] >= 0) << 2)));
   sp_PolyArray_push(a, env);
@@ -576,11 +576,76 @@ static void fx_spawn_opts_known(sp_RbVal opts, int system) {
   }
 }
 
+/* A name or value of the environment: a String itself, which CRuby does not copy, or what to_str gives. */
+static sp_RbVal fx_spawn_env_str(sp_RbVal v) {
+  sp_RbVal s = sp_system_arg_box(v);
+  return fx_is_string(v) ? v : s;
+}
+
+/* The environment Hash with each name and value converted by to_str; a nil value stays. */
+static sp_RbVal fx_spawn_env(sp_RbVal env) {
+  sp_PolyPolyHash *h = sp_PolyPolyHash_new();
+  sp_RbVal hv = sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+  SP_GC_ROOT_RBVAL(hv);
+  /* (a to_str can change the Hash: the pairs are those from before) */
+  sp_PolyArray *pairs = sp_PolyArray_new();
+  SP_GC_ROOT(pairs);
+  for (sp_int j = 0, n = sp_poly_length(env); j < n; j++) {
+    sp_RbVal key, value;
+    sp_poly_hash_pair(env, j, &key, &value);
+    sp_PolyArray_push(pairs, key);
+    sp_PolyArray_push(pairs, value);
+  }
+  for (sp_int j = 0; j < pairs->len; j += 2) {
+    sp_RbVal key = pairs->data[j], value = pairs->data[j + 1];
+    SP_GC_ROOT_RBVAL(key);
+    SP_GC_ROOT_RBVAL(value);
+    key = fx_spawn_env_str(key);
+    if (value.tag != SP_TAG_NIL) value = fx_spawn_env_str(value);
+    sp_PolyPolyHash_set(h, key, value);
+  }
+  return hv;
+}
+
+/* The conversions of spawn, system and exec, which run before the launch and in the order of CRuby: the program or the
+   pair [program, argv0], each argument, the directory of chdir:, the environment. A later conversion does not change
+   the words and the directory, which are copies (sp_system_arg_box). Returns the arguments; cmd, dir and env are
+   roots of the caller. */
+static sp_PolyArray *fx_spawn_words(int argc, sp_RbVal *argv, sp_RbVal opts, sp_RbVal *cmd, sp_RbVal *dir,
+                                    sp_RbVal *env) {
+  *cmd = argv[0];
+  if (cmd->tag == SP_TAG_OBJ && cmd->cls_id != SP_BUILTIN_POLY_ARRAY && sp_rbval_is_array(*cmd))
+    *cmd = sp_box_poly_array(sp_poly_to_poly_array(*cmd));
+  if (fx_is_array(*cmd)) {
+    sp_PolyArray *pair = sp_PolyArray_new();
+    SP_GC_ROOT(pair);
+    /* the values of the pair are read first: a to_str of the program can
+       change the Array that holds the pair */
+    sp_int n = sp_poly_length(*cmd);
+    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(pair, sp_poly_arr_get(*cmd, i));
+    for (sp_int i = 0; i < n; i++) sp_PolyArray_set(pair, i, sp_system_arg_box(pair->data[i]));
+    *cmd = sp_box_poly_array(pair);
+  } else {
+    *cmd = sp_system_arg_box(*cmd);
+  }
+  sp_PolyArray *args = sp_PolyArray_new();
+  SP_GC_ROOT(args);
+  for (int i = 1; i < argc; i++) sp_PolyArray_push(args, sp_system_arg_box(argv[i]));
+  if (opts.tag != SP_TAG_NIL) {
+    sp_bool found;
+    sp_RbVal v = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("chdir")), &found);
+    if (found) *dir = sp_box_str_new(fx_path_arg(v));
+  }
+  if (env->tag != SP_TAG_NIL) *env = fx_spawn_env(*env);
+  return args;
+}
+
 /* spawn(env, cmd, *args, opts): the pid of the child. A leading Hash is
    the environment, a trailing one the options; the command is a String (a
    command line when it is alone) or [program, argv0]; an Array of Strings
-   in its place reads as a general one. */
-static sp_int fx_spawn(int argc, sp_RbVal *argv) {
+   in its place reads as a general one. launching, when given, is set once
+   the conversions are done. */
+static sp_int fx_spawn(int argc, sp_RbVal *argv, volatile int *launching) {
   sp_RbVal env = sp_box_nil(), opts = sp_box_nil();
   SP_GC_ROOT_RBVAL(env);
   SP_GC_ROOT_RBVAL(opts);
@@ -590,33 +655,15 @@ static sp_int fx_spawn(int argc, sp_RbVal *argv) {
   int fds = fx_spawn_has_fds(opts);
   if (fds) fx_exec_opts_check(opts, "spawn");
   else if (opts.tag != SP_TAG_NIL) fx_spawn_opts_check(opts);
-  sp_RbVal cmd = argv[0];
-  if (cmd.tag == SP_TAG_OBJ && cmd.cls_id != SP_BUILTIN_POLY_ARRAY && sp_rbval_is_array(cmd))
-    cmd = sp_box_poly_array(sp_poly_to_poly_array(cmd));
+  sp_RbVal cmd = sp_box_nil(), dir = sp_box_nil();
   SP_GC_ROOT_RBVAL(cmd);
-  /* The program, the pair [program, argv0] and each argument convert in
-     their order, as spinel emits for system: a to_str of the program runs,
-     a null byte is an ArgumentError, and each value is a copy that a later
-     conversion does not change (sp_system_arg_box). */
-  if (fx_is_array(cmd)) {
-    sp_PolyArray *pair = sp_PolyArray_new();
-    sp_RbVal pv = sp_box_poly_array(pair);
-    SP_GC_ROOT_RBVAL(pv);
-    /* the values of the pair are read first: a to_str of the program can
-       change the Array that holds the pair */
-    sp_int n = sp_poly_length(cmd);
-    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(pair, sp_poly_arr_get(cmd, i));
-    for (sp_int i = 0; i < n; i++) sp_PolyArray_set(pair, i, sp_system_arg_box(pair->data[i]));
-    cmd = pv;
-  } else {
-    cmd = sp_system_arg_box(cmd);
-  }
-  sp_PolyArray *args = sp_PolyArray_new();
+  SP_GC_ROOT_RBVAL(dir);
+  sp_PolyArray *args = fx_spawn_words(argc, argv, opts, &cmd, &dir, &env);
   SP_GC_ROOT(args);
-  for (int i = 1; i < argc; i++) sp_PolyArray_push(args, sp_system_arg_box(argv[i]));
+  if (launching) *launching = 1;
   sp_RbVal past = (fds && opts.tag != SP_TAG_NIL) ? fx_past_std(opts) : sp_box_nil();
   SP_GC_ROOT_RBVAL(past);
-  sp_PolyArray *o = fx_spawn_opts(opts, env, past);
+  sp_PolyArray *o = fx_spawn_opts(opts, dir, env, past);
   SP_GC_ROOT(o);
   sp_int pid;
   FX_UNLOCKED(pid = sp_process_spawn(cmd, sp_box_poly_array(args), sp_box_poly_array(o)));
@@ -625,8 +672,8 @@ static sp_int fx_spawn(int argc, sp_RbVal *argv) {
 
 /* system(env, cmd, *args, opts): a spawn and a wait, as CRuby's and as
    spinel's __sp_system_spawn. true for an exit status of zero, false for
-   another, nil when the command cannot run; exception: true raises the
-   spawn's Errno and a RuntimeError for a failed status. */
+   another, nil when the command cannot run (an Errno of a conversion ahead
+   of the launch is raised); exception: true raises the spawn's Errno and a RuntimeError for a failed status. */
 static sp_RbVal fx_system(int argc, sp_RbVal *argv) {
   SP_GC_SAVE();
   int raise_on = 0;
@@ -636,11 +683,12 @@ static sp_RbVal fx_system(int argc, sp_RbVal *argv) {
     raise_on = e.tag != SP_TAG_NIL && !(e.tag == SP_TAG_BOOL && !e.v.i);
   }
   sp_int pid = -1;
+  volatile int launching = 0;
   sp_process_spawn_redir_clear();
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
-    pid = fx_spawn(argc, argv);
+    pid = fx_spawn(argc, argv, &launching);
     sp_exc_top--;
   } else {
     FX_TRY_LANDED(depth);
@@ -648,7 +696,7 @@ static sp_RbVal fx_system(int argc, sp_RbVal *argv) {
     FxCaught c = fx_caught();
     sp_RbVal e = fx_exc_box(fx_caught_obj(&c)), k = fx_class_box(fx_builtin("SystemCallError"));
     SP_GC_ROOT_RBVAL(e);
-    if (raise_on || !fx_send(e, "is_a?", 1, &k).v.i || sp_process_system_redir_err()) fx_reraise(c);
+    if (raise_on || !launching || !fx_send(e, "is_a?", 1, &k).v.i || sp_process_system_redir_err()) fx_reraise(c);
     return sp_box_nil();
   }
   FX_UNLOCKED(sp_process_waitpid(pid));
@@ -1020,7 +1068,7 @@ static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVa
   if (FX_IS("fork") && argc == 0) { *out = fx_fork(NULL); return 1; }
   if (FX_IS("spawn")) {
     if (fx_opts_hash(argc, argv)) fx_spawn_opts_known(argv[argc - 1], 0);
-    *out = sp_box_int(fx_spawn(argc, argv));
+    *out = sp_box_int(fx_spawn(argc, argv, NULL));
     return 1;
   }
   if (FX_IS("system")) { *out = fx_system(argc, argv); return 1; }
@@ -1043,12 +1091,14 @@ static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     if (argc < 1) sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1+)");
     fx_spawn_opts_known(opts, 0);
     if (opts.tag != SP_TAG_NIL) fx_exec_opts_check(opts, "exec");
-    sp_PolyArray *args = sp_PolyArray_new();
+    sp_RbVal cmd = sp_box_nil(), dir = sp_box_nil();
+    SP_GC_ROOT_RBVAL(cmd);
+    SP_GC_ROOT_RBVAL(dir);
+    sp_PolyArray *args = fx_spawn_words(argc, argv, opts, &cmd, &dir, &env);
     SP_GC_ROOT(args);
-    for (int i = 1; i < argc; i++) sp_PolyArray_push(args, argv[i]);
     sp_RbVal past = opts.tag != SP_TAG_NIL ? fx_past_std(opts) : sp_box_nil();
     SP_GC_ROOT_RBVAL(past);
-    sp_PolyArray *o = fx_spawn_opts(opts, env, past);
+    sp_PolyArray *o = fx_spawn_opts(opts, dir, env, past);
     SP_GC_ROOT(o);
     /* a pipe of the runtime is O_NONBLOCK; the program that replaces this
        one expects blocking stdio, which the child of spawn gets the same
@@ -1069,7 +1119,7 @@ static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     sp_io_nb_unlock();
     FX_TRY_PUSH();
     if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
-      sp_process_exec(argv[0], sp_box_poly_array(args), sp_box_poly_array(o));
+      sp_process_exec(cmd, sp_box_poly_array(args), sp_box_poly_array(o));
       sp_exc_top--;
     } else {
       FX_TRY_LANDED(0);
