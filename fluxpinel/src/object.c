@@ -5016,6 +5016,18 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = fx_method_names(r, name, nmask, argc == 0 || sp_poly_truthy(argv[0]));
     return 1;
   }
+  /* dup and clone of nil, true, false, a Symbol or a number: the value, which cannot be unfrozen */
+  if ((!strcmp(name, "dup") || !strcmp(name, "clone")) &&
+      (r.tag == SP_TAG_NIL || r.tag == SP_TAG_BOOL || r.tag == SP_TAG_SYM || r.tag == SP_TAG_FLT || r.tag == SP_TAG_INT ||
+       r.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(r) || fx_is_complex(r))) {
+    const int kw = argc > 0 && name[0] == 'c' && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash;
+    if (argc > kw) fx_arity_error(argc - kw, 0, 0, 0);
+    sp_RbVal fz = kw ? fx_clone_kwargs(argv[0]) : sp_box_nil();
+    if (fz.tag == SP_TAG_BOOL && !fz.v.b)
+      sp_raise_cls("ArgumentError", sp_sprintf("can't unfreeze %s", fx_class_of(r)->name));
+    *out = r;
+    return 1;
+  }
   /* a dup or clone of an object of the program takes no argument, but the keywords of clone */
   if (argc > 0 && (!strcmp(name, "dup") || !strcmp(name, "clone")) && fx_is_fx_object(r) && !fx_is_native_obj(r) &&
       !(argc == 1 && name[0] == 'c' && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash))
