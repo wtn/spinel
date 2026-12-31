@@ -36570,6 +36570,70 @@ static void ple_free(void) {
   free(ple_escaped); ple_escaped = NULL;
   ple_nt = NULL; ple_ntc = -1;
 }
+/* `x[a]` runs a Proc held where it may be boxed, and no `.call` site types that call: the literal leaves. The names
+   of the globals and ivars with a write of something else than a proc literal or nil, sorted */
+static int ple_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+/* (a local that copies a global or an ivar, straight or through other locals: `x = $h; y = x; y[a]`. Each local
+   of the chain is read once) */
+static int ple_local_of_holder(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  Scope *sc = comp_scope_of(c, r);
+  const char **seen = NULL;
+  int n = 0, cap = 0, found = 0;
+  SP_VEC_ENSURE(seen, cap, 1, 8);
+  seen[n++] = nt_str(nt, r, "name");
+  for (int i = 0; i < n && !found; i++)
+    for (int w = seen[i] ? an_local_writes_named_first(c, seen[i]) : -1; w >= 0; w = an_local_writes_named_next(w)) {
+      int v = nt_ref(nt, w, "value");
+      NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
+      if (comp_scope_of(c, w) != sc) continue;
+      if (vk == NK_GlobalVariableReadNode || vk == NK_InstanceVariableReadNode) { found = 1; break; }
+      const char *from = vk == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
+      int k = 0;
+      while (from && k < n && !(seen[k] && sp_streq(seen[k], from))) k++;
+      if (!from || k < n) continue;
+      SP_VEC_ENSURE(seen, cap, n + 1, 8);
+      seen[n++] = from;
+    }
+  free(seen);
+  return found;
+}
+static void ple_mark_indexed_recv(Compiler *c, int recv, const char **mixed, int n) {
+  int r = nt_paren_single(c->nt, recv);
+  NodeKind rk = r >= 0 ? nt_kind(c->nt, r) : NK_NONE;
+  if (rk == NK_GlobalVariableReadNode || rk == NK_InstanceVariableReadNode) {
+    const char *rn = key_name(c, r);
+    if (rk == NK_GlobalVariableReadNode && rn) rn = ple_global_name(c, rn);
+    if (rn && n && bsearch(&rn, mixed, (size_t)n, sizeof *mixed, ple_name_cmp)) ple_mark_escaped(c, r);
+  }
+  else if (rk == NK_LocalVariableReadNode && ple_local_of_holder(c, r)) ple_mark_escaped(c, r);
+}
+static void ple_mark_indexed(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  const char **mixed = NULL;
+  int n = 0, cap = 0;
+  /* (each kind of write: a target of a multiple assignment holds what is not seen here) */
+  static const NodeKind wk[] = {
+    NK_GlobalVariableWriteNode, NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode, NK_GlobalVariableTargetNode,
+    NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode, NK_InstanceVariableTargetNode,
+  };
+  for (int k = 0; k < 8; k++)
+    NT_FOREACH_KIND(nt, wk[k], w) {
+      int v = nt_ref(nt, w, "value");
+      const char *wn = key_name(c, w);
+      if (!wn || (v >= 0 && (nt_kind(nt, v) == NK_NilNode || is_proc_create(c, v)))) continue;
+      SP_VEC_ENSURE(mixed, cap, n + 1, 16);
+      mixed[n++] = k >= 4 ? wn : ple_global_name(c, wn);
+    }
+  if (n) qsort(mixed, (size_t)n, sizeof *mixed, ple_name_cmp);
+  for (int id = an_calls_named_first(c, "[]"); id >= 0; id = an_calls_named_next(id))
+    if (nt_kind(nt, id) == NK_CallNode) ple_mark_indexed_recv(c, nt_ref(nt, id, "receiver"), mixed, n);
+  /* (`x[a] ||= v`, `&&=` and `+=` read x[a] too) */
+  static const NodeKind ik[] = { NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode };
+  for (int k = 0; k < 3; k++)
+    NT_FOREACH_KIND(nt, ik[k], id) ple_mark_indexed_recv(c, nt_ref(nt, id, "receiver"), mixed, n);
+  free(mixed);
+}
 static void ple_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count;
@@ -36646,6 +36710,7 @@ static void ple_build(Compiler *c) {
     NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
     if (rk == NK_OrNode || rk == NK_AndNode || rk == NK_IfNode || rk == NK_UnlessNode || rk == NK_CaseNode) ple_mark_escaped(c, r);
   }
+  ple_mark_indexed(c);
   /* (nor the one of a global that has an alias, read by one name and written by the other) */
   if (c->ngvar_aliases)
     NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, id)
