@@ -398,5 +398,6 @@ SP_NORETURN void sp_throw(const char *tag, int kind, sp_RbVal val);
 SP_NOINLINE SP_COLD void sp_brk_stack_init(size_t cap);
 SP_NORETURN void sp_brk_throw(sp_int serial, sp_RbVal v);
 SP_NORETURN void sp_proc_return(sp_int id, sp_RbVal v);
+SP_NORETURN void sp_proc_top_return(sp_bool at_root, sp_RbVal v);
 
 #endif

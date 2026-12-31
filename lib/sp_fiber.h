@@ -100,6 +100,7 @@ extern SP_TLS unsigned char sp_main_asking_name;
    the single-threaded build the root is a shared static and these are inert. */
 void      sp_fiber_worker_init(void);
 sp_Fiber *sp_fiber_worker_root(void);
+sp_bool   sp_fiber_at_root(void);
 /* Switch from a green thread back to the fiber that ran it, without the
    checks Fiber#transfer makes (that fiber may be one the main thread resumed). */
 void      sp_fiber_sched_switch(sp_Fiber *f);
