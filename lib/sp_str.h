@@ -315,6 +315,8 @@ const char *sp_str_scrub(const char *s, const char *repl);
 const char *sp_str_scrub_utf8(const char *s, const char *repl);
 sp_int sp_str_scrub_bad(const char *s, sp_int bl, sp_int from, sp_int *len);
 const char *sp_str_scrub_repl(const char *r);
+sp_int sp_str_scrub_bad_as(const char *s, sp_int bl, sp_int from, sp_int *len, int usascii);
+const char *sp_str_scrub_repl_as(const char *r, int usascii);
 const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src, sp_RbVal invalid, sp_RbVal undef, sp_RbVal replace);
 const char *sp_str_encode_dflt(const char *s);
 int sp_enc_newline_mode(sp_RbVal nl, sp_RbVal univ, sp_RbVal crlf, sp_RbVal cr, sp_RbVal lf);

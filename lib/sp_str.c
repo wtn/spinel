@@ -2905,11 +2905,54 @@ const char *sp_str_scrub_repl(const char *r) {
     sp_raise_cls("ArgumentError", sp_sprintf("replacement must be valid byte sequence '%s'", sp_str_inspect(r)));
   return r;
 }
+/* ...of a US-ASCII receiver (usascii), where each byte above 0x7F is an
+   invalid sequence of its own */
+sp_int sp_str_scrub_bad_as(const char *s, sp_int bl, sp_int from, sp_int *len, int usascii) {
+  if (!usascii) return sp_str_scrub_bad(s, bl, from, len);
+  sp_int i = from;
+  while (i < bl && (unsigned char)s[i] < 0x80) i++;
+  *len = i < bl;
+  return i;
+}
+/* ...and its replacement, which has to be ASCII besides valid */
+const char *sp_str_scrub_repl_as(const char *r, int usascii) {
+  if (!usascii) return sp_str_scrub_repl(r);
+  sp_int len, bl = (sp_int)sp_str_byte_len(r);
+  int high = sp_str_scrub_bad_as(r, bl, 0, &len, 1) < bl, bin = sp_str_is_binary(r);
+  if (high && sp_str_ascii_name(r))
+    sp_raise_cls("ArgumentError", sp_sprintf("replacement must be valid byte sequence '%s'", sp_str_inspect(r)));
+  if (!bin) sp_str_scrub_repl(r);
+  if (high)
+    sp_raise_cls("Encoding::CompatibilityError",
+                 sp_sprintf("incompatible character encodings: US-ASCII and %s", bin ? "BINARY (ASCII-8BIT)" : "UTF-8"));
+  return r;
+}
+/* a US-ASCII receiver's scrub, US-ASCII too: "?" is its own replacement */
+static const char *sp_str_scrub_usascii(const char *s, const char *repl) {
+  SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(repl);
+  sp_int len, bl = (sp_int)sp_str_byte_len(s), bad = 0;
+  for (sp_int i = 0; i < bl; i++) bad += (unsigned char)s[i] >= 0x80;
+  if (!bad) return sp_str_dup(s);
+  if (repl) sp_str_scrub_repl_as(repl, 1);
+  const char *r = repl ? repl : "?";
+  size_t rlen = repl ? sp_str_byte_len(repl) : 1;
+  char *res = sp_str_alloc((size_t)(bl - bad) + (size_t)bad * rlen), *out = res;
+  for (sp_int i = 0; i < bl; ) {
+    sp_int at = sp_str_scrub_bad_as(s, bl, i, &len, 1);
+    memcpy(out, s + i, (size_t)(at - i)); out += at - i;
+    if (at < bl) { memcpy(out, r, rlen); out += rlen; }
+    i = at + len;
+  }
+  sp_str_mark_ascii7(res);
+  sp_str_born_owner(res)->ascii_name = 1;
+  return res;
+}
 /* String#scrub: an ASCII-8BIT receiver has no invalid sequence, so CRuby
    answers a copy of it, still ASCII-8BIT, without looking at the
    replacement; any other receiver is walked as UTF-8 (sp_str_scrub_utf8). */
 const char *sp_str_scrub(const char *s, const char *repl) {
   if (s && sp_str_is_binary(s)) return sp_str_dup(s);
+  if (s && sp_str_ascii_name(s)) return sp_str_scrub_usascii(s, repl);
   return sp_str_scrub_utf8(s, repl);
 }
 /* each invalid UTF-8 sequence (sp_str_scrub_bad) is replaced; a NULL
