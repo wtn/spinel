@@ -41,6 +41,14 @@ static long fx_marshal_slots(const FxClass *c, const FxObject *o) {
   return n < c->nivars ? n : c->nivars;
 }
 
+/* An object with an ivar of the compiler's namespace has a state that no
+   dump holds, as in a program that spinel compiles. */
+static void fx_marshal_no_private(const FxClass *c, const FxObject *o) {
+  for (long i = 0; i < fx_marshal_slots(c, o); i++)
+    if (!fx_ivar_gone(o->iv->data[i]) && fx_ivar_private(c->ivars[i]))
+      sp_raise_cls("TypeError", "no marshal_dump is defined for this object");
+}
+
 /* Whether sym is one of the internal representation ivars of packages/set. */
 static int fx_set_internal_ivar(sp_sym sym) {
   const char *s = sp_sym_to_s(sym);
@@ -53,6 +61,7 @@ static int fx_set_internal_ivar(sp_sym sym) {
    wrapped in `I` when the Set carries additional user instance variables. */
 static void fx_marshal_set_dump(sp_mar_buf *b, const FxClass *c, sp_RbVal self, const FxObject *o) {
   SP_GC_ROOT_RBVAL(self);
+  fx_marshal_no_private(c, o);
   sp_RbVal data = fx_ivar_get(self, sp_sym_intern("@data"));
   SP_GC_ROOT_RBVAL(data);
   sp_RbVal ident = fx_ivar_get(self, sp_sym_intern("@ident"));
@@ -135,6 +144,7 @@ static int fx_marshal_set_load(sp_RbVal into, const sp_PolyArray *a) {
 }
 
 static long fx_marshal_nivars(const FxClass *c, const FxObject *o) {
+  fx_marshal_no_private(c, o);
   long n = 0;
   for (long i = 0; i < fx_marshal_slots(c, o); i++) n += !fx_ivar_gone(o->iv->data[i]);
   return n;
@@ -206,6 +216,9 @@ static void fx_marshal_exc(sp_mar_buf *b, const FxClass *c, sp_RbVal v) {
   sp_Exception *e = (sp_Exception *)v.v.p;
   sp_RbVal f = sp_box_nil();
   sp_SymPolyHash *table = sp_ivtbl_get(e);
+  /* (the pairs leave out the names of the compiler's namespace) */
+  for (sp_int i = 0; table && i < SP_HLEN(table); i++)
+    if (fx_ivar_private(table->order[i])) sp_raise_cls("TypeError", "no marshal_dump is defined for this object");
   sp_PolyArray *pairs = table ? sp_bivar_tbl_pairs(table) : NULL;
   SP_GC_ROOT(pairs);
   long n = pairs ? (long)(pairs->len / 3) : 0;
@@ -308,6 +321,7 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
   const FxClass *rk = fx_record_of(c);
   if (rk) {
     /* a Struct or Data: `S`, the class, and the name and value of each member */
+    fx_marshal_no_private(c, (const FxObject *)p);
     sp_mar_b(b, 'S');
     sp_mar_sym(b, c->name);
     sp_mar_long(b, rk->nmembers);

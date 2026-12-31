@@ -802,7 +802,11 @@ work that each call does again on each run:
   Symbol). A slot never moves, so an entry stays right: a slot that
   `remove_instance_variable` took, or that a write to a later slot passed
   over, holds a nil marked gone (`FX_IVAR_GONE`), which a read shows as
-  nil and the lists, inspect and Marshal pass over.
+  nil and the lists, inspect and Marshal pass over. An ivar `@__sp_...`
+  is of the namespace of the compiler, as in a program that spinel
+  compiles: `fx_sym` gives it a name that no Symbol of a script has, the
+  lists and inspect leave it out, a copy keeps it, and `Marshal.dump`
+  raises TypeError for an object that has one.
 - **Jumps.** After each evaluation, the caller reads `L.ctl` in memory to
   see a pending `return`, `break` or `next`.
 

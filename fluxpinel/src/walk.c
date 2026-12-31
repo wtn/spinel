@@ -105,7 +105,9 @@ static void fx_gap(const char *what) {
 
 /* The Symbol of each constant id of L.pool, plus 1 (0: not interned yet).
    Every file shares the pool, so one table serves them all. It grows when
-   a file adds constants. */
+   a file adds constants. An ivar `@__sp_...` is kept under the name that
+   the compiler gives it (an_private_ivar_names), which reflection cannot
+   write and the lists leave out (fx_ivar_listed). */
 static struct {
   sp_sym *syms;
   size_t cap;
@@ -120,7 +122,19 @@ static SP_NOINLINE sp_sym fx_sym_slow(pm_constant_id_t id) {
     fx_sym_cache.cap = cap;
   }
   const pm_constant_t *c = pm_constant_pool_id_to_constant(&L.pool, id);
-  sp_sym s = fx_sym_intern_n((const char *)c->start, c->length);
+  sp_sym s;
+  if (c->length >= 6 && !memcmp(c->start, "@__sp_", 6)) {
+    /* only an ivar node has such a name; a Symbol of the program has the plain text */
+    char *n = malloc(c->length + 1);
+    if (!n) sp_oom_die();
+    n[0] = '@';
+    n[1] = SP_INSP_PRIVATE_MARK;
+    memcpy(n + 2, c->start + 1, c->length - 1);
+    s = fx_sym_intern_n(n, c->length + 1);
+    free(n);
+  } else {
+    s = fx_sym_intern_n((const char *)c->start, c->length);
+  }
   fx_sym_cache.syms[id] = s + 1;
   return s;
 }

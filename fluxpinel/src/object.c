@@ -3583,6 +3583,14 @@ static struct {
   int slot;
 } fx_icache[FX_ICACHE_SIZE];
 
+/* Whether name is an ivar of the compiler's namespace (fx_sym_slow). */
+static int fx_ivar_private(sp_sym name) {
+  const char *n = sp_sym_to_s(name);
+  return n[0] == '@' && n[1] == SP_INSP_PRIVATE_MARK;
+}
+/* Whether the lists show the slot name: a member of a Struct has no @. */
+static int fx_ivar_listed(sp_sym name) { return sp_sym_to_s(name)[0] == '@' && !fx_ivar_private(name); }
+
 static int fx_ivar_slot(FxClass *c, sp_sym name, int create) {
   size_t h = (((uintptr_t)c >> 4) ^ ((size_t)name * 2654435761u)) & (FX_ICACHE_SIZE - 1);
   if (fx_icache[h].c == c && fx_icache[h].name == name) return fx_icache[h].slot;
@@ -3692,6 +3700,7 @@ static sp_RbVal fx_kernel_ivars(const sp_insp_cls *d, sp_RbVal self) {
   for (int k = 0; k < n; k++) {
     const sp_insp_iv *v = &d->ivs[ix[k]];
     if (d->any1 && !d->ranked && !sp_insp_set(v, o)) continue;
+    if (sp_insp_pool[v->name + 1] == SP_INSP_PRIVATE_MARK) continue;
     sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(sp_insp_pool + v->name)));
   }
   /* the ivars with no field come after the fields */
@@ -3768,7 +3777,7 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
     }
 #endif
     sp_raise_cls("NotImplementedError",
-                 sp_sprintf("the interpreter does not write %s of a native %s", sp_sym_to_s(name),
+                 sp_sprintf("the interpreter does not write @%s of a native %s", sp_sym_to_s(name) + 1 + fx_ivar_private(name),
                             sp_poly_class_name(self)));
   }
 #endif
@@ -4100,7 +4109,7 @@ static const char *fx_default_inspect(int cls_id, void *p) {
   for (int j = 0; o->iv && j < n; j++) {
     int i = o->iv_order ? (j < o->iv_order->len ? (int)o->iv_order->data[o->iv_order->start + j] : -1) : j;
     if (i < 0 || i >= c->nivars || i >= o->iv->len) continue;
-    if (fx_ivar_gone(o->iv->data[i]) || sp_sym_to_s(c->ivars[i])[0] != '@') continue;
+    if (fx_ivar_gone(o->iv->data[i]) || !fx_ivar_listed(c->ivars[i])) continue;
     if (only && !fx_ivar_names_has(only, c->ivars[i])) continue;
     sp_String_append(out, first ? " " : ", ");
     sp_String_append(out, sp_sym_to_s(c->ivars[i]));
@@ -5198,12 +5207,12 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
           for (sp_int j = 0; j < o->iv_order->len; j++) {
             int i = (int)o->iv_order->data[o->iv_order->start + j];
             if (i >= 0 && i < c->nivars && i < o->iv->len &&
-                sp_sym_to_s(c->ivars[i])[0] == '@' && !fx_ivar_gone(o->iv->data[i]))
+                fx_ivar_listed(c->ivars[i]) && !fx_ivar_gone(o->iv->data[i]))
               sp_PolyArray_push(a, sp_box_sym(c->ivars[i]));
           }
         } else {
           for (int i = 0; o->iv && i < c->nivars && i < o->iv->len; i++)
-            if (sp_sym_to_s(c->ivars[i])[0] == '@' && !fx_ivar_gone(o->iv->data[i]))
+            if (fx_ivar_listed(c->ivars[i]) && !fx_ivar_gone(o->iv->data[i]))
               sp_PolyArray_push(a, sp_box_sym(c->ivars[i]));
         }
       }
@@ -5829,7 +5838,8 @@ static void fx_copy_added(sp_RbVal dv, const FxMethodTable *t) {
   }
 }
 
-/* Copy instance variables from src to dst (both class or module values). */
+/* Copy instance variables from src to dst (both class or module values, or
+   both exceptions: the holders of the two have the same slots). */
 static void fx_copy_class_ivars(sp_RbVal src, sp_RbVal dst) {
   sp_RbVal from = fx_ivar_holder(src);
   SP_GC_ROOT_RBVAL(from);
@@ -6000,16 +6010,7 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
   sp_RbVal sgv = fx_class_box(sg), dgv = fx_class_box(dg);
   SP_GC_ROOT_RBVAL(sgv);
   SP_GC_ROOT_RBVAL(dgv);
-  sp_RbVal names = fx_send(sgv, "instance_variables", 0, NULL);
-  SP_GC_ROOT_RBVAL(names);
-  if (sp_poly_is_array_kind(names.cls_id)) {
-    sp_PolyArray *na = sp_poly_to_poly_array(names);
-    for (sp_int i = 0; i < na->len; i++) {
-      sp_RbVal kv[2] = { na->data[i], sp_box_nil() };
-      kv[1] = fx_send(sgv, "instance_variable_get", 1, kv);
-      fx_send(dgv, "instance_variable_set", 2, kv);
-    }
-  }
+  fx_copy_class_ivars(sgv, dgv);
   fx_methods_gen++;
 }
 

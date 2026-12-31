@@ -1,0 +1,44 @@
+[:@a, :@b]
+3
+"instance-variable"
+#<Box:X @a=1, @b=2>
+[#<Box:X @a=1, @b=2>]
+nil
+false
+nil
+NameError: instance variable @__sp_x not defined
+3
+4
+5
+nil
+[8, 9]
+8
+[:@a, :@b, :@c]
+4
+:own
+[:@a, :@b, :@c, :@__sp_x]
+#<Box:X @a=1, @b=2, @c=9, @__sp_x=:own>
+:own
+4
+[:@a, :@b, :@c]
+4
+10
+4
+[:@a, :@b, :@c]
+[:@a, :@b, :@c]
+FrozenError: can't modify frozen Box: #<Box:X @a=1, @b=2, @c=9>
+4
+4
+true
+FrozenError: can't modify frozen Box: #<Box:X @a=1, @b=2, @c=9>
+TypeError: no marshal_dump is defined for this object
+nil
+4
+6
+4
+[:@a, :@b, :@__sp_x]
+[:@a, :@b, :@__sp_x, :@copied]
+4
+#<Sub:X @a=1, @b=2, @__sp_x=6, @copied=4>
+false
+true
