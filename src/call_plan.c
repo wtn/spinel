@@ -31910,15 +31910,34 @@ static int cplan_builtin_mixin_cond_gap(Compiler *c, int id) {
   }
   return 0;
 }
-/* Is the value of call id read, as the last statement of a literal block or of parentheses that stand in an expression
-   (a block sent to `instance_eval` is lowered to those)? */
+/* a node whose value is that of the statements it holds */
+static int dsm_arm_holder(NodeKind k) {
+  return k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode || k == NK_CaseNode || k == NK_WhenNode ||
+         k == NK_BeginNode || k == NK_RescueNode;
+}
+/* Is the value of call id read: is it an operand, or the last statement of a literal block, of parentheses or of a
+   conditional's or a begin's arm whose value is (a block sent to `instance_eval` is lowered to parentheses)? */
 static int dsm_value_read(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
-  int st = par[id], in = st >= 0 && nt_kind(c->nt, st) == NK_StatementsNode ? par[st] : -1, n = 0;
-  const int *body = in >= 0 ? nt_arr(c->nt, st, "body", &n) : NULL;
-  if (n < 1 || body[n - 1] != id) return 0;
-  if (nt_kind(c->nt, in) == NK_ParenthesesNode) return par[in] >= 0 && nt_kind(c->nt, par[in]) != NK_StatementsNode;
-  return nt_kind(c->nt, in) == NK_BlockNode && !an_value_dropped(c, par, id);
+  for (int at = id, st; ; at = st) {
+    int n = 0;
+    st = par[at];
+    if (st < 0) return 0;
+    NodeKind k = nt_kind(nt, st);
+    if (k != NK_StatementsNode && at == id) return 1;
+    if (k == NK_StatementsNode) {
+      const int *body = nt_arr(nt, st, "body", &n);
+      int in = par[st];
+      if (n < 1 || body[n - 1] != at || in < 0) return 0;
+      if (nt_kind(nt, in) == NK_ParenthesesNode) return par[in] >= 0 && nt_kind(nt, par[in]) != NK_StatementsNode;
+      if (nt_kind(nt, in) == NK_BlockNode) return !an_value_dropped(c, par, id);
+      if (nt_kind(nt, in) == NK_EmbeddedStatementsNode) return 1;
+      if (!dsm_arm_holder(nt_kind(nt, in))) return 0;
+      st = in;
+    }
+    else if (!dsm_arm_holder(k)) return 1;
+  }
 }
 /* in the order codegen meets them: the prepasses, then the emitters */
 static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, size_t cap) {
@@ -32096,12 +32115,14 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
       TyKind crt = crecv >= 0 ? comp_ntype(c, crecv) : TY_UNKNOWN;
       /* (a top-level one that runs the program's own definer is a call
          like any other there, and is refused as one: emit_stmt) */
-      int handled = an_dsm_call_runs_own(c, id) || dsm_value_read(c, id) ? 0 :
+      int handled = an_dsm_call_runs_own(c, id) ? 0 : cplan_singleton_edit_resolved(c, id) ? 1 : dsm_value_read(c, id) ? 0 :
                     crecv < 0 || crk == NK_SelfNode ||
                     nt_is_static_const_ref(c->nt, crecv) ||
-                    (crt == TY_CLASS && crk != NK_ConstantPathNode) ||
-                    cplan_singleton_edit_resolved(c, id);
+                    (crt == TY_CLASS && crk != NK_ConstantPathNode);
+      /* (a body the method is handed has its own refusal: reject_define_method_runtime_block) */
+      const char *handed = handled ? NULL : define_method_param_body_refusal(c, id);
       if (handled) why = NULL;
+      else if (handed) why = handed;
     }
     if (why) { cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE, why, buf, cap); return; }
   }

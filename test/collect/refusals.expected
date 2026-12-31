@@ -3758,6 +3758,18 @@ spinel: 1 refusal, nothing written
 == test/reject/define_method_unread_name_in_body_call.rb [promote] rc=1
 spinel: test/reject/define_method_unread_name_in_body_call.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/define_singleton_method_arm_value.rb [default] rc=1
+spinel: test/reject/define_singleton_method_arm_value.rb:5: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_singleton_method_arm_value.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_arm_value.rb:5: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_singleton_method_as_condition.rb [default] rc=1
+spinel: test/reject/define_singleton_method_as_condition.rb:3: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_singleton_method_as_condition.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_as_condition.rb:3: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/define_singleton_method_extended_memo_added_hook.rb [default] rc=1
 spinel: test/reject/define_singleton_method_extended_memo_added_hook.rb:7: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
 == test/reject/define_singleton_method_extended_memo_added_hook.rb [promote] rc=1
@@ -3806,6 +3818,10 @@ spinel: test/reject/define_singleton_method_extended_memo_super.rb:7: Module#def
 spinel: test/reject/define_singleton_method_extended_replaces_itself.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
 == test/reject/define_singleton_method_extended_replaces_itself.rb [promote] rc=1
 spinel: test/reject/define_singleton_method_extended_replaces_itself.rb:8: Module#define_singleton_method that replaces the module method it stands in is supported only where its block reads that method's locals and every copy of the method is a public one an extend makes on a class's or module's singleton, which the program does not list, copy, remove or redefine (see docs/limitations.md)
+== test/reject/define_singleton_method_handed_object.rb [default] rc=1
+spinel: test/reject/define_singleton_method_handed_object.rb:4: Module#define_method with a block or Proc the method is handed (`&block`, a parameter) is not supported: the defined method's body is the caller's block, known only at run time. Pass a block literal to define_method instead
+== test/reject/define_singleton_method_handed_object.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_handed_object.rb:4: Module#define_method with a block or Proc the method is handed (`&block`, a parameter) is not supported: the defined method's body is the caller's block, known only at run time. Pass a block literal to define_method instead
 == test/reject/define_singleton_method_inherited_env_removed.rb [default] rc=1
 spinel: test/reject/define_singleton_method_inherited_env_removed.rb:7: Module#define_singleton_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/define_singleton_method_inherited_env_removed.rb [promote] rc=1
@@ -3816,11 +3832,29 @@ spinel: 1 refusal, nothing written
 == test/reject/define_singleton_method_installs_definer_on_main.rb [promote] rc=1
 spinel: test/reject/define_singleton_method_installs_definer_on_main.rb:6: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/define_singleton_method_interpolated.rb [default] rc=1
+spinel: test/reject/define_singleton_method_interpolated.rb:5: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_singleton_method_interpolated.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_interpolated.rb:5: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/define_singleton_method_override_calling_super.rb [default] rc=1
 spinel: test/reject/define_singleton_method_override_calling_super.rb:13: a call of the class method 'w' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/define_singleton_method_override_calling_super.rb [promote] rc=1
 spinel: test/reject/define_singleton_method_override_calling_super.rb:13: a call of the class method 'w' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
+spinel: 1 refusal, nothing written
+== test/reject/define_singleton_method_proc_cloned.rb [default] rc=1
+spinel: test/reject/define_singleton_method_proc_cloned.rb:7: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_singleton_method_proc_cloned.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_proc_cloned.rb:7: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_singleton_method_proc_eval_block.rb [default] rc=1
+spinel: test/reject/define_singleton_method_proc_eval_block.rb:5: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_singleton_method_proc_eval_block.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_proc_eval_block.rb:5: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/define_singleton_method_sent_eval_block.rb [default] rc=1
 spinel: test/reject/define_singleton_method_sent_eval_block.rb:8: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
