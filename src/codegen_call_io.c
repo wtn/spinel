@@ -2967,7 +2967,8 @@ int emit_op_io_for_fd(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   int kwh = nt_argv_kwh(nt, argv, argc);
-  int ac = kwh >= 0 ? kwh_lookup(nt, kwh, "autoclose") : -1;
+  ViewMark held = view_mark();
+  hold_ahead_of_kw_splat(c, kwh, argc, argv);
   buf_puts(b, "sp_io_for_fd(");
   emit_int_expr(c, argv[0], b);
   buf_puts(b, ", ");
@@ -2984,9 +2985,9 @@ int emit_op_io_for_fd(Compiler *c, const BopCtx *x, Buf *b) {
      (a fixed "r" made fdopen fail on a write-only fd, #4208) */
   else buf_puts(b, "\"\"");
   buf_puts(b, ", ");
-  if (ac >= 0) { buf_puts(b, "("); emit_expr(c, ac, b); buf_puts(b, ")"); }
-  else buf_puts(b, "1");
+  emit_autoclose_opt(c, kwh, b);
   buf_puts(b, ")");
+  view_unwind(held);
   return 1;
 }
 
