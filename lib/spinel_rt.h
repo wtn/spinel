@@ -1850,6 +1850,9 @@ static inline sp_bool sp_PolyArray_one_truthy(const sp_PolyArray *a) {
 uint32_t sp_re_opts_from_str(const char *s);
 
 void sp_re_new_kw_check(sp_RbVal opts);
+/* Regexp.timeout and .timeout=, kept for the getter */
+sp_RbVal sp_re_timeout(void);
+sp_RbVal sp_re_set_timeout(sp_RbVal a);
 void sp_re_new_kw_names(sp_RbVal opts);
 static SP_O0_INLINE uint32_t sp_re_opts_from_poly(sp_RbVal v) {
   if (v.tag == SP_TAG_INT) return sp_re_opts_to_flags(v.v.i);
