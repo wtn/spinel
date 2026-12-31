@@ -1856,6 +1856,15 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       FX_YIELD(*out = sp_Fiber_yield(v));
       return 1;
     }
+    /* the Proc of the method yield, as in CRuby */
+    if (FX_IS("to_proc")) {
+      if (argc) fx_arity_error(argc, 0, 0, 0);
+      sp_RbVal m = sp_box_sym(sp_sym_intern("yield"));
+      m = fx_send(r, "method", 1, &m);
+      SP_GC_ROOT_RBVAL(m);
+      *out = L.ctl == FX_CTL_NONE ? fx_send(m, "to_proc", 0, NULL) : sp_box_nil();
+      return 1;
+    }
     return 0;
   default:
     return 0;
