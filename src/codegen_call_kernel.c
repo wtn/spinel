@@ -1140,6 +1140,9 @@ int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
      admits (a send's, cplan_send_kernel_fn, on a receiver with Kernel):
      inference reads the same answer, so the two never disagree. */
   if (argc != 0 || !comp_bare_gets_is_argf(c, id, cplan_send_kernel_fn(c, id))) return 0;
+  /* (a call typed by a subclass's own method of the name is not) */
+  TyKind rt = repr_as_ty(c, id);
+  if (rt != TY_STRING && rt != TY_POLY) return 0;
   switch (op) {
   case KIN_GETS:
     buf_puts(b, "sp_argf_gets()");

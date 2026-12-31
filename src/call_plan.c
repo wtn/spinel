@@ -24173,6 +24173,23 @@ KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc
   return kernel_reach(c, id, 1);
 }
 /* See call_plan.h. */
+int cplan_kernel_on_each_self(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  int iec = ie_class_of(c, id);
+  KernelFn f = cplan_kernel_fn(c, id, nm, iec, -1);
+  if (f != KF_HELD) return f == KF_ALL;
+  /* (a class self, which kernel_reach holds) */
+  const Scope *s = comp_scope_of(c, id);
+  int self = cplan_bare_self_at(c, id, iec, -1), k = bare_self_class_side(self);
+  if (k < 0 || iec >= 0 || !s || ie_rebound_node(c, id) || cplan_block_self_call(c, id) >= 0 || ct_block_self_call(c, id) >= 0) return 0;
+  int sel[64] = { self }, n = 1;
+  if (s->name && (s->is_module_function || !s->is_cmethod || s->class_id != k)) return 0;
+  if (s->name && !comp_class_is_module(c, &c->classes[k])) n = bare_selves_of(c, k, 1, (int)(s - c->scopes), sel, 64);
+  for (int i = 0; i < n; i++)
+    if (kernel_block_given_self(c, id, sel[i], nm) != KF_ALL) return 0;
+  return n > 0;
+}
+/* See call_plan.h. */
 int cplan_kernel_output_reaches(Compiler *c, int id, const char *name, int iec, int emc) {
   if (cplan_kernel_owned(c, id, iec, emc)) return 0;
   if (cplan_kernel_undef_at(c, id, iec, emc)) return 0;

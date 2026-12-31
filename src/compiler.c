@@ -8295,9 +8295,26 @@ int comp_kind_next(const Compiler *c, int id) {
    whole node table (a required package's source too), so it is asked once per
    version of the table and again when the table grows: BGS_OWN for the
    program's own gets, BGS_LAST for its $_, BGS_BLANK for a BasicObject
-   named. A call that is Kernel's whatever self is (`Kernel.gets`, its
-   receiver dropped: kernel_recv) is asked for $_ alone. */
-enum { BGS_OWN = 1, BGS_BLANK = 2, BGS_LAST = 4 };
+   named, BGS_MADE for a method the owner may not see. A gets of the program's
+   own leaves the call ARGF's where the owner finds Kernel's on each self the
+   call runs with (cplan_kernel_on_each_self), unless BGS_MADE. A call that is
+   Kernel's whatever self is (`Kernel.gets`, its receiver dropped:
+   kernel_recv) is asked for $_ alone. */
+enum { BGS_OWN = 1, BGS_BLANK = 2, BGS_LAST = 4, BGS_MADE = 8 };
+/* Does call i define a method under a name it computes (`define_method(n)`),
+   which may be gets, or undefine one? */
+static int bare_gets_made(const NodeTable *nt, int i, const char *cn) {
+  static const char *const makers[] = { "define_method", "define_singleton_method", "alias_method", "attr_reader",
+    "attr_accessor", "attr", "undef_method", NULL };
+  int ac = 0;
+  const int *av = nt_call_args(nt, i, &ac);
+  if (!str_in(cn, makers) || ac < 1) return 0;
+  if (sp_streq(cn, "undef_method")) return 1;
+  int n = sp_streq(cn, "attr_reader") || sp_streq(cn, "attr_accessor") || sp_streq(cn, "attr") ? ac : 1;
+  for (int k = 0; k < n; k++)
+    if (nt_kind(nt, av[k]) != NK_SymbolNode && nt_kind(nt, av[k]) != NK_StringNode) return 1;
+  return 0;
+}
 static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
   int found = 0;
   for (int i = 0; i < nt->count; i++) {
@@ -8320,9 +8337,12 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
     else if (nt_is_const_ref_kind(ty_k)) {
       const char *cn = key_name(c, i);
       if (cn && sp_streq(cn, "BasicObject")) found |= BGS_BLANK;
+      /* (a Delegator gives its object a Kernel function's name first) */
+      if (cn && sp_streq(cn, "Delegator")) found |= BGS_MADE;
     }
     else if (ty_k == NK_CallNode) {
       const char *cn = nt_str(nt, i, "name");
+      if (cn && bare_gets_made(nt, i, cn)) found |= BGS_MADE;
       int ac; const int *av = nt_call_args(nt, i, &ac);
       int splats_only = 1;
       for (int k = 0; k < ac; k++)
@@ -8332,6 +8352,14 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
          Regexp reads it as `$_` does (desugar_gets_sets_lastline) */
       if (cn && sp_streq(cn, "print") && splats_only && ac > 0) found |= BGS_LAST;
       if (cn && sp_streq(cn, "~") && ac == 0 && nt_ref(nt, i, "receiver") < 0) found |= BGS_LAST;
+    }
+    if (ty_k == NK_UndefNode) {
+      int un = 0;
+      const int *us = nt_arr(nt, i, "names", &un);
+      for (int k = 0; k < un; k++) {
+        const char *u = nt_str(nt, us[k], "value");
+        if (!u || sp_streq(u, "gets") || sp_streq(u, "readline")) found |= BGS_MADE;
+      }
     }
     if (v && sp_streq(v, "gets")) found |= BGS_OWN;
     if (v && sp_streq(v, "print")) found |= BGS_LAST;
@@ -8358,7 +8386,8 @@ int comp_bare_gets_is_argf(Compiler *c, int id, int kernel_self) {
   int facts = bare_gets_facts(c);
   if (facts & BGS_LAST) return 0;
   if (nt_ref(c->nt, id, "receiver") < 0 && nt_int(c->nt, id, "kernel_recv", 0)) return 1;
-  return !(facts & BGS_OWN) && (kernel_self || !(facts & BGS_BLANK));
+  if (!(facts & BGS_OWN)) return kernel_self || !(facts & BGS_BLANK);
+  return !(facts & BGS_MADE) && cplan_kernel_on_each_self(c, id);
 }
 
 static int comp_method_index_direct(Compiler *c, const char *name);

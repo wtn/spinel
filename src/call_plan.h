@@ -3385,6 +3385,9 @@ int cplan_bare_kernel(Compiler *c, int id);
    A caller switches on the answer. */
 typedef enum { KF_NONE, KF_TOP, KF_MISS, KF_ALL, KF_SOME, KF_HELD } KernelFn;
 KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc);
+/* Does Kernel's function answer bare call id on each self it runs with, a class in its own method or body too? No
+   where the tree cannot list them. */
+int cplan_kernel_on_each_self(Compiler *c, int id);
 
 /* What `block_given?` call `id` (bare or `self.block_given?`, no arguments)
    answers with over the selves it may have in the current context (iec/emc),
