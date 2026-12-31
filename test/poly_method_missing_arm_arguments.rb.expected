@@ -1,0 +1,28 @@
+[:own, [nil]]
+[:own, [2.5]]
+UnboundMethod
+-1
+D
+:go
+[:own, [nil]]
+[[:own, [nil]], [:own, [1]]]
+[:mm, [nil]]
+[:mm, [2.5]]
+UnboundMethod
+-1
+B
+:go
+[:mm, [nil]]
+[[:mm, [nil]], [:mm, [1]]]
+[:top, [nil]]
+:hash
+Integer
+:go
+[:own, [2.5, nil]]
+[:own, ["s"]]
+[:own, [{a: 1}]]
+[:own, []]
+[:mm, [2.5, nil]]
+[:mm, ["s"]]
+[:mm, [{a: 1}]]
+[:mm, []]

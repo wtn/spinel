@@ -9720,6 +9720,26 @@ static void mrn_push(int **out, int *n, int *cap, int mn) {
   (*out)[(*n)++] = mn;
 }
 
+/* The nodes of a local's written value: the one it names, or the capture of
+   each arm where missing_poly_method_obj made a capture several. */
+static int append_written_nodes(Compiler *c, int v, int **out, int *n, int *cap) {
+  const NodeTable *nt = c->nt;
+  int mn = method_recv_node(c, v);
+  if (mn >= 0) { mrn_push(out, n, cap, mn); return 1; }
+  int arms = v >= 0 && nt_int(nt, v, "mm_arms", 0) ? nt_paren_single(nt, v) : -1;
+  while (arms >= 0 && nt_kind(nt, arms) == NK_IfNode) {
+    mn = method_recv_node(c, nt_ref(nt, arms, "statements"));
+    if (mn < 0) return 0;
+    mrn_push(out, n, cap, mn);
+    int rest = nt_ref(nt, nt_ref(nt, arms, "subsequent"), "statements"), cnt = 0;
+    const int *st = nt_arr(nt, rest, "body", &cnt);
+    arms = cnt == 1 ? st[0] : -1;
+  }
+  mn = method_recv_node(c, arms);
+  if (mn >= 0) mrn_push(out, n, cap, mn);
+  return mn >= 0;
+}
+
 /* A conversion can itself read a local with multiple Method writes.
    Append to one result across both levels. Return whether every value
    could be named, so an unknown source still gets dynamic evidence. */
@@ -9733,9 +9753,7 @@ static int append_method_nodes(Compiler *c, int recv, int **out, int *n, int *ca
   int start = *n, known = 1;
   for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
     if (comp_scope_of(c, w) != sc) continue;
-    int mn = method_recv_node(c, nt_ref(nt, w, "value"));
-    if (mn >= 0) mrn_push(out, n, cap, mn);
-    else known = 0;
+    known &= append_written_nodes(c, nt_ref(nt, w, "value"), out, n, cap);
   }
   return known && *n > start && !local_takes_unwritten_value(c, sc, vn);
 }
@@ -9765,6 +9783,13 @@ int method_recv_nodes(Compiler *c, int recv, int **out) {
   *out = NULL;
   append_method_nodes(c, recv, out, &n, &cap);
   return n;
+}
+
+/* Does method_recv_nodes name every Method recv may hold? */
+int method_recv_known(Compiler *c, int recv) {
+  int *nodes = NULL, n = 0, cap = 0, known = append_method_nodes(c, recv, &nodes, &n, &cap);
+  free(nodes);
+  return known;
 }
 
 static int unbound_capture_name(const char *name) {

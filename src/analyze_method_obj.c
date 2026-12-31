@@ -4317,15 +4317,19 @@ static int mm_capture_wrapper(Compiler *c, int id, int k, const char *sym, int s
    (a delegator beside the object it hands calls to): an instance of such a class takes the class's wrapper,
    anything else the capture as written, `recv.instance_of?(K) ? recv.method(:m) [K's wrapper] : ... :
    recv.method(:m)`. The receiver is read again, so one without a side effect only. The classes whose wrappers
-   they are, into ks (nh long); 0 where id stays as it is.
-   hooked: the nh classes that may be one (missing_hooked_classes). */
-static int missing_poly_method_classes(Compiler *c, int id, int recv, const char *sym, const int *hooked, int nh, int *ks) {
+   they are, into ks (nh long), of class top and those under it where the receiver is one of them (top >= 0); 0
+   where id stays as it is. hooked: the nh classes that may be one (missing_hooked_classes). */
+static int missing_poly_method_classes(Compiler *c, int id, int recv, const char *sym, int top, const int *hooked,
+                                       int nh, int *ks) {
   const NodeTable *nt = c->nt;
   int n = 0;
   if (recv < 0 || nt_int(nt, id, "mm_poly", 0) || nt_ref(nt, id, "block") >= 0 || subtree_has_side_effect(c, recv))
     return 0;
-  for (int i = 0; i < nh; i++)
-    if (!cls_fact_excludes(c, recv, hooked[i]) && cplan_capture_misses(c, id, hooked[i], sym)) ks[n++] = hooked[i];
+  for (int i = 0; i < nh; i++) {
+    int k = hooked[i];
+    if (top >= 0 ? k != top && !is_descendant(c, k, top) : cls_fact_excludes(c, recv, k)) continue;
+    if (cplan_capture_misses(c, id, k, sym, 1)) ks[n++] = k;
+  }
   return n;
 }
 /* The classes of the program whose instances answer a name they have no method of (cplan_class_hooked), into *out (the
@@ -4379,6 +4383,7 @@ static void missing_poly_method_obj(Compiler *c, int id, int recv, const int *ks
     }
   }
   sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
+  nt_node_set_int(nt, id, "mm_arms", 1);   /* (append_written_nodes) */
   nt_node_set_ref(nt, id, "body", te_stmts1(nt, rest));
   comp_stamp_scope_from(c, base, id);
   comp_grow_node_arrays(c);
@@ -4414,9 +4419,13 @@ int desugar_missing_method_obj(Compiler *c) {
     const int *av = call_args(nt, id, &an);
     const char *captured = an == 1 ? nt_str(nt, av[0], "bam_sym") : NULL;   /* (a Method wrapper's symbol names the builtin) */
     /* (a boxed receiver's: the builtin's wrapper, or the class's of the program that answers through method_missing) */
-    if (rt == TY_POLY && nh) {
+    /* (an object whose class does not miss the name for all of its
+       subclasses: the classes that do, each behind its test) */
+    int top = !captured && ty_is_object(rt) ? ty_object_class(rt) : -1;
+    if (top >= 0 && (is_builtin_reopen(c->classes[top].name) || cplan_capture_misses(c, id, top, sym, 0))) top = -1;
+    if ((rt == TY_POLY || top >= 0) && nh) {
       int *ks = sp_xmalloc(sizeof *ks * (size_t)nh);
-      int nk = missing_poly_method_classes(c, id, recv, captured ? captured : sym, hooked, nh, ks);
+      int nk = missing_poly_method_classes(c, id, recv, captured ? captured : sym, top, hooked, nh, ks);
       if (nk) {
         hits[nhits].id = id; hits[nhits].recv = recv; hits[nhits].sc = sc; hits[nhits].ks = ks; hits[nhits].nk = nk;
         hits[nhits++].sym = sp_xstrdup(captured ? captured : sym);
@@ -4432,7 +4441,7 @@ int desugar_missing_method_obj(Compiler *c) {
       int cls = ty_object_class(rt);
       if (cls >= 0 && !is_builtin_reopen(c->classes[cls].name)) k = cls;
     }
-    if (k < 0 || !cplan_capture_misses(c, id, k, sym)) continue;
+    if (k < 0 || !cplan_capture_misses(c, id, k, sym, 0)) continue;
     hits[nhits].id = id; hits[nhits].recv = recv; hits[nhits].k = k; hits[nhits].sc = sc; hits[nhits].nk = 0;
     hits[nhits++].sym = sp_xstrdup(sym);
   }

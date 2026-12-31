@@ -367,8 +367,9 @@ int cplan_capture_missing(Compiler *c, int id);
    def the record shows surely live where id runs (ct_met_version, in the
    call plan's frame)? 0 where the record cannot tell: the capture keeps
    its NameError. desugar_missing_method_obj makes the Method's methods
-   where it answers 1. */
-int cplan_capture_misses(Compiler *c, int id, int k, const char *sym);
+   where it answers 1. With exact set, the receiver is of k and no class
+   under it, so theirs do not count. */
+int cplan_capture_misses(Compiler *c, int id, int k, const char *sym, int exact);
 /* Do both hooks answer on class k's chain, as cplan_capture_misses asks of every class but a reopened String? */
 int cplan_class_hooked(Compiler *c, int k);
 /* Can the capture use BasicObject's default method_missing? */
