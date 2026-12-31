@@ -10772,6 +10772,17 @@ int class_builtin_parent(Compiler *c, int cid) {
   int k = class_chain_root(c, cid);
   return k >= 0 ? class_builtin_superclass(c, k) : -116;
 }
+/* The name of that builtin class, an exception class with no id (class_builtin_superclass_name) too; NULL for Object */
+const char *class_builtin_parent_name(Compiler *c, int cid) {
+  int k = class_chain_root(c, cid), id = class_builtin_parent(c, cid);
+  const char *exc = k >= 0 ? class_builtin_superclass_name(c, k) : NULL;
+  return exc ? exc : id != -116 ? builtin_class_name_of_id(id) : NULL;
+}
+/* Does that builtin class, or an ancestor of it, have instance method m, of any visibility? */
+int class_builtin_parent_has(Compiler *c, int cid, const char *m) {
+  const char *n = class_builtin_parent_name(c, cid);
+  return n ? builtin_name_has_instance_method(n, m) : builtin_id_has_instance_method(class_builtin_parent(c, cid), m);
+}
 
 int class_is_comparable(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses) return 0;

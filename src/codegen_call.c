@@ -12276,8 +12276,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
 /* Does the builtin class above class k's chain (KeyError for `class PKE < KeyError`) have qm as a public method?
    A `private :key` or an undef in k then hides it from k's values. */
 int class_builtin_ancestor_public(Compiler *c, int k, const char *qm) {
-  int bid = class_builtin_parent(c, k);
-  const char *bn = bid != -116 ? builtin_class_name_of_id(bid) : NULL;
+  const char *bn = class_builtin_parent_name(c, k);
   return bn && core_method_vis(bn, qm, 1, NULL) == 1;
 }
 int any_class_responds(Compiler *c, const char *qm) {

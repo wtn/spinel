@@ -2336,7 +2336,13 @@ int builtin_id_below_object_answers(int id, const char *m) {
    (`private :puts`, Kernel's)? An undefine on the way (Complex#floor) ends the lookup with none */
 int builtin_id_has_instance_method(int id, const char *m) {
   const BuiltinClass *r = builtin_class_by_id(id);
-  const BuiltinMethodTable *t = r && m ? bmt_find(r->name) : NULL;
+  return r && builtin_name_has_instance_method(r->name, m);
+}
+/* ...the same from the builtin class cls, one with no id too (Errno::ENOENT); an exception class with no
+   table (an errno another platform has) answers as the class above it */
+int builtin_name_has_instance_method(const char *cls, const char *m) {
+  const BuiltinMethodTable *t = NULL;
+  for (; cls && m && !(t = bmt_find(cls)); cls = builtin_priv_parent(cls)) ;
   unsigned must = bmt_loaded();
   return t && (t->flags & must) && bmt_ancestors_have(t, m, 0, must, 0, NULL, NULL) > 0;
 }

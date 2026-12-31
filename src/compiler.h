@@ -4011,6 +4011,8 @@ const char *class_ruby_name(Compiler *c, int ci);
 int        class_chain_root(Compiler *c, int cid);
 int        class_builtin_superclass(Compiler *c, int i);
 const char *class_builtin_superclass_name(Compiler *c, int i);
+const char *class_builtin_parent_name(Compiler *c, int cid);
+int        class_builtin_parent_has(Compiler *c, int cid, const char *m);
 int        class_builtin_parent(Compiler *c, int cid);
 int        class_is_comparable(Compiler *c, int cid);
 int        class_struct_kind(Compiler *c, int cid);

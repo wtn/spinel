@@ -6048,7 +6048,7 @@ static int elab_object_has_method_m(Compiler *c, int mod, const char *nm);
 /* See analyze.h. */
 int elab_module_has_method(Compiler *c, int mod, const char *nm) {
   if (!c->lrec || !nm || mod < 0 || mod >= c->nclasses) return 0;
-  return elab_object_has_method_m(c, mod, nm) || builtin_id_has_instance_method(class_builtin_parent(c, mod), nm);
+  return elab_object_has_method_m(c, mod, nm) || class_builtin_parent_has(c, mod, nm);
 }
 int elab_object_has_method(Compiler *c, const char *nm) { return !c->lrec || !c->lrec->recorded || elab_object_has_method_m(c, -1, nm); }
 static int elab_object_has_method_m(Compiler *c, int mod, const char *nm) {
@@ -6416,7 +6416,7 @@ static int lr_has_state(Compiler *c, int cls, int sg, const char *nm, LoadPoint 
   int after = nonbody && bs == 2 && lr_versions_after(c, cls, sg, nm, p);   /* (whatever the search says of a def that may not run) */
   if ((o != ELAB_NO && bs != -1 && !after) || !lr_chain_closed(c, cls)) return 0;
   if (nonbody && !after) return 0;   /* (an undef, a removal, one no point places: the program's own entries answer the name) */
-  if (sg ? cplan_class_builtin_has(c, cls, nm) : builtin_id_has_instance_method(class_builtin_parent(c, cls), nm)) return 1;
+  if (sg ? cplan_class_builtin_has(c, cls, nm) : class_builtin_parent_has(c, cls, nm)) return 1;
   /* (missing for sure where no method of the name is made anywhere, a method body's definer or another class's among them,
      or where every body's version of it first runs after the word) */
   return after || bs == -1 || !lr_named(c, nm) ? -1 : 0;
