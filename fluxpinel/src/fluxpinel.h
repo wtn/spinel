@@ -750,6 +750,7 @@ static int fx_defer_release(FxFrameStack *s);
 #define FX_YIELD(call) do { FxFrameStack *_ys = fx_fs(); const int _deferred = fx_defer_release(_ys); FX_SWITCH(call); if (_deferred) fx_defer_hold(_ys); } while (0)
 static sp_RbVal fx_exc_of_class(sp_RbVal klass, int argc, sp_RbVal *argv);
 static const char *fx_str_mut(sp_RbVal r, const char *name);   /* string.c */
+static int fx_str_scrub_any(const char *s);   /* string.c */
 static void fx_frame_tag(FxFrame *f, int kind, const FxMethod *m, const char *cls, const pm_node_t *body,
                          int singleton, int levels);
 
