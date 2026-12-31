@@ -1,0 +1,16 @@
+["unexpected return", 2]
+["unexpected return", :return, 1]
+["unexpected return", :return, 3]
+5
+6
+:kept
+["unexpected return", :return, [3, 2]]
+["unexpected return", :return, [4, 2]]
+["unexpected return", :return, [5, 2]]
+["unexpected return", :return, [6, 2]]
+7
+"from the ensure"
+inner
+outer
+first hook
+hook

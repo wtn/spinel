@@ -2238,6 +2238,7 @@ void (*sp_exit_check_ints_fn)(void) = NULL;
    with an exception its hooks can read. A program without hooks reaches its
    end allocating nothing for it. */
 static int sp_at_exit_armed = 0;
+static int sp_at_exit_begun = 0;   /* sp_at_exit_run has started: the top level is left */
 int sp_at_exit_is_armed(void) {
   return SP_ATOMIC_LOAD(&sp_at_exit_armed, __ATOMIC_ACQUIRE);
 }
@@ -3282,6 +3283,16 @@ SP_NORETURN void sp_proc_return(sp_int id, sp_RbVal v) {
   sp_exc_stage_val(v);   /* LocalJumpError#exit_value carries the returned value (#3024) */
   sp_raise_cls("LocalJumpError", "unexpected return");
 }
+/* A `return` in a Proc or a block written at the top level ends the script,
+   once the ensures on the way have run. It is CRuby's LocalJumpError where the
+   top level is not below: in a Fiber, another Thread (at_root 0) or an at_exit
+   hook. */
+SP_NORETURN void sp_proc_top_return(sp_bool at_root, sp_RbVal v) {
+  if (!at_root || sp_at_exit_begun) sp_proc_return(-1, v);
+  sp_unwind_kind = SP_UNWIND_EXIT; sp_unwind_exc_top = 0;
+  sp_unwind_resume();
+  SP_UNREACHABLE();
+}
 /* Push a handled exception. sp_rescue_sp grows with recursion *through* rescue
    bodies (the handler stays pushed across the recursive call it makes, unlike a
    begin frame which is popped first), so a fixed SP_EXC_STACK_MAX can be reached;
@@ -3651,6 +3662,7 @@ static int sp_at_exit_pop(sp_Proc **h) {
    is compiled once in the runtime archive; SP_COLD: it runs once, at exit,
    and cc optimizes it for size. */
 SP_COLD int sp_at_exit_run(int status) {
+  sp_at_exit_begun = 1;
   /* The hooks run at top level. A raise that reached here unhandled, or an exit
      from inside a walk, abandoned whatever walk it was inside; drop the frames
      it left, or the first hook to inspect or compare that same object is told

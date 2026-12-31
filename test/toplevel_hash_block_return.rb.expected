@@ -1,0 +1,7 @@
+read 1
+2
+:none
+read 2
+4
+read 3
+{1 => 2, 2 => 4}

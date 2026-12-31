@@ -1939,6 +1939,7 @@ void emit_rbs_checked_text_nil(Compiler *c, TyKind slot, const char *slotname,
 void emit_boxed_param_arg(Compiler *c, const LocalVar *p, Repr param, const char *pname, const char *boxed, Buf *out);
 int emit_boxed_param_root(Compiler *c, LocalVar *lv, const char *name, Buf *pb);
 void emit_proc_literal(Compiler *c, int create, Buf *b);
+int node_in_class_body(Compiler *c, int id);   /* a node of the top-level scope: does a class or module body hold it? */
 const char *proc_rest_name(Compiler *c, int create);
 int proc_post_count(Compiler *c, int create);
 int proc_opt_count(Compiler *c, int create);

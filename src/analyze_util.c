@@ -8227,6 +8227,15 @@ static NtWalkAction mark_hash_new_in_def_cb(const NodeTable *nt, int id, int dep
 static void mark_hash_new_in_def(const NodeTable *nt, int id, char *in_def) {
   nt_walk_preorder(nt, id, mark_hash_new_in_def_cb, in_def);
 }
+/* ...and the ones of the top level, in a block or a class body of it too: a
+   `return` there ends the script or raises, and needs no frame of a method. */
+static NtWalkAction mark_hash_new_at_top_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_LambdaNode) return NT_WALK_SKIP;
+  if (is_hash_new_block(nt, id)) ((char *)ud)[id] = 1;
+  return NT_WALK_CONTINUE;
+}
 static int hash_new_in_def(Compiler *c, int id) {
   static const Compiler *memo_c; static char *in_def; static int memo_n;
   const NodeTable *nt = c->nt;
@@ -8235,6 +8244,7 @@ static int hash_new_in_def(Compiler *c, int id) {
     memo_c = c; memo_n = nt->count;
     for (int d = 0; d < nt->count; d++)
       if (nt_kind(nt, d) == NK_DefNode) mark_hash_new_in_def(nt, nt_ref(nt, d, "body"), in_def);
+    for (int r = 0; r < nt_nroots(nt); r++) nt_walk_preorder(nt, nt_root(nt, r), mark_hash_new_at_top_cb, in_def);
   }
   return in_def[id];
 }
@@ -8251,9 +8261,9 @@ int hash_new_block_is_proc(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (!is_hash_new_block(nt, id)) return 0;
   int blk = nt_ref(nt, id, "block");
-  /* a `return` leaves the method that made the hash, which only a proc with
-     a home can do: in the bare function it ended the block. Taken where the
-     hash is made in the method's own frame. */
+  /* a `return` leaves the method that made the hash, or ends the script at
+     the top level, which only a proc can do: in the bare function it ended the
+     block. In a method, taken where the hash is made in its own frame. */
   if (hash_new_in_def(c, id) && hash_new_body_returns(c, nt_ref(nt, blk, "body"))) return 1;
   if (hash_new_body_breaks(c, nt_ref(nt, blk, "body"))) return 1;
   return hash_new_body_needs_frame(c, nt_ref(nt, blk, "body"),

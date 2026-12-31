@@ -14775,6 +14775,20 @@ static void emit_proc_create_expr(Compiler *c, const ProcEmitPlan *pl, const cha
   }
 }
 
+/* Does node `id` of the top-level scope stand in a class or module body? (The
+   class made of a Class.new block is a block there.) */
+int node_in_class_body(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int a = par[id]; a >= 0; a = par[a]) {
+    if (nt_kind(nt, a) == NK_SingletonClassNode) return 1;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, a))) continue;
+    const char *n = nt_str(nt, nt_ref(nt, a, "constant_path"), "name");
+    if (!n || strncmp(n, "SpinelAnonClass", 15)) return 1;
+  }
+  return 0;
+}
+
 static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   int sv_rself_on = g_cg.self.ie_rself_on;
   ProcEmitPlan pl;
@@ -14807,10 +14821,14 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   char home_acc[UNIT_TAG_MAX + 48] = "";
   if (pl.ret_proc) { snprintf(home_acc, sizeof home_acc, "((_proc_cap_%s *)_cap)->_home", pl.pid); g_cg.fn.proc_return_home = home_acc; }
   else g_cg.fn.proc_return_home = NULL;
-  /* a non-lambda proc written at TOP LEVEL: its `return` is a top-level
-     return, which ends the script rather than just leaving the proc (#3663) */
-  g_cg.fn.proc_toplevel_return = (!pl.is_lambda && !pl.is_block_node && !pl.ret_proc &&
-                                  pl.bs == &c->scopes[0]);
+  /* a non-lambda proc or a block written at TOP LEVEL: its `return` is a
+     top-level return, which ends the script rather than just leaving the proc
+     (#3663). In a class body it has no home to reach. */
+  g_cg.fn.proc_toplevel_return = !pl.is_lambda && !pl.ret_proc && pl.bs == &c->scopes[0];
+  if (g_cg.fn.proc_toplevel_return && node_in_class_body(c, create)) {
+    g_cg.fn.proc_toplevel_return = 0;
+    g_cg.fn.proc_return_home = "-1";
+  }
   /* a define_method of a Proc value runs a non-lambda literal as a lambda
      (sp_ie_bind_lambda): the body asks, as it enters, whether this run is one */
   g_cg.fn.proc_as_lambda = !pl.is_lambda && c->an.ie_bind_lambda;

@@ -15409,26 +15409,31 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
     return;
   }
 
-  /* A non-lambda proc written at top level: `return` is a TOP-LEVEL return,
-     which ends the script (#3663). */
-  if (g_cg.fn.proc_toplevel_return && !in_inline) {
-    emit_indent(b, indent);
-    buf_puts(b, "{ ");
-    emit_return_values_for_effect(c, a, n, b);
-    buf_puts(b, "sp_unwind_kind = SP_UNWIND_EXIT; sp_unwind_exc_top = 0; sp_unwind_resume(); }\n");
+  /* The `return` of a block of a class body, spliced into its call: it has no
+     method and no top level to leave (a bare one is no Ruby program) */
+  if (g_cg.fn.c_ret_void && g_cg.fn.ret_type == TY_UNKNOWN && !g_cg.fn.in_file_top && !in_inline &&
+      !g_cg.fn.proc_toplevel_return && !g_cg.fn.proc_return_home &&
+      comp_scope_of(c, id) == &c->scopes[0] && node_in_class_body(c, id)) {
+    g_cg.fn.proc_return_home = "-1";
+    emit_return_1(c, id, b, indent);
+    g_cg.fn.proc_return_home = NULL;
     return;
   }
 
   /* Inside a non-lambda proc body: `return` is non-local -- longjmp to the
-     creating method's frame with the boxed value (CRuby proc-return semantics). */
-  if (g_cg.fn.proc_return_home && !in_inline) {
+     creating method's frame with the boxed value (CRuby proc-return semantics).
+     Written at top level it ends the script (#3663). */
+  if ((g_cg.fn.proc_toplevel_return || g_cg.fn.proc_return_home) && !in_inline) {
+    const char *home = g_cg.fn.proc_toplevel_return ? NULL : g_cg.fn.proc_return_home;
+    const char *fn = home ? "sp_proc_return(" : "sp_proc_top_return(sp_fiber_at_root(), ", *sep = home ? ", " : "";
+    if (!home) home = "";
     emit_indent(b, indent);
     if (n > 1) {
       int ta = emit_return_values(c, a, n, "{ ", b);
-      buf_printf(b, " sp_proc_return(%s, sp_box_poly_array(_t%d)); }\n", g_cg.fn.proc_return_home, ta);
+      buf_printf(b, " %s%s%ssp_box_poly_array(_t%d)); }\n", fn, home, sep, ta);
     }
     else {
-      buf_printf(b, "{ sp_proc_return(%s, ", g_cg.fn.proc_return_home);
+      buf_printf(b, "{ %s%s%s", fn, home, sep);
       if (n == 0) buf_puts(b, "sp_box_nil()");
       else emit_boxed(c, a[0], b);
       buf_puts(b, "); }\n");

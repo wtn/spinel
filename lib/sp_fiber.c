@@ -1025,6 +1025,8 @@ void sp_fiber_worker_init(void) {
 #endif
 }
 sp_Fiber *sp_fiber_worker_root(void) { return &sp_fiber_root; }
+/* Is the main program running, outside a Fiber and another Thread? */
+sp_bool sp_fiber_at_root(void) { return !sp_fiber_current || sp_fiber_current == &sp_fiber_root; }
 
 static void sp_fiber_save_roots(sp_Fiber *f) {
   if (f->stack) sp_gc_wb((void *)f); /* the snapshot may name young objects, and only a scanned fiber follows it now: an old fiber has to be remembered (#4525) */
