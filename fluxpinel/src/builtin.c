@@ -1258,13 +1258,13 @@ static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal
   return 1;
 }
 
-/* slice_before, slice_after, slice_when and chunk_while on an Enumerable
+/* slice_before, slice_after, slice_when, chunk_while and chunk on an Enumerable
    receiver: check Enumerable membership before validating arguments so
    non-Enumerable receivers raise NoMethodError. */
 static int fx_enum_slice(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
   if (strcmp(name, "slice_before") && strcmp(name, "slice_after") && strcmp(name, "slice_when") &&
-      strcmp(name, "chunk_while"))
+      strcmp(name, "chunk_while") && strcmp(name, "chunk"))
     return 0;
   if (!fx_is_a(recv, fx_builtin("Enumerable"))) return 0;
   return fx_slice_enum(recv, name, argc, argv, blk, out);
