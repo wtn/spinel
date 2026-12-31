@@ -33028,6 +33028,12 @@ static int ie_name_is_setter(const char *nm) {
   size_t n = strlen(nm);
   return n >= 2 && nm[n - 1] == '=' && nm[n - 2] != '=' && nm[n - 2] != '!' && nm[n - 2] != '<' && nm[n - 2] != '>';
 }
+/* Does builtin class cls answer nm ahead of a top-level def and of Kernel's function? */
+static int ie_builtin_answers(Compiler *c, int id, const char *cls, const char *nm) {
+  if (io_family_name(cls) && io_answers_ahead_of_kernel(nm)) return io_bare_call_is_own(c, id, nm);
+  return builtin_method_known(cls, nm) || builtin_answers_ahead_of(cls, nm, "Object") ||
+         (io_family_name(cls) && builtin_io_method_known(nm));
+}
 static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int rci, int depth) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (root < 0 || root >= nt->count || depth > 200) return 0;
@@ -33052,7 +33058,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
     /* the receiver's own method binds ahead of a top-level def (a private
        Object method) or the Kernel one of that name */
     int is_cls_recv = rci >= -1;
-    int answers = nm && ((cls && (builtin_method_known(cls, nm) || builtin_answers_ahead_of(cls, nm, "Object"))) ||
+    int answers = nm && ((cls && ie_builtin_answers(c, root, cls, nm)) ||
                          (is_cls_recv && ie_class_answers_bare(c, root, nm, rci)) ||
                          (builtin_object_method_known(nm) && !top_obj));
     if (nm && nt_ref(nt, root, "receiver") < 0 &&
@@ -33383,7 +33389,7 @@ static int ie_subtree_needs_self(Compiler *c, int node, const char *rcls, int de
     int recv = nt_ref(nt, node, "receiver");
     if (nm && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode &&
         (ie_kernel_global(nm) || is_kernel_conversion_name(nm)) &&
-        !(rcls && (builtin_method_known(rcls, nm) || builtin_answers_ahead_of(rcls, nm, "Object") ||
+        !(rcls && (ie_builtin_answers(c, node, rcls, nm) ||
                    cplan_builtin_reopen_def(c, node, rcls, nm, NULL) >= 0)))
       return 1;
     if (nm && is_instance_eval_family(nm)) skip = nt_ref(nt, node, "block");
@@ -33486,7 +33492,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
     if (!(rt == TY_STRING || rt == TY_INT || rt == TY_FLOAT || rt == TY_SYMBOL ||
           rt == TY_BOOL || rt == TY_RANGE || rt == TY_TIME || rt == TY_REGEX ||
           rt == TY_COMPLEX || rt == TY_RATIONAL || rt == TY_EXCEPTION ||
-          rt == TY_ENUMERATOR || rt == TY_PROC || rt == TY_METHOD || rt == TY_MATCHDATA ||
+          rt == TY_ENUMERATOR || rt == TY_PROC || rt == TY_METHOD || rt == TY_MATCHDATA || rt == TY_IO ||
           ty_is_array(rt) || ty_is_hash(rt))) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
@@ -33503,7 +33509,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
       changed |= ie_exc_ivars(c, nt_ref(nt, blk, "parameters"), 0);
     }
     if (an_subtree_has_ivar(nt, nt_ref(nt, blk, "parameters"), 0) || an_subtree_has_ivar(nt, body, 0)) {
-      changed |= ie_block_self_calls(c, blk, body, NULL);
+      changed |= ie_block_self_calls(c, blk, body, rt == TY_IO ? "File" : NULL);
       continue;
     }
     const char *ie_rcls = NULL;
@@ -33513,7 +33519,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
                        : rt == TY_REGEX ? "Regexp" : rt == TY_COMPLEX ? "Complex"
                        : rt == TY_RATIONAL ? "Rational" : rt == TY_ENUMERATOR ? "Enumerator"
                        : rt == TY_PROC ? "Proc" : rt == TY_METHOD ? "Method"
-                       : rt == TY_MATCHDATA ? "MatchData" : builtin_class_of_type(rt);
+                       : rt == TY_MATCHDATA ? "MatchData" : rt == TY_IO ? "File" : builtin_class_of_type(rt);
       ie_rcls = rcls;
       changed |= ie_block_self_calls(c, blk, body, rcls);
       if (ie_subtree_needs_self(c, nt_ref(nt, blk, "parameters"), rcls, 0) ||
@@ -33680,7 +33686,8 @@ int desugar_instance_eval_builtin(Compiler *c) {
     {
       int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
       if (bn > 64) continue;
-      for (int k = 0; k < bn; k++) items[ni++] = bb[k];
+      /* (the block's statements have the receiver as self, cplan_block_moves_self) */
+      for (int k = 0; k < bn; k++) nt_node_set_int(nt, bb[k], "ie_statement", 1), items[ni++] = bb[k];
     }
     int stmts = nt_new_node(nt, "StatementsNode");
     /* a ParenthesesNode, not a BeginNode: begin carries its own exception

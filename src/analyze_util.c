@@ -10993,6 +10993,16 @@ int io_family_class(Compiler *c, int k) {
   return k >= 0 && k < c->nclasses && c->classes[k].enclosing_class < 0 &&
          io_family_name(c->classes[k].name);
 }
+/* Does a bare call of nm on an IO run IO's own method, where Kernel has a function of the name? Not where the program
+   undefines it in one of the IO classes, nor `Kernel.puts` with its receiver dropped. */
+int io_bare_call_is_own(Compiler *c, int id, const char *nm) {
+  if (!io_answers_ahead_of_kernel(nm) || nt_int(c->nt, id, "kernel_recv", 0)) return 0;
+  for (int i = 0; io_family[i] >= 0; i++) {
+    int k = comp_core_class(c, io_family[i]);
+    if (k >= 0 && cplan_undef_stops(c, id, k, nm)) return 0;
+  }
+  return 1;
+}
 /* A typed IO's kind is only known at run time. Its reopened method is looked
    up as a File's first (File, then IO), then as a socket's. */
 int io_reopen_class(Compiler *c, int id, const char *name) {

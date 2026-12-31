@@ -1,0 +1,38 @@
+"two\n"
+["one\n", "two\n"]
+["on", "e", "two\nthree\nfour\n"]
+["one\n", "two\n"]
+"one\n"
+4
+"one\n"
+["one\n", "t", "wo", ["\n", "three\n", "four\n"]]
+"one\n"
+["one\n", "two\n"]
+"one\n"
+["one\n", "two\n"]
+"one\n"
+"one\n"
+"one\n"
+"two\n"
+"one\n"
+["o", "ne\n", false]
+"one"
+["one\n", "two\n"]
+[nil, "one\n"]
+"a\n1\nb\n2\ncd\n"
+"x\ny\nz"
+["a\n", "1\n"]
+a
+1
+b
+2
+cd
+
+other
+3
+given
+class
+struct
+kernel
+kernel
+"self\nown\n"

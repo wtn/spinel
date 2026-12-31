@@ -3597,6 +3597,7 @@ int        io_family_name(const char *n);
 int        io_family_class(Compiler *c, int k);
 /* The reopened IO-family class whose method `name` a typed IO calls, or -1. */
 int        io_reopen_class(Compiler *c, int id, const char *name);
+int        io_bare_call_is_own(Compiler *c, int id, const char *nm);
 const int *io_family_classes(Compiler *c, int *n); /* borrowed, class order */
 int        io_family_descends(Compiler *c, int k, int owner);
 const char *io_super_name(const char *k);
