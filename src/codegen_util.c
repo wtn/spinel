@@ -7136,6 +7136,42 @@ void emit_kw_flag(Compiler *c, int node, Buf *out) {
   if (f >= 0) { buf_printf(out, "%d", f); return; }
   buf_puts(out, "("); emit_cond(c, node, out); buf_puts(out, ")");
 }
+static int kwh_splats(const NodeTable *nt, int kwh) {
+  int n = 0;
+  const int *els = kwh >= 0 ? nt_arr(nt, kwh, "elements", &n) : NULL;
+  for (int i = 0; i < n; i++) if (nt_kind(nt, els[i]) == NK_AssocSplatNode) return 1;
+  return 0;
+}
+/* A keyword hash with a `**` is built in the prelude: hold the positional operands, then the keywords'
+   values, ahead of it in the order written. The caller unwinds the bindings. */
+void hold_ahead_of_kw_splat(Compiler *c, int kwh, int argc, const int *argv) {
+  const NodeTable *nt = c->nt;
+  if (!g_pre || !kwh_splats(nt, kwh)) return;
+  for (int i = 0; i < argc && argv[i] != kwh; i++) hold_and_bind_pre(c, argv[i], 1);
+  int n = 0;
+  const int *els = nt_arr(nt, kwh, "elements", &n);
+  for (int i = 0; i < n; i++) {
+    int v = nt_ref(nt, els[i], "value");
+    if (v >= 0) hold_and_bind_pre(c, v, 1);
+  }
+}
+/* The autoclose: of an IO wrapped over a descriptor, from the call's keyword hash kwh (-1 for none): absent
+   and nil are CRuby's default, true. With a `**` in it, only the run tells. */
+void emit_autoclose_opt(Compiler *c, int kwh, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int splat = kwh_splats(nt, kwh), v = -1;
+  if (!splat && kwh >= 0) v = struct_kwarg_value(c, kwh, "autoclose");
+  if (!splat && v < 0) { buf_puts(b, "1"); return; }
+  if (!splat && repr_as_ty(c, v) == TY_BOOL) { emit_kw_flag(c, v, b); return; }
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", t);
+  if (splat) {
+    buf_puts(b, "sp_poly_index_poly("); emit_boxed(c, kwh, b);
+    buf_printf(b, ", sp_box_sym((sp_sym)%d))", comp_sym_intern(c, "autoclose"));
+  }
+  else emit_boxed(c, v, b);
+  buf_printf(b, "; sp_poly_nil_p(_t%d) || sp_poly_truthy(_t%d); })", t, t);
+}
 int struct_kwarg_value(Compiler *c, int kwh, const char *name) {
   const NodeTable *nt = c->nt;
   int n = 0;

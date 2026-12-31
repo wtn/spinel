@@ -443,7 +443,7 @@ static int kwh_read_options(const NodeTable *nt, int kwh, int *universal) {
    (enc_rt, -1 for none). */
 typedef struct {
   int path, mode, str_mode, perm, flags, int_mode, poly_mode, enc_lit, enc_rt;
-  int fd_or_path, fd_path, autoclose;
+  int fd_or_path, fd_path, kwh;
 } FileOpenSite;
 
 /* The permission bits, an sp_oint (nil is CRuby's default) */
@@ -466,7 +466,7 @@ static void emit_file_open(Compiler *c, const FileOpenSite *s, Buf *b) {
     else if (s->str_mode >= 0) emit_root_boxed_node(c, s->str_mode, mode, " ", b);
     else emit_root_rbval(b, mode, NULL, " ");
     buf_printf(b, "sp_File_open_arg(_t%d, _t%d, ", arg, mode);
-    if (s->autoclose >= 0) emit_kw_flag(c, s->autoclose, b); else buf_puts(b, "1");
+    emit_autoclose_opt(c, s->kwh, b);
     buf_puts(b, ", ");
     if (s->fd_path >= 0) emit_str_expr(c, s->fd_path, b); else buf_puts(b, "NULL");
     buf_puts(b, "); })");
@@ -881,11 +881,14 @@ static void emit_file_open_new_arm(Compiler *c, int id, const NodeTable *nt, con
                   (first.as_ty == TY_INT || first.kind == RK_BOXED);
   if (fo.fd_or_path) {
     fo.fd_path = kwh >= 0 ? kwh_lookup(nt, kwh, "path") : -1;
-    fo.autoclose = kwh >= 0 ? kwh_lookup(nt, kwh, "autoclose") : -1;
+    fo.kwh = kwh;
   }
   fo.poly_mode = mnode >= 0 && !fo.int_mode && mr.kind == RK_BOXED;
-  if (block < 0 || is_new_name(name)) { emit_file_open_enc(c, &fo, b); return; }
-  emit_file_open_block(c, id, nt, &fo, block, b);
+  ViewMark held = view_mark();
+  if (fo.fd_or_path) hold_ahead_of_kw_splat(c, kwh, argc, argv);
+  if (block < 0 || is_new_name(name)) emit_file_open_enc(c, &fo, b);
+  else emit_file_open_block(c, id, nt, &fo, block, b);
+  view_unwind(held);
 }
 
 static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int rcore, int argc, const int *argv) {

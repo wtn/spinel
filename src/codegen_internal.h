@@ -1603,6 +1603,8 @@ void emit_cond(Compiler *c, int id, Buf *b);
 int cond_ty_null_is_nil(TyKind t);
 void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node);
 void emit_kw_flag(Compiler *c, int node, Buf *out);
+void emit_autoclose_opt(Compiler *c, int kwh, Buf *b);
+void hold_ahead_of_kw_splat(Compiler *c, int kwh, int argc, const int *argv);
 int emit_constructor_refusal(Compiler *c, int id, TyKind slot, Buf *b);
 int  emit_vis_refusal(Compiler *c, int id, Buf *b);
 int  method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm);
