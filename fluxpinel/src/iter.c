@@ -402,6 +402,7 @@ static sp_RbVal fx_collect_done(int k, sp_PolyArray *acc) {
 }
 
 static int fx_enum_include(sp_RbVal r, sp_RbVal x, sp_RbVal *out);
+static int fx_enum_stops(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
 /* The pairs of the step of an endless Range of objects (with_index,
    each_with_index, each_with_object) have no size in CRuby, though the step
@@ -490,6 +491,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   if ((FX_IS("include?") || FX_IS("member?")) && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p &&
       argc == 1)
     return fx_enum_include(r, argv[0], out);
+  if (fx_enum_stops(r, name, argc, argv, out)) return 1;
   /* Enumerator#count, and count(x): over its items */
   if (FX_IS("count") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && argc <= 1) {
     SP_GC_ROOT_RBVAL(r);
@@ -948,6 +950,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       if (FX_IS("any?") && n) break;
       if (FX_IS("all?") && n < total) break;
       if (FX_IS("none?") && n) break;
+      if (FX_IS("one?") && n > 1) break;
     }
     if (name[0] == 'c') *out = sp_box_int(n);
     else if (FX_IS("any?")) *out = sp_box_bool(n > 0);
@@ -1647,7 +1650,7 @@ static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
 /* What a block of C does with each value that each yields. */
 enum {
   FX_EN_COLLECT, FX_EN_FIND, FX_EN_INCLUDE, FX_EN_INDEX, FX_EN_TAKE_WHILE, FX_EN_TO_H, FX_EN_SELECT,
-  FX_EN_FLAT_MAP, FX_EN_GROUP_BY, FX_EN_DROP_WHILE, FX_EN_SLICE, FX_EN_CONS, FX_EN_TEST, FX_EN_GATHER,
+  FX_EN_FLAT_MAP, FX_EN_GROUP_BY, FX_EN_DROP_WHILE, FX_EN_SLICE, FX_EN_CONS, FX_EN_TEST, FX_EN_GATHER, FX_EN_ZIP,
   FX_EN_MIN_BY, FX_EN_MAX_BY, FX_EN_MINMAX_BY, FX_EN_MIN_BY_N, FX_EN_MAX_BY_N
 };
 
@@ -1666,6 +1669,7 @@ typedef struct {
   sp_PolyPolyHash *hash;   /* FX_EN_TO_H / FX_EN_GROUP_BY */
   int reject;              /* FX_EN_SELECT: keep values where the block is falsy; FX_EN_TEST: count them */
   int pat;                 /* FX_EN_TEST: arg is a pattern; FX_EN_GATHER: the fx_collector_kind */
+  FxSeq *others;           /* FX_EN_ZIP: the arguments, limit of them */
   const FxBlock *self;     /* block of C, which a stop targets */
 } FxEnumWalk;
 
@@ -1854,6 +1858,18 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     else if (w->pat) fx_collect(w->pat, w->acc, v, y);
     return sp_box_nil();
   }
+  case FX_EN_ZIP: {
+    if (w->limit == 0) { fx_y1(w->user, v); return sp_box_nil(); }
+    sp_PolyArray *row = sp_PolyArray_new();
+    SP_GC_ROOT(row);
+    sp_PolyArray_push(row, v);
+    for (sp_int i = 0; i < w->limit; i++) {
+      sp_RbVal o;
+      sp_PolyArray_push(row, fx_seq_next(&w->others[i], &o) ? o : sp_box_nil());
+    }
+    fx_y_item(1, w->user, sp_box_poly_array(row));
+    return sp_box_nil();
+  }
   case FX_EN_TEST: {
     /* any? and its kin: index counts the hits, and the each stops at the hit number limit */
     int t = sp_poly_truthy(w->pat ? fx_send(w->arg, "===", 1, &v) : w->user ? fx_yield(w->user, argc, argv) : v);
@@ -1894,6 +1910,68 @@ static int fx_enum_include(sp_RbVal r, sp_RbVal x, sp_RbVal *out) {
   SP_GC_ROOT(w.acc);
   if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
   *out = sp_box_bool(w.hit);
+  return 1;
+}
+
+/* Whether r is an Enumerator, or a Range with no end. */
+static int fx_may_be_endless(sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || !r.v.p) return 0;
+  switch (r.cls_id) {
+  case SP_BUILTIN_ENUMERATOR: return 1;
+  case SP_BUILTIN_RANGE: {
+    const sp_Range *g = (const sp_Range *)r.v.p;
+    return !g->nobeg && (g->noend || (g->fe && g->fend == HUGE_VAL));
+  }
+  case SP_BUILTIN_STR_RANGE: return ((const sp_StrRange *)r.v.p)->first && !((const sp_StrRange *)r.v.p)->last;
+  default: return 0;
+  }
+}
+
+/* any?, all?, none? and one? of an Enumerator or a Range with no block, and
+   find_index(x) of an Enumerator: each of it, stopped as soon as the answer
+   is known */
+static int fx_enum_stops(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  const int one = FX_IS("one?"), index = FX_IS("find_index");
+  if (!index && !one && !FX_IS("any?") && !FX_IS("all?") && !FX_IS("none?")) return 0;
+  if (argc < 2 && argc != index) return 0;
+  if (r.tag != SP_TAG_OBJ || !r.v.p || !(r.cls_id == SP_BUILTIN_ENUMERATOR || (!index && (fx_is_range(r) || r.cls_id == SP_BUILTIN_STR_RANGE)))) return 0;
+  if (argc > 1) fx_arity_error(argc, index, !index, 0);
+  SP_GC_ROOT_RBVAL(r);
+  FxEnumWalk w = { .mode = index ? FX_EN_INDEX : FX_EN_TEST, .limit = one ? 2 : 1, .found = sp_box_nil(),
+                   .arg = index ? argv[0] : sp_box_nil(), .reject = FX_IS("all?") };
+  SP_GC_ROOT_RBVAL(w.arg);
+  if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
+  if (index) *out = w.hit ? sp_box_int(w.index) : sp_box_nil();
+  else *out = sp_box_bool(FX_IS("any?") ? w.index > 0 : w.index == one);
+  return 1;
+}
+
+/* zip with a block on an Enumerator or an endless Range: the block runs as
+   each yields, with the next value of each argument */
+static int fx_enum_zip(sp_RbVal r, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (!fx_may_be_endless(r)) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  /* (srcs holds the arguments for the GC) */
+  sp_PolyArray *srcs = sp_PolyArray_new();
+  SP_GC_ROOT(srcs);
+  FxSeq others[argc + 1];
+  for (int i = 0; i < argc; i++) {
+    sp_RbVal o = fx_to_ary_of(argv[i]);
+    sp_PolyArray_push(srcs, o);
+    if (fx_is_hash(o)) o = fx_send(o, "to_a", 0, NULL);
+    else if (!fx_is_array(o)) {
+      if (!sp_poly_truthy(fx_respond_to(o, sp_box_sym(sp_sym_intern("each")), sp_box_bool(0))))
+        sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)", sp_poly_class_name(o)));
+      if (fx_is_fx_object(o)) o = fx_to_enum(o, 0, NULL);
+    }
+    sp_PolyArray_push(srcs, o);
+    if (!fx_seq_open(o, &others[i])) return 0;
+    others[i].mark = -1;
+    sp_PolyArray_push(srcs, others[i].src);
+  }
+  FxEnumWalk w = { .mode = FX_EN_ZIP, .limit = argc, .user = blk, .others = others };
+  fx_enum_walk(r, &w);
+  *out = sp_box_nil();
   return 1;
 }
 

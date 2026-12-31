@@ -940,6 +940,8 @@ static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBl
 static int fx_slice_enum(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out);
 static int fx_is_slice_enum(sp_RbVal r);
+static int fx_may_be_endless(sp_RbVal r);
+static int fx_enum_zip(sp_RbVal r, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_slice_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
 static int fx_gen_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
 static int fx_enum_slices(sp_RbVal r);

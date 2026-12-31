@@ -1344,6 +1344,7 @@ static int fx_enum_slice(sp_RbVal recv, const char *name, int argc, sp_RbVal *ar
 static int fx_zip_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   if (strcmp(name, "zip") || fx_is_array(recv)) return 0;
+  if (blk && fx_enum_zip(recv, argc, argv, blk, out)) return 1;
   SP_GC_ROOT_RBVAL(recv);
   sp_RbVal a;
   if (fx_is_range(recv) ||
@@ -1695,6 +1696,8 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     if (fx_enum_slice(recv, name, argc, argv, blk, out)) return 1;
     if (fx_zip_via_array(recv, name, argc, argv, blk, out)) return 1;
     if (fx_block_via_array(recv, name, argc, argv, blk, out)) return 1;
+    /* cycle of an endless source: the first round runs the block as each yields */
+    if (!strcmp(name, "cycle") && argc <= 1 && fx_may_be_endless(recv) && fx_prelude_enum_call(recv, name, argc, argv, blk, out)) return 1;
     /* a method that does not read its block: the call with no block */
     if (fx_block_unused(recv, name, argc)) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
     fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
