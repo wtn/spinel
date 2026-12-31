@@ -19984,6 +19984,31 @@ int desugar_system_options_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* Array(x) -> __sp_kernel_array(x), builtins/kernel_array.rb, which the parser splices for a program that defines
+   to_ary or to_a on a builtin class: the builtin Kernel#Array asks only a program object. Left alone where the
+   program may have an `Array` of its own. */
+int desugar_kernel_array_gate(Compiler *c, LowerCtx *lc) {
+  const NodeTable *nt = c->nt;
+  const LowerRow *row = lower_row_of(LR_KERNEL_ARRAY);
+  int helper = 0;
+  for (int id = 0; id < lc->n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int own = !nt_int(nt, id, "node_bi", 0);
+    const char *n = k == NK_DefNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value") : NULL;
+    if (n && k == NK_DefNode && sp_streq(n, row->target)) helper = 1;
+    if (own && n && sp_streq(n, row->name)) return 0;
+  }
+  return helper;
+}
+int desugar_kernel_array_left(Compiler *c, LowerCtx *lc, int id) {
+  return !nt_int(c->nt, id, "node_bi", 0) && lower_row_nt(c->nt, id, LR_KERNEL_ARRAY) != NULL;
+}
+int desugar_kernel_array_at(Compiler *c, LowerCtx *lc, int id) {
+  if (!desugar_kernel_array_left(c, lc, id)) return 0;
+  nt_node_set_str((NodeTable *)c->nt, id, "name", lower_row_of(LR_KERNEL_ARRAY)->target);
+  return 1;
+}
+
 /* gem "name" -> __sp_kernel_gem("name"), builtins/kernel_gem.rb. Left alone where the program may have a `gem`
    of its own (a def of the name, or the name as a Symbol, which attr_reader and define_method take) or a Gem of
    its own, whose classes the helper raises. */
@@ -36710,7 +36735,8 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);         /* ...and their values: const_set(:N, (nil; v)) -> N = v, as N = (nil; v) */
   AN_STEP_V("desugar_builtin_class_alias_reads", desugar_builtin_class_alias_reads(c));   /* K = Range; K.new(1, 3) -> Range.new(1, 3) */
   LOWER_BATCH(c, &lc, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN,
-                      LW_SYSTEM_OPTIONS, LW_RANDOM_DRAWS, LW_KERNEL_GEM);
+                      LW_SYSTEM_OPTIONS, LW_RANDOM_DRAWS, LW_KERNEL_GEM,
+                      LW_KERNEL_ARRAY);
   desugar_gem_requires(c);
   desugar_gem_find_files(c);                        /* Gem.find_files("x/*_plugin.rb") -> the program's files it names */
   LOWER_BATCH(c, &lc, LW_BACKTRACE_LOCATIONS, LW_IO_POPEN_BLOCK);

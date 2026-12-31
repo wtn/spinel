@@ -5432,6 +5432,24 @@ static void sp_names_taken(SpNamesWalk *w, const pm_node_t *name) {
     sp_names_add(w->s, "x:", "original_message", 16);
 }
 
+/* A reopening of a builtin class that Kernel#Array only wraps, defining #to_ary or #to_a: builtins/kernel_array.rb
+   loads for such a program. */
+static void sp_names_array_converter(SpNamesWalk *w, const pm_class_node_t *cls) {
+  static const char *const wrapped[] = { "Integer", "Float", "String", "Symbol", "NilClass", "TrueClass", "FalseClass", "Hash" };
+  char own[64];
+  if (!sp_names_program_file || !cls->body || PM_NODE_TYPE(cls->body) != PM_STATEMENTS_NODE ||
+      !sp_names_path(w->p, cls->constant_path, own, sizeof own)) return;
+  int asked = 0;
+  for (size_t i = 0; i < sizeof wrapped / sizeof wrapped[0]; i++) asked |= !strcmp(own, wrapped[i]);
+  const pm_node_list_t *body = &((const pm_statements_node_t *)cls->body)->body;
+  for (size_t i = 0; asked && i < body->size; i++) {
+    if (PM_NODE_TYPE(body->nodes[i]) != PM_DEF_NODE) continue;
+    const pm_def_node_t *d = (const pm_def_node_t *)body->nodes[i];
+    if (!d->receiver && (sp_pm_name_is(w->p, d->name, "to_ary") || sp_pm_name_is(w->p, d->name, "to_a")))
+      sp_names_add(w->s, "x:", "kernel_array", strlen("kernel_array"));
+  }
+}
+
 static bool sp_names_visit(const pm_node_t *n, void *data) {
   SpNamesWalk *w = data;
   switch (PM_NODE_TYPE(n)) {
@@ -5581,6 +5599,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
         sp_names_subclassed(w, sup);
       }
       const pm_node_t *body = is_class ? ((const pm_class_node_t *)n)->body : ((const pm_module_node_t *)n)->body;
+      if (is_class && !w->nested) sp_names_array_converter(w, (const pm_class_node_t *)n);
       int was = w->nested;
       int is_bo = sp_pm_enters_basic_object(w->p, n);
       w->nested = 1;
@@ -8606,6 +8625,7 @@ static int sp_graph_boot(SpLoadGraph *g, const char *source_file, SpNames *facts
       if (!strcmp(b->lib, "builtins/enumerator_lazy") ? !g_lazy_values : !sp_boot_lib_named(facts, b, dyn)) continue;
       if (sp_names_has(facts, "w:Ruby") && !strcmp(b->lib, "builtins/ruby_module")) continue;
       if (sp_names_has(facts, "x:original_message") && !strcmp(b->lib, "builtins/did_you_mean")) continue;
+      if (!strcmp(b->lib, "builtins/kernel_array") && !sp_names_has(facts, "x:kernel_array")) continue;
       /* (its names are a socket's: a file read by now, or a library loaded on a later round, requires that) */
       if (!strcmp(b->lib, "builtins/socket_ancillary_data") && !sp_feature_required("socket")) continue;
       b->loaded = changed = 1;
@@ -10596,6 +10616,7 @@ int sp_splice_lazy_boot(NodeTable *nt, const char *argv0) {
       if (!strcmp(b->lib, "builtins/enumerator_lazy") ? 0 : !sp_boot_lib_named(&facts, b, dyn)) continue;
       if ((sp_boot_prog.w_ruby || sp_names_has(&facts, "w:Ruby")) && !strcmp(b->lib, "builtins/ruby_module")) continue;
       if ((sp_boot_prog.x_orig_msg || sp_names_has(&facts, "x:original_message")) && !strcmp(b->lib, "builtins/did_you_mean")) continue;
+      if (!strcmp(b->lib, "builtins/kernel_array") && !sp_names_has(&facts, "x:kernel_array")) continue;
       if (!strcmp(b->lib, "builtins/socket_ancillary_data") && !sp_feature_required("socket")) continue;
       /* A `-I` feature-root override may contain `require`/`require_relative`,
          `autoload`, or inline RBS that require full graph loading. */

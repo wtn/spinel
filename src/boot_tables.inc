@@ -74,6 +74,9 @@ static const char *const sp_gen_boot_builtins_io_pipe[] = {
 static const char *const sp_gen_boot_builtins_io_popen[] = {
   "l:__sp_fd_number", "l:__sp_popen", "l:__sp_popen_io"
 };
+static const char *const sp_gen_boot_builtins_kernel_array[] = {
+  "l:__sp_kernel_array"
+};
 static const char *const sp_gen_boot_builtins_kernel_gem[] = {
   "l:__sp_gem_names", "l:__sp_gem_of_feature", "l:__sp_kernel_gem"
 };
@@ -166,6 +169,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/integer", sp_gen_boot_builtins_integer, 8 },
   { "builtins/io_pipe", sp_gen_boot_builtins_io_pipe, 2 },
   { "builtins/io_popen", sp_gen_boot_builtins_io_popen, 3 },
+  { "builtins/kernel_array", sp_gen_boot_builtins_kernel_array, 1 },
   { "builtins/kernel_gem", sp_gen_boot_builtins_kernel_gem, 3 },
   { "builtins/monitor", sp_gen_boot_builtins_monitor, 1 },
   { "builtins/monitor_mixin", sp_gen_boot_builtins_monitor_mixin, 1 },

@@ -1080,6 +1080,7 @@ enum {
   LR_PRODUCE_SIZE,     /* desugar_enumerator_produce_at: a size: it converts at run time */
   LR_GETIFADDRS,       /* none: builtins/socket_ifaddr.rb defines Socket.getifaddrs itself */
   LR_RANDOM_DRAWS,     /* desugar_random_draws */
+  LR_KERNEL_ARRAY,     /* desugar_kernel_array */
   LR_RECVMSG           /* none: the runtime makes and reads the Socket::AncillaryData of the message calls */
 };
 /* the receiver: no condition, none, one, the constant recv_name, or a call
