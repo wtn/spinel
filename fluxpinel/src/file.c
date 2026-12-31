@@ -1527,7 +1527,7 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
     /* an encoding that the runtime refuses raises ahead of the child */
     fx_popen_mode_apply((sp_File *)ours.v.p, enc, write, bin);
-    pid = fx_spawn((int)sa->len, sa->data);
+    pid = fx_spawn((int)sa->len, sa->data, NULL);
     sp_exc_top--;
   } else {
     /* an encoding that the runtime refuses, or a spawn that fails
