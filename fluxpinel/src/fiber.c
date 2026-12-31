@@ -15,7 +15,7 @@
 
 #define FX_IS(s) (!strcmp(name, (s)))
 
-enum { FX_FIB_FIBER, FX_FIB_THREAD, FX_FIB_GEN, FX_FIB_TOENUM, FX_FIB_SLICE };
+enum { FX_FIB_FIBER, FX_FIB_THREAD, FX_FIB_GEN, FX_FIB_TOENUM, FX_FIB_SLICE, FX_FIB_YIELDER };
 enum { FX_SLICE_BEFORE, FX_SLICE_AFTER, FX_SLICE_WHEN, FX_SLICE_CHUNK_WHILE };
 
 typedef struct {
@@ -80,8 +80,7 @@ static FxProc *fx_fiber_proc(const FxBlock *blk) {
   return (FxProc *)fx_block_proc(&b).v.p;
 }
 
-static FxFiberData *fx_fiber_data(const FxBlock *blk, int kind) {
-  FxProc *p = fx_fiber_proc(blk);
+static FxFiberData *fx_fiber_data_of(FxProc *p, int kind) {
   SP_GC_ROOT(p);
   FxFiberData *d = (FxFiberData *)sp_gc_alloc(sizeof *d, NULL, fx_fiber_data_scan);
   d->proc = p;
@@ -96,6 +95,10 @@ static FxFiberData *fx_fiber_data(const FxBlock *blk, int kind) {
   d->is_waiter = 0;
   d->slice_kind = 0;
   return d;
+}
+
+static FxFiberData *fx_fiber_data(const FxBlock *blk, int kind) {
+  return fx_fiber_data_of(fx_fiber_proc(blk), kind);
 }
 
 static void fx_thread_set_waiter(sp_RbVal thr, sp_int pid) {
@@ -436,6 +439,23 @@ static FxFiberData *fx_slice_data(sp_RbVal r) {
   return d->kind == FX_FIB_SLICE ? d : NULL;
 }
 
+/* The block of r where it is an Enumerator of Enumerator.new, else NULL */
+static FxFiberData *fx_gen_data(sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return NULL;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (e->gen != fx_fiber_body || !e->gen_cap) return NULL;
+  FxFiberData *d = (FxFiberData *)e->gen_cap;
+  return d->kind == FX_FIB_GEN ? d : NULL;
+}
+
+/* The data of a Yielder that calls a block (fx_gen_each), or NULL for the Yielder of a generator fiber */
+static FxFiberData *fx_yielder_data(sp_RbVal y) {
+  const sp_Fiber *f = (const sp_Fiber *)y.v.p;
+  if (!f || f->body != fx_fiber_body || !f->user_data) return NULL;
+  FxFiberData *d = (FxFiberData *)f->user_data;
+  return d->kind == FX_FIB_YIELDER ? d : NULL;
+}
+
 /* A 0-arg runtime re-enumerator (sp_enum_reenum or sp_enum_reenum_named)
    over another Enumerator, else NULL. */
 static const sp_Enumerator *fx_reenum_data(sp_RbVal r) {
@@ -450,13 +470,18 @@ static const sp_Enumerator *fx_reenum_data(sp_RbVal r) {
   return e;
 }
 
-/* Whether r is a slice Enumerator or a chain of Enumerators (to_enum or
-   runtime re-enumerator) backed by one. */
+/* Whether r is a slice Enumerator, one of Enumerator.new or of to_enum on a
+   method of the program, or a chain of Enumerators (to_enum or runtime
+   re-enumerator) backed by one: its each runs in the caller context. */
 static int fx_is_slice_enum(sp_RbVal r) {
   for (int depth = 0; depth < 64; depth++) {
-    if (fx_slice_data(r)) return 1;
+    if (fx_slice_data(r) || fx_gen_data(r)) return 1;
     const FxFiberData *td = fx_toenum_data(r);
-    if (td) { r = td->recv; continue; }
+    if (td) {
+      r = td->recv;
+      if (fx_find_hook(r, td->meth) || (fx_is_fx_object(r) && fx_find_hook(r, "each"))) return 1;
+      continue;
+    }
     const sp_Enumerator *re = fx_reenum_data(r);
     if (re) { r = re->source; continue; }
     return 0;
@@ -464,8 +489,25 @@ static int fx_is_slice_enum(sp_RbVal r) {
   return 0;
 }
 
+/* Whether r is a slice Enumerator or a chain of Enumerators backed by one. */
+static int fx_enum_slices(sp_RbVal r) {
+  for (int depth = 0; depth < 64; depth++) {
+    const FxFiberData *td = fx_toenum_data(r);
+    const sp_Enumerator *re = td ? NULL : fx_reenum_data(r);
+    if (!td && !re) break;
+    r = td ? td->recv : re->source;
+  }
+  return fx_slice_data(r) != NULL;
+}
+
+/* Whether r is an Enumerator that has no size: a slice Enumerator or a chain over one, or one of Enumerator.new
+   given no size. */
+static int fx_enum_no_size(sp_RbVal r) {
+  return fx_enum_slices(r) || (fx_gen_data(r) && ((const sp_Enumerator *)r.v.p)->size.tag == SP_TAG_NIL);
+}
+
 /* each with a block on a 0-arg runtime re-enumerator (map, select, to_enum,
-   ...) over a slice-backed Enumerator: run the method in caller context. */
+   ...) over an Enumerator that runs in the caller context: run the method in caller context. */
 static int fx_reenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
   const sp_Enumerator *e = fx_reenum_data(r);
   if (!e || !fx_is_slice_enum(e->source)) return 0;
@@ -537,6 +579,44 @@ static int fx_slice_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
     }
   }
   *out = sp_box_nil();
+  return 1;
+}
+
+/* each with a block on an Enumerator of Enumerator.new: the generator runs in
+   the caller context with a Yielder that calls blk, as in CRuby, so that a
+   jump or a raise out of blk unwinds the generator. The Yielder is a Fiber
+   that never starts. It keeps blk after the return, unless blk points to the
+   stack of its caller. */
+static int fx_gen_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
+  FxFiberData *d = fx_gen_data(r);
+  if (!d) return 0;
+  SP_GC_SAVE();
+  SP_GC_ROOT(d);
+  FxFiberData *yd = fx_fiber_data_of((FxProc *)fx_block_proc(blk).v.p, FX_FIB_YIELDER);
+  SP_GC_ROOT(yd);
+  sp_Fiber *f = sp_Fiber_kill(sp_Fiber_new(fx_fiber_body));
+  sp_gc_wb(f);
+  f->user_data = yd;
+  sp_RbVal y = sp_box_obj(f, SP_BUILTIN_YIELDER);
+  SP_GC_ROOT_RBVAL(y);
+  if (fx_block_ephemeral(blk)) {
+    const int depth = fx_fs()->depth;
+    FX_TRY_PUSH();
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      *out = fx_yield(&d->proc->b, 1, &y);
+      sp_exc_top--;
+    } else {
+      FX_TRY_LANDED(depth);
+      yd->proc = NULL;
+      L.ctl = FX_CTL_NONE;
+      if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+      fx_reraise(fx_caught());
+    }
+    yd->proc = NULL;
+  } else {
+    *out = fx_yield(&d->proc->b, 1, &y);
+  }
+  if (L.ctl != FX_CTL_NONE) *out = sp_box_nil();
   return 1;
 }
 
@@ -978,7 +1058,7 @@ static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(name)), argc ? argv[0] : sp_box_nil() };
   SP_GC_ROOT_RBVAL(args[1]);
   *out = fx_to_enum(r, argc + 1, args);
-  if (!slice) fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  if (!slice || !fx_enum_no_size(r)) fx_recv_size_attach((sp_Enumerator *)out->v.p);
   return 1;
 }
 
@@ -1412,7 +1492,8 @@ static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal
   if (!fx_builtin_call(in, name, argc, argv, blk, out)) return 0;
   if (ne) { *out = sp_box_bool(!sp_poly_truthy(*out)); return 1; }
   /* (each with a block of a generator returns what the generator's block did) */
-  if (kind == 7 && blk && !argc && !strcmp(name, "each") && ((sp_Enumerator *)in.v.p)->gen) {
+  if (kind == 7 && blk && !argc && !strcmp(name, "each") && ((sp_Enumerator *)in.v.p)->gen &&
+      ((sp_Enumerator *)in.v.p)->gen != fx_fiber_body) {
     *out = ((sp_Enumerator *)in.v.p)->gen_result;
     return 1;
   }
@@ -1849,7 +1930,15 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       return 1;
     }
     return 0;
-  case SP_BUILTIN_YIELDER:
+  case SP_BUILTIN_YIELDER: {
+    FxFiberData *yd = fx_yielder_data(r);
+    if (yd && (FX_IS("<<") ? argc == 1 : FX_IS("yield") || FX_IS("call"))) {
+      SP_GC_ROOT(yd);
+      if (!yd->proc) sp_raise_cls("FiberError", "attempt to yield on a not resumed fiber");
+      sp_RbVal v = fx_yield(&yd->proc->b, argc, argv);
+      *out = L.ctl != FX_CTL_NONE ? sp_box_nil() : FX_IS("<<") ? r : v;
+      return 1;
+    }
     /* y << v answers y; y.yield(v) answers what the next #feed gives */
     if (FX_IS("<<") && argc == 1) { FX_YIELD(sp_Fiber_yield(argv[0])); *out = r; return 1; }
     if (FX_IS("yield") || FX_IS("call")) {
@@ -1864,6 +1953,7 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       return 1;
     }
     return 0;
+  }
   default:
     return 0;
   }

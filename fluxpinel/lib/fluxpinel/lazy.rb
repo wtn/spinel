@@ -335,7 +335,7 @@ class Enumerator
     end
 
     def zip(*others, &b)
-      return to_a.zip(*others, &b) if b
+      return to_a.each.zip(*others, &b) if b
       __fx_stage(:zip, others, :same) do |_|
         i = -1
         ext = others.map { |o| o.is_a?(Array) ? o : o.to_enum }

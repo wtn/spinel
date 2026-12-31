@@ -546,13 +546,13 @@ end
 class Enumerable
   def map
     out = []
-    self.each { |*a| out << yield(*a) }
+    self.each { |*a| out << yield(*a); nil }
     out
   end
 
   def collect
     out = []
-    self.each { |*a| out << yield(*a) }
+    self.each { |*a| out << yield(*a); nil }
     out
   end
 
@@ -561,6 +561,7 @@ class Enumerable
     self.each do |*a|
       v = yield(*a)
       out << v if v
+      nil
     end
     out
   end
@@ -570,6 +571,7 @@ class Enumerable
     self.each do |*a|
       v = a.size > 1 ? a : a[0]
       out << v if (v || a.size != 0 ? yield(v) : yield)
+      nil
     end
     out
   end
@@ -579,6 +581,7 @@ class Enumerable
     self.each do |*a|
       v = a.size > 1 ? a : a[0]
       out << v if (v || a.size != 0 ? yield(v) : yield)
+      nil
     end
     out
   end
@@ -588,6 +591,7 @@ class Enumerable
     self.each do |*a|
       v = a.size > 1 ? a : a[0]
       out << v if (v || a.size != 0 ? yield(v) : yield)
+      nil
     end
     out
   end
@@ -597,6 +601,7 @@ class Enumerable
     self.each do |*a|
       v = a.size > 1 ? a : a[0]
       out << v unless (v || a.size != 0 ? yield(v) : yield)
+      nil
     end
     out
   end
@@ -607,6 +612,7 @@ class Enumerable
     self.each do |*a|
       v = a.size > 1 ? a : a[0]
       ((v || a.size != 0 ? yield(v) : yield) ? yes : no) << v
+      nil
     end
     [yes, no]
   end
@@ -617,13 +623,14 @@ class Enumerable
       v = a.size > 1 ? a : a[0]
       k = yield(*a)
       seen[k] = v unless seen.key?(k)
+      nil
     end
     seen.values
   end
 
   def count
     n = 0
-    self.each { |*a| n += 1 if yield(*a) }
+    self.each { |*a| n += 1 if yield(*a); nil }
     n
   end
 
@@ -648,6 +655,7 @@ class Enumerable
     self.each do |*a|
       return i if yield(*a)
       i += 1
+      nil
     end
     nil
   end
@@ -658,6 +666,7 @@ class Enumerable
       v = a.size > 1 ? a : a[0]
       break unless yield(*a)
       out << v
+      nil
     end
     out
   end
@@ -726,15 +735,16 @@ class Enumerable
       next unless t
       return false if found
       found = true
+      nil
     end
     found
   end
 
   def each_with_index(*args)
-    i = 0
+    i = -1
     self.each(*args) do |*a|
-      yield((a.size > 1 ? a : a[0]), i)
       i += 1
+      yield((a.size > 1 ? a : a[0]), i)
     end
     self
   end
@@ -748,6 +758,7 @@ class Enumerable
     self.each(*args) do |*a|
       v = a.size > 1 ? a : a[0]
       v || a.size != 0 ? yield(v) : yield
+      nil
     end
     self
   end
@@ -763,6 +774,7 @@ class Enumerable
         memo = v
         have = true
       end
+      nil
     end
     memo
   end
@@ -778,13 +790,14 @@ class Enumerable
         memo = v
         have = true
       end
+      nil
     end
     memo
   end
 
   def sum(init = 0)
     out = []
-    self.each { |*a| out << yield(a.size > 1 ? a : a[0]) }
+    self.each { |*a| out << yield(a.size > 1 ? a : a[0]); nil }
     out.sum(init)
   end
 
@@ -795,6 +808,7 @@ class Enumerable
       v = a.size > 1 ? a : a[0]
       best = first ? v : [best, v].max { |x, y| yield(x, y) }
       first = false
+      nil
     end
     best
   end
@@ -806,6 +820,7 @@ class Enumerable
       v = a.size > 1 ? a : a[0]
       best = first ? v : [best, v].min { |x, y| yield(x, y) }
       first = false
+      nil
     end
     best
   end
@@ -839,6 +854,7 @@ class Enumerable
         [hi, large].max { |x, y| c = yield(x, y) }
         hi = large if c > 0
       end
+      nil
     end
     if odd && first
       lo = hi = held
@@ -861,6 +877,7 @@ class Enumerable
       v = a.size > 1 ? a : a[0]
       vals << v
       keys << (v || a.size != 0 ? yield(v) : yield)
+      nil
     end
     i = -1
     vals.sort_by { keys[i += 1] }
@@ -877,6 +894,7 @@ class Enumerable
       v = a.size > 1 ? a : a[0]
       seen << a
       v || a.size != 0 ? yield(v) : yield
+      nil
     end
     return nil if seen.empty?
     round = 1

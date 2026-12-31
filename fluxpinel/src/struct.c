@@ -689,7 +689,8 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (blk && FX_IS("uniq")) return fx_prelude_enum_call(r, name, argc, argv, blk, out);
   if (fx_record_enum(name) && (blk || argc || !fx_blockless_name(name))) {
     v = sp_box_poly_array(fx_record_values(r, rk));
-    *out = fx_send_b(v, name, argc, argv, blk);
+    if (FX_IS("zip")) fx_zip_elements(v, argc, argv, blk, out);
+    else *out = fx_send_b(v, name, argc, argv, blk);
     return 1;
   }
   return 0;

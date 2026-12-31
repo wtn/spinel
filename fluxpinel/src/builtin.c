@@ -1322,7 +1322,8 @@ static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal
   sp_RbVal a = fx_send(recv, "to_a", 0, NULL);
   SP_GC_ROOT_RBVAL(a);
   if (!fx_is_array(a)) return 0;
-  *out = fx_send(a, name, argc, argv);
+  if (!strcmp(name, "zip")) fx_zip_elements(a, argc, argv, NULL, out);
+  else *out = fx_send(a, name, argc, argv);
   return 1;
 }
 
@@ -1357,7 +1358,7 @@ static int fx_zip_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal 
   }
   SP_GC_ROOT_RBVAL(a);
   if (!fx_is_array(a)) return 0;
-  *out = fx_send_b(a, name, argc, argv, blk);
+  fx_zip_elements(a, argc, argv, blk, out);
   return 1;
 }
 

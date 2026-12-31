@@ -160,6 +160,49 @@ static int fx_array_permutation(sp_RbVal r, const char *name, int argc, sp_RbVal
   return 1;
 }
 
+/* The rows of zip(*others) on the Array r: a Range or an Enumerator operand
+   gives its first members, as many as r has (it can be endless). close ends
+   the generator of an Enumerator operand after them, as Array#zip does and
+   Enumerable#zip does not. */
+static sp_RbVal fx_zip_rows(sp_RbVal r, int argc, sp_RbVal *argv, int close) {
+  SP_GC_ROOT_RBVAL(r);
+  sp_PolyArray *ops = fx_ary_args(argc, argv);
+  SP_GC_ROOT(ops);
+  sp_PolyArray *w = NULL;
+  SP_GC_ROOT(w);
+  sp_int n = sp_poly_length(r);
+  for (sp_int i = 0; i < ops->len; i++) {
+    sp_RbVal o = fx_to_ary_of(ops->data[i]);
+    sp_PolyArray_set(ops, i, o);
+    if (!fx_is_range(o) && !(o.tag == SP_TAG_OBJ && o.cls_id == SP_BUILTIN_ENUMERATOR && o.v.p)) continue;
+    w = sp_PolyArray_new();
+    FxSeq s;
+    sp_RbVal v;
+    fx_seq_open(ops->data[i], &s);
+    FX_SEQ_ROOT(s);
+    while (w->len < n && fx_seq_next(&s, &v)) sp_PolyArray_push(w, v);
+    if (close && s.walk) sp_poly_walk_close(s.src);
+    sp_PolyArray_set(ops, i, sp_box_poly_array(w));
+  }
+  return sp_box_poly_array(sp_poly_zip_n(r, ops));
+}
+
+/* Enumerable#zip on the Array a of the elements of the receiver */
+static void fx_zip_elements(sp_RbVal a, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  sp_RbVal rows = fx_zip_rows(a, argc, argv, 0);
+  SP_GC_ROOT_RBVAL(rows);
+  *out = rows;
+  if (!blk) return;
+  if (blk->lambda) blk = fx_spread_block(blk);
+  void *proc = blk->proc;
+  SP_GC_ROOT(proc);
+  *out = sp_box_nil();
+  for (sp_int i = 0; i < sp_poly_length(rows) && L.ctl == FX_CTL_NONE; i++) {
+    sp_RbVal t = sp_poly_arr_get(rows, i);
+    fx_yield(blk, 1, &t);
+  }
+}
+
 static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) return fx_array_class(r, name, argc, argv, blk, out);
@@ -488,27 +531,7 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     return 1;
   }
   if (argc >= 1 && FX_IS("values_at")) { *out = sp_poly_values_at_n(r, argc, argv); return 1; }
-  /* zip(*others): a Range or an Enumerator operand gives its first
-     members, as many as the receiver has (it can be endless) */
-  if (FX_IS("zip")) {
-    sp_PolyArray *ops = fx_ary_args(argc, argv);
-    SP_GC_ROOT(ops);
-    sp_int n = sp_poly_length(r);
-    for (sp_int i = 0; i < ops->len; i++) {
-      sp_RbVal o = fx_to_ary_of(ops->data[i]);
-      sp_PolyArray_set(ops, i, o);
-      if (!fx_is_range(o) && !(o.tag == SP_TAG_OBJ && o.cls_id == SP_BUILTIN_ENUMERATOR && o.v.p)) continue;
-      w = sp_PolyArray_new();
-      FxSeq s;
-      sp_RbVal v;
-      fx_seq_open(ops->data[i], &s);
-      FX_SEQ_ROOT(s);
-      while (w->len < n && fx_seq_next(&s, &v)) sp_PolyArray_push(w, v);
-      sp_PolyArray_set(ops, i, sp_box_poly_array(w));
-    }
-    *out = sp_box_poly_array(sp_poly_zip_n(r, ops));
-    return 1;
-  }
+  if (FX_IS("zip")) { *out = fx_zip_rows(r, argc, argv, 1); return 1; }
   if (FX_IS("product")) { *out = sp_box_poly_array(sp_poly_product_n(r, fx_ary_args(argc, argv))); return 1; }
   return 0;
 }

@@ -794,7 +794,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     const int endless = !argc || argv[0].tag == SP_TAG_NIL;
     /* the values of an Enumerator come here in one Array each */
     FxBlock b = *blk;
-    b.loose = FX_SPREAD;
+    if (fx_proc_arity(blk) != 0) b.loose = FX_SPREAD;
     sp_int n = endless ? 1 : sp_poly_arg_int_chk(argv[0]);
     while (n > 0 && sp_poly_length(r) > 0) {
       for (sp_int i = 0; i < sp_poly_length(r); i++) {
@@ -1647,7 +1647,7 @@ static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
 /* What a block of C does with each value that each yields. */
 enum {
   FX_EN_COLLECT, FX_EN_FIND, FX_EN_INCLUDE, FX_EN_INDEX, FX_EN_TAKE_WHILE, FX_EN_TO_H, FX_EN_SELECT,
-  FX_EN_FLAT_MAP, FX_EN_GROUP_BY, FX_EN_DROP_WHILE, FX_EN_SLICE, FX_EN_CONS, FX_EN_TEST,
+  FX_EN_FLAT_MAP, FX_EN_GROUP_BY, FX_EN_DROP_WHILE, FX_EN_SLICE, FX_EN_CONS, FX_EN_TEST, FX_EN_GATHER,
   FX_EN_MIN_BY, FX_EN_MAX_BY, FX_EN_MINMAX_BY, FX_EN_MIN_BY_N, FX_EN_MAX_BY_N
 };
 
@@ -1665,7 +1665,7 @@ typedef struct {
   int hit;
   sp_PolyPolyHash *hash;   /* FX_EN_TO_H / FX_EN_GROUP_BY */
   int reject;              /* FX_EN_SELECT: keep values where the block is falsy; FX_EN_TEST: count them */
-  int pat;                 /* FX_EN_TEST: arg is a pattern */
+  int pat;                 /* FX_EN_TEST: arg is a pattern; FX_EN_GATHER: the fx_collector_kind */
   const FxBlock *self;     /* block of C, which a stop targets */
 } FxEnumWalk;
 
@@ -1819,8 +1819,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     sp_PolyArray *chunk = w->acc;
     SP_GC_ROOT(chunk);
     w->acc = sp_PolyArray_new();
-    fx_y1(w->user, sp_box_poly_array(chunk));
-    return sp_box_nil();
+    return fx_y1(w->user, sp_box_poly_array(chunk));
   }
   case FX_EN_CONS: {
     sp_PolyArray_push(w->acc, v);
@@ -1829,8 +1828,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     SP_GC_ROOT(chunk);
     w->acc = sp_PolyArray_new();
     for (sp_int j = 1; j < chunk->len; j++) sp_PolyArray_push(w->acc, chunk->data[j]);
-    fx_y1(w->user, sp_box_poly_array(chunk));
-    return sp_box_nil();
+    return fx_y1(w->user, sp_box_poly_array(chunk));
   }
   case FX_EN_FIND:
   case FX_EN_TAKE_WHILE: {
@@ -1845,6 +1843,16 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     w->found = v;
     w->hit = 1;
     return fx_cblock_stop(w->self);
+  }
+  case FX_EN_GATHER: {
+    /* map and filter_map take the values of a step as arguments, find_all and sort_by as one Array */
+    sp_RbVal y = w->pat == 1 || w->pat == 5 ? fx_yield(w->user, argc, argv) : fx_y_item(several, w->user, v);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    SP_GC_ROOT_RBVAL(y);
+    /* (partition: the elements that the block refuses are in keys) */
+    if (w->keys) sp_PolyArray_push(sp_poly_truthy(y) ? w->acc : w->keys, v);
+    else if (w->pat) fx_collect(w->pat, w->acc, v, y);
+    return sp_box_nil();
   }
   case FX_EN_TEST: {
     /* any? and its kin: index counts the hits, and the each stops at the hit number limit */
@@ -1895,6 +1903,10 @@ static int fx_enum_include(sp_RbVal r, sp_RbVal x, sp_RbVal *out) {
 static int fx_enum_streams(const char *name, int argc, const FxBlock *blk) {
   if (FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?")) return argc <= 1;
   if (!blk) return 0;
+  /* (the walk in C knows a step of several values, which these spread over a lambda) */
+  if (blk->lambda && (FX_IS("partition") || FX_IS("each_entry") || FX_IS("find") || FX_IS("detect") ||
+                      fx_collector_kind(name) == 3 || fx_collector_kind(name) == 4 || FX_IS("sort_by")))
+    return 0;
   if (FX_IS("each_with_index") || FX_IS("each_entry")) return 1;
   if (FX_IS("each_with_object")) return argc == 1;
   /* (in bytecode these take several times the CPU of the walk in C) */
@@ -1967,7 +1979,8 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
      while external iteration (next, peek, rewind) runs on its generator fiber.
      Hand-written for first/take because the generated wrapper resumes the
      generator fiber (docs/guidelines/builtins.md, kinds 1 and 3). */
-  int slice_enum = !bound && fx_is_slice_enum(r);
+  /* (with no slice in the chain, the generated wrapper of first and take closes the generator fiber) */
+  int slice_enum = !bound && !FX_IS("next") && (FX_IS("first") || FX_IS("take") ? fx_enum_slices(r) : fx_is_slice_enum(r));
   if (bound ? FX_IS("each") || !fx_builtin_module_has(fx_builtin("Enumerable"), sp_sym_intern(name))
             : (!rk && !fx_is_fx_object(r) && !hash_each && !slice_enum) || FX_IS("each") || !fx_builtin_module_name(r, name) ||
                 !fx_builtin_module_has(fx_builtin("Enumerable"), sp_sym_intern(name))) return 0;   /* (Comparable's <) */
@@ -2043,7 +2056,8 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
       sp_PolyArray_push(ea, sp_box_sym(sp_sym_intern(name)));
       for (int i = 0; i < argc; i++) sp_PolyArray_push(ea, argv[i]);
       *out = fx_to_enum(r, (int)ea->len, ea->data);
-      if (sized) fx_recv_size_attach((sp_Enumerator *)out->v.p);
+      if (sized || (slice_enum && !unsized && !fx_enum_no_size(r)))
+        fx_recv_size_attach((sp_Enumerator *)out->v.p);
       return 1;
     }
   }
@@ -2067,6 +2081,21 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     w.reject = FX_IS("reject");
     if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
     *out = sp_box_poly_array(w.acc);
+    return 1;
+  }
+  if (blk && argc == 0 && (FX_IS("map") || FX_IS("collect") || FX_IS("filter_map") || FX_IS("find_all") || FX_IS("sort_by") || FX_IS("partition"))) {
+    w.mode = FX_EN_GATHER;
+    w.pat = fx_collector_kind(name);
+    w.user = blk;
+    if (!w.pat) w.keys = sp_PolyArray_new();
+    if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
+    *out = w.pat ? fx_collect_done(w.pat, w.acc) : fx_pair(sp_box_poly_array(w.acc), sp_box_poly_array(w.keys));
+    return 1;
+  }
+  if (blk && FX_IS("each_entry")) {
+    w.mode = FX_EN_GATHER;
+    w.user = blk;
+    *out = fx_enum_walk_args(r, &w, argc, argv) ? r : sp_box_nil();
     return 1;
   }
   if (FX_IS("to_h") && argc == 0 && blk) {
@@ -2145,7 +2174,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     sp_int n = sp_poly_arg_int_chk(argv[0]);
     int cons = FX_IS("each_cons");
     if (n <= 0) sp_raise_cls("ArgumentError", sp_sprintf("invalid %s", cons ? "size" : "slice size"));
-    int has_size = hash_each || (!slice_enum && fx_find_method(fx_lookup_class(r), sp_sym_intern("size")) != NULL);
+    int has_size = hash_each || slice_enum || fx_find_method(fx_lookup_class(r), sp_sym_intern("size")) != NULL;
     if (has_size) {
       sp_RbVal szv = fx_send(r, "size", 0, NULL);
       if (szv.tag == SP_TAG_INT) {
@@ -2219,11 +2248,14 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     *out = sp_box_bool(FX_IS("any?") ? w.index > 0 : w.index == FX_IS("one?"));
     return 1;
   }
+  /* (an Enumerator that the prelude does not take: fx_seq_iter runs the block as the generator yields) */
+  if (blk && slice_enum && !fx_enum_slices(r)) return 0;
   if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
   sp_RbVal a = sp_box_poly_array(w.acc);
   SP_GC_ROOT_RBVAL(a);
   /* (an Enumerator of these would be over the Array, not over r) */
   if (!blk && argc == 0 && fx_blockless_name(name)) return 0;
+  if (FX_IS("zip")) { fx_zip_elements(a, argc, argv, blk, out); return 1; }
   blk = fx_spread_block(blk);
   void *proc = blk ? blk->proc : NULL;
   SP_GC_ROOT(proc);
@@ -2803,9 +2835,10 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
   if (range && (fx_range_to_set(r, name, argc, blk, out) || fx_orange_core(r, name, argc, argv, blk, out))) return 1;
   if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR) {
-    /* each { } and with_index { } of an Enumerator of to_enum or slice_* run in caller context */
+    /* each { } and with_index { } of an Enumerator of to_enum, slice_* or Enumerator.new run in caller context */
     if (blk && argc == 0 && FX_IS("each") &&
-        (fx_toenum_each(r, blk, out) || fx_slice_each(r, blk, out) || fx_reenum_each(r, blk, out)))
+        (fx_toenum_each(r, blk, out) || fx_slice_each(r, blk, out) || fx_gen_each(r, blk, out) ||
+         fx_reenum_each(r, blk, out)))
       return 1;
     if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
                 (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
