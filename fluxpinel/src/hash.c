@@ -132,6 +132,11 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     *out = FX_IS("ruby2_keywords_hash?") ? sp_box_bool(fx_r2k_flagged(argv[0])) : fx_r2k_flag(fx_bsub_tail(argv[0]) ? fx_bsub_copy(argv[0], 0) : sp_poly_dup(argv[0], 0));
     return 1;
   }
+  if (FX_IS("allocate")) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
+    *out = fx_hash_box(sp_PolyPolyHash_new());
+    return 1;
+  }
   if (!FX_IS("new")) return 0;
   /* Hash.new(capacity: n) sizes the table; the size is not visible */
   if (argc >= 1 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) argc--;
@@ -581,14 +586,18 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     *out = argv[0];
     return 1;
   }
-  /* default_proc=: a Proc, or nil for none; the default value goes */
+  /* default_proc=: a Proc, a value with to_proc, or nil for none; the default value goes */
   if (argc == 1 && !blk && FX_IS("default_proc=")) {
+    sp_PolyPolyHash *m = fx_hash_mut(r, name);
     sp_RbVal p = fx_proc_in(argv[0]);
     SP_GC_ROOT_RBVAL(p);
-    if (p.tag != SP_TAG_NIL && !fx_is_proc(p))
-      sp_raise_cls("TypeError", sp_sprintf("wrong default_proc type %s (expected Proc)", sp_poly_class_name(p)));
-    sp_PolyPolyHash *m = fx_hash_mut(r, name);
-    if (p.tag != SP_TAG_NIL) fx_default_proc_check(p);
+    if (p.tag != SP_TAG_NIL) {
+      p = fx_proc_in(fx_try_convert_by(p, "to_proc", "Proc", fx_is_rt_proc));
+      if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+      if (!fx_is_proc(p))
+        sp_raise_cls("TypeError", sp_sprintf("wrong default_proc type %s (expected Proc)", sp_poly_class_name(argv[0])));
+      fx_default_proc_check(p);
+    }
     sp_gc_wb(m);
     m->dproc = p.tag == SP_TAG_NIL ? NULL : fx_hash_dproc;
     m->dproc_self = p.tag == SP_TAG_NIL ? NULL : p.v.p;
