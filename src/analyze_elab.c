@@ -32435,6 +32435,18 @@ static void lr_feat_blk_mark(Compiler *c, int node, const char *param) {
   for (int i = 0; i < n; i++) if (!lr_feat_own_self_block(nt, node, ids[i])) lr_feat_blk_mark(c, ids[i], param);
   free(ids);
 }
+/* The calls on self of a kept block's own body, marked with the module (mod + 1) on the module's copy, whose
+   Proc runs with the module as self (emit_kept_block_miss); 0 clears a hook's copy */
+static void lr_feat_kept_mark(NodeTable *nt, int node, int mark) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return;
+  int r = k == NK_CallNode ? nt_ref(nt, node, "receiver") : -1;
+  if (k == NK_CallNode && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) nt_node_set_int(nt, node, "kept_miss", mark);
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (nt_kind(nt, ch) != NK_BlockNode) lr_feat_kept_mark(nt, ch, mark);
+}
 static void lr_feat_blk_put(Compiler *c, int node) {
   if (node < 0) return;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -32448,6 +32460,8 @@ static void lr_feat_blk_put(Compiler *c, int node) {
     /* (its constants are looked up from the body it is written in) */
     lr_mark_hook_cref(nt, b, c->lrec->feat.bframe);
     nt_node_set_ref(nt, node, "block", b);
+    lr_feat_kept_mark(nt, nt_ref(nt, b, "body"), 0);
+    lr_feat_kept_mark(nt, nt_ref(nt, c->lrec->feat.blit, "body"), c->lrec->feat.mod + 1);
     return;
   }
   int *ids = NULL, n = 0, cap = 0, ch;

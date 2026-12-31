@@ -24090,6 +24090,59 @@ static int emit_kind_query_const_read(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* Is id written in a feature hook, or an include's copy of a call that is? */
+static int in_hook_text(Compiler *c, int id, const int *parent) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    if (nt_int(nt, w, "node_line", 0) != nt_int(nt, id, "node_line", 0) ||
+        nt_int(nt, w, "node_file", 0) != nt_int(nt, id, "node_file", 0)) continue;
+    int d = parent[w];
+    while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = parent[d];
+    const char *dn = d >= 0 ? nt_str(nt, d, "name") : NULL;
+    if (dn && (sp_streq(dn, "included") || sp_streq(dn, "extended") || sp_streq(dn, "prepended") ||
+               sp_streq(dn, "append_features") || sp_streq(dn, "prepend_features") || sp_streq(dn, "extend_object"))) return 1;
+  }
+  return 0;
+}
+/* May a kept Proc run with a self other than the one it was written with: does the program hand a block
+   argument to an eval, an exec or a definer outside a mixin hook? */
+static int kept_proc_may_rebind(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  const int *parent = NULL;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block"), argc = 0;
+    call_args(nt, id, &argc);
+    if (!nm) continue;
+    int definer = sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method");
+    if (definer && argc > 1) return 1;
+    /* (a Symbol may name one of them, and `new` runs a class's or a Struct's block with it as self) */
+    int av = argc > 0 ? call_args(nt, id, &argc)[0] : -1;
+    const char *sym = av >= 0 && nt_kind(nt, av) == NK_SymbolNode ? nt_str(nt, av, "value") : NULL;
+    if (sym && (is_eval_exec_family(sym) || sp_streq(sym, "define_method"))) return 1;
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && sp_streq(nm, "new")) return 1;
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !(definer || is_eval_exec_family(nm) || is_send_family(nm))) continue;
+    if (!parent) parent = nt_parents_pin((NodeTable *)nt);
+    /* only a hook's own `base.class_eval(&@blk)` is compiled from the block's text */
+    int r = nt_ref(nt, id, "receiver"), x = nt_ref(nt, blk, "expression");
+    if (!(sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) || r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode ||
+        x < 0 || nt_kind(nt, x) != NK_InstanceVariableReadNode || !in_hook_text(c, id, parent)) return 1;
+  }
+  return 0;
+}
+/* A call on self in a block a module keeps and a mixin hook runs in its includers: the hook's copy has the
+   includer's self, and the module's own Proc raises CRuby's NoMethodError where neither the module nor a
+   builtin answers the name. */
+static int emit_kept_block_miss(Compiler *c, int id, const char *name, Buf *b) {
+  int mod = (int)nt_int(c->nt, id, "kept_miss", 0) - 1;
+  if (mod < 0 || mod >= c->nclasses || core_method_name_any(name) || builtin_object_method_known(name) ||
+      call_target(c, id, mod, name, CT_CMETHOD, NULL) >= 0 ||
+      call_target(c, id, mod, "method_missing", CT_CMETHOD, NULL) >= 0 ||
+      call_target(c, id, -1, name, CT_TOP | CT_INCLUDED, NULL) >= 0 || kept_proc_may_rebind(c)) return 0;
+  emit_missing_raise(c, id, nt_vcall(c->nt, id) ? CM_NAMEERROR : CM_NOMETHOD_SELF, NULL, NULL, -1, -1, NULL, id, b);
+  return 1;
+}
+
 /* A blockless each_slice(n), each_cons(n) or cycle(n) whose n is not known to be an Integer: the walk takes it made one,
    and the Enumerator inspects with n as given. n runs once, into a temp both read. */
 static int emit_enum_given_arg(Compiler *c, int id, Buf *b) {
@@ -28755,6 +28808,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   }
   if (emit_call_cls_value_untaken(c, id, b)) return;
   if (is_lazy_name(name) && nt_pass_flag(nt, id, NT_PF_ENUM_SUPER)) refuse_unfused_lazy(c, id, rt);
+  if (emit_kept_block_miss(c, id, name, b)) return;
   unsupported(c, id, "call");
 }
 
