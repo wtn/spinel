@@ -1,0 +1,5 @@
+Absent: NameError undefined method 'to_str' for 
+NoneMissing: NameError undefined method 'to_str' for 
+Present: present to_str -1
+Child: NameError undefined method 'to_str' for 
+Plain: plain to_str 0
