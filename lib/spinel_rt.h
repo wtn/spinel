@@ -15552,6 +15552,8 @@ sp_PolyArray *sp_str_unpack(const char *str, const char *fmt);
 sp_PolyArray *sp_str_unpack_off(const char *str, const char *fmt, sp_int byteoff);
 sp_RbVal sp_str_unpack1(const char *str, const char *fmt);
 sp_RbVal sp_str_unpack1_off(const char *str, const char *fmt, sp_int byteoff);
+const char *sp_str_unpack1_hex(const char *str, sp_int byteoff);
+sp_PolyArray *sp_str_unpack_hex(const char *str, sp_int byteoff);
 sp_IntArray *sp_str_unpack_ints(const char *str, const char *fmt);
 
 /* Does a pack format address bytes it did not write? `@` moves the cursor

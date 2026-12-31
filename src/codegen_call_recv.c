@@ -1471,6 +1471,18 @@ void emit_str_insert_text(Compiler *c, int arg, Buf *b) {
   if (nt_kind(c->nt, arg) != NK_SplatNode) { emit_str_expr(c, arg, b); return; }
   emit_str_splat_text(c, arg, 1, 2, b);
 }
+/* A format written as the literal "H*": the runtime has its own function
+   for it, which links none of the other directives */
+int unpack_fmt_is_hex(Compiler *c, int arg) {
+  if (nt_kind(c->nt, arg) != NK_StringNode) return 0;
+  const char *f = nt_str(c->nt, arg, "content");
+  return f && nt_str_len(c->nt, arg, "content") == 2 && sp_streq(f, "H*");
+}
+/* unpack1 of a hex format, in the call's own type: open before the String
+   sp_str_unpack1_hex answers, close behind it */
+static const char *hex_box_open(Compiler *c, int id) { return repr_of(c, id).kind == RK_BOXED ? "sp_box_str_new(" : ""; }
+static const char *hex_box_close(Compiler *c, int id) { return repr_of(c, id).kind == RK_BOXED ? ")" : ""; }
+
 /* The format of unpack / unpack1 beside an offset: keyword. A splat there
    (`unpack1(*a, offset: n)`, as a forwarding def leaves it) has to hold
    exactly the format. */
@@ -8775,6 +8787,7 @@ static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int one = sp_streq(name, "unpack1");
     TyKind u1t = one ? repr_as_ty(c, id) : TY_POLY;
     if (one && oint_kind(u1t)) { oint_open(c, id, u1t, b); buf_printf(b, "%s(", oint_unbox(u1t)); }
+    int hex = unpack_fmt_is_hex(c, argv[0]);
     if (unk.p) {
       /* the operands run, the call raises; what follows gives the type */
       int n = 0;
@@ -8784,15 +8797,21 @@ static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_puts(b, "(void)("); emit_boxed(c, nt_ref(nt, el[i], "value"), b); buf_puts(b, "); ");
       }
       buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); ", c_lit_text(unk.p));
-      buf_printf(b, "sp_str_unpack%s_off(%s, (&(\"\\xff\")[1]), 0); })", one ? "1" : "", r);
+      if (hex) buf_printf(b, "%ssp_str_unpack%s_hex(%s, 0)%s; })", one ? hex_box_open(c, id) : "", one ? "1" : "", r,
+                          one ? hex_box_close(c, id) : "");
+      else buf_printf(b, "sp_str_unpack%s_off(%s, (&(\"\\xff\")[1]), 0); })", one ? "1" : "", r);
     }
     else {
-      buf_printf(b, "sp_str_unpack%s_off(%s, ", one ? "1" : "", r); emit_unpack_fmt_text(c, argv[0], b);
+      if (hex) buf_printf(b, "%ssp_str_unpack%s_hex(%s", one ? hex_box_open(c, id) : "", one ? "1" : "", r);
+      else { buf_printf(b, "sp_str_unpack%s_off(%s, ", one ? "1" : "", r); emit_unpack_fmt_text(c, argv[0], b); }
       buf_puts(b, ", "); emit_int_expr(c, offv, b); buf_puts(b, ")");
+      if (hex && one) buf_puts(b, hex_box_close(c, id));
     }
     free(unk.p);
     if (one && oint_kind(u1t)) { buf_puts(b, ")"); oint_close(c, id, b); }
   }
+  else if (sp_streq(name, "unpack1") && argc == 1 && unpack_fmt_is_hex(c, argv[0]))
+    buf_printf(b, "%ssp_str_unpack1_hex(%s, 0)%s", hex_box_open(c, id), r, hex_box_close(c, id));
   else if (sp_streq(name, "unpack1") && argc == 1) {
     /* A literal single-directive numeric format fixes the value's type
        (the analyzer's an_unpack1_lit_type): unbox the extracted element
@@ -20741,7 +20760,13 @@ static int emit_poly_unpack_off(Compiler *c, int id, Buf *b, const NodeTable *nt
   TyKind u1t = one ? repr_as_ty(c, id) : TY_POLY;
   if (oint_kind(u1t)) { oint_open(c, id, u1t, b); buf_printf(b, "%s(", oint_unbox(u1t)); }
   if (!one) buf_puts(b, "sp_box_poly_array(");
-  emit_poly_str_transform(c, recv, 2, args, name, one ? "unpack1_off" : "unpack_off", 2, b);
+  if (one && u1t == TY_STRING) {   /* a hex format's: the boxed answer is a String */
+    Buf hb = {0};
+    emit_poly_str_transform(c, recv, 2, args, name, "unpack1_off", 2, &hb);
+    emit_unbox_text(c, TY_STRING, hb.p, b);
+    free(hb.p);
+  }
+  else emit_poly_str_transform(c, recv, 2, args, name, one ? "unpack1_off" : "unpack_off", 2, b);
   if (!one) buf_puts(b, ")");
   if (oint_kind(u1t)) { buf_puts(b, ")"); oint_close(c, id, b); }
   return 1;
@@ -21941,7 +21966,9 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
         buf_printf(b, "if (SP_UNLIKELY(!sp_rbval_is_string(_t%d)))"
                       " sp_raise_nomethod(sp_nomethod_msg_args(\"unpack1\", _t%d, 1, &_t%d));"
                       " const char *_t%d = sp_poly_arg_str_chk(_t%d); SP_GC_ROOT_STR(_t%d);"
-                      " sp_str_unpack1(sp_rbval_string_bytes(_t%d), _t%d); })", tu, tu, tf, fmt, tf, fmt, tu, fmt);
+                      " ", tu, tu, tf, fmt, tf, fmt);
+        if (unpack_fmt_is_hex(c, argv[0])) buf_printf(b, "%ssp_str_unpack1_hex(sp_rbval_string_bytes(_t%d), 0)%s; })", hex_box_open(c, id), tu, hex_box_close(c, id));
+        else buf_printf(b, "sp_str_unpack1(sp_rbval_string_bytes(_t%d), _t%d); })", tu, fmt);
         if (oint_kind(u1t)) { buf_puts(b, ")"); oint_close(c, id, b); }
         return 1;
       }

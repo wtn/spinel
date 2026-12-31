@@ -519,7 +519,6 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     SP_GC_ROOT_STR(s);
     sp_RbVal k = sp_box_sym(sp_sym_intern("offset"));
     sp_int off = sp_poly_arg_int_chk(sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(argv[1]), k));
-    if (off < 0 || off > (sp_int)sp_str_byte_len(s)) sp_raise_cls("ArgumentError", "offset outside of string");
     sp_PolyArray *p = sp_str_unpack_off(s, sp_poly_arg_str_chk(argv[0]), off);
     *out = name[6] ? sp_PolyArray_get(p, 0) : sp_box_poly_array(p);
     return 1;

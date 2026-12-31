@@ -3909,6 +3909,8 @@ int emit_array_call(Compiler *c, int id, Buf *b);
 int emit_array_splat_mutator(Compiler *c, int id, Buf *b);
 void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *b);
 void emit_str_insert_text(Compiler *c, int arg, Buf *b);
+/* a format written as the literal "H*" (sp_str_unpack1_hex) */
+int unpack_fmt_is_hex(Compiler *c, int arg);
 /* Shared source list for Hash#merge, merge! and update. A negative
    receiver refers to the boxed self of a method on Hash. */
 void emit_hash_merge_held(Compiler *c, const char *name, TyKind rt, int tr, int count,

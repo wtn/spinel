@@ -2276,6 +2276,7 @@ else if (spec == 'Z') {
         if (n & 1) *dst = uk_hex_lo[src[whole]][0];
       }
       s[n] = 0; sp_str_set_len(s, n);
+      sp_str_born_owner(s)->ascii_name = 1;  /* US-ASCII, as CRuby's */
       UK_PUSH(sp_box_str_new(s));
       off += whole + (n & 1);
       continue;
@@ -2640,6 +2641,34 @@ else if (spec == 'Z') {
 #undef UK_PUSH
 sp_PolyArray *sp_str_unpack_off(const char *str, const char *fmt, sp_int byteoff) {
   return uk_unpack(str, fmt, byteoff, NULL);
+}
+/* unpack("H*") and unpack1("H*") for a literal format: apart from uk_unpack,
+   so that a program that only prints a digest links none of the directives */
+static const char *uk_hex_rest(const char *str, sp_int byteoff, const char *name) {
+  if (SP_UNLIKELY(!str)) sp_nil_recv(name);
+  size_t slen = sp_str_byte_len(str);
+  if (SP_UNLIKELY(byteoff < 0)) sp_raise_cls("ArgumentError", "offset can't be negative");
+  if (SP_UNLIKELY((size_t)byteoff > slen)) sp_raise_cls("ArgumentError", "offset outside of string");
+  SP_GC_ROOT_STR(str);
+  size_t len = slen - (size_t)byteoff;
+  char *s = sp_str_alloc(len * 2);
+  const unsigned char *src = (const unsigned char *)str + byteoff;
+  for (size_t i = 0; i < len; i++) memcpy(s + 2 * i, uk_hex_hi[src[i]], 2);
+  s[len * 2] = 0;
+  sp_str_mark_ascii7(s);
+  sp_str_born_owner(s)->ascii_name = 1;
+  return s;
+}
+const char *sp_str_unpack1_hex(const char *str, sp_int byteoff) {
+  return uk_hex_rest(str, byteoff, "unpack1");
+}
+sp_PolyArray *sp_str_unpack_hex(const char *str, sp_int byteoff) {
+  const char *s = uk_hex_rest(str, byteoff, "unpack");
+  SP_GC_ROOT_STR(s);
+  sp_PolyArray *out = sp_PolyArray_new();
+  SP_GC_ROOT(out);
+  sp_PolyArray_push(out, sp_box_str_new(s));
+  return out;
 }
 /* String#unpack1(fmt, offset: n): the first value, or nil */
 sp_RbVal sp_str_unpack1_off(const char *str, const char *fmt, sp_int byteoff) {
