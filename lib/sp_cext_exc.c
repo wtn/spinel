@@ -76,12 +76,7 @@ static VALUE new_exception(const char *name, const char *message) {
     return box_exception(sp_exc_new_for_catch(name, message));
 }
 VALUE rb_exc_new(VALUE klass, const char *message, long length) {
-    if (length < 0) sp_raise_cls("ArgumentError", "negative string size");
-    const char *name = class_name(klass);
-    char *copy = sp_str_alloc((size_t)length);
-    if (length) memcpy(copy, message, (size_t)length);
-    SP_GC_ROOT_STR(copy);
-    return new_exception(name, copy);
+    return rb_exc_new_str(klass, rb_str_new(message, length));
 }
 VALUE rb_exc_new_cstr(VALUE klass, const char *message) {
     return rb_exc_new(klass, message, (long)strlen(message));
@@ -226,14 +221,14 @@ void rb_raise(VALUE klass, const char *fmt, ...) {
     va_list args; va_start(args, fmt);
     const char *message = format(fmt, args, NULL); va_end(args);
     SP_GC_ROOT_STR(message);
-    rb_exc_raise(new_exception(name, message));
+    rb_exc_raise(new_exception(name, sp_exc_msg_given(message)));
 }
 void rb_eof_error(void) { rb_raise(rb_eEOFError, "end of file reached"); }
 void rb_loaderror(const char *fmt, ...) {
     va_list args; va_start(args, fmt);
     const char *message = format(fmt, args, NULL); va_end(args);
     SP_GC_ROOT_STR(message);
-    rb_exc_raise(new_exception(class_name(rb_eLoadError), message));
+    rb_exc_raise(new_exception(class_name(rb_eLoadError), sp_exc_msg_given(message)));
 }
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
 static void print_warning(const char *fmt, va_list args) {
