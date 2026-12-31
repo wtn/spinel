@@ -1,0 +1,40 @@
+[true, false]
+a
+[true, false]
+8
+[true, false]
+5.0
+[false, true]
+none
+[false, true]
+none
+[false, true]
+none
+[false, true]
+none
+[false, true]
+none
+[false, true]
+none
+[false, true]
+4
+[false, true]
+4
+[false, true]
+4
+[false, true]
+4
+[false, true]
+4
+[false, true]
+4
+[false, true]
+4
+[false, true]
+3.0
+[false, true]
+3.0
+[false, true]
+3.0
+undefined method 'size' for nil
+undefined method '<<' for nil
