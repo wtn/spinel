@@ -1036,7 +1036,8 @@ static int flag_split_root_only(Compiler *c, const char *qm) {
 static void emit_nil_side_answer(Compiler *c, int id, const char *qm, int argc, const int *argv, int ia, Buf *b) {
   int nil_prog, nil_too = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
   if (ia && nil_too == 2) buf_printf(b, "_ia%d", ia);
-  else if (nil_prog) buf_printf(b, "%d", nil_too);
+  /* (the run time's answer counts public names alone) */
+  else if (nil_prog || (argc == 2 && nt_kind(c->nt, argv[1]) == NK_TrueNode)) buf_printf(b, "%d", nil_too);
   else {
     buf_puts(b, "sp_poly_responds_builtin(sp_box_nil(), ");
     emit_str_literal(b, qm);

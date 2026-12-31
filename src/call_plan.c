@@ -44356,6 +44356,8 @@ int cplan_static_respond_to_cond(Compiler *c, int pred) {
   /* (an exception's class is the run's: a method the program gives some exception classes is asked of the value) */
   if (rto.ans > 0 && rt == TY_EXCEPTION && exc_respond_cond_runs(c, pred, qm)) return -1;
   if (rto.ans >= 0 && rto.nil_obj && rto.ans != nil_too) return -1;
+  /* (`nil&.` answers nil, whatever nil would) */
+  if (rto.ans > 0 && comp_safe_nav(c, pred) && !(recv >= 0 && ty_is_int_or_float(rt) && !repr_has_opt(c, recv))) return -1;
   /* (an Integer or Float slot holds nil by its flag, which a String's nil_obj does not cover) */
   if (rto.ans >= 0 && rto.ans != nil_too && recv >= 0 &&
       ((nil_prog && ty_is_string(rt) && repr_of(c, recv).may_nil) ||
