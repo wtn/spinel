@@ -28,14 +28,10 @@ void rb_fd_set(int fd,rb_fdset_t *set) {
 int rb_fd_isset(int fd,const rb_fdset_t *set) {
     return fd>=0 && (size_t)fd/8<set->capacity && (set->bits[fd/8]&(1u<<(fd%8)))!=0;
 }
-typedef struct { struct pollfd *fds; nfds_t count; int canceled,result,error; double deadline; } sp_cext_select;
+typedef struct { struct pollfd *fds,*parked; nfds_t count; int parks; double deadline; } sp_cext_select;
 static double select_now(void) {
     struct timespec now;clock_gettime(CLOCK_MONOTONIC,&now);
     return (double)now.tv_sec+(double)now.tv_nsec/1000000000.0;
-}
-static void select_unblock(void *pointer) {
-    sp_cext_select *args=pointer;
-    __atomic_store_n(&args->canceled,1,__ATOMIC_RELEASE);
 }
 /* poll(2) on macOS reports priority for ordinary pipe data and misses
  * out-of-band data, so select(2) answers there, with sets of any size. */
@@ -64,36 +60,43 @@ static int poll_fds(struct pollfd *fds,nfds_t count,int ms) {
     return poll(fds,count,ms);
 #endif
 }
-static void *select_native(void *pointer) {
+extern void sp_sig_after_wait(void);
+static int select_wait(void *pointer) {
     sp_cext_select *args=pointer;
     for(;;) {
-        if(__atomic_load_n(&args->canceled,__ATOMIC_ACQUIRE)) { args->result=-1;args->error=EINTR;break; }
-        int timeout=50;
-        if(args->deadline>=0) {
-            double remaining=(args->deadline-select_now())*1000;
-            if(remaining<=0)timeout=0;
-            else if(remaining<50)timeout=(int)remaining+1;
-        }
-        args->result=poll_fds(args->fds,args->count,timeout);
-        if(args->result<0) { if(errno==EINTR)continue;args->error=errno;break; }
-        if(args->result || (args->deadline>=0 && select_now()>=args->deadline))break;
+        sp_sig_after_wait();
+        sp_fiber_fire_inject_if_pending();
+        int result=poll_fds(args->fds,args->count,0);
+        if(result>0 || (result<0 && errno!=EINTR))return result;
+        double left=args->deadline<0 ? -1 : args->deadline-select_now();
+        if(args->deadline>=0 && left<=0)return 0;
+        /* The scheduler reports neither priority nor each close, so poll again after a slice. */
+        double slice=args->count ? 0.05 : 1.0;
+        if(left<0 || left>slice)left=slice;
+#ifdef SP_THREADS
+        sp_sched_wait_span(1);
+        if(args->parks)sp_sched_wait_io_set(args->parked,args->parks,left);
+        else sp_sched_sleep(left);
+#else
+        result=SP_SIG_BLOCKING(poll_fds(args->fds,args->count,(int)(left*1000)+1));
+        if(result>0 || (result<0 && errno!=EINTR))return result;
+#endif
     }
-    return NULL;
 }
 int rb_thread_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *except,struct timeval *timeout) {
     if(max<0 || (timeout && (timeout->tv_sec<0 || timeout->tv_usec<0 || timeout->tv_usec>=1000000))) { errno=EINVAL;return -1; }
     VALUE handle;
-    struct pollfd *fds=sp_cext_allocv(&handle,sizeof(*fds),(size_t)max);
-    sp_cext_select args={.fds=fds,.deadline=timeout ? select_now()+timeout->tv_sec+timeout->tv_usec/1000000.0 : -1};
+    struct pollfd *fds=sp_cext_allocv(&handle,sizeof(*fds),2*(size_t)max);
+    sp_cext_select args={.fds=fds,.parked=fds+max,.deadline=timeout ? select_now()+timeout->tv_sec+timeout->tv_usec/1000000.0 : -1};
     for(int fd=0;fd<max;fd++) {
         short events=0;
         if(read && rb_fd_isset(fd,read))events|=POLLIN;
         if(write && rb_fd_isset(fd,write))events|=POLLOUT;
         if(except && rb_fd_isset(fd,except))events|=POLLPRI;
         if(events)fds[args.count++]=(struct pollfd){.fd=fd,.events=events};
+        if(events&(POLLIN|POLLOUT))args.parked[args.parks++]=(struct pollfd){.fd=fd,.events=(short)(events&(POLLIN|POLLOUT))};
     }
-    rb_thread_call_without_gvl(select_native,&args,select_unblock,&args);
-    if(args.result<0) { errno=args.error;return -1; }
+    if(sp_cext_unlocked(select_wait,&args)<0)return -1;
     for(nfds_t i=0;i<args.count;i++)if(fds[i].revents&POLLNVAL) { errno=EBADF;return -1; }
     if(read && read->bits)memset(read->bits,0,read->capacity);
     if(write && write->bits)memset(write->bits,0,write->capacity);
@@ -105,7 +108,6 @@ int rb_thread_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *e
         if(write && (entry.events&POLLOUT) && (entry.revents&(POLLOUT|POLLHUP|POLLERR))) { rb_fd_set(entry.fd,write);result++; }
         if(except && (entry.revents&POLLPRI)) { rb_fd_set(entry.fd,except);result++; }
     }
-    if(timeout) { double remaining=args.deadline-select_now();if(remaining<0)remaining=0;timeout->tv_sec=(long)remaining;timeout->tv_usec=(long)((remaining-timeout->tv_sec)*1000000); }
     return result;
 }
 #ifdef SP_THREADS

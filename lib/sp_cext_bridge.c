@@ -2,6 +2,8 @@
  * deterministic Init registrations bind the same zero-based function slots. */
 #ifdef SP_CEXT
 #include "sp_cext.h"
+#include "sp_sched.h"
+#include <errno.h>
 #include "sp_string.h"
 #include "sp_str.h"
 #include "sp_enum.h"
@@ -56,6 +58,28 @@ static size_t next_function, next_constant, next_anonymous;
 typedef struct { VALUE **addresses; size_t count; } InitRoots;
 static volatile InitRoots *init_roots;
 #define current_block ((sp_Proc *)sp_cext_current_block)
+
+/* Runs a wait with the extension lock released, and takes the lock again on
+ * a return or an exception. */
+int sp_cext_unlocked(int (*wait)(void *), void *arg) {
+    unsigned depth = sp_cext_lock_suspend();
+    const int roots = sp_gc_nroots;
+    jmp_buf frame;
+    if (setjmp(frame) != 0) {
+        CextExit left = cext_exit_take();
+        sp_sched_wait_span(0);
+        sp_exc_disarm(); sp_gc_nroots = roots;
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    int result = wait(arg);
+    int error = errno;
+    sp_sched_wait_span(0);
+    sp_exc_disarm(); sp_cext_lock_resume(depth);
+    errno = error;
+    return result;
+}
 
 /* Ruby may yield or raise while the extension lock is suspended. Restore the
  * complete recursive depth before propagating either kind of nonlocal exit. */

@@ -1,4 +1,5 @@
 #include <ruby.h>
+#include <unistd.h>
 #include <ruby/thread.h>
 #include <stdlib.h>
 #include <poll.h>
@@ -118,6 +119,20 @@ static VALUE hold_class(VALUE self, VALUE object) {
 static VALUE saved_class(VALUE self) { (void)self; return held_class; }
 static VALUE pass(VALUE self, VALUE object) { (void)self; return object; }
 
+/* sets: 1 read, 2 write, 4 except; nil milliseconds for no timeout */
+static VALUE select_one(VALUE self, VALUE vfd, VALUE vsets, VALUE milliseconds) {
+    (void)self;
+    int fd = NUM2INT(vfd), sets = NUM2INT(vsets), ms = NIL_P(milliseconds) ? 0 : NUM2INT(milliseconds);
+    struct timeval timeout = {ms / 1000, ms % 1000 * 1000};
+    rb_fdset_t set[3];
+    for (int i = 0; i < 3; i++) { rb_fd_init(&set[i]); if (sets & (1 << i)) rb_fd_set(fd, &set[i]); }
+    int result = rb_thread_fd_select(fd + 1, sets & 1 ? &set[0] : NULL, sets & 2 ? &set[1] : NULL,
+                                     sets & 4 ? &set[2] : NULL, NIL_P(milliseconds) ? NULL : &timeout);
+    for (int i = 0; i < 3; i++) rb_fd_term(&set[i]);
+    if (timeout.tv_sec != ms / 1000 || timeout.tv_usec != ms % 1000 * 1000) rb_raise(rb_eRuntimeError, "timeout changed");
+    return INT2NUM(result);
+}
+static VALUE close_fd(VALUE self, VALUE fd) { (void)self; return INT2NUM(close(NUM2INT(fd))); }
 void Init_cxl_sample(void) {
     VALUE klass = rb_define_class("CxlData", rb_cObject);
     rb_define_alloc_func(klass, data_allocate);
@@ -131,6 +146,8 @@ void Init_cxl_sample(void) {
     rb_define_singleton_method(module, "protected_callback", protected_callback, 0);
     rb_define_singleton_method(module, "wait_interrupt", wait_interrupt, 0);
     rb_define_singleton_method(module, "wait_select", wait_select, 0);
+    rb_define_singleton_method(module, "select_one", select_one, 3);
+    rb_define_singleton_method(module, "close_fd", close_fd, 1);
     rb_define_singleton_method(module, "wait_io", wait_io, 0);
     rb_define_singleton_method(module, "waiting?", waiting_p, 0);
     rb_define_singleton_method(module, "reset", reset, 0);

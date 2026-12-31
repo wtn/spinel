@@ -1,6 +1,7 @@
 #include "sp_cext.h"
 #include <pthread.h>
 #include <assert.h>
+#include <poll.h>
 #include <ruby.h>
 #include <stdlib.h>
 /* This unit tests CXL without booting the scheduler. Scheduler/GC integration
@@ -16,6 +17,11 @@ void *sp_cext_allocv(VALUE *handle, size_t size, size_t count) {
 }
 void sp_cext_native_unregister(void) {}
 void sp_fiber_fire_inject_if_pending(void) {}
+void sp_sig_after_wait(void) {}
+void sp_sched_wait_span(int on) { (void)on; }
+void sp_sched_sleep(double seconds) { (void)seconds; abort(); }
+int sp_sched_wait_io_set(struct pollfd *set, int n, double seconds) { (void)set; (void)n; (void)seconds; abort(); }
+int sp_cext_unlocked(int (*wait)(void *), void *arg) { (void)wait; (void)arg; abort(); }
 void sp_stack_ask(size_t frames) { (void)frames; }
 static int total;
 static void *run(void *unused) {
