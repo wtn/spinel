@@ -263,9 +263,14 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
   /* (one with a marshal_dump of the program does, or with a _dump where the class of the runtime has no marshal_dump) */
   if (held > 1 && (fx_find_method(c, sp_sym_intern("marshal_dump")) || (held > 3 && fx_find_method(c, sp_sym_intern("_dump"))))) held = 1;
   if (held == 2 || held == 3) sp_raise_cls("TypeError", sp_sprintf("can't dump %s", c->name));
+  sp_RbVal self = sp_box_obj(p, fx_is_bsub_class(c) ? fx_bsub_cls_id(c) : cls_id);
+  const int proc = fx_is_proc_class(c);
+  if (proc) {
+    const FxClass *lk = fx_lookup_class(self);
+    if (!fx_find_method(lk, sp_sym_intern("marshal_dump")) && !fx_find_method(lk, sp_sym_intern("_dump"))) held = 4;
+  }
   if (held == 4 || held == 7 || held == 8) sp_raise_cls("TypeError", sp_sprintf("no _dump_data is defined for class %s", c->name));
   if (c->anon) sp_raise_cls("TypeError", sp_sprintf("can't dump anonymous class %s", c->name));
-  sp_RbVal self = sp_box_obj(p, fx_is_bsub_class(c) ? fx_bsub_cls_id(c) : cls_id);
   SP_GC_ROOT_RBVAL(self);
   int has_md = 0;
   FX_HOOKED(has_md = sp_poly_truthy(fx_respond_to(self, sp_box_sym(sp_sym_intern("marshal_dump")), sp_box_bool(1))));
@@ -297,6 +302,7 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
       return 1;
     }
   }
+  if (proc) sp_raise_cls("TypeError", sp_sprintf("no _dump_data is defined for class %s", c->name));
   fx_marshal_no_singleton(self);
   if (exc) {
     fx_marshal_exc(b, c, self);

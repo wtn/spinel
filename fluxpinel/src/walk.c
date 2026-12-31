@@ -1619,8 +1619,6 @@ static sp_RbVal fx_yield_instance(const FxBlock *b, const sp_RbVal *r, int mod, 
   return fx_yield_in(b, argc, argv, 0, r, definee, sdefs, NULL, mblk);
 }
 
-static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args);
-
 /* Any Proc: one of the walker, or one that compiled code made. */
 static int fx_is_rt_proc(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC && v.v.p;
@@ -1684,6 +1682,7 @@ static void fx_proc_scan(void *p) {
    not. */
 static FxProc *fx_proc_dup(FxProc *src) {
   SP_GC_ROOT(src);
+  if (fx_procsub_of(sp_box_obj(src, SP_BUILTIN_PROC))) fx_gap("dup of an instance of a subclass of Proc in compiled code");
   FxProc *p = (FxProc *)sp_gc_alloc(sizeof *p, NULL, fx_proc_scan);
   *p = *src;
   p->p.cap = p;
@@ -2801,7 +2800,7 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
     sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
   if (!blk) return 0;
   if (argc == 0 && !strcmp(name, "proc")) {
-    *out = fx_block_proc(blk);
+    *out = fx_proc_of_block(blk);
     return 1;
   }
   if (argc == 0 && !strcmp(name, "lambda")) {
@@ -3357,7 +3356,8 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   int tsub = fx_timesub_of(f->self) != NULL;
   /* (initialize_copy of a Time is Time's own, so not that of a plain one) */
   const int ptime = fx_is_plain_time(f->self) && strcmp(name, "initialize_copy");
-  if ((fx_is_fx_object(f->self) || fx_is_array(f->self) || fx_is_hash(f->self) || fx_is_string(f->self) || tsub || ptime) &&
+  const int psub = fx_procsub_of(f->self) != NULL;
+  if ((fx_is_fx_object(f->self) || fx_is_array(f->self) || fx_is_hash(f->self) || fx_is_string(f->self) || tsub || ptime || psub) &&
       (!strcmp(name, "initialize_copy") || !strcmp(name, "initialize_dup") || !strcmp(name, "initialize_clone"))) {
     /* one argument, and for initialize_clone the keywords of clone after it */
     int ckw = argc == 2 && !strcmp(name, "initialize_clone") && fx_is_hash(argv[1]) && argv[1].v.p == L.kwhash;
@@ -3365,11 +3365,12 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     if (ckw) fx_clone_kwargs(argv[1]);
     /* initialize_dup and initialize_clone of Object call initialize_copy */
     /* (the copy of an Array, a Hash or a String ends in its builtin initialize_copy, which replaces the contents) */
-    if (name[12] != 'o' && ((!fx_is_fx_object(f->self) && !tsub && !ptime) || fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy")) ||
-                            ((tsub || ptime) && fx_undef_in(fx_lookup_class(f->self), sp_sym_intern("initialize_copy"), 0))))
+    if (name[12] != 'o' && ((!fx_is_fx_object(f->self) && !tsub && !ptime && !psub) || fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy")) ||
+                            ((tsub || ptime || psub) && fx_undef_in(fx_lookup_class(f->self), sp_sym_intern("initialize_copy"), 0))))
       fx_send(f->self, "initialize_copy", 1, argv);
     else if (tsub) fx_timesub_copy_init(f->self, argv[0]);
     else if (ptime) fx_time_copy_super(f->self, argv[0]);
+    else if (psub) fx_procsub_copy_init(f->self, argv[0]);
     return f->self;
   }
   /* the same of a class or a module, for the copy that clone and dup make */

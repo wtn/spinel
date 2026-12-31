@@ -1551,6 +1551,8 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     return 1;
   }
   if (!blk && fx_bsub_tail(recv)) {
+    /* (Proc#dup and #clone take no freeze:) */
+    if (argc && (!strcmp(name, "dup") || !strcmp(name, "clone")) && fx_procsub_of(recv)) fx_arity_error(argc, 0, 0, 0);
     int ckw = argc == 1 && fx_timesub_of(recv) && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
     if (argc == ckw && (!strcmp(name, "dup") || !strcmp(name, "clone"))) {
       *out = fx_bsub_copy_kw(recv, name[0] == 'c', ckw ? argv[0] : sp_box_nil());

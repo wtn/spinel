@@ -2146,8 +2146,8 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   `import_methods` are not defined.
 - **Gaps.** A semantics that Fluxpinel does not model raises as an
   unsupported node does (`fx_gap`): an instance of a subclass of a
-  builtin class other than Object, Exception, Struct, Data, Array, Hash
-  and Numeric, an ivar on a builtin value that the runtime keeps no
+  builtin class other than Object, Exception, Struct, Data, Array, Hash,
+  Proc and Numeric, an ivar on a builtin value that the runtime keeps no
   identity for (a Thread, a Fiber, a Time), and the reopening of a CRuby
   core class that spinel's class table does not name (Random, Method,
   ...).
