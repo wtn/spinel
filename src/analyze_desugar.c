@@ -165,9 +165,9 @@ static AnDesugarCaches *ad_caches(Compiler *c) {
 static int biv_def_in_class(Compiler *c, int cls_node, int d);
 static int in_zip_none_helper(Compiler *c, int id);
 static const char *enum_walk_zip_none_helper(Compiler *c, int id, int recv, TyKind rt);
-/* `recv.zip { }` with no argument */
+/* `recv.zip { }` or `recv.zip(&b)` with no argument */
 static int zip_of_nothing(const NodeTable *nt, int id) {
-  return nt_str_is(nt, id, "name", "zip") && nt_ref(nt, id, "arguments") < 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode;
+  return nt_str_is(nt, id, "name", "zip") && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") >= 0;
 }
 
 /* Does recv, or a call it is made by, carry a block (`y(o) { |v| v }`,
@@ -45832,17 +45832,41 @@ static int in_zip_none_helper(Compiler *c, int id) {
 /* The helper of `recv.zip { }` with no argument, or NULL where the call stays: an Array's, a method of the program's, or a
    receiver of no type yet. A boxed receiver may hold an Array, which the run tells, and so may one the optimistic rounds
    type (which cannot wait: the walks of a Range or an Enumerator become its to_a's there). */
+/* Is `r` an Enumerator that is typed as the Array it walks, or replaced by that Array, and yields one value
+   at each step: `(1..2).each`? A walk that may yield several (`each_with_index`, an Enumerator's) stays. */
+static int zip_recv_walked(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode) return 0;
+  if (nt_int(nt, r, "made_to_a", 0) && nt_name_is(nt, r, SYM_TO_A)) r = nt_ref(nt, r, "receiver");
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode) return 0;
+  const char *rn = nt_str(nt, r, "name");
+  int src = nt_ref(nt, r, "receiver");
+  if (!rn || src < 0 || nt_ref(nt, r, "block") >= 0 || nt_ref(nt, r, "arguments") >= 0 ||
+      !(sp_streq(rn, "each") || sp_streq(rn, "each_entry") || sp_streq(rn, "map") || sp_streq(rn, "collect"))) return 0;
+  TyKind st = infer_type(c, src);
+  return (ty_is_array(st) || ty_is_hash(st) || st == TY_RANGE || st == TY_STR_RANGE || st == TY_FLOAT_RANGE) &&
+         !recv_may_reach_program_method(c, r, st, rn);
+}
 static const char *enum_walk_zip_none_helper(Compiler *c, int id, int recv, TyKind rt) {
   if (in_zip_none_helper(c, id)) return NULL;
-  if (rt == TY_UNKNOWN || ty_is_array(rt) || ty_is_obj_array(rt) ||
+  /* (a `&` argument that may be no Proc stays: the call raises the TypeError) */
+  int blk = nt_ref(c->nt, id, "block");
+  int ex = nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
+  TyKind bt = ex >= 0 ? infer_type(c, ex) : TY_PROC;
+  if (bt != TY_PROC && bt != TY_NIL && bt != TY_METHOD && nt_kind(c->nt, ex) != NK_SymbolNode) return NULL;
+  /* (the Array a walk of `recv` was replaced by is not the program's: its zip is the walk's) */
+  int hop = zip_recv_walked(c, nt_paren_single(c->nt, recv));
+  if (rt == TY_UNKNOWN || (ty_is_array(rt) && !hop) || ty_is_obj_array(rt) ||
       an_user_defines_method(c, "each_entry") || recv_may_reach_program_method(c, id, rt, "zip")) return NULL;
   int lit = nt_kind(c->nt, nt_paren_single(c->nt, recv));
   int safe = nt_safe_nav(c->nt, id);   /* (the helper tests the receiver for nil) */
   int any = safe || rt == TY_POLY || (g_infer_optimistic && lit != NK_RangeNode && lit != NK_HashNode);
   if (any && an_user_defines_method(c, "zip")) return NULL;
+  /* (a `&` argument may be nil, which only __enumw_zip0 answers) */
+  if (ex >= 0 && (safe || any || rt == TY_POLY)) return NULL;
   if (rt == TY_POLY) return g_infer_optimistic ? NULL : safe ? "__enumw_zip0_safe" : "__enumw_zip0_any";
   if (ty_is_object(rt) && (comp_ary_is_array_proper(c, ty_object_class(rt)) || !comp_enum_behind(c, ty_object_class(rt)))) return NULL;
-  return ty_is_object(rt) || ty_is_hash(rt) || rt == TY_ENUMERATOR || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE
+  return ty_is_object(rt) || ty_is_hash(rt) || ty_is_array(rt) || rt == TY_ENUMERATOR || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE
              ? safe ? "__enumw_zip0_safe" : any ? "__enumw_zip0_any" : "__enumw_zip0" : NULL;
 }
 int desugar_enum_walk_calls(Compiler *c) {

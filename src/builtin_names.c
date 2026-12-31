@@ -3928,11 +3928,11 @@ static const LowerRow lower_rows[] = {
     "__enumw_sort_by", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_zip1", "builtins/enumerator" },
-  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL, 0, 0, 0,
+  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
     "__enumw_zip0", "builtins/enumerator" },
-  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL, 0, 0, 0,
+  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
     "__enumw_zip0_any", "builtins/enumerator" },
-  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL, 0, 0, 0,
+  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
     "__enumw_zip0_safe", "builtins/enumerator" },
   /* Enumerator.produce(size: n) / produce(init, size: n): a size not written as a literal is converted as
      CRuby does (nil, a callable and Float::INFINITY kept, any other to_int) */
