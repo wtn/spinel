@@ -401,6 +401,28 @@ static void fx_exc_from_object(int argc, sp_RbVal *argv) {
   argv[0] = e;
 }
 
+/* Takes cause: from the keywords of a raise, and answers the new argc. As in
+   CRuby, the other keywords become one positional Hash: rest, which the caller
+   roots with cause. The Hash is a copy, so no method takes it for keywords. */
+static int fx_raise_keywords(int argc, sp_RbVal *argv, sp_RbVal *rest, sp_RbVal *cause, int *has_cause) {
+  *has_cause = 0;
+  if (argc < 1 || argv[argc - 1].tag != SP_TAG_OBJ || argv[argc - 1].v.p != L.kwhash) return argc;
+  sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[argc - 1]);
+  if (!kw) return argc;
+  sp_RbVal key = sp_box_sym(sp_sym_intern("cause"));
+  sp_PolyPolyHash *others = sp_PolyPolyHash_dup(kw);
+  *rest = sp_box_obj(others, SP_BUILTIN_POLY_POLY_HASH);
+  if (sp_PolyPolyHash_has_key(kw, key)) {
+    *cause = sp_PolyPolyHash_get(kw, key);
+    *has_cause = 1;
+    sp_PolyPolyHash_delete(others, key);
+  }
+  if (others->len == 0) argc--;
+  else argv[argc - 1] = *rest;
+  if (*has_cause && argc == 0) sp_raise_cls("ArgumentError", "only cause is given with no arguments");
+  return argc;
+}
+
 /* Kernel#raise and #fail, throw, and exit and abort. */
 static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (fx_exit_kernel(name, argc, argv)) return 1;
@@ -410,23 +432,22 @@ static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     sp_throw_boxed(argv[0], argc == 2 ? argv[1] : sp_box_nil());
   }
   if (!FX_IS("raise") && !FX_IS("fail")) return 0;
-  /* raise ..., cause: x: the runtime takes it for the next raise */
-  if (argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == L.kwhash) {
-    sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[--argc]);
-    sp_RbVal key = sp_box_sym(sp_sym_intern("cause"));
-    if (kw && sp_PolyPolyHash_has_key(kw, key)) {
-      sp_RbVal c = sp_PolyPolyHash_get(kw, key);
-      if (c.tag != SP_TAG_NIL && !fx_is_exc(c)) sp_raise_cls("TypeError", "exception object expected");
-      sp_explicit_cause = c.tag == SP_TAG_NIL ? NULL : c.v.p;
-      sp_explicit_cause_set = 1;
-    }
-    if (argc == 0) sp_raise_cls("ArgumentError", "only cause is given with no message");
-  }
+  sp_RbVal rest = sp_box_nil(), cause = sp_box_nil();
+  SP_GC_ROOT_RBVAL(rest);
+  SP_GC_ROOT_RBVAL(cause);
+  int has_cause;
+  argc = fx_raise_keywords(argc, argv, &rest, &cause, &has_cause);
   if (argc == 0) sp_raise_bare();
   if (argc > 3) fx_arity_error(argc, 0, 3, 0);
   sp_RbVal a = argv[0];
+  if (fx_is_string(a) && argc > 1) sp_raise_cls("TypeError", "exception class/object expected");
+  /* the runtime takes the cause for the next raise */
+  if (has_cause) {
+    if (cause.tag != SP_TAG_NIL && !fx_is_exc(cause)) sp_raise_cls("TypeError", "exception object expected");
+    sp_explicit_cause = cause.tag == SP_TAG_NIL ? NULL : cause.v.p;
+    sp_explicit_cause_set = 1;
+  }
   if (fx_is_string(a)) {
-    if (argc > 1) sp_raise_cls("TypeError", "exception class/object expected");
     /* the message is the String itself, with its encoding */
     a = fx_exc_new(fx_builtin("RuntimeError"), 1, argv, NULL);
     if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }

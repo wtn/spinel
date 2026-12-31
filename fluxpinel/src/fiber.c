@@ -277,26 +277,12 @@ static void fx_sched_end(void) {
    argument, a message, a class with an optional message, or an object,
    plus an optional cause: keyword argument. */
 static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
-  int has_cause = 0;
+  int has_cause;
   sp_RbVal cause = sp_box_nil();
   SP_GC_ROOT_RBVAL(cause);
   sp_RbVal rest = sp_box_nil();
   SP_GC_ROOT_RBVAL(rest);
-  if (argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == L.kwhash) {
-    sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[argc - 1]);
-    sp_RbVal key = sp_box_sym(sp_sym_intern("cause"));
-    if (kw && sp_PolyPolyHash_has_key(kw, key)) {
-      cause = sp_PolyPolyHash_get(kw, key);
-      has_cause = 1;
-      /* the other keywords are one Hash argument, as CRuby passes them */
-      sp_PolyPolyHash *others = sp_PolyPolyHash_dup(kw);
-      rest = sp_box_obj(others, SP_BUILTIN_POLY_POLY_HASH);
-      sp_PolyPolyHash_delete(others, key);
-      if (others->len == 0) argc--;
-      else argv[argc - 1] = rest;
-    }
-    if (has_cause && argc == 0) sp_raise_cls("ArgumentError", "only cause is given with no arguments");
-  }
+  argc = fx_raise_keywords(argc, argv, &rest, &cause, &has_cause);
   sp_RbVal e;
   if (argc > 3) fx_arity_error(argc, 0, 3, 0);
   if (argc == 0) {
@@ -304,6 +290,7 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
     SP_GC_ROOT_RBVAL(m);
     e = fx_send(fx_class_box(fx_builtin("RuntimeError")), "new", 1, &m);
   } else if (fx_is_string(argv[0])) {
+    if (argc > 1) sp_raise_cls("TypeError", "exception class/object expected");
     e = fx_send(fx_class_box(fx_builtin("RuntimeError")), "new", 1, argv);
   } else if (fx_is_exc(argv[0])) {
     e = argc > 1 ? fx_send(argv[0], "exception", 1, argv + 1) : argv[0];
