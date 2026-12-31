@@ -44725,11 +44725,33 @@ static int fold_arg_open(Compiler *c, int a) {
     if (nt_kind(nt, ev[i]) == NK_AssocNode && infer_type(c, nt_ref(nt, ev[i], "value")) == TY_UNKNOWN) return 1;
   return 0;
 }
-/* ...any argument of call id, one outside the ndrop nodes a class test
+/* Does argument a of a call hand parameter lv (the i'th, or by its keyword)
+   an Array or a Hash that lv's type has not taken up? A forwarding method's
+   parameter is typed a round before the one it is handed on to. */
+static int fold_arg_ahead(Compiler *c, const Scope *s, const LocalVar *lv, int i, int a) {
+  const NodeTable *nt = c->nt;
+  if (lv->type == TY_POLY) return 0;
+  if (nt_kind(nt, a) == NK_KeywordHashNode) {
+    int n = 0, v = -1; const int *ev = nt_arr(nt, a, "elements", &n);
+    for (int j = 0; j < n && v < 0; j++) {
+      if (nt_kind(nt, ev[j]) != NK_AssocNode) continue;
+      int k = nt_ref(nt, ev[j], "key");
+      const char *kn = k >= 0 && nt_kind(nt, k) == NK_SymbolNode ? nt_str(nt, k, "value") : NULL;
+      if (kn && sp_streq(kn, lv->name)) v = nt_ref(nt, ev[j], "value");
+    }
+    if (v < 0) return 0;
+    a = v;
+  }
+  else if (i >= s->nparams || !s->pnames[i] || !sp_streq(s->pnames[i], lv->name)) return 0;
+  TyKind at = infer_type(c, a);
+  if (ty_is_array(at) || ty_is_obj_array(at)) return !ty_is_array(lv->type) && !ty_is_obj_array(lv->type);
+  return ty_is_hash(at) && !ty_is_hash(lv->type);
+}
+/* ...any argument of call id from the from'th on, one outside the ndrop nodes a class test
    would drop (`t.sum { |e| f(e) }` in f)? */
-static int fold_call_open(Compiler *c, int id, const int *drop, int ndrop) {
+static int fold_call_open(Compiler *c, const Scope *s, const LocalVar *lv, int id, int from, const int *drop, int ndrop) {
   int n, open = 0; const int *av = nt_call_args(c->nt, id, &n);
-  for (int i = 0; i < n && !open; i++) open = fold_arg_open(c, av[i]);
+  for (int i = from; i < n && !open; i++) open = fold_arg_open(c, av[i]) || fold_arg_ahead(c, s, lv, i - from, av[i]);
   for (int i = 0; i < ndrop && open; i++) open = drop[i] < 0 || !nt_subtree_contains(c->nt, drop[i], id);
   return open;
 }
@@ -44762,17 +44784,18 @@ static int fold_method_captured(Compiler *c, const ANameHash *names) {
 }
 /* Does a yield, or a call on a Method, a Proc or a boxed value, each of which may run a captured method, pass such
    an argument? */
-static int fold_invoke_open(Compiler *c, const int *drop, int ndrop) {
+static int fold_invoke_open(Compiler *c, const Scope *s, const LocalVar *lv, const int *drop, int ndrop) {
   static const char *const runs[] = { "call", "()", "[]", "===", "yield", "bind_call", NULL };
   const NodeTable *nt = c->nt;
   for (int k = 0; runs[k]; k++)
     for (int id = an_calls_named_first(c, runs[k]); id >= 0; id = an_calls_named_next(id)) {
       int recv = nt_ref(nt, id, "receiver");
       TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_NIL;
-      if ((rt == TY_METHOD || rt == TY_PROC || rt == TY_POLY || rt == TY_UNKNOWN) && fold_call_open(c, id, drop, ndrop)) return 1;
+      if ((rt == TY_METHOD || rt == TY_PROC || rt == TY_POLY || rt == TY_UNKNOWN) &&
+          fold_call_open(c, s, lv, id, sp_streq(runs[k], "bind_call"), drop, ndrop)) return 1;
     }
   NT_FOREACH_KIND(nt, NK_YieldNode, id)
-    if (fold_call_open(c, id, drop, ndrop)) return 1;
+    if (fold_call_open(c, s, lv, id, 0, drop, ndrop)) return 1;
   return 0;
 }
 /* Does a call of lv's method pass an argument of no type yet? Parameter
@@ -44787,13 +44810,13 @@ static int fold_param_open(Compiler *c, const Scope *s, const LocalVar *lv, cons
   int open = 0;
   for (int i = 0; i < names.n && !open; i++)
     for (int id = an_calls_named_first(c, names.key[i]); id >= 0 && !open; id = an_calls_named_next(id))
-      open = nt_kind(nt, id) == NK_CallNode && fold_call_open(c, id, drop, ndrop);
-  if (!open && fold_method_captured(c, &names)) open = fold_invoke_open(c, drop, ndrop);
+      open = nt_kind(nt, id) == NK_CallNode && fold_call_open(c, s, lv, id, 0, drop, ndrop);
+  if (!open && fold_method_captured(c, &names)) open = fold_invoke_open(c, s, lv, drop, ndrop);
   anh_free(&names);
   if (open) return 1;
   NT_FOREACH_KIND(nt, NK_SuperNode, id) {
     Scope *cs = comp_scope_of(c, id);
-    if (cs && cs->name && sp_streq(cs->name, s->name) && fold_call_open(c, id, drop, ndrop)) return 1;
+    if (cs && cs->name && sp_streq(cs->name, s->name) && fold_call_open(c, s, lv, id, 0, drop, ndrop)) return 1;
   }
   return 0;
 }
