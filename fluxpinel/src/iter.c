@@ -416,11 +416,12 @@ static sp_RbVal fx_indexed_enum(const sp_Enumerator *src, sp_Enumerator *e) {
   return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
 }
 
-/* each_with_object with no block: the Enumerator of enum_for, which calls the method when a block reaches
-   it. Not taken: a lazy Enumerator, whose own is lazy, and an Array or Range with an each of the
-   program */
+/* each_with_object, and with_object of an Enumerator, with no block: the Enumerator of enum_for, which calls
+   the method when a block reaches it. Not taken: a lazy Enumerator, whose own is lazy, and an Array or Range
+   with an each of the program */
 static int fx_blockless_memo(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (!FX_IS("each_with_object")) return 0;
+  if (!FX_IS("each_with_object") && !(FX_IS("with_object") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p)) return 0;
+  if (FX_IS("with_object") && fx_enum_passes_each(r)) return 0;
   int own = fx_is_fx_object(r);
   /* (CRuby's Lazy answers a lazy one) */
   if (own)
@@ -430,7 +431,7 @@ static int fx_blockless_memo(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
   int sized = !own || fx_is_hash(r) || fx_record_of(fx_class_of(r)) || fx_find_hook(r, "size");
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && fx_endless_step((const sp_Enumerator *)r.v.p)) sized = 0;
-  *out = fx_to_enum_memo(r, argv[0], sized);
+  *out = fx_to_enum_memo(r, name, argv[0], sized);
   return 1;
 }
 
@@ -496,6 +497,15 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     sp_PolyArray *a = sp_Enumerator_to_a((sp_Enumerator *)r.v.p);
     SP_GC_ROOT(a);
     *out = argc == 0 ? sp_box_int(a->len) : sp_box_int(sp_poly_count_val(sp_box_poly_array(a), argv[0]));
+    return 1;
+  }
+  /* Enumerator#compact: the Array of its items without the nils */
+  if (FX_IS("compact") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
+    SP_GC_ROOT_RBVAL(r);
+    sp_RbVal a = sp_box_poly_array(sp_Enumerator_to_a((sp_Enumerator *)r.v.p));
+    SP_GC_ROOT_RBVAL(a);
+    *out = fx_send(a, "compact", 0, NULL);
     return 1;
   }
   /* Enumerator#to_h: of its items */
@@ -2812,7 +2822,10 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
         fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
       return 1;
     if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
-    if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
+    if (blk && r.v.p && fx_memo_name(name)) {
+      if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+      if (fx_toenum_with_object(r, argv[0], blk, out)) return 1;
+    }
     if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
   }
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */

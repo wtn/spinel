@@ -936,25 +936,49 @@ static sp_RbVal fx_loop_enum(sp_RbVal recv) {
   return e;
 }
 
-/* recv.enum_for(:each_with_object, memo), which inspects memo when it is inspected and not before */
-static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized) {
+/* Whether the Enumerator r is over a method of Enumerable (partition, each_slice) on an Array, Hash or Range with an
+   each of the program, which the walker passes by */
+static int fx_enum_passes_each(sp_RbVal r) {
+  const FxFiberData *d = fx_toenum_data(r);
+  for (const FxFiberData *u; d && (u = fx_toenum_data(d->recv)); ) d = u;
+  sp_RbVal v = d ? d->recv : r;
+  const char *meth = d ? d->meth : NULL;
+  /* (an Enumerator of the runtime names its call: each_slice(2)) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) {
+    const sp_Enumerator *e = (const sp_Enumerator *)v.v.p;
+    if (!e->meth) return 0;
+    v = e->source;
+    meth = sp_sprintf("%.*s", (int)strcspn(e->meth, "("), e->meth);
+  }
+  if (!meth || !(fx_is_array(v) || fx_is_hash(v) || fx_is_range(v)) || !fx_find_hook(v, "each")) return 0;
+  FxMethodValue byname = { .recv = v, .name = sp_sym_intern(meth) };
+  return fx_mv_enum_owner(fx_method_value_owner(&byname)) != 0;
+}
+
+/* Whether name is each_with_object or Enumerator's with_object */
+static int fx_memo_name(const char *name) {
+  return !strcmp(name, "each_with_object") || !strcmp(name, "with_object");
+}
+
+/* recv.enum_for(name, memo), name a fx_memo_name, which inspects memo when it is inspected and not before */
+static sp_RbVal fx_to_enum_memo(sp_RbVal recv, const char *name, sp_RbVal memo, int sized) {
   SP_GC_ROOT_RBVAL(recv);
   SP_GC_ROOT_RBVAL(memo);
-  sp_RbVal meth = sp_box_sym(sp_sym_intern("each_with_object"));
+  sp_RbVal meth = sp_box_sym(sp_sym_intern(name));
   sp_RbVal e = fx_to_enum(recv, 1, &meth);
   SP_GC_ROOT_RBVAL(e);
   sp_Enumerator *en = (sp_Enumerator *)e.v.p;
   sp_PolyArray_push(((FxFiberData *)en->gen_cap)->args, memo);
-  sp_enum_set_insp(en, recv, SPL("each_with_object"), 1, memo);
+  sp_enum_set_insp(en, recv, !strcmp(name, "with_object") ? SPL("with_object") : SPL("each_with_object"), 1, memo);
   if (sized) fx_recv_size_attach(en);
   return e;
 }
 
-/* Whether d calls each_with_object or a method of fx_blockless_name, directly or through a chain */
+/* Whether d calls each_with_object, with_object or a method of fx_blockless_name, directly or through a chain */
 static int fx_toenum_chained(const FxFiberData *d) {
   if (fx_toenum_blockless(d)) return 1;
   while (d && (!strcmp(d->meth, "with_index") || !strcmp(d->meth, "each_with_index"))) d = fx_toenum_data(d->recv);
-  return d && !strcmp(d->meth, "each_with_object");
+  return d && fx_memo_name(d->meth);
 }
 
 /* with_index, each_with_index and with_object with no block on such an Enumerator: an Enumerator of that
@@ -970,7 +994,7 @@ static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     const FxFiberData *d = fx_toenum_data(r);
     if (!fx_toenum_chained(d)) return 0;
     if (argc && !strcmp(name, "with_object")) {
-      while (d && strcmp(d->meth, "each_with_object")) d = fx_toenum_data(d->recv);
+      while (d && !fx_memo_name(d->meth)) d = fx_toenum_data(d->recv);
       if (d) return 0;
     }
   }

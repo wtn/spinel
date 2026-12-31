@@ -66,7 +66,7 @@ class Enumerator
           end
         end
         yield buf unless buf.empty?
-        self
+        @lazy
       end
     end
 
@@ -85,7 +85,7 @@ class Enumerator
           buf.shift if buf.size > @n
           yield buf.dup if buf.size == @n
         end
-        self
+        @lazy
       end
     end
 
@@ -113,7 +113,100 @@ class Enumerator
           prev = v
         end
         yield run if run
-        self
+        nil
+      end
+    end
+
+    # The runs of slice_before and slice_after as a source: hit answers true
+    # for a value that starts a run, or that ends one with after.
+    class Cuts
+      def initialize(lazy, after, hit)
+        @lazy = lazy
+        @after = after
+        @hit = hit
+      end
+
+      def each
+        run = nil
+        @lazy.each do |*vs|
+          v = vs.size > 1 ? vs : vs[0]
+          hit = @hit.call(v)
+          if run && hit && !@after
+            yield run
+            run = nil
+          end
+          run ? run << v : run = [v]
+          if hit && @after
+            yield run
+            run = nil
+          end
+        end
+        yield run if run
+        nil
+      end
+    end
+
+    # The pairs of chunk as a source: a key and the values in a row that key
+    # answers it for.
+    class Chunks
+      def initialize(lazy, key)
+        @lazy = lazy
+        @key = key
+      end
+
+      def each
+        run = nil
+        last = nil
+        @lazy.each do |*vs|
+          v = vs.size > 1 ? vs : vs[0]
+          k = @key.call(v)
+          if run && (k.equal?(last) || k == last) && k != :_alone
+            run << v
+            next
+          end
+          yield [last, run] if run
+          run = nil
+          next if k.nil? || k == :_separator
+          if k.is_a?(Symbol) && k != :_alone && k.start_with?("_")
+            raise "symbols beginning with an underscore are reserved"
+          end
+          last = k
+          run = [v]
+        end
+        yield [last, run] if run
+        nil
+      end
+    end
+
+    # What to_enum(meth, *args) { size } calls, as a source.
+    class Call
+      def initialize(lazy, meth, args, kw, size)
+        @lazy = lazy
+        @meth = meth
+        @args = args
+        @kw = kw
+        @size = size
+      end
+
+      def each(&b)
+        @kw.empty? ? @lazy.__send__(@meth, *@args, &b) : @lazy.__send__(@meth, *@args, **@kw, &b)
+      end
+
+      def size
+        @size&.call(*@args)
+      end
+    end
+
+    # The values of each_with_object(memo) as a source, each with memo.
+    class Memo
+      def initialize(lazy, memo)
+        @lazy = lazy
+        @memo = memo
+      end
+
+      def each
+        @lazy.each { |*vs| yield(vs.size > 1 ? vs : vs[0], @memo) }
+        @memo
       end
     end
 
@@ -147,9 +240,10 @@ class Enumerator
     end
 
     # A Lazy on a new source (the slices, the windows, the runs of this one).
-    def __fx_resource(source, label, args)
+    # size is as in __fx_stage, or :source for the size of the source.
+    def __fx_resource(source, label, args, size = nil)
       nxt = Lazy.allocate
-      nxt.__fx_set(source, [], self, label, args, nil)
+      nxt.__fx_set(source, [], self, label, args, size)
       nxt
     end
 
@@ -356,21 +450,79 @@ class Enumerator
       end
     end
 
-    def each_slice(n)
-      raise ArgumentError, "invalid slice size" if n <= 0
-      __fx_resource(Slices.new(self, n), :each_slice, [n])
+    # n as an Integer. Array#first raises the TypeError of a value that is none.
+    def __fx_int(n)
+      return n if n.is_a?(Integer)
+      n.respond_to?(:to_int) ? n.to_int : [].first(n)
     end
 
-    def each_cons(n)
-      raise ArgumentError, "invalid size" if n <= 0
-      __fx_resource(Windows.new(self, n), :each_cons, [n])
+    def each_slice(n, &b)
+      n = __fx_int(n)
+      raise ArgumentError, "invalid slice size" if n <= 0
+      slices = Slices.new(self, n)
+      return __fx_resource(slices, :each_slice, [n], ->(s) { (s + n - 1) / n }) unless b
+      slices.each(&b)
+      self
     end
+
+    def each_cons(n, &b)
+      n = __fx_int(n)
+      raise ArgumentError, "invalid size" if n <= 0
+      windows = Windows.new(self, n)
+      return __fx_resource(windows, :each_cons, [n], ->(s) { s < n ? 0 : s - n + 1 }) unless b
+      windows.each(&b)
+      self
+    end
+
+    def chunk(&b)
+      return to_enum(:chunk) { size } unless b
+      __fx_resource(Chunks.new(self, b), :chunk, [])
+    end
+
+    def slice_before(*pat, &b)
+      raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 0)" if b && !pat.empty?
+      __fx_resource(Cuts.new(self, false, __fx_hit(pat, b)), :slice_before, pat)
+    end
+
+    def slice_after(*pat, &b)
+      __fx_resource(Cuts.new(self, true, __fx_hit(pat, b)), :slice_after, pat)
+    end
+
+    def __fx_hit(pat, b)
+      if b
+        raise ArgumentError, "both pattern and block are given" unless pat.empty?
+        return b
+      end
+      raise ArgumentError, "wrong number of arguments (given #{pat.size}, expected 1)" if pat.size != 1
+      ->(v) { pat[0] === v }
+    end
+
+    def each_with_object(memo, &b)
+      source = Memo.new(self, memo)
+      b ? source.each(&b) : __fx_resource(source, :each_with_object, [memo], :same)
+    end
+
+    def with_object(memo, &b)
+      source = Memo.new(self, memo)
+      b ? source.each(&b) : __fx_resource(source, :with_object, [memo], :same)
+    end
+
+    def +(other)
+      Lazy.new(Chain.new(self, other))
+    end
+
+    def to_enum(meth = :each, *args, **kw, &size)
+      __fx_resource(Call.new(self, meth, args, kw, size), meth, args, :source)
+    end
+    alias enum_for to_enum
 
     def chunk_while(&b)
+      raise ArgumentError, "tried to create Proc object without a block" unless b
       __fx_resource(Runs.new(self, ->(x, y) { !b.call(x, y) }), :chunk_while, [])
     end
 
     def slice_when(&b)
+      raise ArgumentError, "tried to create Proc object without a block" unless b
       __fx_resource(Runs.new(self, b), :slice_when, [])
     end
 
@@ -414,12 +566,13 @@ class Enumerator
 
     def eager
       lz = self
-      Enumerator.new { |y| lz.each { |*vs| y.yield(*vs) } }
+      Enumerator.new(-> { lz.size }) { |y| lz.each { |*vs| y.yield(*vs) } }
     end
 
     def size
       return @__fx_size if @__fx_sized
       return @__fx_makers.empty? ? __fx_source_size : nil unless @__fx_parent
+      return @__fx_source.size if @__fx_size == :source
       return nil if @__fx_size.nil?
       s = @__fx_parent.size
       return nil if s.nil?
@@ -454,6 +607,14 @@ class Enumerator
 
     def peek
       __fx_external.peek
+    end
+
+    def next_values
+      __fx_external.next_values
+    end
+
+    def peek_values
+      __fx_external.peek_values
     end
 
     def rewind
