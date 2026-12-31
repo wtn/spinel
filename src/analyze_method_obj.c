@@ -827,6 +827,58 @@ int an_name_never_made(Compiler *c, const char *name) {
   }
   return 1;
 }
+/* Mark the receiverless statements of a body, which make the names they make in its class, and those of a `class << self`
+   or `class_eval { }` in it */
+static void nbv_mark_body(const NodeTable *nt, int body, unsigned char *skip) {
+  int bn = 0;
+  const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; bv && i < bn; i++) {
+    int r = nt_ref(nt, bv[i], "receiver"), b = class_eval_block(nt, bv[i]);
+    if (nt_kind(nt, bv[i]) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, bv[i], "expression")) == NK_SelfNode)
+      nbv_mark_body(nt, nt_ref(nt, bv[i], "body"), skip);
+    else if (b >= 0 && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) nbv_mark_body(nt, nt_ref(nt, b, "body"), skip);
+    else if (r < 0) skip[bv[i]] = 1;
+  }
+}
+/* Is class k one of the program's whose methods no builtin value has? A module only where no mixin call with a receiver,
+   which the records may not name, is in the program (mods). */
+static int nbv_class(Compiler *c, int k, int mods) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  if (comp_class_is_module(c, &c->classes[k])) return mods && !bam_module_may_reach_builtin(c, k);
+  const char *root = comp_super_builtin_root(c, k, NULL);
+  return (!root || sp_streq(root, "Object")) && bam_plain_class(c, k);
+}
+/* See analyze_internal.h. An accessor, alias or define_method counts as such a class's as a statement of its body or of a
+   `C.class_eval { }`, and a Struct or Data member always. */
+int an_name_no_builtin_value(Compiler *c, const char *name) {
+  if (an_name_never_made(c, name)) return 1;
+  if (!name || !name[0] || name[strlen(name) - 1] == '=' || core_method_name_any(name) || bop_core_name(name) ||
+      bam_def_may_reach_builtin(c, name, 1) || !an_name_binder_free(c, RESPOND_TO_MISSING_NAME) ||
+      sp_requires_non_boot_feature() || g_require_unread) return 0;
+  const NodeTable *nt = c->nt;
+  int mods = !c->names_by_value;
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *cn = nt_str(nt, k, "name");
+    if (cn && nt_ref(nt, k, "receiver") >= 0 && (sp_streq(cn, "extend") || sp_streq(cn, "include") || sp_streq(cn, "prepend") ||
+        sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send"))) mods = 0;
+  }
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_reader_in_chain(c, k, name, NULL) && !c->classes[k].is_struct && !nbv_class(c, k, mods)) return 0;
+  unsigned char *skip = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
+  NT_FOREACH_KIND(nt, NK_ClassNode, h)
+    if (nbv_class(c, elab_header_class(c, h, NULL, NULL), mods)) nbv_mark_body(nt, nt_ref(nt, h, "body"), skip);
+  NT_FOREACH_KIND(nt, NK_ModuleNode, h)
+    if (nbv_class(c, elab_header_class(c, h, NULL, NULL), mods)) nbv_mark_body(nt, nt_ref(nt, h, "body"), skip);
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    if (class_def_is_record_call(nt, k)) skip[k] = 1;
+    int b = class_eval_block(nt, k), r = b >= 0 ? nt_ref(nt, k, "receiver") : -1;
+    if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && nbv_class(c, const_node_class_index(c, r), mods))
+      nbv_mark_body(nt, nt_ref(nt, b, "body"), skip);
+  }
+  int none = an_name_maker_free_past(c, name, skip, nt->count);
+  free(skip);
+  return none;
+}
 
 /* `recv.method(:sym)` over a BUILTIN receiver (string/int/array/...) has no
    compiled function to bind, so calling the Method crashed. Synthesize a

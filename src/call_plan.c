@@ -25004,14 +25004,17 @@ static int bare_name_unmade(Compiler *c, const char *nm) {
   return nm && !core_method_name_any(nm) && !bop_core_name(nm) && !elab_method_versions(c, nm) && an_name_never_made(c, nm) &&
          an_name_binder_free(c, nm) && an_name_binder_free(c, METHOD_MISSING_NAME);
 }
-/* (does call id, in a top-level method, which any object's method may call, miss on every object?) */
+/* (does call id, in a top-level method, which any object's method may call, or in one of a builtin class's reopening,
+   whose objects the owner does not list, miss on every object, or on every one of that class?) */
 static int bare_top_def_misses(Compiler *c, int id) {
   const Scope *s = comp_scope_of(c, id);
-  return cplan_bare_site(c, id) && s && s->name && !prog_is_top_scope(c, s) && s->class_id < 0 && !s->is_cmethod &&
-         bare_name_unmade(c, nt_str(c->nt, id, "name"));
+  if (!cplan_bare_site(c, id) || !s || !s->name || prog_is_top_scope(c, s) || s->is_cmethod) return 0;
+  const char *nm = nt_str(c->nt, id, "name");
+  if (s->class_id < 0) return bare_name_unmade(c, nm);
+  return cplan_builtin_values_class(c, s->class_id) && an_name_no_builtin_value(c, nm);
 }
 /* (every self the call may run on: cplan_bare_selves', else, in a method of the roots, bare_root_list's, else, in a
-   top-level method, any object) */
+   top-level method or a builtin class's, any object) */
 static int bare_all_raise(Compiler *c, int id, int report) {
   if (bare_refusal_kept(c, id)) return 0;
   /* (a walk's helper the compiler calls, desugar_enum_walk_calls, is there for a self under BasicObject too) */

@@ -1782,6 +1782,7 @@ typedef struct {
   int fw_n, fw_cap, fw_all, fw_dirty;
   const char **fw_park, **fw_ready;
   int fw_pn, fw_pcap, fw_rn, fw_rcap, fw_rh;
+  int pf_runs;   /* the walk takes what the proc forms of reached methods call too (cr_proc_form_calls) */
 } CrReachCtx;
 
 static int cr_sn_first(const CrReachCtx *R, const char *nm) {
@@ -1995,8 +1996,17 @@ static void cr_mark_name(CrReachCtx *R, const char *name) {
   SP_NAME(buf);
   cr_mark_token(R, cr_name_mark(&buf, name));
 }
-
 static int g_cr_asking;   /* an_reach_ask's census: untyped, but the classes reached code is typed with are open */
+/* The proc form of scope s, a method that yields, is emitted for a boxed receiver's dispatch, proc_form_live: what only it
+   calls runs too. Its own flag stays down: a refusal asks it of the calls in the clone. */
+static void cr_proc_form_calls(CrReachCtx *R, int s) {
+  const Compiler *c = R->c;
+  int pf = c->scopes[s].yields ? c->scopes[s].pf_clone - 1 : -1;
+  if (pf < 0 || c->scopes[pf].pf_unrun) return;
+  cr_live_scope(&R->lv, pf, R->scope_calls[pf], R->sc_n[pf], R->typed || g_cr_asking);
+  for (int i = 0; i < R->sc_n[pf]; i++) cr_mark_token(R, R->scope_calls[pf][i]);
+}
+
 static void cr_drain_bfs(CrReachCtx *R) {
   const Compiler *c = R->c;
   while (R->qhead < R->qtail) {
@@ -2005,6 +2015,7 @@ static void cr_drain_bfs(CrReachCtx *R) {
     /* (its proc-form clone, which may run in its place, calls what it calls, but a super the method splices the clone
        passes its block on: to the clone of a version entry, which nothing else may reach) */
     int pf = c->scopes[s].pf_clone - 1;
+    if (R->pf_runs) cr_proc_form_calls(R, s);
     for (int ni = 0; pf >= 0 && ni < R->sc_n[pf]; ni++) {
       const char *mn = R->scope_calls[pf][ni];
       int t = mn[0] == '\x01' ? cr_mark_number(mn + 1, NULL) : -1;
@@ -2095,6 +2106,13 @@ static void cr_collect_scopes(CrReachCtx *R) {
         cr_collect_calls(c, c->nt, pn, &R->scope_calls[s], &R->sc_n[s], &R->sc_cap[s], instance_self);
         cr_live_collect(&R->lv, s, pn, -1, 0);
       }
+    }
+    /* (and a proc form's own copies of them, scope_own_defaults, which no parameter list holds) */
+    for (int p = 0; sc->is_proc_form && p < sc->nparams; p++) {
+      int d = sc->pdefault ? sc->pdefault[p] : -1;
+      if (d < 0) continue;
+      cr_collect_calls(c, c->nt, d, &R->scope_calls[s], &R->sc_n[s], &R->sc_cap[s], instance_self);
+      cr_live_collect(&R->lv, s, d, -1, 0);
     }
   }
   free(ext_copied);
@@ -2607,6 +2625,18 @@ static void compute_reachable_once(Compiler *c, int typed) {
   cr_mark_implicit_ast_calls(&R);
   cr_mark_implicit_conversions(&R);
   cr_propagate_aliases_and_prep(&R);
+  /* (then what only proc forms call, which reach_pf tells from the rest) */
+  for (int s = 0; s < c->nscopes; s++) c->scopes[s].reach_pf = !c->scopes[s].reachable;
+  R.pf_runs = 1;
+  for (int s = 0; s < c->nscopes; s++) if (!c->scopes[s].reach_pf) cr_proc_form_calls(&R, s);
+  cr_drain_bfs(&R);
+  cr_mark_implicit_ast_calls(&R);
+  cr_mark_implicit_conversions(&R);
+  cr_propagate_aliases_and_prep(&R);
+  for (int s = 0; s < c->nscopes; s++) {
+    int of = c->scopes[s].is_proc_form && c->scopes[s].pf_source > 0 ? c->scopes[s].pf_source - 1 : s;
+    c->scopes[s].reach_pf = c->scopes[s].reach_pf && c->scopes[of].reach_pf && c->scopes[of].reachable;
+  }
 
   for (int i = 0; i < R.cn_n; i++) free(R.called_names[i]);
   free(R.called_names);
@@ -2634,10 +2664,10 @@ static void compute_reachable_once(Compiler *c, int typed) {
    said of the program stays as it was, but for the names it opens (g_cr_live_dyn, g_cr_live_adm), which only grow. */
 void an_reach_ask(Compiler *c, const ANameHash *also, const unsigned char *roots, unsigned char *live) {
   int ns = c->nscopes, nc = c->nclasses, dead_n = g_dead_init_n;
-  int (*sf)[4] = sp_xmalloc(sizeof *sf * (size_t)(ns + 1)), (*cf)[4] = sp_xmalloc(sizeof *cf * (size_t)(nc + 1));
+  int (*sf)[5] = sp_xmalloc(sizeof *sf * (size_t)(ns + 1)), (*cf)[4] = sp_xmalloc(sizeof *cf * (size_t)(nc + 1));
   for (int s = 0; s < ns; s++) {
     const Scope *q = &c->scopes[s];
-    sf[s][0] = q->reachable; sf[s][1] = q->reach_miscalled; sf[s][2] = q->reach_called; sf[s][3] = q->reach_sent;
+    sf[s][0] = q->reachable; sf[s][1] = q->reach_miscalled; sf[s][2] = q->reach_called; sf[s][3] = q->reach_sent; sf[s][4] = q->reach_pf;
   }
   for (int k = 0; k < nc; k++) {
     const ClassInfo *q = &c->classes[k];
@@ -2652,7 +2682,7 @@ void an_reach_ask(Compiler *c, const ANameHash *also, const unsigned char *roots
   for (int s = 0; s < ns; s++) {
     Scope *q = &c->scopes[s];
     live[s] = q->reachable != 0;
-    q->reachable = sf[s][0]; q->reach_miscalled = sf[s][1]; q->reach_called = sf[s][2]; q->reach_sent = sf[s][3];
+    q->reachable = sf[s][0]; q->reach_miscalled = sf[s][1]; q->reach_called = sf[s][2]; q->reach_sent = sf[s][3]; q->reach_pf = sf[s][4];
     comp_touch_scope(q->idx);
   }
   for (int k = 0; k < nc; k++) {
