@@ -2075,6 +2075,7 @@ typedef struct {
   CextStub *cext_stubs;
   int n_cext_stubs;
   int cext_to_int_edits;   /* 1 Rational, 2 Complex: its to_int is changed in a form no call on it follows */
+  int cext_own_warn;   /* the program has its own Warning.warn: 1 it takes the message only, 2 category: too, 3 definitions of both kinds */
   int cext_to_int_own, cext_to_int_undef;   /* 1 Rational, 2 Complex, 4 Numeric: its body defines / undefines to_int */
   CextExtension *cext_extensions;
   int n_cext_extensions;

@@ -184,11 +184,9 @@ static int numeric_defs_to_int(Compiler *c) {
   c->cext_to_int_edits = edits; c->cext_to_int_own = own; c->cext_to_int_undef = undef;
   return own;
 }
-/* NUM2LONG and its kin send such a to_int, so it gets the stub that a send in the extension's own C has, declared after
-   the first extension's header. */
-static void declare_to_int_stub(Compiler *c) {
+/* Declares a stub that the program needs beside the ones of the extension's own C, after the first extension's header. */
+static void declare_stub(Compiler *c, const char *call) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!numeric_defs_to_int(c)) return;
   int at = -1, st = -1;
   NT_FOREACH_KIND(nt, NK_StatementsNode, id) {
     int n = 0; const int *body = nt_arr(nt, id, "body", &n);
@@ -198,16 +196,148 @@ static void declare_to_int_stub(Compiler *c) {
     }
   }
   if (at < 0) return;
-  NodeTable *tmp = sp_parse_snippet("__cext_stub(0, \"to_int\", 0)");
+  NodeTable *tmp = sp_parse_snippet(call);
   int n = 0; const int *roots = tmp ? nt_arr(tmp, nt_ref(tmp, tmp->root_id, "statements"), "body", &n) : NULL;
   int stub = n == 1 ? comp_import_subtree(c, tmp, roots[0]) : -1;
   if (tmp) nt_free(tmp);
-  if (stub < 0) unsupported_feature(c, at, "cannot declare the C extension stub of to_int");
+  if (stub < 0) unsupported_feature(c, at, "cannot declare a C extension stub");
   int nb = 0; const int *body = nt_arr(nt, st, "body", &nb);
   int *grown = sp_xmalloc(sizeof(int) * (size_t)(nb + 1)), k = 0;
   for (int i = 0; i < nb; i++) { grown[k++] = body[i]; if (body[i] == at) grown[k++] = stub; }
   nt_node_set_arr(nt, st, "body", grown, k);
   free(grown);
+}
+/* NUM2LONG and its kin send such a to_int, so it gets the stub that a send in the extension's own C has. */
+static void declare_to_int_stub(Compiler *c) {
+  if (numeric_defs_to_int(c)) declare_stub(c, "__cext_stub(0, \"to_int\", 0)");
+}
+/* Is node id the constant Warning? */
+static int warning_const(const NodeTable *nt, int id) {
+  return id >= 0 && nt_is_const_ref_kind(nt_kind(nt, id)) && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "Warning") &&
+         (nt_kind(nt, id) == NK_ConstantReadNode || nt_ref(nt, id, "parent") < 0);
+}
+/* Does module `mod` of the program have an instance method warn in its body? The def, or -1. */
+static int module_warn_def(Compiler *c, int mod) {
+  const NodeTable *nt = c->nt;
+  int n = 0, body = nt_ref(nt, mod, "body");
+  const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = n - 1; i >= 0; i--)
+    if (nt_kind(nt, st[i]) == NK_DefNode && nt_ref(nt, st[i], "receiver") < 0 && sp_streq(nt_str(nt, st[i], "name"), "warn")) return st[i];
+  return -1;
+}
+/* Is node id under a condition that is no literal (a RUBY_VERSION test is one by now), or in a block that may not run? */
+static int warn_def_conditional(const NodeTable *nt, const int *parent, int id) {
+  for (int p = parent[id], from = id; p >= 0; from = p, p = parent[p])
+    switch (nt_kind(nt, p)) {
+    case NK_IfNode: case NK_UnlessNode:
+      if (nt_kind(nt, nt_ref(nt, p, "predicate")) == (nt_kind(nt, p) == NK_IfNode ? NK_TrueNode : NK_FalseNode) &&
+          nt_ref(nt, p, "statements") == from) break;
+      return 1;
+    case NK_CaseNode: case NK_CaseMatchNode: case NK_AndNode: case NK_OrNode:
+    case NK_WhileNode: case NK_UntilNode: case NK_RescueNode: case NK_BlockNode: case NK_LambdaNode: return 1;
+    default: break;
+    }
+  return 0;
+}
+static void own_warn_at(int **at, int *n, int *cap, int id, int def) {
+  if (*n == *cap) *at = sp_xrealloc(*at, sizeof(int) * (size_t)(*cap = *cap ? *cap * 2 : 8));
+  (*at)[(*n)++] = id; (*at)[(*n)++] = def;
+}
+/* The def or block node that is the program's own Warning.warn, the last one of its text, or -1. One that the run time
+   may leave undefined does not count: its stub would not compile. *at gets *n numbers: a node that
+   defines one as it runs, and the def or block. */
+static int own_warning_warn(Compiler *c, int **at, int *n) {
+  const NodeTable *nt = c->nt;
+  const int *parent = comp_parent_map(c);
+  int own = -1, cap = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *name = nt_str(nt, d, "name");
+    if (!name || !sp_streq(name, "warn") || nt_int(nt, d, "node_bi", 0) || warn_def_conditional(nt, parent, d)) continue;
+    int before = own;
+    int recv = nt_ref(nt, d, "receiver"), up = parent[d];
+    while (up >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, up)) && nt_kind(nt, up) != NK_SingletonClassNode && nt_kind(nt, up) != NK_DefNode)
+      up = parent[up];
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) { if (warning_const(nt, recv)) { own = d; own_warn_at(at, n, &cap, d, d); } continue; }
+    if (up >= 0 && recv < 0) {
+      if (nt_kind(nt, up) != NK_SingletonClassNode) continue;
+      int of = nt_ref(nt, up, "expression");
+      if (warning_const(nt, of)) { own = d; own_warn_at(at, n, &cap, d, d); continue; }
+      if (of < 0 || nt_kind(nt, of) != NK_SelfNode) continue;
+      for (up = parent[up]; up >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, up)) && nt_kind(nt, up) != NK_DefNode; ) up = parent[up];
+    }
+    if (up >= 0 && nt_kind(nt, up) == NK_ModuleNode && header_opens(c, up, "Warning")) own = d;
+    if (own != before) own_warn_at(at, n, &cap, d, d);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *name = nt_str(nt, id, "name");
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (!name || !an || !(sp_streq(name, "define_singleton_method") || sp_streq(name, "extend")) ||
+        warn_def_conditional(nt, parent, id)) continue;
+    if (sp_streq(name, "define_singleton_method") && warning_const(nt, nt_ref(nt, id, "receiver")) &&
+        nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), "warn") && id > own) {
+      own = nt_ref(nt, id, "block");
+      if (own < 0) own = id;
+      own_warn_at(at, n, &cap, id, own);
+    }
+    if (own < 0 && sp_streq(name, "extend") && nt_ref(nt, id, "receiver") < 0) {
+      int up = parent[id];
+      while (up >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, up)) && nt_kind(nt, up) != NK_DefNode) up = parent[up];
+      if (up < 0 || nt_kind(nt, up) != NK_ModuleNode || !header_opens(c, up, "Warning")) continue;
+      for (int i = 0; i < an; i++) {
+        const char *mod = nt_is_const_ref_kind(nt_kind(nt, av[i])) ? nt_str(nt, av[i], "name") : NULL;
+        NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+          int cp = nt_ref(nt, m, "constant_path");
+          if (mod && cp >= 0 && nt_str(nt, cp, "name") && sp_streq(nt_str(nt, cp, "name"), mod) && module_warn_def(c, m) >= 0) {
+            own = module_warn_def(c, m);
+            own_warn_at(at, n, &cap, id, own);
+          }
+        }
+      }
+    }
+  }
+  return own;
+}
+/* Does this def take one argument and nothing else? CRuby then sends it no category:. */
+static int message_only(const NodeTable *nt, int def) {
+  int ps = nt_ref(nt, def, "parameters"), n = 0;
+  if (ps >= 0 && nt_kind(nt, ps) == NK_BlockParametersNode) ps = nt_ref(nt, ps, "parameters");
+  if (ps < 0) return 0;
+  nt_arr(nt, ps, "requireds", &n); if (n != 1) return 0;
+  nt_arr(nt, ps, "optionals", &n); if (n) return 0;
+  nt_arr(nt, ps, "posts", &n); if (n) return 0;
+  nt_arr(nt, ps, "keywords", &n); if (n) return 0;
+  return nt_ref(nt, ps, "rest") < 0 && nt_ref(nt, ps, "keyword_rest") < 0;
+}
+/* `$<name> = <on>` in front of the statement that holds at, which defines Warning.warn as it runs. */
+static void own_warn_mark(Compiler *c, int at, const char *name, int on) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *parent = comp_parent_map(c);
+  while (nt_kind(nt, parent[at]) != NK_StatementsNode) at = parent[at];
+  int st = parent[at], n = 0, k = 0;
+  int w = nt_new_node(nt, "GlobalVariableWriteNode");
+  nt_copy_loc(nt, w, at);
+  nt_node_set_str(nt, w, "name", name);
+  nt_node_set_ref(nt, w, "value", nt_new_node(nt, on ? "TrueNode" : "FalseNode"));
+  const int *body = nt_arr(nt, st, "body", &n);
+  int *grown = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  for (int i = 0; i < n; i++) { if (body[i] == at) grown[k++] = w; grown[k++] = body[i]; }
+  nt_node_set_arr(nt, st, "body", grown, k);
+  free(grown);
+  comp_grow_node_arrays(c);
+}
+/* The warnings of an extension go to the program's own Warning.warn (print_warning, lib/sp_cext_exc.c), once it is there:
+   $__spinel_cext_own_warn. $__spinel_cext_own_one: the last definition run takes the message only, in a program with both kinds. */
+static void declare_warn_stubs(Compiler *c) {
+  int n = 0, *at = NULL, own = own_warning_warn(c, &at, &n);
+  for (int i = 0; i < n; i += 2) c->cext_own_warn |= message_only(c->nt, at[i + 1]) ? 1 : 2;
+  for (int i = 0; i < n; i += 2) {
+    own_warn_mark(c, at[i], "$__spinel_cext_own_warn", 1);
+    if (c->cext_own_warn == 3) own_warn_mark(c, at[i], "$__spinel_cext_own_one", message_only(c->nt, at[i + 1]));
+  }
+  free(at);
+  if (own < 0) return;
+  declare_stub(c, "__cext_stub(4, \"Warning.warn(a0)\", 1)");
+  if (c->cext_own_warn > 1) declare_stub(c, "__cext_stub(4, \"Warning.warn(a0, category: a1)\", 2)");
 }
 /* Does Object's to_int, where desugar_builtin_reopen_methods puts the def of `class Rational`, test self for cn? */
 static int object_to_int_tests(Compiler *c, const char *cn) {
@@ -237,6 +367,7 @@ void emit_cext_to_int_routes(Compiler *c, Buf *b) {
 void desugar_cext_decls(Compiler *c) {
   if (!c->nt->has_cext_decls) return;
   declare_to_int_stub(c);
+  declare_warn_stubs(c);
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, ext = -1;
   for (int site = 0; site < n0; site++) {

@@ -497,7 +497,7 @@ void rb_str_set_len(VALUE, long);
 VALUE rb_str_buf_new(long);
 VALUE rb_str_append(VALUE, VALUE);
 VALUE rb_str_buf_append(VALUE, VALUE);
-/* $VERBOSE is CRuby's default false: rb_warn prints, rb_warning does not */
+/* rb_warn prints unless $VERBOSE is nil, rb_warning where it is true */
 typedef enum {
     RB_WARN_CATEGORY_NONE, RB_WARN_CATEGORY_DEPRECATED, RB_WARN_CATEGORY_EXPERIMENTAL,
     RB_WARN_CATEGORY_PERFORMANCE, RB_WARN_CATEGORY_STRICT_UNUSED_BLOCK

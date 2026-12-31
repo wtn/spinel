@@ -30,6 +30,8 @@ VALUE rb_eEOFError, rb_eFrozenError;
 #define errinfo sp_cext_errinfo
 static int initialized;
 void (*sp_cext_warn_fn)(const char *) = NULL;
+int (*sp_cext_verbose_fn)(void) = NULL;
+int (*sp_cext_own_warn_fn)(void) = NULL;
 sp_RbVal (*sp_cext_exception_new_fn)(const char *, const char *) = NULL;
 
 static VALUE named_class(const char *name) {
@@ -237,9 +239,10 @@ void rb_loaderror(const char *fmt, ...) {
     rb_exc_raise(new_exception(class_name(rb_eLoadError), message));
 }
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
-static void print_warning(const char *fmt, va_list args) {
+static void print_warning(const char *category, const char *fmt, va_list args) {
     const char *message = format(fmt, args, NULL);
-    if (!sp_cext_warn_fn) { fprintf(stderr, "warning: %s\n", message); return; }
+    int own = sp_cext_own_warn_fn ? sp_cext_own_warn_fn() : 0;
+    if (!sp_cext_warn_fn && !own) { fprintf(stderr, "warning: %s\n", message); return; }
     SP_GC_ROOT_STR(message);
     size_t n = sp_str_byte_len(message);
     char *line = sp_str_alloc(n + 10);
@@ -248,29 +251,47 @@ static void print_warning(const char *fmt, va_list args) {
     line[n + 9] = '\n';
     line[n + 10] = 0;
     SP_GC_ROOT_STR(line);
-    sp_cext_warn_fn(line);
+    if (!own) { sp_cext_warn_fn(line); return; }
+    VALUE argv[2] = {rb_utf8_str_new(line, (long)n + 10), Qnil};
+    if (!category || own == 1) { sp_cext_run_stub("Warning.warn(a0)", 1, argv); return; }
+    argv[1] = ID2SYM(rb_intern2(category, (long)strlen(category)));
+    sp_cext_run_stub("Warning.warn(a0, category: a1)", 2, argv);
 }
+static int verbose(void) { return sp_cext_verbose_fn ? sp_cext_verbose_fn() : 0; }
 void rb_warn(const char *fmt, ...) {
+    if (verbose() < 0) return;
     va_list args; va_start(args, fmt);
-    print_warning(fmt, args); va_end(args);
+    print_warning(NULL, fmt, args); va_end(args);
 }
-void rb_warning(const char *fmt, ...) { (void)fmt; }
+void rb_warning(const char *fmt, ...) {
+    if (verbose() <= 0) return;
+    va_list args; va_start(args, fmt);
+    print_warning(NULL, fmt, args); va_end(args);
+}
 sp_bool sp_warning_enabled(const char *);
-void rb_category_warn(rb_warning_category_t category, const char *fmt, ...) {
+/* the category's Symbol name where its warnings are on, else NULL */
+static const char *enabled_category(rb_warning_category_t category) {
     const char *name;
     switch(category) {
     case RB_WARN_CATEGORY_DEPRECATED: name="deprecated"; break;
     case RB_WARN_CATEGORY_EXPERIMENTAL: name="experimental"; break;
     case RB_WARN_CATEGORY_PERFORMANCE: name="performance"; break;
     case RB_WARN_CATEGORY_STRICT_UNUSED_BLOCK: name="strict_unused_block"; break;
-    default: name=NULL; break;
+    default: return NULL;
     }
-    if(name && !sp_warning_enabled(name))return;
+    return sp_warning_enabled(name) ? name : NULL;
+}
+void rb_category_warn(rb_warning_category_t category, const char *fmt, ...) {
+    const char *name = enabled_category(category);
+    if (!name || verbose() < 0) return;
     va_list args; va_start(args, fmt);
-    print_warning(fmt, args); va_end(args);
+    print_warning(name, fmt, args); va_end(args);
 }
 void rb_category_warning(rb_warning_category_t category, const char *fmt, ...) {
-    (void)category; (void)fmt;
+    const char *name = enabled_category(category);
+    if (!name || verbose() <= 0) return;
+    va_list args; va_start(args, fmt);
+    print_warning(name, fmt, args); va_end(args);
 }
 void rb_error_arity(int argc, int min, int max) {
     if (min == max) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d)", argc, min);
