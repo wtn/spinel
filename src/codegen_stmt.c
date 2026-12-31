@@ -4099,7 +4099,7 @@ static int class_builtin_mixes_module(Compiler *c, int cid, int mod, const char 
   return 0;
 }
 
-int static_isa_cond(Compiler *c, int pred) {
+static int static_isa_answer(Compiler *c, int pred) {
   const NodeTable *nt = c->nt;
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return -1;
   const char *nm = nt_str(nt, pred, "name");
@@ -4223,6 +4223,13 @@ int static_isa_cond(Compiler *c, int pred) {
      is answered at run time when the class has a subclass */
   if (has_sub && is_mod) return -1;
   return 0;
+}
+int static_isa_cond(Compiler *c, int pred) {
+  int ans = static_isa_answer(c, pred);
+  /* (`nil&.` answers nil, whatever nil would) */
+  if (ans <= 0 || !comp_safe_nav(c, pred)) return ans;
+  int recv = nt_ref(c->nt, pred, "receiver");
+  return recv >= 0 && ty_is_int_or_float(repr_of(c, recv).ty) && !repr_has_opt(c, recv) ? ans : -1;
 }
 
 /* A writer the compiler SYNTHESIZES -- attr_writer / attr_accessor, a Struct
