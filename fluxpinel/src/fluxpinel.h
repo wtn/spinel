@@ -1285,6 +1285,19 @@ typedef struct FxTimeSub {
   FxSubTail t;
   unsigned char inited;
 } FxTimeSub;
+/* an instance of a subclass of Proc: a plain Proc has no tail */
+typedef struct FxProcSub {
+  FxProc pr;
+  FxSubTail t;
+  sp_Proc *plain;   /* the root of the plain Proc of its block, which Proc.new(&obj) is == */
+} FxProcSub;
+static void fx_proc_scan(void *p);
+static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args);
+static sp_RbVal fx_block_proc(const FxBlock *b);
+static FxProcSub *fx_procsub_of(sp_RbVal v);
+static void fx_procsub_copy_init(sp_RbVal dst, sp_RbVal src);
+static sp_RbVal fx_proc_of_block(const FxBlock *blk);
+static void fx_display_install(void);
 static FxSubTail *fx_bsub_tail(sp_RbVal v);
 static FxArraySub *fx_arysub_of(sp_RbVal v);
 static FxHashSub *fx_hashsub_of(sp_RbVal v);

@@ -2750,7 +2750,7 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
   if (r.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(r);
     if (k && !strcmp(k->name, "Proc") && FX_IS("new") && argc == 0) {
-      *out = fx_block_proc(blk);
+      *out = fx_proc_of_block(blk);
       return 1;
     }
     if (k && !strcmp(k->name, "Array") && FX_IS("new") && argc == 1 && argv[0].tag == SP_TAG_INT) {
@@ -2952,10 +2952,20 @@ static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if (argc == 0 && FX_IS("lambda?")) { *out = sp_box_bool(p->b.lambda); return 1; }
+  /* (the runtime's text names Proc) */
+  if (argc == 0 && (FX_IS("inspect") || FX_IS("to_s")) && fx_procsub_of(r) && (!p->b.node || p->b.cfn)) {
+    SP_GC_ROOT_RBVAL(r);
+    const char *text = sp_proc_inspect(&p->p);
+    SP_GC_ROOT_STR(text);
+    *out = sp_box_str_new(sp_sprintf("#<%s%s", fx_class_by_id(fx_procsub_of(r)->t.inst_id)->name, text + strlen("#<Proc")));
+    return 1;
+  }
   /* inspect and to_s of a Proc of a block: the file and the line, as
      CRuby writes them; any other Proc has the text of the runtime */
   if (argc == 0 && (FX_IS("inspect") || FX_IS("to_s")) && p->b.node && !p->b.cfn) {
-    *out = sp_box_str_new(sp_sprintf("#<Proc:0x%016llx %s:%d%s>", (unsigned long long)(uintptr_t)p,
+    const FxProcSub *s = fx_procsub_of(r);
+    *out = sp_box_str_new(sp_sprintf("#<%s:0x%016llx %s:%d%s>", s ? fx_class_by_id(s->t.inst_id)->name : "Proc",
+                                     (unsigned long long)(uintptr_t)p,
                                      fx_source_of(p->b.node)->path, fx_line(p->b.node),
                                      p->b.lambda ? " (lambda)" : ""));
     return 1;

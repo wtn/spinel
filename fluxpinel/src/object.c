@@ -3012,6 +3012,75 @@ static FxTimeSub *fx_timesub_of(sp_RbVal v) {
   return h->scan == fx_timesub_scan ? (FxTimeSub *)v.v.p : NULL;
 }
 
+static void fx_procsub_scan(void *p) {
+  fx_proc_scan(p);
+  sp_mark_rbval(((FxProcSub *)p)->t.ivars);
+  sp_gc_mark(((FxProcSub *)p)->plain);
+}
+
+static FxProcSub *fx_procsub_of(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_PROC || !v.v.p) return NULL;
+  const sp_gc_hdr *h = (const sp_gc_hdr *)v.v.p - 1;
+  if (h->scan == fx_procsub_scan) return (FxProcSub *)v.v.p;
+  /* a dup that compiled code made of one (sp_proc_dup) has no room for the class */
+  const sp_Proc *p = (const sp_Proc *)v.v.p;
+  if (p->fn == (void *)fx_proc_fn && p->cap != v.v.p && ((const sp_gc_hdr *)p->cap - 1)->scan == fx_procsub_scan)
+    fx_gap("dup of an instance of a subclass of Proc in compiled code");
+  return NULL;
+}
+
+/* The Proc p, made of src: its own cap and block owner, not frozen, and
+   == the Procs of origin (CRuby's Proc#== takes two classes for two). */
+static void fx_proc_take(FxProc *p, sp_RbVal src, sp_Proc *origin) {
+  *p = *(const FxProc *)src.v.p;
+  p->p.cap = p;
+  p->p.frozen = 0;
+  p->p.origin = origin;
+  p->b.proc = p;
+}
+
+static sp_RbVal fx_procsub_alloc(FxClass *k, sp_RbVal src, int copy) {
+  SP_GC_ROOT_RBVAL(src);
+  fx_display_install();
+  FxProcSub *s = (FxProcSub *)sp_gc_alloc(sizeof *s, NULL, fx_procsub_scan);
+  const FxProcSub *from = fx_procsub_of(src);
+  sp_Proc *root = sp_proc_root((sp_Proc *)src.v.p);
+  fx_proc_take(&s->pr, src, copy ? root : NULL);
+  s->plain = from ? from->plain : root;
+  s->t.inst_id = k->inst_id;
+  s->t.ivars = sp_box_nil();
+  return sp_box_obj(s, SP_BUILTIN_PROC);
+}
+
+/* Object#initialize_copy: the copy has its block already */
+static void fx_procsub_copy_init(sp_RbVal dst, sp_RbVal src) {
+  if (src.tag == SP_TAG_OBJ && dst.v.p == src.v.p) return;
+  if (sp_poly_frozen(dst)) fx_raise_frozen(dst);
+  if (fx_class_of(src) != fx_class_of(dst))
+    sp_raise_cls("TypeError", "initialize_copy should take same class object");
+}
+
+/* k.new { } before initialize. As CRuby, a Proc of k passed with & is
+   the answer itself. */
+static sp_RbVal fx_procsub_new(FxClass *k, const FxBlock *blk) {
+  sp_RbVal src = fx_block_proc(blk);
+  const FxProcSub *s = fx_procsub_of(src);
+  if (s && s->t.inst_id == k->inst_id) return src;
+  return fx_procsub_alloc(k, src, 0);
+}
+
+/* Proc.new and Kernel#proc: the Proc of the block, or a plain one of the
+   block of an instance of a subclass. */
+static sp_RbVal fx_proc_of_block(const FxBlock *blk) {
+  sp_RbVal src = fx_block_proc(blk);
+  const FxProcSub *s = fx_procsub_of(src);
+  if (!s) return src;
+  SP_GC_ROOT_RBVAL(src);
+  FxProc *p = (FxProc *)sp_gc_alloc(sizeof *p, NULL, fx_proc_scan);
+  fx_proc_take(p, src, s->plain);
+  return sp_box_obj(p, SP_BUILTIN_PROC);
+}
+
 /* The bytes of v on the heap, for ObjectSpace.memsize_of (lib/objspace.rb
    binds it with native_func): the object with its header, which counts the
    buffer of an Array or a Hash, and the bytes of a String. 0 for a value
@@ -3036,7 +3105,9 @@ static FxSubTail *fx_bsub_tail(sp_RbVal v) {
   FxStrSub *s = fx_strsub_of(v);
   if (s) return &s->t;
   FxTimeSub *tm = fx_timesub_of(v);
-  return tm ? &tm->t : NULL;
+  if (tm) return &tm->t;
+  FxProcSub *pr = fx_procsub_of(v);
+  return pr ? &pr->t : NULL;
 }
 
 /* The runtime hands a hook an instance of a class under Array, Hash, String
@@ -3049,6 +3120,7 @@ static sp_RbVal fx_bsub_unview(sp_RbVal v) {
   else if (h->scan == fx_hashsub_scan) v.cls_id = SP_BUILTIN_POLY_POLY_HASH;
   else if (h->scan == fx_strsub_scan) v.cls_id = SP_BUILTIN_STRBUF;
   else if (h->scan == fx_timesub_scan) v.cls_id = SP_BUILTIN_TIME;
+  else if (h->scan == fx_procsub_scan) v.cls_id = SP_BUILTIN_PROC;
   return v;
 }
 
@@ -3307,16 +3379,22 @@ static int fx_is_time_class(const FxClass *k) {
   return b && !strcmp(b->name, "Time");
 }
 
+static int fx_is_proc_class(const FxClass *k) {
+  const FxClass *b = fx_builtin_base(k);
+  return b && !strcmp(b->name, "Proc");
+}
+
 static int fx_bsub_cls_id(const FxClass *k) {
   return fx_is_array_class(k) ? SP_BUILTIN_POLY_ARRAY
        : fx_is_hash_class(k) ? SP_BUILTIN_POLY_POLY_HASH
        : fx_is_string_class(k) ? SP_BUILTIN_STRBUF
+       : fx_is_proc_class(k) ? SP_BUILTIN_PROC
        : SP_BUILTIN_TIME;
 }
 
-/* Whether an instance of k is its Array, Hash, String or Time (fx_bsub_new). */
+/* Whether an instance of k is its Array, Hash, String, Time or Proc. */
 static int fx_is_bsub_class(const FxClass *k) {
-  return fx_is_array_class(k) || fx_is_hash_class(k) || fx_is_string_class(k) || fx_is_time_class(k);
+  return fx_is_array_class(k) || fx_is_hash_class(k) || fx_is_string_class(k) || fx_is_time_class(k) || fx_is_proc_class(k);
 }
 
 /* A new empty instance of k, a subclass of String, with the finalizer of
@@ -3439,6 +3517,7 @@ static sp_RbVal fx_bsub_new(FxClass *k) {
   if (fx_is_array_class(k)) return fx_arysub_new(k);
   if (fx_is_hash_class(k)) return fx_hashsub_new(k);
   if (fx_is_string_class(k)) return fx_strsub_new(k);
+  if (fx_is_proc_class(k)) sp_raise_cls("TypeError", sp_sprintf("allocator undefined for %s", k->name));
   return fx_timesub_new(k);
 }
 
@@ -3482,7 +3561,7 @@ static sp_RbVal fx_bsub_like(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   const FxSubTail *t = fx_bsub_tail(v);
   FxClass *k = fx_class_by_id(t->inst_id);
-  sp_RbVal c = fx_bsub_new(k);
+  sp_RbVal c = fx_procsub_of(v) ? fx_procsub_alloc(k, v, 1) : fx_bsub_new(k);
   SP_GC_ROOT_RBVAL(c);
   if (t->ivars.tag == SP_TAG_NIL) return c;
   /* the hidden object of the ivars, with the same slots */
@@ -3522,7 +3601,7 @@ static sp_RbVal fx_bsub_copy_kw(sp_RbVal v, int clone, sp_RbVal kw) {
   } else if (fx_strsub_of(v)) {
     fx_strsub_fill(c, v);
     if (clone && sp_String_is_frozen((sp_String *)v.v.p)) sp_String_freeze((sp_String *)c.v.p);
-  } else if (fx_timesub_of(v)) {
+  } else if (fx_timesub_of(v) || fx_procsub_of(v)) {
     sp_RbVal fz = kw.tag != SP_TAG_NIL ? fx_clone_kwargs(kw) : sp_box_nil();
     if (clone) fx_singleton_copy(v, c);
     FxClass *lk = fx_lookup_class(c);
@@ -3534,10 +3613,13 @@ static sp_RbVal fx_bsub_copy_kw(sp_RbVal v, int clone, sp_RbVal kw) {
       fx_send(c, hook, fz.tag != SP_TAG_NIL ? 2 : 1, av);
     } else if (fx_find_method(lk, sp_sym_intern("initialize_copy")) || fx_undef_in(lk, sp_sym_intern("initialize_copy"), 0)) {
       fx_send(c, "initialize_copy", 1, &v);
-    } else {
+    } else if (fx_timesub_of(v)) {
       fx_timesub_copy_init(c, v);
     }
-    if (clone && (fz.tag == SP_TAG_NIL ? sp_gc_is_frozen(v.v.p) : fz.v.b)) sp_gc_freeze(c.v.p);
+    if (clone && (fz.tag == SP_TAG_NIL ? sp_poly_frozen(v) : fz.v.b)) {
+      sp_gc_freeze(c.v.p);
+      if (fx_procsub_of(c)) ((sp_Proc *)c.v.p)->frozen = 1;
+    }
   } else {
     fx_hashsub_fill(c, v);
   }
@@ -4198,6 +4280,12 @@ static sp_RbVal fx_hook_display(sp_RbVal v, int inspect, int *found) {
   if (!(v.tag == SP_TAG_OBJ && fx_kernel_cls(v.cls_id))) FX_HOOKED(r = fx_display_text(v, inspect, found));
   if (!*found && fx_display_kernel) r = fx_display_kernel(v, inspect, found);
   if (*found) return r;
+  /* (the runtime's text of a Proc names no subclass) */
+  if (fx_procsub_of(v)) {
+    *found = 1;
+    FX_HOOKED(r = fx_send(v, inspect ? "inspect" : "to_s", 0, NULL));
+    return r;
+  }
 runtime:
   /* the runtime writes the to_s of these by sp_poly_inspect, which is not their inspect of the program */
   if (!inspect && v.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_MUTEX ||
@@ -4242,7 +4330,14 @@ static __attribute__((noreturn)) void fx_key_missing(sp_RbVal r, sp_RbVal key) {
   sp_raise_cls("KeyError", sp_sprintf("key not found: %s", text));
 }
 
-/* The hook costs a call for each value that the runtime writes, so it is there only once the program has such a method. */
+/* The hook costs a call for each value that the runtime writes, so it is there only once the program has such a method
+   or an instance of a subclass of Proc. */
+static void fx_display_install(void) {
+  if (sp_builtin_display_fn == fx_hook_display) return;
+  fx_display_kernel = sp_builtin_display_fn;
+  sp_builtin_display_fn = fx_hook_display;
+}
+
 static void fx_display_note(const FxMethod *m) {
   static sp_sym inspect = -1, to_s = -1;
   if (inspect < 0) { inspect = sp_sym_intern("inspect"); to_s = sp_sym_intern("to_s"); }
@@ -4251,9 +4346,7 @@ static void fx_display_note(const FxMethod *m) {
   while (k && !k->is_module && !k->singleton && k->cls_id >= FX_CLS_BASE && k != L.object) k = k->super;
   if (!k || (k == L.object && m->owner != L.object)) return;
   if (k == m->owner && !k->singleton) fx_display_plain = 1;
-  if (sp_builtin_display_fn == fx_hook_display) return;
-  fx_display_kernel = sp_builtin_display_fn;
-  sp_builtin_display_fn = fx_hook_display;
+  fx_display_install();
 }
 
 /* The hooks answer a String box and set *found, as the runtime asks
@@ -6388,6 +6481,18 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
         sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
       else if (blk) fx_yield_under(blk, cv, c, 1, &cv);
       *out = cv;
+      return 1;
+    }
+    /* an instance of a subclass of Proc takes its block ahead of initialize */
+    if (fx_is_proc_class(k)) {
+      if (name[0] == 'a') sp_raise_cls("TypeError", sp_sprintf("allocator undefined for %s", k->name));
+      if (!blk) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
+      sp_RbVal obj = fx_procsub_new(k, blk);
+      SP_GC_ROOT_RBVAL(obj);
+      FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
+      if (init) fx_invoke_b(init, obj, argc, argv, blk);
+      else if (argc > 0) fx_arity_error(argc, 0, 0, 0);
+      *out = obj;
       return 1;
     }
     /* an instance of a subclass of Array, Hash or String is its Array,

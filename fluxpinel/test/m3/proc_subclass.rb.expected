@@ -1,0 +1,66 @@
+[:ok, :ok, :ok, :ok, :ok, C, true, true, true, false]
+[false, 0, [], 10, Binding, false]
+#<C:X test/m3/proc_subclass.rb:10>
+#<C:X test/m3/proc_subclass.rb:10>
+[#<C:X test/m3/proc_subclass.rb:10>]
+[ArgumentError, "tried to create Proc object without a block"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[TypeError, "allocator undefined for C"]
+[TypeError, "no _dump_data is defined for class C"]
+[[1], {z: 2}, true, [:own, 5], [:own, 6], 7, 8, 9]
+[[5], [:@a, :@k, :@given], true, [1]]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+:no_super
+[H, D, [H, D, Proc, Object], true, 42, Proc, :plain, H]
+[ArgumentError, "tried to create Proc object without a block"]
+[ArgumentError, "tried to create Proc object without a block"]
+[ArgumentError, "tried to create Proc object without a block"]
+[C, false, false, [1, 2], false]
+[C, true, 1]
+[Proc, false, true, Proc, false, H, false]
+[true, true, true]
+[C, "A"]
+[C, C, true, false, :ok]
+[[1], [:@z], :foo, false]
+[1, 1, true, nil, true]
+[true, false, true, :ok]
+[FrozenError, "can't modify frozen C: #<C:X test/m3/proc_subclass.rb:10>"]
+[nil, I, I, :i]
+[:dup, :clone, :l]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[[1, 2, 3], Proc, 3]
+[[:ok], Proc, 2, Proc]
+Object
+[3, true]
+[[2, 4], :hit]
+[LocalJumpError, "unexpected return"]
+2
+J!
+[J!]
+true
+#<J:
+Declarative::Variables::Proc
+{a: [0, 1], h: {x: 1, y: 2}, n: [2], s: 3}
+true
+[200, 200, 200, 200]
+"\x04\b[\aIu:\x06M\aok\x06:\x06ETi\x06"
+"ok"
+"\x04\bU:\x06N[\x06i\x06"
+"\x04\bIu:\x06C\x06s\x06:\x06ET"
+[TypeError, "can't dump anonymous class #<Class:X>"]
+[true, true, 1, false, false, true, true, true]
+true
+[TypeError, "initialize_copy should take same class object"]
+[TypeError, "initialize_copy should take same class object"]
+[TypeError, "initialize_copy should take same class object"]
+[TypeError, "initialize_copy should take same class object"]
+[TypeError, "initialize_copy should take same class object"]
+[TypeError, "initialize_copy should take same class object"]
+[TypeError, "initialize_copy should take same class object"]
+[TypeError, "initialize_copy should take same class object"]
+:q
+:q
+[TypeError, "initialize_copy should take same class object"]
+[FrozenError, "can't modify frozen S: #<S:X test/m3/proc_subclass.rb:184>"]
+[NoMethodError, "undefined method 'initialize_copy' for an instance of T"]
+[NoMethodError, "undefined method 'initialize_copy' for an instance of T"]
