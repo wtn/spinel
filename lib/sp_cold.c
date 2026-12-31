@@ -9064,10 +9064,14 @@ const char *sp_int_codepoint_to_str(sp_int n) {
 }
 /* The same appended to `recv`: a BINARY receiver takes the Integer as one
    byte, 0..255, and raises RangeError past it, as CRuby's ASCII-8BIT String
-   does; `"".b << 231` is [231], not the UTF-8 [195, 167] (#5538). */
+   does; `"".b << 231` is [231], not the UTF-8 [195, 167] (#5538). A US-ASCII
+   receiver takes one past 127 the same way, and the append makes it BINARY. */
 const char *sp_int_codepoint_to_str_in(const char *recv, sp_int n) {
-  if (recv && sp_str_is_binary(recv)) {
-    if (n < 0 || n > 255) sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", (long long)n));
+  if (recv && (sp_str_is_binary(recv) || ((n < 0 || n > 127) && sp_str_ascii_name(recv)))) {
+    if (n < 0 || n > 255) {
+      sp_str_check_mutable(recv);
+      sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", (long long)n));
+    }
     return sp_bin_char((unsigned char)n);
   }
   return sp_int_codepoint_to_str(n);

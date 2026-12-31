@@ -26583,15 +26583,15 @@ static int concat_operand_may_recode(Compiler *c, int a) {
   int v = local_sole_write(c, a);
   return !repr_frozen_literal_ascii(c, v >= 0 ? v : a);
 }
-/* Do concat's operands, Strings and Integers alone, hold an Integer after a
-   String that may change the text's encoding: one whose character only the
-   run knows? */
+/* Do concat's operands, Strings, Integers and boxed values alone, hold an
+   Integer after a String that may change the text's encoding: one whose
+   character only the run knows? A boxed value may be either. */
 static int concat_args_code_late(Compiler *c, int argc, const int *argv) {
   int recode = 0, late = 0;
   for (int a = 0; a < argc; a++) {
     Repr r = repr_of(c, argv[a]);
-    if (r.kind == RK_BOXED) return 0;
-    if (r.ty == TY_INT || r.ty == TY_BIGINT) late |= recode;
+    if (r.kind == RK_BOXED) { late |= recode; recode = 1; }
+    else if (r.ty == TY_INT || r.ty == TY_BIGINT) late |= recode;
     else if (ty_is_string(r.ty)) recode |= concat_operand_may_recode(c, argv[a]);
     else return 0;
   }

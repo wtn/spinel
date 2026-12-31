@@ -203,6 +203,7 @@ void sp_strbuf_concat_list(sp_String *s, sp_int argc, const sp_RbVal *args, int 
   sp_String *parts = sp_String_new_len("", 0);
   SP_GC_ROOT(parts);
   if (s->binary) { parts->binary = 1; sp_fd_publish(parts); }
+  parts->ascii_name = s->ascii_name;
   for (sp_int i = 0; i < argc; i++) {
     sp_RbVal arg = args[i];
     if (!prepend && arg.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum out of char range");
