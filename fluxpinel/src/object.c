@@ -896,7 +896,8 @@ static FxClass *fx_builtin(const char *name) {
   /* Encoding, the class of an SP_TAG_ENCODING value (encoding.c); Method
      and UnboundMethod, the classes of a method value (iter.c), which the
      runtime names by the unbound flag */
-  if (!id && (!strcmp(name, "Encoding") || !strcmp(name, "Method") || !strcmp(name, "UnboundMethod"))) {
+  if (!id && (!strcmp(name, "Encoding") || !strcmp(name, "Method") || !strcmp(name, "UnboundMethod") ||
+              !strcmp(name, "Enumerator::Yielder"))) {
     FxClass *c = fx_class_alloc(FX_EXC_CLS_BASE - L.nbuiltins, fx_name_dup(name), 0, L.object, NULL);
     fx_push_class(&L.builtins, &L.nbuiltins, &L.builtins_cap, c);
     return c;
