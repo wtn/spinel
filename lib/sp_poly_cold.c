@@ -11778,6 +11778,7 @@ static sp_RbVal sp_hash_merge_yield(sp_RbVal recv, sp_Proc *blk, sp_RbVal k, sp_
   a[2] = (v.tag == SP_TAG_OBJ) ? (sp_int)(uintptr_t)v.v.p : sp_poly_slot_arg(v);
   _sp_proc_poly_args[0] = k; _sp_proc_poly_args[1] = old; _sp_proc_poly_args[2] = v;
   _sp_proc_poly_ret = sp_box_nil();
+  _sp_proc_kwpos = 1;
   sp_proc_call(blk, 3, a);
   if (sp_gc_is_frozen(recv.v.p)) sp_raise_frozen_hash_at(recv.v.p, recv.cls_id);
   return _sp_proc_poly_ret;

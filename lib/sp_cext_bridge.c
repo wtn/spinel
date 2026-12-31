@@ -56,6 +56,9 @@ static size_t next_function, next_constant, next_anonymous;
 typedef struct { VALUE **addresses; size_t count; } InitRoots;
 static volatile InitRoots *init_roots;
 #define current_block ((sp_Proc *)sp_cext_current_block)
+/* (sp_cext_yield_last marks a yielded Hash; a block that reads no mark leaves
+   it, so the yield clears it as it exits) */
+extern SP_TLS int _sp_proc_kwpos;
 
 /* Ruby may yield or raise while the extension lock is suspended. Restore the
  * complete recursive depth before propagating either kind of nonlocal exit. */
@@ -67,6 +70,7 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     jmp_buf frame;
     if (setjmp(frame) != 0) {
         CextExit left = cext_exit_take();
+        _sp_proc_kwpos = 0;
         sp_exc_disarm(); sp_gc_nroots = roots;
         sp_cext_lock_resume(depth);
         cext_exit_resume(left);
@@ -78,6 +82,7 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
         if(argc && _sp_proc_poly_args[argc-1].tag==SP_TAG_OBJ)
             sp_cext_yield_last(block,_sp_proc_poly_args[argc-1].cls_id);
         sp_proc_call(block, argc, raw);
+        _sp_proc_kwpos = 0;
         result = _sp_proc_poly_ret;
     } else {
         result = sp_cext_dispatch_fn(kind, key, receiver, argc, args, block);
@@ -1791,7 +1796,6 @@ static void callback_scan(void *p) {
     sp_mark_rbval(cap->data);
     sp_gc_mark(cap->outer);
 }
-extern SP_TLS int _sp_proc_kwpos;
 static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     (void)raw;
     _sp_proc_kwpos = 0;   /* C receives keywords as a Hash. */
