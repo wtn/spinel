@@ -977,6 +977,13 @@ static void nf_native_none_ctors(NF *f) {
   }
 }
 
+/* Does call v run a Proc or a Method, whose answer may be a nil the analysis does not see? */
+static int nf_runs_proc(NF *f, int v) {
+  const char *nm = nt_str(f->nt, v, "name");
+  int r = nt_ref(f->nt, v, "receiver");
+  TyKind rt = r >= 0 ? comp_ntype(f->c, r) : TY_UNKNOWN;
+  return nm && (rt == TY_PROC || rt == TY_METHOD) && is_call_or_yield(nm);
+}
 static int nf_call(NF *f, int v) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
@@ -990,7 +997,7 @@ static int nf_call(NF *f, int v) {
   /* only a tracked value's nil, or a box's from a method of the program, which hands it on to a tracked slot */
   if (comp_ntype(c, v) == TY_POLY) {
     int o = -1, d = CP_NONE, m = nf_plan(f, v, &o, &d);
-    return m >= 0 ? nf_method_value(f, m, o, d, nt_str(nt, v, "name")) : NFW_NONE;
+    return m >= 0 ? nf_method_value(f, m, o, d, nm) : nf_runs_proc(f, v) ? NFW_OPAQUE : NFW_NONE;
   }
   if (!nf_tracked(f->c, comp_ntype(c, v))) return NFW_NONE;
   if (nt_safe_nav(nt, v)) return NFW_SAFE_NAV;
@@ -1069,7 +1076,7 @@ static int nf_call(NF *f, int v) {
      (send, instance_variable_get, a Method's or a Proc's call, a yield's
      value through then) may be nil; a builtin-typed one is taken as not nil
      (see the header) */
-  return ty_is_object(comp_ntype(c, v)) ? NFW_OPAQUE : NFW_NONE;
+  return ty_is_object(comp_ntype(c, v)) || nf_runs_proc(f, v) ? NFW_OPAQUE : NFW_NONE;
 }
 
 /* ---- one level in: an Array whose elements may be nil ----

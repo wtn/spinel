@@ -5311,6 +5311,23 @@ static int obj_nil_arg(Compiler *c, int a) {
   LocalVar *al = as && an ? scope_local(as, an) : NULL;
   return al && al->is_param && al->obj_nilable;
 }
+static int nn_nil_only_leaf(const VpLeaf *leaf, void *ud);
+/* Does call v answer a box which may be a nil: what a Proc or a Method answers, or a method of the program whose
+   value reads a local that only ever holds nil (`def id(x) = x` with id(nil) the only call)? */
+static int boxed_call_holds_nil(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || infer_type(c, v) != TY_POLY || cplan_builtin_call(c, v)) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  int r = nt_ref(nt, v, "receiver");
+  TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+  if (rt == TY_PROC || rt == TY_METHOD) return nm && is_call_or_yield(nm);
+  int k = nt_is_const_ref_kind(nt_kind(nt, r)) ? const_node_class_index(c, r) : -1;
+  int mi = !nm ? -1 : r < 0 ? comp_self_call_mi(c, v, nm) : k >= 0 ? call_target(c, v, k, nm, CT_CMETHOD, NULL)
+           : ty_is_object(rt) ? call_target(c, v, ty_object_class(rt), nm, 0, NULL) : cplan_reopen_binding(cplan_user_fresh(c, v));
+  int tail = mi >= 0 ? scope_body_last(c, mi) : -1;
+  return tail >= 0 && for_each_value_position(nt, tail, VPS_ALL, nn_nil_only_leaf, c);
+}
 /* Is every write of local `name` of scope s a nil, or a read of another local of s that holds only that (`t = x;
    x = t`)? 1 when so and one of them writes nil, 0 when another value is written, 2 for copies alone */
 static int local_holds_nil_or_copies(Compiler *c, Scope *s, const char *name, int depth) {
@@ -5329,7 +5346,7 @@ static int local_holds_nil_or_copies(Compiler *c, Scope *s, const char *name, in
     if (!wn || !sp_streq(wn, name) || comp_scope_of(c, w) != s) continue;
     int v = nt_ref(nt, w, "value");
     seen = 1;
-    if (v >= 0 && nt_kind(nt, v) == NK_NilNode) { nil = 1; continue; }
+    if (v >= 0 && (nt_kind(nt, v) == NK_NilNode || infer_type(c, v) == TY_NIL || boxed_call_holds_nil(c, v))) { nil = 1; continue; }
     const char *vn = v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
     if (!vn || comp_scope_of(c, v) != s) return 0;
     if (sp_streq(vn, name)) continue;
@@ -5340,6 +5357,18 @@ static int local_holds_nil_or_copies(Compiler *c, Scope *s, const char *name, in
     if (r == 1) nil = 1;
   }
   return !seen ? 0 : nil ? 1 : 2;
+}
+static int nil_box_leaf(const VpLeaf *leaf, void *ud) {
+  Compiler *c = (Compiler *)ud;
+  int v = leaf->node;
+  if (boxed_call_holds_nil(c, v)) return 1;
+  return nt_kind(c->nt, v) == NK_LocalVariableReadNode && infer_type(c, v) == TY_POLY &&
+         local_holds_nil_or_copies(c, comp_scope_of(c, v), nt_str(c->nt, v, "name"), 0) == 1;
+}
+/* Can argument a be a nil in a box, which an Integer or Float parameter took no class from: a call's
+   (boxed_call_holds_nil), or a local's that only ever holds nil copied out and back? */
+static int arg_nil_box(Compiler *c, int a) {
+  return a >= 0 && for_each_value_position(c->nt, a, VPS_ALL, nil_box_leaf, c);
 }
 int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
   const NodeTable *nt = c->nt;
@@ -5384,12 +5413,7 @@ int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
     if ((!ty_is_int_or_float(p->type)) || p->nullable_int) continue;
     /* a strict parameter's nil raises at the call: its slot stays plain */
     if (param_strict(c, mi, k, NULL, NULL)) continue;
-    if (nullable_int_value(c, a) || arg_reads_nil_default_param(c, a)) { p->nullable_int = 1; changed = 1; continue; }
-    /* (a boxed argument the parameter's type took no class from, a local that only ever holds nil copied out and
-       back: its nil is the parameter's, as a nil-only local's is) */
-    if (infer_type(c, a) == TY_POLY && nt_kind(c->nt, a) == NK_LocalVariableReadNode &&
-        local_holds_nil_or_copies(c, comp_scope_of(c, a), nt_str(c->nt, a, "name"), 0) == 1)
-      { p->nullable_int = 1; changed = 1; continue; }
+    if (nullable_int_value(c, a) || arg_reads_nil_default_param(c, a) || arg_nil_box(c, a)) { p->nullable_int = 1; changed = 1; continue; }
     /* an ivar that can be read before anything assigned it, or a parameter
        already carrying one: boxing the parameter has to answer nil (#5085) */
     if (!p->box_nullable && box_nullable_arg(c, a)) { p->box_nullable = 1; changed = 1; }
@@ -5407,7 +5431,8 @@ int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
       continue;
     }
     if ((!ty_is_int_or_float(p->type)) || p->nullable_int) continue;
-    if (nullable_int_value(c, ie_kwhash_value(c, kwh, lv_wname(c->nt, p)))) { p->nullable_int = 1; changed = 1; }
+    int kv = ie_kwhash_value(c, kwh, lv_wname(c->nt, p));
+    if (nullable_int_value(c, kv) || arg_nil_box(c, kv)) { p->nullable_int = 1; changed = 1; }
   }
   arg_layout_free(&L);
   return changed;
