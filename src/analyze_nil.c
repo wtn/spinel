@@ -987,7 +987,11 @@ static int nf_call(NF *f, int v) {
      reaches the tracked slot the join makes. Not a void call (`raise`, a
      method that only raises): it answers nothing. */
   if (comp_ntype(c, v) == TY_NIL) return NFW_NIL;
-  /* only a tracked value's nil: the slots it can reach are tracked */
+  /* only a tracked value's nil, or a box's from a method of the program, which hands it on to a tracked slot */
+  if (comp_ntype(c, v) == TY_POLY) {
+    int o = -1, d = CP_NONE, m = nf_plan(f, v, &o, &d);
+    return m >= 0 ? nf_method_value(f, m, o, d, nt_str(nt, v, "name")) : NFW_NONE;
+  }
   if (!nf_tracked(f->c, comp_ntype(c, v))) return NFW_NONE;
   if (nt_safe_nav(nt, v)) return NFW_SAFE_NAV;
   if (!nm) return NFW_OPAQUE;
@@ -1619,6 +1623,7 @@ static int nf_expr_uncached(NF *f, int v) {
     Scope *s = nm ? comp_scope_of(c, v) : NULL;
     LocalVar *lv = s ? scope_local(s, nm) : NULL;
     if (!lv) return NFW_OPAQUE;
+    if (lv->type == TY_NIL) return NFW_NIL;
     if (!lv->obj_may_nil) return NFW_NONE;
     /* a read a guard narrowed (c->nilnarrow, or a truthiness test here) */
     if (comp_nilnarrow_stored(c, v) != TY_UNKNOWN || nf_local_guarded(f, v, nm, lv)) {
@@ -2069,7 +2074,7 @@ static void nf_bind_block(NF *f, int id, int blk, int mi, int **yields, int *nyi
     int body = nt_ref(nt, blk, "body");
     LocalVar *lv = nf_local_of(f, body >= 0 ? body : blk, pn);
     if (!lv) lv = nf_local_of(f, blk, pn);
-    if (!lv || !nf_open(lv->obj_may_nil) || !nf_tracked(f->c, lv->type)) continue;
+    if (!lv || !nf_open(lv->obj_may_nil) || !(nf_tracked(f->c, lv->type) || lv->type == TY_POLY)) continue;
     int why = NFW_NONE;
     if (all) why = NFW_CALLER;
     else if (from_recv) why = i > 0 ? NFW_NIL : nf_expr(f, nt_ref(nt, id, "receiver"));
@@ -2101,7 +2106,8 @@ static void nf_bind_lambda(NF *f, int lam) {
     for (int i = 0; i < n; i++) {
       const char *nm = nt_str(nt, ps[i], "name");
       LocalVar *lv = nm ? nf_local_of(f, body >= 0 ? body : lam, nm) : NULL;
-      if (lv && nf_open(lv->obj_may_nil) && nf_tracked(f->c, lv->type)) nf_set(f, &lv->obj_may_nil, NFW_CALLER);
+      if (lv && nf_open(lv->obj_may_nil) && (nf_tracked(f->c, lv->type) || lv->type == TY_POLY))
+        nf_set(f, &lv->obj_may_nil, NFW_CALLER);
     }
   }
 }
