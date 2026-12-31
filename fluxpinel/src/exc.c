@@ -317,7 +317,7 @@ static int fx_exit_kernel(const char *name, int argc, sp_RbVal *argv) {
     sp_RbVal parts[2] = { sp_box_str_new(msg), sp_box_nil() };
     SP_GC_ROOT_RBVAL(parts[0]);
     int count = 1;
-    if (!n || msg[n - 1] != '\n') parts[count++] = sp_box_str_new("\n");
+    if (!n || msg[n - 1] != '\n') parts[count++] = sp_box_str_new(SPL("\n"));
     SP_GC_ROOT_RBVAL(parts[1]);
     sp_RbVal to = fx_gvar_get("$stderr");
     SP_GC_ROOT_RBVAL(to);

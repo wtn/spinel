@@ -1627,7 +1627,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     int ascii = 1;
     for (const unsigned char *p = (const unsigned char *)sp_sym_to_s((sp_sym)recv.v.i); *p; p++)
       if (*p >= 0x80) { ascii = 0; break; }
-    *out = ascii ? sp_encoding_find(sp_box_str_fresh("US-ASCII")) : sp_box_encoding(sp_encoding_utf8());
+    *out = sp_box_encoding(ascii ? sp_encoding_us_ascii() : sp_encoding_utf8());
     return 1;
   }
   if (fx_is_method_value(recv) && fx_method_value_core(recv, name, argc, argv, blk, out)) return 1;
@@ -1640,7 +1640,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (!blk && argc == 0 && fx_is_array(recv) && !strcmp(name, "to_a")) { *out = recv; return 1; }
   /* Array#join: to_s of each element, and a nested Array joined in turn */
   if (!blk && argc <= 1 && fx_is_array(recv) && !strcmp(name, "join")) {
-    const char *sep = argc && argv[0].tag != SP_TAG_NIL ? sp_poly_arg_str_chk(argv[0]) : "";
+    const char *sep = argc && argv[0].tag != SP_TAG_NIL ? sp_poly_arg_str_chk(argv[0]) : sp_str_empty;
     SP_GC_ROOT_STR(sep);
     *out = sp_box_str_new(sp_poly_join(recv, sep));
     return 1;

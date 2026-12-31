@@ -618,6 +618,11 @@ typedef struct {
 
 static Fluxpinel L;
 
+/* The Encoding of a name that is a plain C string. */
+static inline sp_RbVal fx_encoding_named(const char *name) {
+  return sp_encoding_find(sp_box_str_new(sp_str_dup_external(name)));
+}
+
 /* A frozen String of the bytes s, in a handle of its own: the value of a
    call that answers a frozen String in CRuby (defined?, ENV[], the
    subject of a MatchData). The handle is new, so the freeze reaches no

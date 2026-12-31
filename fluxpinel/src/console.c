@@ -46,10 +46,10 @@ static FxClass *fx_session_class(void) {
   sp_RbVal v;
   FxClass *mod = fx_const_lookup(L.object, fx, &v) ? fx_class_value(v) : NULL;
   if (!mod) {
-    mod = fx_class_new("Fluxpinel", 1, NULL, L.object);
+    mod = fx_class_new(SPL("Fluxpinel"), 1, NULL, L.object);
     fx_const_set(L.object, fx, fx_class_box(mod));
   }
-  fx_session_cls = fx_class_new("Fluxpinel::Session", 0, L.object, mod);
+  fx_session_cls = fx_class_new(SPL("Fluxpinel::Session"), 0, L.object, mod);
   fx_session_cls->native = 1;
   fx_const_set(mod, sp_sym_intern("Session"), fx_class_box(fx_session_cls));
   return fx_session_cls;
