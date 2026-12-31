@@ -3014,6 +3014,43 @@ static const char *sp_str_scrub_check(const char *r, int binary) {
 const char *sp_str_scrub_repl(const char *r) {
   return sp_str_scrub_check(r, 0);
 }
+/* ...of a US-ASCII receiver (usascii), where each byte above 0x7F is an
+   invalid sequence of its own */
+sp_int sp_str_scrub_bad_as(const char *s, sp_int bl, sp_int from, sp_int *len, int usascii) {
+  if (!usascii) return sp_str_scrub_bad(s, bl, from, len);
+  sp_int i = from;
+  while (i < bl && (unsigned char)s[i] < 0x80) i++;
+  *len = i < bl;
+  return i;
+}
+/* ...and its replacement, which has to be ASCII besides valid */
+const char *sp_str_scrub_repl_as(const char *r, int usascii) {
+  if (!usascii) return sp_str_scrub_repl(r);
+  int binary = sp_str_is_binary(r);
+  sp_str_scrub_check(r, binary);
+  if (!sp_str_ascii_only(r)) sp_str_enc_mismatch(2, binary);
+  return r;
+}
+/* a US-ASCII receiver's scrub, US-ASCII too: "?" is its own replacement */
+static const char *sp_str_scrub_usascii(const char *s, const char *repl, int checked) {
+  SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(repl);
+  sp_int len, bl = (sp_int)sp_str_byte_len(s), bad = 0;
+  for (sp_int i = 0; i < bl; i++) bad += (unsigned char)s[i] >= 0x80;
+  if (!bad) return sp_str_dup(s);
+  if (repl && !checked) sp_str_scrub_repl_as(repl, 1);
+  const char *r = repl ? repl : "?";
+  size_t rlen = repl ? sp_str_byte_len(repl) : 1;
+  char *res = sp_str_alloc((size_t)(bl - bad) + (size_t)bad * rlen), *out = res;
+  for (sp_int i = 0; i < bl; ) {
+    sp_int at = sp_str_scrub_bad_as(s, bl, i, &len, 1);
+    memcpy(out, s + i, (size_t)(at - i)); out += at - i;
+    if (at < bl) { memcpy(out, r, rlen); out += rlen; }
+    i = at + len;
+  }
+  sp_str_mark_ascii7(res);
+  sp_str_born_owner(res)->ascii_name = 1;
+  return res;
+}
 /* each invalid UTF-8 sequence (sp_str_scrub_bad) is replaced; a NULL
    replacement is U+FFFD (3 UTF-8 bytes: EF BF BD), as in CRuby. encode's
    UTF-8 to UTF-8 conversion calls it whatever the receiver's flag. */
@@ -3079,12 +3116,14 @@ static const char *sp_str_scrub_bytes(const char *s, const char *repl, int check
    scan, even for BINARY, where every sequence is valid. */
 const char *sp_str_scrub(const char *s, const char *repl) {
   int checked = repl && sp_str_coderange_unknown(s);
-  if (checked) sp_str_scrub_check(repl, sp_str_is_binary(s));
+  int usascii = s && !sp_str_is_binary(s) && sp_str_ascii_name(s);
+  if (checked && usascii) sp_str_scrub_repl_as(repl, 1);
+  else if (checked) sp_str_scrub_check(repl, sp_str_is_binary(s));
   if (sp_str_scrub_copy_only(s)) {
     sp_str_coderange_checked(s);
     return sp_str_dup(s);
   }
-  return sp_str_scrub_bytes(s, repl, checked);
+  return usascii ? sp_str_scrub_usascii(s, repl, checked) : sp_str_scrub_bytes(s, repl, checked);
 }
 const char *sp_str_scrub_utf8(const char *s, const char *repl) {
   return sp_str_scrub_bytes(s, repl, 0);

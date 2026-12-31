@@ -1591,7 +1591,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   if (block < 0 || (!pass && nt_kind(nt, block) != NK_BlockNode)) return 0;
   int argc;
   const int *argv = call_args(nt, x->id, &argc);
-  int ts = ++g_tmp, tl = ++g_tmp, tp = ++g_tmp, tout = ++g_tmp, tb = ++g_tmp, tn = ++g_tmp, tbin = ++g_tmp;
+  int ts = ++g_tmp, tl = ++g_tmp, tp = ++g_tmp, tout = ++g_tmp, tb = ++g_tmp, tn = ++g_tmp, tbin = ++g_tmp, tasc = ++g_tmp;
   /* Evaluate the receiver, argument and & expression before dispatch.
      The receiver check still precedes the argument/block conflict. */
   int tr = 0, ta = 0, proc = 0, owner = 0;
@@ -1636,6 +1636,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   emit_indent(g_pre, g_indent);
   if (proc) buf_printf(g_pre, "if (_t%d) ", proc);
   buf_printf(g_pre, "sp_str_coderange_checked(_t%d);\n", ts);
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = sp_str_ascii_name(_t%d);\n", tasc, ts);
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = sp_str_scrub_copy_only(_t%d)", tbin, ts);
   if (proc) buf_printf(g_pre, " || !_t%d", proc);
   buf_puts(g_pre, ";\n");
@@ -1644,7 +1645,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   emit_indent(g_pre, g_indent); emit_root_ptr(g_pre, "sp_String", tout, "sp_String_new(\"\")", "\n");
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "while (_t%d < _t%d) {\n", tp, tl);
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_int _t%d, _t%d = sp_str_scrub_bad(_t%d, _t%d, _t%d, &_t%d);\n", tn, tb, ts, tl, tp, tn);
+  buf_printf(g_pre, "sp_int _t%d, _t%d = sp_str_scrub_bad_as(_t%d, _t%d, _t%d, &_t%d, _t%d);\n", tn, tb, ts, tl, tp, tn, tasc);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_String_append_bin(_t%d, sp_str_substr(_t%d, _t%d, _t%d - _t%d));\n", tout, ts, tp, tb, tp);
   emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d >= _t%d) break;\n", tb, tl);
@@ -1671,11 +1672,12 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
     g_indent = save;
   }
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_String_append_bin(_t%d, sp_scrub_yielded(_t%d, _t%d, _t%d, %s));\n",
-             tout, owner, ts, tl, vb.p ? vb.p : "sp_box_nil()");
+  buf_printf(g_pre, "sp_String_append_bin(_t%d, sp_scrub_yielded(_t%d, _t%d, _t%d, %s, _t%d));\n",
+             tout, owner, ts, tl, vb.p ? vb.p : "sp_box_nil()", tasc);
   free(vb.p);
   emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "_t%d = _t%d + _t%d;\n", tp, tb, tn);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "if (_t%d) _t%d->ascii_name = 1;\n", tasc, tout);
   buf_printf(b, "(_t%d ? sp_str_scrub(_t%d, ", tbin, ts);
   if (proc && ta) buf_printf(b, "sp_poly_arg_str_chk_nil(_t%d)", ta);
   else buf_puts(b, "0");
