@@ -1102,10 +1102,10 @@ static int fx_block_slots(const FxFrame *f, const pm_parameters_node_t *ps, int 
 }
 
 /* Binds the arguments of a block call. A block spreads one Array argument
-   over two or more parameters. A lambda does so only when a method yields
-   to it (`h.map(&l)`), not when Proc#call calls it (strict). */
-static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVal *argv, int lambda,
-                            int strict, int r2k, const FxBlock *call_blk) {
+   over two or more parameters. A lambda does so only when loose is set
+   (FxBlock.loose). */
+static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVal *argv, int lambda, int loose,
+                            int r2k, const FxBlock *call_blk) {
   SP_GC_SAVE();
   if (!params) {
     if (lambda && argc != 0) fx_arity_error(argc, 0, 0, 0);
@@ -1142,7 +1142,7 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
     if (L.ctl != FX_CTL_NONE) return;
     if (fx_is_array_value(one)) argv = &one;
   }
-  int spread = !(lambda && strict) && argc == 1 && many >= 2 && fx_is_array_value(argv[0]);
+  int spread = (!lambda || loose) && argc == 1 && many >= 2 && fx_is_array_value(argv[0]);
   sp_int length = spread ? sp_poly_length(argv[0]) : 0;
   /* A loose block with only required parameters drops the tail. */
   if (spread && !lambda && ps && !ps->optionals.size && !ps->rest && !ps->posts.size &&
@@ -1168,7 +1168,7 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
   for (int i = 0; i < many; i++) *fx_numbered(f, params, i + 1) = i < argc ? argv[i] : sp_box_nil();
 }
 
-static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
+static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, const sp_RbVal *self,
                               FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
                               const FxEntry *at, unsigned gen);
 static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
@@ -1304,7 +1304,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     /* the body is a lambda: a strict arity, and a return ends the method */
     FxBlock b = ((FxProc *)m->proc)->b;
     b.lambda = 1;
-    return fx_yield_at(&b, argc, argv, 1, &me, NULL, 0, m, blk, at, gen);
+    return fx_yield_at(&b, argc, argv, &me, NULL, 0, m, blk, at, gen);
   }
   const pm_def_node_t *def = m->def;
   /* $~ is local to the method: the caller's registers come back on exit */
@@ -1368,7 +1368,7 @@ static void fx_native_block_bind(sp_Proc *p, sp_RbVal self, int lambda) {
 
 /* Calls a block with the arguments. A next ends the block call; a break
    ends the call that passed the block; a return ends the method that
-   holds the block, or the lambda. strict is set for Proc#call. self
+   holds the block, or the lambda. self
    replaces that of the home frame when it is set; the caller roots
    *self. definee, when it is set, replaces the def target of the home
    frame, with sdefs for its singleton_defs (the body of Class.new,
@@ -1379,7 +1379,7 @@ static void fx_native_block_bind(sp_Proc *p, sp_RbVal self, int lambda) {
    m, mblk is the block that Proc#call got: the block parameter of the
    block takes it (nil when there is none), and a yield in the body still
    goes to the block of the home. */
-static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
+static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, const sp_RbVal *self,
                                FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
                                const FxEntry *at, unsigned gen) {
   if (b->cfn) {
@@ -1418,7 +1418,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   bf.block = h->block;
   bf.lambda = b->lambda;
   fx_frame_tag_block(&bf, h, b->node);
-  fx_bind_block(&bf, params, argc, argv, b->lambda, strict, fx_r2k_used && b->node && fx_side(b->node)->r2k, mblk);
+  fx_bind_block(&bf, params, argc, argv, b->lambda && b->loose != FX_LOOSE, b->loose, fx_r2k_used && b->node && fx_side(b->node)->r2k, mblk);
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
@@ -1455,42 +1455,38 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
    that a method with a frame of its own yields to runs in the registers of
    the frame it was made in, and leaves its matches there. */
 static int fx_re_block_touches(const pm_node_t *n);
-static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
+static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, const sp_RbVal *self,
                               FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
                               const FxEntry *at, unsigned gen) {
   /* (a Symbol block, &:sym or Symbol#to_proc, has no node and no home of its
      own: its call runs in the registers of the method that calls it) */
-  if ((!sp_re_frame_top && !b->re_home) || b->cfn || !b->node || !fx_re_block_touches(b->node)) return fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
+  if ((!sp_re_frame_top && !b->re_home) || b->cfn || !b->node || !fx_re_block_touches(b->node)) return fx_yield_run(b, argc, argv, self, definee, sdefs, m, mblk, at, gen);
   sp_re_frame lf;
   sp_re_lex_enter(&lf, b->re_home);
-  sp_RbVal v = fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
+  sp_RbVal v = fx_yield_run(b, argc, argv, self, definee, sdefs, m, mblk, at, gen);
   sp_re_frame_pop(&lf);   /* (kind 2 pushed nothing; kind 1 and 3 are on the chain) */
   return v;
 }
 
-static sp_RbVal fx_yield_in(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
+static sp_RbVal fx_yield_in(const FxBlock *b, int argc, sp_RbVal *argv, const sp_RbVal *self,
                               FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk) {
-  return fx_yield_at(b, argc, argv, strict, self, definee, sdefs, m, mblk, NULL, fx_methods_gen);
-}
-
-static sp_RbVal fx_yield_x(const FxBlock *b, int argc, sp_RbVal *argv, int strict) {
-  return fx_yield_in(b, argc, argv, strict, NULL, NULL, 0, NULL, NULL);
+  return fx_yield_at(b, argc, argv, self, definee, sdefs, m, mblk, NULL, fx_methods_gen);
 }
 
 /* Proc#call with a block: blk goes to the block parameter of b. */
 static sp_RbVal fx_yield_xb(const FxBlock *b, int argc, sp_RbVal *argv, const FxBlock *blk) {
-  return fx_yield_in(b, argc, argv, 1, NULL, NULL, 0, NULL, blk);
+  return fx_yield_in(b, argc, argv, NULL, NULL, 0, NULL, blk);
 }
 
 static sp_RbVal fx_yield(const FxBlock *b, int argc, sp_RbVal *argv) {
-  return fx_yield_x(b, argc, argv, 0);
+  return fx_yield_in(b, argc, argv, NULL, NULL, 0, NULL, NULL);
 }
 
 /* Calls a block with self and the definee replaced: a def in it defines a
    method of k. */
 static sp_RbVal fx_yield_under(const FxBlock *b, sp_RbVal self, FxClass *k, int argc, sp_RbVal *argv) {
   SP_GC_ROOT_RBVAL(self);
-  return fx_yield_in(b, argc, argv, 0, &self, k, 0, NULL, NULL);
+  return fx_yield_in(b, argc, argv, &self, k, 0, NULL, NULL);
 }
 
 /* instance_eval, class_eval and module_eval of a String: the code runs
@@ -1623,7 +1619,7 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     sdefs = 1;
   }
   L.kwnone = NULL;   /* (CRuby's instance_exec drops an empty `**h`) */
-  *out = fx_yield_in(blk, exec ? argc : 1, exec ? argv : &self, 0, &self, definee, sdefs, NULL, NULL);
+  *out = fx_yield_in(blk, exec ? argc : 1, exec ? argv : &self, &self, definee, sdefs, NULL, NULL);
   return 1;
 }
 
@@ -1643,7 +1639,7 @@ static sp_RbVal fx_yield_instance(const FxBlock *b, const sp_RbVal *r, int mod, 
     definee = k->attached;
     sdefs = 1;
   }
-  return fx_yield_in(b, argc, argv, 0, r, definee, sdefs, NULL, mblk);
+  return fx_yield_in(b, argc, argv, r, definee, sdefs, NULL, mblk);
 }
 
 static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args);
@@ -1718,6 +1714,17 @@ static FxProc *fx_proc_dup(FxProc *src) {
   p->p.origin = sp_proc_root(&src->p);
   p->b.proc = p;
   return p;
+}
+
+/* The block blk, for a method that yields the values of one step as one
+   Array: a lambda spreads it over its parameters. The Proc of the answer is
+   new, since a frame that a Proc keeps holds its block by the Proc of the
+   block (fx_frame_heap). The caller roots it. */
+static const FxBlock *fx_spread_block(const FxBlock *blk) {
+  if (!blk || !blk->lambda || !blk->node || !blk->proc) return blk;
+  FxProc *p = fx_proc_dup((FxProc *)blk->proc);
+  p->b.loose = FX_SPREAD;
+  return &p->b;
 }
 
 /* The call of a Proc from the runtime or from native code, under the walker

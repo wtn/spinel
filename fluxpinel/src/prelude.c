@@ -145,6 +145,16 @@ static int fx_enum_helpers_builtin(void) {
   return 1;
 }
 
+/* The block blk as the body of the prelude method name yields to it. For some
+   methods CRuby spreads the values of one step over a lambda, and the body has
+   them as one Array. */
+static const FxBlock *fx_prelude_block(const char *name, const FxBlock *blk) {
+  static const char *const names[] = { "select", "filter", "find_all", "reject", "partition", "find", "detect", "sort_by",
+                                       "each_entry", "cycle", "minmax_by", "zip", NULL };
+  for (int i = 0; blk && blk->lambda && names[i]; i++) if (!strcmp(name, names[i])) return fx_spread_block(blk);
+  return blk;
+}
+
 /* Calls the Enumerable method name of the prelude on r, an object with its
    own each. */
 static int fx_prelude_enum_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
@@ -154,6 +164,9 @@ static int fx_prelude_enum_call(sp_RbVal r, const char *name, int argc, sp_RbVal
   for (int i = 0; i < fx_prelude.n; i++) {
     const FxPreludeMethod *p = &fx_prelude.items[i];
     if (p->m->name != s || strcmp(p->cls, "Enumerable")) continue;
+    blk = fx_prelude_block(name, blk);
+    void *proc = blk ? blk->proc : NULL;
+    SP_GC_ROOT(proc);
     *out = fx_invoke_b(p->m, r, argc, argv, blk);
     return 1;
   }
@@ -166,6 +179,9 @@ static __attribute__((noinline, cold)) int fx_prelude_call(sp_RbVal r, const cha
                                                             sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   const FxMethod *m = fx_prelude_find(r, name);
   if (!m) return 0;
+  blk = fx_prelude_block(name, blk);
+  void *proc = blk ? blk->proc : NULL;
+  SP_GC_ROOT(proc);
   *out = fx_invoke_b(m, r, argc, argv, blk);
   return 1;
 }
