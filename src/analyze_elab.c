@@ -29248,6 +29248,33 @@ static int lr_feat_ivar_call_overridden(Compiler *c, int node) {
   return !c->lrec || !elab_class_builtin_method(c, c->lrec->feat.mod, cn, c->lrec->feat.p);
 }
 /* Is node `defined?(@x)` or builtin `instance_variable_defined?(:@x)` on self? *iv: the ivar */
+/* Can only a write in the text store iv: no writer of its name anywhere, and instance_variable_set reached by
+   no computed name? (lr_feat_blk_state asks only for the writes and calls it can read.) */
+static int lr_feat_ivar_unstorable(Compiler *c, const char *iv) {
+  const NodeTable *nt = c->nt;
+  if (nt->has_cext_decls || c->n_cext_extensions) return 0;
+  char setter[256];
+  snprintf(setter, sizeof setter, "%s=", iv + 1);
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = nt_str(nt, id, "name"), *wn = nt_str(nt, id, "write_name");
+    const char *lit = k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+    if (lit && (sp_streq(lit, setter) || sp_streq(lit, "instance_variable_set") || !strncmp(lit, "attr", 4))) return 0;
+    if ((nm && sp_streq(nm, setter)) || (wn && sp_streq(wn, setter))) return 0;
+    if (k != NK_CallNode || !nm) continue;
+    int attr = sp_streq(nm, "attr_writer") || sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr");
+    if (!attr && !is_send_family(nm) && !sp_streq(nm, "method") && !sp_streq(nm, "public_method") &&
+        !sp_streq(nm, "instance_method") && !sp_streq(nm, "instance_variable_set")) continue;
+    int argc = 0;
+    const int *argv = nt_call_args(nt, id, &argc);
+    for (int i = 0; i < (attr ? argc : argc > 0); i++) {
+      NodeKind ak = nt_kind(nt, argv[i]);
+      const char *a = ak == NK_SymbolNode ? nt_str(nt, argv[i], "value") : ak == NK_StringNode ? nt_str(nt, argv[i], "content") : NULL;
+      if (attr ? !(ak == NK_TrueNode || ak == NK_FalseNode || (a && !sp_streq(a, iv + 1))) : !a) return 0;
+    }
+  }
+  return 1;
+}
 static int lr_feat_blk_guard(Compiler *c, int node, const char **iv) {
   const NodeTable *nt = c->nt;
   *iv = NULL;
@@ -31998,6 +32025,11 @@ static int lr_feat_blk_live(Compiler *c, int s, int *known) {
   int st = 0, kc, pr = k == NK_IfNode || k == NK_UnlessNode ? nt_ref(nt, s, "predicate") : -1;
   if (pr < 0) st = 0;
   else if (lr_feat_blk_guard(c, pr, &iv)) st = lr_feat_blk(c, iv, NULL);
+  /* (`if @blk` of an ivar nothing sets is false; asked apart from the hook's one kept-block ivar) */
+  else if (r && nt_kind(nt, pr) == NK_InstanceVariableReadNode && nt_str(nt, pr, "name") &&
+           lr_feat_ivar_unstorable(c, nt_str(nt, pr, "name")) &&
+           lr_feat_blk_state(c, r->feat.mod, r->feat.hdr, nt_str(nt, pr, "name"), r->feat.p, &kc, &kc) == 2)
+    st = 2;
   else if (r && r->feat.param && !r->feat.anc_dirty &&
            (nm = lr_feat_lit_call(nt, pr, "instance_variable_defined?", r->feat.param)) &&
            elab_class_builtin_method(c, r->feat.cls, "instance_variable_defined?", r->feat.p)) {
