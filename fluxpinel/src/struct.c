@@ -510,10 +510,25 @@ static int fx_record_enum(const char *name) {
                                        "each_with_object", "inject", "reduce", "include?", "member?", "zip",
                                        "first", "take", "drop", "group_by", "partition", "tally", "find_index",
                                        "entries", "each_slice", "each_cons", "take_while", "drop_while", "uniq",
-                                       "minmax", "to_set", NULL };
+                                       "minmax", "to_set", "each_entry", "reverse_each", "cycle", "collect_concat",
+                                       "minmax_by", NULL };
   for (int i = 0; names[i]; i++)
     if (!strcmp(names[i], name)) return 1;
   return 0;
+}
+
+/* The names of fx_record_enum that answer the Struct when they have a block. */
+static int fx_record_enum_self(const char *name) {
+  return FX_IS("each_entry") || FX_IS("reverse_each") || FX_IS("each_with_index") || FX_IS("each_slice") ||
+         FX_IS("each_cons");
+}
+
+/* The names of fx_record_enum that walk the each of the Struct (fx_enum_core), so that a member the block
+   sets is read after it. */
+static int fx_record_walks(sp_RbVal r, const char *name) {
+  if (!FX_IS("cycle") && !FX_IS("collect_concat") && !FX_IS("minmax_by")) return 0;
+  const FxClass *rk = fx_record_class(r);
+  return rk && fx_record_kind(rk) == FX_REC_STRUCT;
 }
 
 /* The size of the Enumerator that each and each_pair answer: the members. */
@@ -688,9 +703,21 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (!blk && fx_blockless_memo(r, name, argc, argv, out)) return 1;
   if (blk && FX_IS("uniq")) return fx_prelude_enum_call(r, name, argc, argv, blk, out);
   if (FX_IS("zip") && fx_zip_empty(rk->nmembers, argc, argv, blk, out)) return 1;
+  if (blk && argc == 0 && FX_IS("each_entry")) return fx_record_core(r, "each", argc, argv, blk, out);
+  /* with no block, an Enumerator over the Struct */
+  if (!blk && (FX_IS("each_entry") || FX_IS("reverse_each") || FX_IS("collect_concat") || (FX_IS("cycle") && argc <= 1))) {
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(name)));
+    for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+    *out = fx_to_enum(r, (int)a->len, a->data);
+    fx_recv_size_attach((sp_Enumerator *)out->v.p);
+    return 1;
+  }
   if (fx_record_enum(name) && (blk || argc || !fx_blockless_name(name))) {
     v = sp_box_poly_array(fx_record_values(r, rk));
     *out = fx_send_b(v, name, argc, argv, blk);
+    if (blk && fx_record_enum_self(name)) *out = r;
     return 1;
   }
   return 0;
