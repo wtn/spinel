@@ -404,6 +404,7 @@ static int fx_blockless_other(sp_RbVal r, const char *name, int *sized) {
   int any = fx_is_array(r) || fx_is_hash(r) || fx_is_range(r);
   *sized = 1;
   if (FX_IS("min_by") || FX_IS("max_by") || FX_IS("minmax_by")) return any;
+  if (FX_IS("each_entry")) return any || fx_is_orange(r);
   if (FX_IS("select!") || FX_IS("filter!") || FX_IS("reject!") || FX_IS("keep_if") || FX_IS("delete_if"))
     return fx_is_array(r) || fx_is_hash(r);
   if (FX_IS("sort_by!") || FX_IS("map!") || FX_IS("collect!")) return fx_is_array(r);
@@ -420,10 +421,10 @@ static int fx_blockless(sp_RbVal r, const char *name, sp_RbVal *out) {
   if (!other &&
       (!fx_blockless_name(name) || (own ? !fx_is_hash(r) : !fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r))))
     return 0;
-  if (fx_is_range(r) && ((const sp_Range *)r.v.p)->nobeg) return 0;
+  if (fx_is_range(r) && ((const sp_Range *)r.v.p)->nobeg && !FX_IS("each_entry")) return 0;
   /* (an Enumerator of enum_for passes by an each of the program, and Enumerable's size calls size) */
   /* (the methods of Array and Hash themselves read no each) */
-  int direct = other && !strstr(name, "min") && !strstr(name, "max") && (fx_is_array(r) || sized);
+  int direct = other && !FX_IS("each_entry") && !strstr(name, "min") && !strstr(name, "max") && (fx_is_array(r) || sized);
   if (!direct && (fx_find_hook(r, "each") || (!own && fx_find_hook(r, "size")))) return 0;
   SP_GC_ROOT_RBVAL(r);
   sp_RbVal sym = sp_box_sym(sp_sym_intern(name));
@@ -944,20 +945,30 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = best;
     return 1;
   }
-  /* minmax with a block: min and max with the same block */
+  /* minmax with a block: two values at a time, first with each other, then
+     the smaller with the minimum and the larger with the maximum */
   if (argc == 0 && FX_IS("minmax")) {
-    sp_RbVal lo = sp_box_nil(), hi = sp_box_nil();
+    sp_RbVal lo = sp_box_nil(), hi = sp_box_nil(), small = sp_box_nil(), large = sp_box_nil();
     SP_GC_ROOT_RBVAL(lo);
     SP_GC_ROOT_RBVAL(hi);
-    int have = 0;
-    while (fx_seq_next(&s, &v)) {
-      if (!have) { lo = hi = v; have = 1; continue; }
-      y = fx_y2(blk, v, lo);
+    SP_GC_ROOT_RBVAL(small);
+    SP_GC_ROOT_RBVAL(large);
+    for (int have = 0; fx_seq_next(&s, &small); have = 1) {
+      large = small;
+      if (fx_seq_next(&s, &v)) {
+        y = fx_y2(blk, small, v);
+        FX_STOP();
+        sp_int c = fx_cmp_result(y, small, v);
+        if (c < 0) large = v;
+        else if (c > 0) small = v;
+      }
+      if (!have) { lo = small; hi = large; continue; }
+      y = fx_y2(blk, small, lo);
       FX_STOP();
-      if (fx_cmp_result(y, v, lo) < 0) lo = v;
-      y = fx_y2(blk, v, hi);
+      if (fx_cmp_result(y, small, lo) < 0) lo = small;
+      y = fx_y2(blk, large, hi);
       FX_STOP();
-      if (fx_cmp_result(y, v, hi) > 0) hi = v;
+      if (fx_cmp_result(y, large, hi) > 0) hi = large;
     }
     *out = fx_pair(lo, hi);
     return 1;
@@ -1505,6 +1516,8 @@ static int fx_range_via_array(sp_RbVal r, const char *name, int argc, sp_RbVal *
   int hit = ((FX_IS("min") || FX_IS("max") || FX_IS("minmax") || FX_IS("count")) && (argc > 0 || blk)) ||
             (FX_IS("last") && argc == 1);
   if (!hit) return 0;
+  /* the block of count and minmax runs as the Range is walked (fx_seq_iter) */
+  if (blk && argc == 0 && (FX_IS("count") || FX_IS("minmax")) && r.cls_id != SP_BUILTIN_FLOAT_RANGE) return 0;
   /* a Float Range goes to Enumerable, which cannot walk it; max checks the
      open end first, as CRuby's range_max */
   if (r.cls_id == SP_BUILTIN_FLOAT_RANGE) {
@@ -1532,15 +1545,6 @@ static int fx_range_via_array(sp_RbVal r, const char *name, int argc, sp_RbVal *
     sp_raise_cls("TypeError", "can't iterate from NilClass");
   sp_RbVal a = fx_send(r, "to_a", 0, NULL);
   SP_GC_ROOT_RBVAL(a);
-  /* minmax with a block: min and max with the same block */
-  if (FX_IS("minmax") && blk) {
-    sp_RbVal hi = fx_send_b(a, "max", argc, argv, blk);
-    SP_GC_ROOT_RBVAL(hi);
-    sp_RbVal lo = fx_send_b(a, "min", argc, argv, blk);
-    SP_GC_ROOT_RBVAL(lo);
-    *out = fx_pair(lo, hi);
-    return 1;
-  }
   *out = fx_send_b(a, name, argc, argv, blk);
   return 1;
 }
@@ -2620,6 +2624,20 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
                (FX_IS("max") && g->excl && g->last.tag != SP_TAG_NIL);
   if (!listed) return 0;
   if (blk && FX_IS("uniq")) return fx_prelude_enum_call(r, name, argc, argv, blk, out);
+  if (argc == 0 && FX_IS("count") && !blk && (g->first.tag == SP_TAG_NIL || g->last.tag == SP_TAG_NIL)) {
+    *out = sp_box_float(HUGE_VAL);
+    return 1;
+  }
+  if (argc == 0 && FX_IS("each_entry") && !blk) return fx_blockless(r, name, out);
+  /* the block runs as the Range is walked, so that a break of it ends an endless one */
+  if (argc == 0 && blk && (FX_IS("count") || FX_IS("minmax") || FX_IS("each_entry"))) {
+    sp_RbVal e = sp_box_sym(sp_sym_intern("each"));
+    e = fx_to_enum(r, 1, &e);
+    SP_GC_ROOT_RBVAL(e);
+    e = fx_send_b(e, name, 0, NULL, blk);
+    *out = FX_IS("each_entry") && L.ctl == FX_CTL_NONE ? r : e;
+    return 1;
+  }
   sp_RbVal av = sp_box_poly_array(fx_orange_array(r));
   SP_GC_ROOT_RBVAL(av);
   /* to_a and entries: the table has rows for them, which find succ only
@@ -4137,7 +4155,10 @@ static int fx_srange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       *out = fx_pair(lo, hi);
       return 1;
     }
-    if (FX_IS("count")) { *out = sp_box_int(sp_poly_length(fx_srange_to_a(g))); return 1; }
+    if (FX_IS("count")) {
+      *out = g.first && g.last ? sp_box_int(sp_poly_length(fx_srange_to_a(g))) : sp_box_float(HUGE_VAL);
+      return 1;
+    }
     return 0;
   }
   /* first(n) of a Symbol Range with both ends: the wrapper answers Strings */
@@ -4334,8 +4355,9 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = FX_IS("minmax") ? fx_pair(lo, hi) : FX_IS("min") ? lo : hi;
       return 1;
     }
-    /* an infinite Float end: the size has no bound, and last is the end */
-    if (g->noend && g->fe && !g->nobeg && (FX_IS("size") || FX_IS("count"))) { *out = sp_box_float(HUGE_VAL); return 1; }
+    /* no end, or an infinite Float end: the size has no bound */
+    if (g->nobeg && FX_IS("size")) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    if ((g->nobeg || g->noend) && (FX_IS("size") || FX_IS("count"))) { *out = sp_box_float(HUGE_VAL); return 1; }
     if (g->fe && FX_IS("last")) { *out = sp_box_float(g->fend); return 1; }
     if (size < 0) return 0;
     if (FX_IS("to_a") || FX_IS("entries")) { *out = sp_box_poly_array(fx_seq_array(r)); return 1; }
