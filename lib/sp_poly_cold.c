@@ -11672,6 +11672,7 @@ sp_Enumerator *sp_poly_each_enum_over(sp_RbVal v, sp_RbVal s, const char *m) {
 }
 
 static sp_Enumerator *sp_range_long_enum(sp_RbVal arr, int rev);
+static sp_Enumerator *sp_range_stream_enum(sp_RbVal arr, int rev, uintptr_t least);
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
   if (SP_UNLIKELY(arr.tag == SP_TAG_NIL)) sp_nil_recv("each_with_index");
   /* an Array's pairs are laid out from it as it is walked (sp_enum_ary_new) */
@@ -14848,13 +14849,13 @@ sp_Enumerator *sp_range_endless_step(sp_RbVal first, sp_RbVal step) {
    they are pulled, where listing them first ran out of memory for a Range
    to the word's end. NULL for any other receiver, which is listed. */
 #define SP_RANGE_LIST_MAX ((uintptr_t)1 << 24)
-static sp_Enumerator *sp_range_long_enum(sp_RbVal arr, int rev) {
+static sp_Enumerator *sp_range_stream_enum(sp_RbVal arr, int rev, uintptr_t least) {
   if (!(arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_RANGE && arr.v.p)) return NULL;
   sp_Range *r = (sp_Range *)arr.v.p;
   if (r->nobeg || r->noend || (r->step != 0 && r->step != 1)) return NULL;
   sp_int e = r->last;
   if (r->excl) { if (e <= r->first) return NULL; e--; }
-  if (e < r->first || (uintptr_t)e - (uintptr_t)r->first < SP_RANGE_LIST_MAX) return NULL;
+  if (e < r->first || (uintptr_t)e - (uintptr_t)r->first < least) return NULL;
   SP_GC_ROOT_RBVAL(arr);
   sp_long_range_cap *cap = (sp_long_range_cap *)sp_gc_alloc(sizeof *cap, NULL, NULL);
   SP_GC_ROOT(cap);
@@ -14863,6 +14864,9 @@ static sp_Enumerator *sp_range_long_enum(sp_RbVal arr, int rev) {
   SP_GC_ROOT(en);
   en->source = arr; en->meth = rev ? SPL("reverse_each") : SPL("each");
   return sp_enum_src_size(en, arr);
+}
+static sp_Enumerator *sp_range_long_enum(sp_RbVal arr, int rev) {
+  return sp_range_stream_enum(arr, rev, SP_RANGE_LIST_MAX);
 }
 
 sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr) {
@@ -26271,6 +26275,18 @@ sp_RbVal sp_poly_each_walk_answer(sp_RbVal v, sp_RbVal walk) {
 }
 sp_Enumerator *sp_enum_mark_pair(sp_Enumerator *e) {
   e->yields_pair = SP_PAIR_PACKED;
+  return e;
+}
+/* The Enumerator to_enum made, with the size its block gives: an Integer, or a Proc #size calls. v is nil for a `&.` call
+   on nil, a Range where the blockless each answers one, and an Enumerator that may be the receiver: the size goes on a
+   copy. */
+sp_Enumerator *sp_enum_sized(sp_RbVal v, sp_RbVal size) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(size);
+  if (v.tag == SP_TAG_NIL || (v.tag == SP_TAG_OBJ && !v.v.p)) return NULL;
+  sp_Enumerator *e = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR ? sp_Enumerator_dup((sp_Enumerator *)v.v.p) : sp_range_stream_enum(v, 0, 1 << 16);
+  if (!e) e = sp_poly_enum_for_each(v);
+  sp_gc_wb((void *)e);
+  e->size = size; e->size_given = TRUE;
   return e;
 }
 sp_Enumerator *sp_Enumerator_new_indices(sp_RbVal arr) {
