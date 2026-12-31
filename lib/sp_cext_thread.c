@@ -1,6 +1,9 @@
 /* C extension serialization. Waiting for the lock is a blocking native
  * operation: a collector must not wait for a worker sleeping on this mutex. */
 #ifdef SP_CEXT
+#if defined(__APPLE__) && !defined(_DARWIN_UNLIMITED_SELECT)
+#define _DARWIN_UNLIMITED_SELECT
+#endif
 #include "sp_cext.h"
 #include "sp_sched.h"
 #include <ruby/thread.h>
@@ -34,6 +37,33 @@ static void select_unblock(void *pointer) {
     sp_cext_select *args=pointer;
     __atomic_store_n(&args->canceled,1,__ATOMIC_RELEASE);
 }
+/* poll(2) on macOS reports priority for ordinary pipe data and misses
+ * out-of-band data, so select(2) answers there, with sets of any size. */
+static int poll_fds(struct pollfd *fds,nfds_t count,int ms) {
+#ifdef __APPLE__
+    static const short kinds[]={POLLIN,POLLOUT,POLLPRI};
+    int max=0;
+    for(nfds_t i=0;i<count;i++)if(fds[i].fd>=max)max=fds[i].fd+1;
+    size_t words=(size_t)max/32+1;
+    uint32_t *sets=calloc(3*words,sizeof(*sets));
+    if(!sets) { errno=ENOMEM;return -1; }
+    for(nfds_t i=0;i<count;i++)for(size_t k=0;k<3;k++)
+        if(fds[i].events&kinds[k])sets[k*words+(size_t)fds[i].fd/32]|=(uint32_t)1<<(fds[i].fd%32);
+    struct timeval limit={ms/1000,ms%1000*1000};
+    int result=select(max,(fd_set *)sets,(fd_set *)(sets+words),(fd_set *)(sets+2*words),ms<0 ? NULL : &limit);
+    int error=errno;
+    for(nfds_t i=0;i<count;i++) {
+        fds[i].revents=0;
+        for(size_t k=0;result>0 && k<3;k++)
+            if(sets[k*words+(size_t)fds[i].fd/32]&((uint32_t)1<<(fds[i].fd%32)))fds[i].revents|=kinds[k];
+    }
+    free(sets);
+    errno=error;
+    return result;
+#else
+    return poll(fds,count,ms);
+#endif
+}
 static void *select_native(void *pointer) {
     sp_cext_select *args=pointer;
     for(;;) {
@@ -44,7 +74,7 @@ static void *select_native(void *pointer) {
             if(remaining<=0)timeout=0;
             else if(remaining<50)timeout=(int)remaining+1;
         }
-        args->result=poll(args->fds,args->count,timeout);
+        args->result=poll_fds(args->fds,args->count,timeout);
         if(args->result<0) { if(errno==EINTR)continue;args->error=errno;break; }
         if(args->result || (args->deadline>=0 && select_now()>=args->deadline))break;
     }
