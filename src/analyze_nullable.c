@@ -5333,6 +5333,8 @@ static int local_holds_nil_or_copies(Compiler *c, Scope *s, const char *name, in
     const char *vn = v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
     if (!vn || comp_scope_of(c, v) != s) return 0;
     if (sp_streq(vn, name)) continue;
+    /* (a parameter that only takes nil has no write of its own to follow) */
+    if (nullable_int_value(c, v)) { nil = 1; continue; }
     int r = local_holds_nil_or_copies(c, s, vn, depth + 1);
     if (!r) return 0;
     if (r == 1) nil = 1;
