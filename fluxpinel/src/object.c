@@ -1126,6 +1126,12 @@ static int fx_env_responds(sp_RbVal v, const char *meth) {
   return fx_builtin_responds(snap, meth);
 }
 
+/* Whether v has the builtin to_proc: a Symbol, a Hash or a Method, of a class that does not undefine it. */
+static int fx_builtin_to_proc(sp_RbVal v, const char *meth) {
+  return !strcmp(meth, "to_proc") && !fx_undef_hides(v, sp_sym_intern(meth)) &&
+         (v.tag == SP_TAG_SYM || fx_is_hash(v) || (fx_is_method_value(v) && strcmp(fx_class_of(v)->name, "UnboundMethod")));
+}
+
 /* rb_check_funcall: the call of meth when v has it, by the respond_to? of the
    program, by the method, private too, or by its method_missing. Answers 0
    when v does not have it. A jump out of the methods is in L.ctl. */
@@ -1137,7 +1143,7 @@ static int fx_check_funcall(sp_RbVal v, const char *meth, int argc, sp_RbVal *ar
     sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
     if (!sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args)) || L.ctl != FX_CTL_NONE) return 0;
   }
-  if (fx_find_hook(v, meth) || fx_env_responds(v, meth)) {
+  if (fx_find_hook(v, meth) || fx_env_responds(v, meth) || fx_builtin_to_proc(v, meth)) {
     *out = fx_send(v, meth, argc, argv);
     return 1;
   }
