@@ -1,0 +1,36 @@
+private method 'message' called for an instance of Gone
+"No such file or directory - x"
+"No such file or directory - x"
+protected method 'message' called for an instance of Late
+"y"
+"x"
+private method 'backtrace' called for an instance of Shown
+"No such file or directory - x"
+private method 'errno' called for an instance of Os
+32
+private method 'message' called for an instance of Load
+private method 'full_message' called for an instance of Load
+"own Permission denied - x"
+"Permission denied - x"
+"x"
+private method 'message' called for an instance of Dom
+undefined method 'message' for an instance of Bare
+"No such file or directory - file"
+undefined method 'nothing' for class 'Gone'
+"mine"
+private method 'message' called for an instance of Mine::Lost
+"No such file or directory - x"
+[Gone, false, true, false, true, true, false]
+[false, true, true, false]
+[Late, true, false, true, true, true, false]
+[false, true, true, false]
+[Shown, true, false, false, true, false, false]
+[true, true, true, false]
+[Sub, true, false, false, true, true, false]
+[true, true, true, false]
+[Load, false, true, false, false, true, false]
+[false, true, false, false]
+[Hides, true, false, false, false, true, false]
+[true, true, false, false]
+[Plain, true, false, false, true, true, false]
+[true, true, true, false]

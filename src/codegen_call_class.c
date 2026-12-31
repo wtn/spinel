@@ -1997,7 +1997,7 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
     int nonpublic = has && pr.vis != SP_VIS_PUBLIC;
     /* (...and one of Object's public names the class defines itself, `def to_s` with a `private :to_s`: the
        builtin surface below does not answer it for the class's values) */
-    if (nonpublic && uni_hid && !hid && pk == PR_PRESENT && pr.table && !c->classes[k].is_singleton_of &&
+    if (nonpublic && (uni_hid || class_builtin_ancestor_public(c, k, qm)) && !hid && pk == PR_PRESENT && pr.table && !c->classes[k].is_singleton_of &&
         (c->classes[k].instantiated || c->classes[k].is_builtin_const) && nhide < (int)(sizeof hide / sizeof hide[0])) {
       /* (only where the record has the class's word in force at the call: a later `private :to_s`
          leaves the value's public method answering) */
@@ -10106,9 +10106,47 @@ static int refl_md_builtin_anc_rows(Compiler *c, int k, const char *root, const 
 /* The end of the case of a class k the program made with no Object above it, a module or a blank slate: Kernel's
    methods where it includes Kernel, BasicObject's for a blank slate, and none past them (the tail answers Object's).
    0 for any other class, and for a builtin's reopening, whose own methods the runtime's table has. */
-static int refl_md_ends(Compiler *c, int k, Buf *rows) {
+static int refl_md_ends(Compiler *c, int k, char **names, int nn, Buf *rows) {
   const ClassInfo *ci = &c->classes[k];
   int mod = comp_class_is_module(c, (ClassInfo *)ci);
+  /* (a class under a builtin exception: that class's methods, past the rows of the program's own) */
+  const char *exc = mod ? NULL : class_builtin_parent_name(c, k);
+  int root = class_chain_root(c, k);
+  if (!mod && !exc && c->classes[root].is_builtin_const) exc = c->classes[root].name;
+  if (exc && is_builtin_exception_name(exc)) {
+    /* (first the names a reopened class above it, `class Exception`, defines, undefines or gives a visibility) */
+    const char *a;
+    int n = 0;
+    for (int i = 0; i < nn; i++) {
+      int bits = -1;
+      for (int p = k; p >= 0 && bits < 0; p = c->classes[p].parent)
+        if (!c->classes[p].is_builtin_const && refl_explicit_vis(&c->classes[p], names[i])) bits = refl_explicit_vis(&c->classes[p], names[i]);
+      for (int q = 0; bits < 0 && (a = builtin_ancestor_at(exc, q)); q++) {
+        if (!is_builtin_exception_name(a)) continue;
+        int r = comp_builtin_class_named(c, a);
+        CplanPresence pr;
+        if (r >= 0 && r != k && c->classes[r].is_builtin_const) {
+          cplan_table_presence(c, r, CT_OWN, names[i], &pr);
+          int word = refl_explicit_vis(&c->classes[r], names[i]);
+          bits = cplan_undefined(c, r, 0, names[i]) ? 0 : word ? word : pr.table ? core_bit_of_vis(pr.vis) : -1;
+        }
+        if (bits < 0 && core_method_vis(a, names[i], 0, NULL) > 0) break;
+      }
+      if (bits < 0) continue;
+      buf_puts(rows, "      if (inherit && !strcmp(name, \"");
+      emit_c_escaped(rows, names[i]);
+      buf_printf(rows, "\")) return (%d & mask) != 0;\n", bits);
+      n++;
+    }
+    /* (not where one of them has an undef: the visibility words of a body with one are not in its table) */
+    for (int q = 0; (a = builtin_ancestor_at(exc, q)); q++) {
+      int r = is_builtin_exception_name(a) ? comp_builtin_class_named(c, a) : -1;
+      if (r >= 0 && r != k && c->classes[r].is_builtin_const && c->classes[r].nundefs) return n;
+    }
+    buf_printf(rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 1, &_vo); "
+                     "if (_bv > 0 && !_vo) return (_bv & mask) != 0; }\n", exc);
+    return n + 1;
+  }
   if ((!mod && !class_is_blank_slate(c, k)) || k == comp_core_class(c, CORE_BASIC_OBJECT) || ci->is_native_class ||
       is_builtin_reopen(ci->name) || core_class_ancestors(ci->name)) return 0;
   const char *above[2] = { NULL, mod ? NULL : "BasicObject" };
@@ -10313,7 +10351,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         nrows++;
       }
     }
-    nrows += refl_md_ends(c, k, &rows);
+    nrows += refl_md_ends(c, k, names, nn, &rows);
     if (nrows) {
       buf_printf(b, "    case %d:\n", k);
       if (data_at) buf_putn(b, rows.p, data_at);

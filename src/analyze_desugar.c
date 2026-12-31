@@ -56973,10 +56973,40 @@ static int alias_rewrite_stmt(Compiler *c, NodeTable *nt, const char *cls, int b
   return 2;
 }
 
+/* Is node n in the body of a class or module? */
+static int alias_exc_nested(const NodeTable *nt, const int *par, int n) {
+  for (n = par[n]; n >= 0; n = par[n]) if (nt_is_class_or_mod_kind(nt_kind(nt, n))) return 1;
+  return 0;
+}
+/* The builtin exception the superclass path sc names (`Errno::ENOENT`, `::KeyError`), or NULL. No class of the program is
+   known yet: a path in a class or module, from a name the program gives a constant of its own below the top level
+   (`module My; module Errno`), is none, for it may be that one. */
+static const char *alias_exc_path_super(Compiler *c, int sc, int n0) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, sc) != NK_ConstantPathNode) return NULL;
+  int head = nt_ref(nt, sc, "parent");
+  if (head < 0) return is_builtin_exception_name(nt_str(nt, sc, "name")) ? nt_str(nt, sc, "name") : NULL;
+  char qn[96];
+  const char *en = path_exception_name(nt, sc, qn, sizeof qn);
+  if (!en || nt_kind(nt, head) != NK_ConstantReadNode) return en ? nt_name_hold((NodeTable *)nt, en) : NULL;
+  const char *hn = nt_str(nt, head, "name");
+  const int *par = comp_parent_map(c);
+  int inner = alias_exc_nested(nt, par, par[sc]);
+  for (int m = 0; m < n0; m++) {
+    NodeKind k = nt_kind(nt, m);
+    int cp = nt_is_class_or_mod_kind(k) ? nt_ref(nt, m, "constant_path") : k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode ? m : -1;
+    if (cp >= 0 && k == NK_ConstantPathWriteNode) cp = nt_ref(nt, m, "target");
+    const char *nm = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (!nm || !sp_streq(nm, hn)) continue;
+    if (!inner && (alias_exc_nested(nt, par, m) || (nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0))) continue;
+    if (!nt_is_class_or_mod_kind(k) || nt_kind(nt, cp) != NK_ConstantReadNode || nt_kind(nt, par[par[m]]) != NK_ProgramNode) return NULL;
+  }
+  return nt_name_hold((NodeTable *)nt, en);
+}
 /* The builtin exception class cls is, or a program's class cls ends its chain
    at with none of the program's classes on it defining meth (cls itself
    aside); NULL for neither. */
-static const char *alias_exc_root(const NodeTable *nt, const char *cls, const char *meth, int n0) {
+static const char *alias_exc_root(Compiler *c, const NodeTable *nt, const char *cls, const char *meth, int n0) {
   for (int hop = 0; cls && hop < 16; hop++) {
     if (is_builtin_exception_name(cls)) return cls;
     const char *sup = NULL;
@@ -56984,7 +57014,8 @@ static const char *alias_exc_root(const NodeTable *nt, const char *cls, const ch
       if (!class_def_is_class(nt, m)) continue;
       const char *cn = class_def_name(nt, m);
       int sc = class_def_super(nt, m);
-      if (cn && sp_streq(cn, cls) && sc >= 0 && nt_kind(nt, sc) == NK_ConstantReadNode) sup = nt_str(nt, sc, "name");
+      if (cn && sp_streq(cn, cls) && sc >= 0)
+        sup = nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : alias_exc_path_super(c, sc, n0);
     }
     if (!sup || (!is_builtin_exception_name(sup) && alias_class_defines(nt, sup, meth, n0))) return NULL;
     cls = sup;
@@ -57101,7 +57132,7 @@ static int exc_alias_forwarder(Compiler *c, NodeTable *nt, const char *cls, int 
   size_t w = 0;
   while (w < sizeof own / sizeof own[0] && !sp_streq(od, own[w])) w++;
   if (w == sizeof own / sizeof own[0]) return 0;
-  const char *root = alias_exc_root(nt, cls, od, n0);
+  const char *root = alias_exc_root(c, nt, cls, od, n0);
   /* (a method of the program's above is bound at registration, with its own parameters) */
   if (!root || alias_class_defines_upto(c, nt, cls, od, n0, body, k, s) || alias_exc_reopen_has(nt, root, cls, od, n0, body) ||
       alias_exc_mixin_gives(nt, cls, root, od, n0)) return 0;

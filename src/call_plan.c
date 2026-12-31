@@ -19341,7 +19341,7 @@ int cplan_class_builtin_has(Compiler *c, int ci, const char *name) {
    root finds (Kernel's through Object), or one a builtin module it includes or prepends has, directly or through
    a program module (class_mixes_in)? */
 static int class_builtin_has_method(Compiler *c, int cid, const char *m) {
-  return builtin_id_has_instance_method(class_builtin_parent(c, cid), m) ||
+  return class_builtin_parent_has(c, cid, m) ||
          ct_builtin_mixin_has(c, cid, m);
 }
 /* See call_plan.h. */
@@ -19923,7 +19923,7 @@ static int boxed_absent_builtin_may_answer(Compiler *c, int k, const char *sym, 
   if ((!includes || includes->fixed || (!includes->n && !includes->later)) && comp_chain_core_answers(c, k, sym)) return 1;
   if (comp_class_is_module(c, &c->classes[k])) return 0;
   const char *root = comp_super_builtin_root(c, k, NULL);
-  return root ? core_method_vis(root, sym, 1, NULL) != 0 : builtin_id_has_instance_method(class_builtin_parent(c, k), sym);
+  return root ? core_method_vis(root, sym, 1, NULL) != 0 : class_builtin_parent_has(c, k, sym);
 }
 
 static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out, int absent, CplanInstanceOwners *owners) {
