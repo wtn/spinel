@@ -118,7 +118,7 @@ static const PolyFace ty_poly_face_tbl[] = {
      take it: `a.prepend { }` on a boxed Array raised NoMethodError) */
   {"concat", PF_STRING | PF_MUT | PF_ARGS_OWN | PF_VAL_SELF | PF_SPREAD, 0, -1, -1},
   {"concat", PF_ARRAY | PF_MUT | PF_VAL_SELF | PF_ARGS_OWN | PF_SPREAD, 0, -1, -1},
-  {"prepend", PF_STRING | PF_MUT | PF_ARGS_OWN | PF_VAL_SELF | PF_SPREAD, 0, -1, -1},
+  {"prepend", PF_STRING | PF_MUT | PF_ARGS_OWN | PF_VAL_SELF | PF_SPREAD | PF_ENC, 0, -1, -1},
   {"prepend", PF_ARRAY | PF_MUT | PF_VAL_SELF | PF_SPREAD, 0, -1, -1},
   {"reverse!", PF_STRING | PF_MUT | PF_VAL_SELF | PF_STR_TYPED | PF_STR_SELF, 0, 0, 0}, {"reverse!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 0, 0},
   {"slice!", PF_STRING | PF_MUT, 1, 2, 0}, {"slice!", PF_ARRAY | PF_MUT, 1, 2, 0},

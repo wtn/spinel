@@ -5534,7 +5534,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
          evaluates the args). sp_str_concat allocates a fresh string and never
          mutates the receiver, so a frozen receiver is still untouched here. */
       buf_printf(b, "sp_str_check_mutable(_t%d); ", trc);
-      { char rt[24]; snprintf(rt, sizeof rt, "_t%d", trc); emit_str_mut_writeback(c, recv, lvw, tn2, 0, rt, b); }
+      { char rt[24]; snprintf(rt, sizeof rt, "_t%d", trc); emit_str_mut_writeback(c, recv, lvw, tn2, is_prepend_name(name), rt, b); }
       buf_printf(b, "_t%d; })", tn2);
       { *out = 1; return 1; }
     }
