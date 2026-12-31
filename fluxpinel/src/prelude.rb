@@ -204,33 +204,6 @@ class Array
     [min, max]
   end
 
-  def chunk
-    out = []
-    key = nil
-    cur = nil
-    self.each do |e|
-      k = yield(e)
-      if k.nil? || k == :_separator
-        out << [key, cur] if cur
-        cur = nil
-      elsif k == :_alone
-        out << [key, cur] if cur
-        out << [:_alone, [e]]
-        cur = nil
-      elsif k.is_a?(Symbol) && k.to_s.start_with?("_")
-        raise RuntimeError, "symbols beginning with an underscore are reserved"
-      elsif cur && k == key
-        cur << e
-      else
-        out << [key, cur] if cur
-        key = k
-        cur = [e]
-      end
-    end
-    out << [key, cur] if cur
-    out
-  end
-
   def rfind(ifnone = nil)
     i = self.size - 1
     while i >= 0

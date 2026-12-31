@@ -14,6 +14,7 @@ builtin_extend_override
 builtin_ignores_block
 builtin_method_super
 builtin_subclass_inspect
+chunk_redefined
 class_clone
 class_method_arity
 class_of_builtin_values

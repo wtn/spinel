@@ -355,6 +355,10 @@ class Enumerator
       __fx_resource(Runs.new(self, ->(x, y) { !b.call(x, y) }), :chunk_while, [])
     end
 
+    def chunk(&b)
+      __fx_resource(super, :chunk, [])
+    end
+
     def slice_when(&b)
       __fx_resource(Runs.new(self, b), :slice_when, [])
     end
