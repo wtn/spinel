@@ -1,0 +1,21 @@
+tail :experimental
+tail nil
+nil
+nil
+nil
+short
+a
+b
+1
+[nil, nil]
+e
+root
+if
+nil
+m
+other z :deprecated
+"unknown category: nope"
+"wrong argument type String (expected Symbol)"
+TypeError
+TypeError
+ArgumentError

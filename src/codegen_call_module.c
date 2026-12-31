@@ -2103,20 +2103,24 @@ static int emit_marshal_cmethod_arms(Compiler *c, const NodeTable *nt, const cha
   return 0;
 }
 
-/* The builtin Warning.warn that the program's own calls, by an alias: it writes where $stderr is */
-static int emit_warning_warn_redirected(Compiler *c, int text, Buf *b) {
+/* The builtin Warning.warn(text, category: k), also as the program's own calls it, by an alias: the text and then the
+   keywords are evaluated, and the text is written where $stderr is */
+static int emit_warning_warn(Compiler *c, const int *argv, int argc, Buf *b) {
   HolderRef h;
-  if (comp_cmethod_in_chain(c, comp_core_class(c, CORE_WARNING), "warn", NULL) < 0) return 0;
+  int kw = argc == 2 && nt_kind(c->nt, argv[1]) == NK_KeywordHashNode;
+  if (argc > 1 + kw || (!kw && !gvar_has_write(c, "stderr") && comp_cmethod_in_chain(c, comp_core_class(c, CORE_WARNING), "warn", NULL) < 0)) return 0;
   int boxed = std_stream_boxed(c, "$stderr"), sio = boxed ? comp_core_class(c, CORE_STRINGIO) : -1;
   int held = holder_gvar(c, "stderr", &h) && (boxed || h.r.as_ty == TY_IO);
-  int t = ++g_tmp;
+  int t = ++g_tmp, tk = kw ? ++g_tmp : 0;
   Buf tb = {0};
-  emit_str_expr(c, text, &tb);
+  emit_str_expr(c, argv[0], &tb);
   buf_puts(b, "({ "); emit_root_cstr(b, t, tb.p ? tb.p : "NULL", " ");
   free(tb.p);
+  if (kw) { emit_root_boxed_node(c, argv[1], tk, " ", b); buf_printf(b, "if (sp_warn_opts(_t%d, 1, NULL, NULL)) ", tk); }
   buf_printf(b, "if (_t%d) { ", t);
   if (sio >= 0)
     buf_printf(b, "if (gv_stderr.tag == SP_TAG_OBJ && gv_stderr.cls_id == %d) sp_StringIO_write((sp_StringIO *)gv_stderr.v.p, _t%d); else ", sio, t);
+  if (boxed && std_stream_foreign_writer(c)) buf_printf(b, "if (sp_poly_is_user_obj(gv_stderr)) sp_poly_print_to(gv_stderr, sp_box_str_new(_t%d)); else ", t);
   buf_printf(b, "sp_upl_warn_write(_t%d, %s); } (void)0; })", t, !held ? "NULL" : boxed ? "sp_poly_warn_fp(gv_stderr)" : "gv_stderr");
   return 1;
 }
@@ -2131,7 +2135,7 @@ static int emit_warning_cmethod_arms(Compiler *c, const NodeTable *nt, const cha
   };
   const ModArm *arm = MOD_ARM_FIND(k_warning_arms, name, argc);
   if (!arm) return 0;
-  if (arm->op == MOD_STR1 && emit_warning_warn_redirected(c, argv[0], b)) return 1;
+  if (arm->op == MOD_STR1 && emit_warning_warn(c, argv, argc, b)) return 1;
   if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
   if (argc < 1 || !nt_type(nt, argv[0])) return 0;
   if (arm->op == WOP_AREF) {

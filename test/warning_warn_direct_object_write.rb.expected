@@ -1,0 +1,5 @@
+tee t nil
+tee t :experimental
+tee var
+TypeError
+tee w

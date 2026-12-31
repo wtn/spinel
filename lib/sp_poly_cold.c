@@ -27035,16 +27035,16 @@ int sp_warn_opts(sp_RbVal kw, int prints, const sp_RbVal *verbose, sp_int *level
   const char *unknown = sp_str_empty;
   SP_GC_ROOT_STR(unknown);
   sp_int cnt = 0;
-  *level = -1;
+  if (level) *level = -1;
   for (sp_int i = 0; i < keys->len; i++) {
     sp_RbVal k = keys->data[i];
     const char *n = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : NULL;
-    if (n && sp_kw_key_names(n, "uplevel")) up = sp_poly_get_sym(kw, (sp_sym)k.v.i);
+    if (level && n && sp_kw_key_names(n, "uplevel")) up = sp_poly_get_sym(kw, (sp_sym)k.v.i);
     else if (n && sp_kw_key_names(n, "category")) cat = sp_poly_get_sym(kw, (sp_sym)k.v.i);
     else unknown = sp_sprintf("%s%s%s", unknown, cnt++ ? ", " : "", sp_poly_inspect(k));
   }
   if (cnt) sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", cnt > 1 ? "s" : "", unknown));
-  const char *cn = sp_warn_opt_cat_name(cat);
+  const char *cn = level || cat.tag == SP_TAG_NIL ? sp_warn_opt_cat_name(cat) : sp_warning_cat_name(cat);
   if ((cn && !sp_warning_aref(cn)) || !prints || (verbose && sp_poly_nil_p(*verbose))) return 0;
   if (up.tag != SP_TAG_NIL) {
     *level = sp_poly_arg_int(up);

@@ -8750,7 +8750,8 @@ const char *sp_warn_opt_cat_name(sp_RbVal v);
 /* warn's options as a Hash (a `**` of the call), checked in CRuby's order: a
    keyword it lacks and a category it refuses raise, and then, where warn has
    a message to print (`prints`) and the category is on, a level does.
-   Answers whether it prints; *level is -1 for none. */
+   Answers whether it prints; *level is -1 for none. A NULL level is
+   Warning.warn's: no uplevel:, and a Symbol for the category. */
 int sp_warn_opts(sp_RbVal kw, int prints, const sp_RbVal *verbose, sp_int *level);
 /* the prefix of a level whose frame no compiled call recorded: raises */
 const char *sp_warn_upl_unknown(void);
