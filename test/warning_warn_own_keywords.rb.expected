@@ -1,0 +1,37 @@
+msg a
+msg b
+cat
+own "a\nb\n" :experimental
+cat
+own "c\n" nil
+own "s\n" :experimental
+cat
+own "o\n" :experimental
+own "e\n" nil
+own "test/warning_warn_own_keywords.rb:19: warning: u\n" :experimental
+own "both\n" nil
+own "n\n" nil
+own "x\ny\n" nil
+own "\n" nil
+own "\n" nil
+own "nl\n" nil
+own "p\nq\n1\nsym\n2.5\n" nil
+own "é\n日本\n" nil
+own "test/warning_warn_own_keywords.rb:31: warning: up\n" nil
+own "test/warning_warn_own_keywords.rb:33: warning: lib\n" nil
+"unknown category: nope"
+TypeError
+"unknown keyword: :nope"
+own "value\n" nil
+nil
+own "in block 1\n" nil
+own "in block 2\n" nil
+[1, 2]
+own "kernel\ntwo\n" nil
+own "sent\n" nil
+own "method\n" nil
+own "a\n" nil
+own "b\n" nil
+own "dep on\n" :deprecated
+msg quiet
+own "loud\n" nil

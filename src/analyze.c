@@ -14514,6 +14514,132 @@ static int desugar_std_stream_bare_output(Compiler *c) {
   return changed;
 }
 
+/* Warning.extend(M)  ->  module Warning; extend M; end, for a statement of the top level */
+static void desugar_warning_extend(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = comp_parent_map(c);
+  int *calls, nc = an_calls_named_any(c, (const char *const[]){ "extend", NULL }, nt->count, &calls);
+  for (int q = 0; q < nc; q++) {
+    int id = calls[q], recv = nt_ref(nt, id, "receiver"), up = par[id];
+    if (nt_kind(nt, recv) != NK_ConstantReadNode || !sp_streq(nt_str(nt, recv, "name"), "Warning") || nt_ref(nt, id, "block") >= 0 ||
+        nt_kind(nt, up) != NK_StatementsNode || nt_kind(nt, par[up]) != NK_ProgramNode) continue;
+    int call = ast_call(nt, -1, "extend", nt_ref(nt, id, "arguments"));
+    nt_copy_loc(nt, call, id);
+    nt_node_reset_keep_loc(nt, id, "ModuleNode");
+    nt_node_set_str(nt, id, "name", "Warning");
+    nt_node_set_ref(nt, id, "constant_path", recv);
+    nt_node_set_ref(nt, id, "body", ast_stmts(nt, &call, 1));
+  }
+  free(calls);
+  comp_grow_node_arrays(c);
+}
+/* The statement that at runs with whenever it runs, -1 where at is one side of a condition or out of the tree
+   (an extend under a run-time condition) */
+static int warning_own_statement(Compiler *c, int at) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (; at >= 0; at = par[at]) {
+    NodeKind k = nt_kind(nt, par[at]);
+    if (k == NK_StatementsNode) return at;
+    if (k != NK_ArgumentsNode && k != NK_LocalVariableWriteNode && k != NK_ConstantWriteNode && k != NK_ArrayNode &&
+        (k != NK_CallNode || nt_safe_nav(nt, par[at]))) return -1;
+  }
+  return -1;
+}
+/* `$<name> = <on>` ahead of the statement that holds at, which gives Warning its own warn as it runs */
+static void warning_own_mark(Compiler *c, int at, const char *name, int on) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = comp_parent_map(c);
+  at = warning_own_statement(c, at);
+  int st = par[at], n = 0, m = 0, base = nt->count;
+  const int *b = nt_arr(nt, st, "body", &n);
+  int *out = sp_xmalloc(sizeof *out * (size_t)(n + 1));
+  for (int i = 0; i < n; i++) {
+    if (b[i] == at) out[m++] = ast_gvar_write(nt, name, nt_new_node(nt, on ? "TrueNode" : "FalseNode"));
+    out[m++] = b[i];
+  }
+  nt_node_set_arr(nt, st, "body", out, m);
+  free(out);
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, base, at);
+  comp_gvar_intern(c, name + 1);
+}
+/* 1 where the def takes the message and nothing else, so that Kernel#warn calls it without category:, else 2 */
+static int warning_own_takes(const NodeTable *nt, int def) {
+  static const char *const lists[] = { "optionals", "posts", "keywords" };
+  int ps = nt_ref(nt, def, "parameters"), n = 0;
+  if (ps < 0 || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0) return 2;
+  for (int i = 0; i < 3; i++) if (nt_arr(nt, ps, lists[i], &n), n) return 2;
+  return nt_arr(nt, ps, "requireds", &n), n == 1 ? 1 : 2;
+}
+/* Does the program have its own Warning.warn? warning_own_takes of it, 3 for definitions of both kinds ($__spinel_warning_one:
+   the last one run is a 1). $__spinel_warning_own says at run time whether a definition, a def or an extend, has run. */
+static int own_warning_warn(Compiler *c) {
+  int wc = comp_core_class(c, CORE_WARNING), mi = wc >= 0 ? comp_cmethod_in_chain(c, wc, "warn", NULL) : -1, n = 0;
+  if (mi < 0) return 0;
+  const NodeTable *nt = c->nt;
+  if (!gvar_has_write(c, "__spinel_warning_own")) {
+    int nmx = 0, na = 0, kinds = 0, *at = sp_xmalloc(sizeof *at * (size_t)c->nscopes), *takes = sp_xmalloc(sizeof *at * (size_t)c->nscopes);
+    const LrMixin *mx = elab_class_mixins(c, wc, &nmx);
+    for (int s = 0; s < c->nscopes; s++) {
+      int d = c->scopes[s].def_node, own = c->scopes[s].class_id == wc && c->scopes[s].is_cmethod && nt_kind(nt, d) == NK_DefNode;
+      if (!own || !sp_streq(nt_str(nt, d, "name"), "warn")) continue;
+      kinds |= takes[na] = warning_own_takes(nt, d);
+      for (int i = 0; i < nmx && own; i++) {   /* (one of an extended module counts from the extend) */
+        int m = mx[i].mod >= 0 ? comp_method_in_chain(c, mx[i].mod, "warn", NULL) : -1;
+        own = m < 0 || c->scopes[m].def_node != d;
+        if (!own) d = mx[i].node;
+      }
+      at[na++] = d;
+    }
+    for (int i = 0; i < na; i++) if (warning_own_statement(c, at[i]) < 0) na = 0;
+    for (; n < na; n++) {
+      warning_own_mark(c, at[n], "$__spinel_warning_own", 1);
+      if (kinds == 3) warning_own_mark(c, at[n], "$__spinel_warning_one", takes[n] == 1);
+    }
+    free(at); free(takes);
+    if (!n) return 0;
+  }
+  return gvar_has_write(c, "__spinel_warning_one") ? 3 : warning_own_takes(nt, c->scopes[mi].def_node);
+}
+/* `$__spinel_warning_own ? Warning.warn(text, category: k) : wr`, without the keyword where own is 1. A category: of the
+   keywords kw that is no literal is held in a local as they run, and so are keywords with a `**`, as one Hash. */
+static int warning_own_call(Compiler *c, Scope *sc, int id, int kw, int own, int text, int wr) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int en = 0, cat = -1, argv[2] = { nt_clone_subtree(nt, text), -1 };
+  const int *el = own > 1 && kw >= 0 ? nt_arr(nt, kw, "elements", &en) : NULL;
+  int at = -1, splat = 0;
+  for (int e = 0; e < en; e++) {
+    int key = nt_ref(nt, el[e], "key");
+    splat |= nt_kind(nt, el[e]) != NK_AssocNode;
+    if (nt_kind(nt, key) == NK_SymbolNode && sp_streq(nt_str(nt, key, "value"), "category")) at = el[e];
+  }
+  int val = splat ? nt_new_node(nt, "HashNode") : nt_ref(nt, at, "value");
+  if (!splat && (nt_kind(nt, val) == NK_SymbolNode || nt_kind(nt, val) == NK_NilNode)) cat = nt_clone_subtree(nt, val);
+  else if (val >= 0) {
+    char tn[64];
+    snprintf(tn, sizeof tn, "__sbc_%s", comp_node_tag(c, id));
+    if (splat) {
+      nt_node_set_arr(nt, val, "elements", el, en);
+      at = nt_new_node(nt, "AssocSplatNode");
+      nt_node_set_arr(nt, kw, "elements", &at, 1);
+    }
+    nt_node_set_ref(nt, at, "value", sbo_hold(nt, sc, tn, val, &cat));
+    if (splat) { int key = ast_sym(nt, "category"); cat = sbo_call(nt, cat, "[]", &key, 1, id); }
+    cat = sbo_call(nt, cat, "to_sym", NULL, 0, id);
+    nt_set_safe_nav(nt, cat, 1);
+  }
+  if (own > 1) {
+    int pair = nt_new_node(nt, "AssocNode");
+    nt_node_set_ref(nt, pair, "key", ast_sym(nt, "category"));
+    nt_node_set_ref(nt, pair, "value", cat >= 0 ? cat : nt_new_node(nt, "NilNode"));
+    argv[1] = nt_new_node(nt, "KeywordHashNode");
+    nt_node_set_arr(nt, argv[1], "elements", &pair, 1);
+  }
+  int call = sbo_call(nt, ast_const_read(nt, "Warning"), "warn", argv, own > 1 ? 2 : 1, id), one = nt_clone_subtree(nt, text);
+  if (own == 3) call = disp_choose(nt, sbo_gvar_read(c, id, "$__spinel_warning_one"), sbo_call(nt, ast_const_read(nt, "Warning"), "warn", &one, 1, id), call);
+  return disp_choose(nt, sbo_gvar_read(c, id, "$__spinel_warning_own"), call, wr);
+}
 /* A bare warn while the program assigns $stderr and it can hold a program
    object with its own write (std_stream_foreign_writer): Kernel#warn renders its messages as puts
    would, into one String, and hands it to `$stderr.write`, so the object's
@@ -14527,9 +14653,11 @@ static int desugar_std_stream_bare_output(Compiler *c) {
    Array, ahead of the keywords, and the emitter's own warn makes the text,
    nil where it would print nothing. One with a block argument or `...` is
    left to the emitter, which refuses it here; one the program defines for
-   itself is left alone. */
+   itself is left alone.
+   The text goes to the program's own Warning.warn once there is one (warning_own_call). */
 static int desugar_std_stream_bare_warn(Compiler *c) {
-  if (!gvar_has_write(c, "stderr") || !std_stream_foreign_writer(c)) return 0;
+  int program_own = own_warning_warn(c), foreign = gvar_has_write(c, "stderr") && std_stream_foreign_writer(c);
+  if (!program_own && !foreign) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int verb_nil = gvar_has_write(c, "VERBOSE");
   int changed = 0;
@@ -14539,7 +14667,10 @@ static int desugar_std_stream_bare_warn(Compiler *c) {
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
-    if (nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "warn_text", 0)) continue;
+    int blk = nt_ref(nt, id, "block"), passed = nt_ref(nt, blk, "expression");
+    /* (warn calls no block: a literal one, or a local's, is nothing to run) */
+    if (blk >= 0 && (!program_own || (nt_kind(nt, blk) == NK_BlockArgumentNode && passed >= 0 && nt_kind(nt, passed) != NK_LocalVariableReadNode))) continue;
+    if (nt_int(nt, id, "warn_text", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "warn")) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
@@ -14550,9 +14681,14 @@ static int desugar_std_stream_bare_warn(Compiler *c) {
     int first = nt->count;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
+    int kw = nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
+    int wc = comp_core_class(c, CORE_WARNING), incl = class_includes_module(c, sc->class_id, wc), nmx = 0;
+    const LrMixin *mx = sc->class_id >= 0 && sc->class_id != wc ? elab_class_mixins(c, sc->class_id, &nmx) : NULL;
+    for (int i = 0; i < nmx; i++) incl |= elab_mixin_module(c, &mx[i]) == wc;   /* (its warn is Warning's own, not Kernel's) */
+    int own = !incl && (sc->class_id != wc || !nt_int(nt, id, "warn_super", 0)) ? program_own : 0;
+    if (!own && !foreign) continue;
     int mark = verb_nil ? 2 : 1, targv[2];
     if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
-      int kw = nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
       int nmsg = argc - (kw >= 0), nt3 = 0;
       mark = 3;
       if (nmsg > 0) {
@@ -14571,6 +14707,7 @@ static int desugar_std_stream_bare_warn(Compiler *c) {
     int text = sbo_call(nt, -1, "warn", argv, argc, id);
     if (text < 0) continue;
     nt_node_set_int(nt, text, "warn_text", mark);
+    if (nt_int(nt, id, "kernel_recv", 0)) { nt_node_set_int(nt, text, "kernel_recv", 1); nt_mark_builtin_call(nt, text); }
     if (mark == 3) {
       /* uplevel: 0 prints where the warn is written */
       const char *wp = nt_str(nt, id, "warn_path");
@@ -14591,6 +14728,7 @@ static int desugar_std_stream_bare_warn(Compiler *c) {
     int port = sbo_gvar_read(c, id, "$stderr");
     int wr = sbo_text_first(c, id, port, r1, sbo_call(nt, port, "write", &r1, 1, id));
     if (wr < 0) continue;
+    if (own) wr = warning_own_call(c, sc, id, kw, own, r1, wr);
     if (mark != 1) {
       int ws = nt_new_node(nt, "StatementsNode"), ifn = nt_new_node(nt, "IfNode");
       if (ws < 0 || ifn < 0) continue;
@@ -34370,6 +34508,7 @@ static void arysub_super_into(Compiler *c, int at, int n, const char *mname, int
     arysub_set_call(c, n, kfn ? -1 : self, mn, args, blk);
     nt_mark_builtin_call((NodeTable *)c->nt, n);
     if (kfn) nt_node_set_int((NodeTable *)c->nt, n, "kernel_recv", 1);
+    if (kfn && sp_streq(mn, "warn")) nt_node_set_int((NodeTable *)c->nt, n, "warn_super", 1);
     /* (transform_keys's mapping is a block, as the load lowered a call the
        program wrote with one: this call is made after that) */
     if ((sp_streq(mn, "transform_keys") || sp_streq(mn, "transform_keys!")) && lower_transform_keys_mapping(c, n, 2) &&
@@ -36315,6 +36454,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_INTERP_UNDEF_ALIAS_NAMES);   /* undef :"ab#{"cd"}" -> undef :abcd */
   AN_STEP_V("desugar_unused_literal_blocks", desugar_unused_literal_blocks(c));   /* xs.take(2) { } -> xs.take(2) */
   AN_STEP_V("desugar_kernel_body_frames", desugar_kernel_body_frames(c));   /* module Kernel; prepend N; rescue; end -> module Kernel; prepend N; end */
+  AN_STEP_V("desugar_warning_extend", desugar_warning_extend(c));   /* Warning.extend(M) -> module Warning; extend M; end */
   AN_STEP_V("desugar_kernel_fn_aliases", desugar_kernel_fn_aliases(c));   /* alias pp2 puts; pp2 x -> puts x, after the alias */
   /* MULTILINE in class Regexp -> Regexp::MULTILINE, ahead of the passes that make a class body of a class_eval
      block, which opens no scope for a constant */

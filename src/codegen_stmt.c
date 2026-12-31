@@ -1394,14 +1394,14 @@ static void emit_output_warn_kw(Compiler *c, int id, const int *argv, int argc,
   if (nt_kind(c->nt, last) != NK_KeywordHashNode) return;
   w->kw_idx = argc - 1;
   int en = 0; const int *elems = nt_arr(c->nt, last, "elements", &en);
-  if (!w->to_text && warn_opts_run_time(c->nt, last)) {
+  if (warn_opts_run_time(c->nt, last) && (!w->to_text || !std_stream_foreign_writer(c))) {
     for (int e = 0; e < en; e++) {
       const char *k = nt_kind(c->nt, elems[e]) == NK_AssocNode ? warn_plain_category(c->nt, nt_ref(c->nt, elems[e], "key")) : NULL;
       int val = nt_ref(c->nt, elems[e], "value");
       if (k && sp_streq(k, "uplevel") && val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode)
         w->upn = nt_int(c->nt, val, "value", 0);
     }
-    w->msgs_held = emit_warn_messages(c, argv, argc, w->kw_idx, b, indent);
+    if (!w->to_text) w->msgs_held = emit_warn_messages(c, argv, argc, w->kw_idx, b, indent);
     Buf vb = {0}, pb = {0};
     Buf *sv_pre = g_pre; g_pre = &pb;
     emit_boxed(c, last, &vb);
@@ -1414,8 +1414,12 @@ static void emit_output_warn_kw(Compiler *c, int id, const int *argv, int argc,
     buf_printf(b, "sp_RbVal _t%d = %s; ", tk, vb.p ? vb.p : "sp_box_nil()");
     emit_gc_root_tmp(c, TY_POLY, tk, b); buf_puts(b, "\n");
     emit_indent(b, indent);
-    buf_printf(b, "sp_int _t%d = -1; int _t%d = sp_warn_opts(_t%d, _t%d->len > 0, %s, &_t%d);\n",
-               w->opt_lv, w->opt_go, tk, w->msgs_held, vnil ? "&gv_VERBOSE" : "NULL", w->opt_lv);
+    char some[64];
+    if (!w->to_text) snprintf(some, sizeof some, "_t%d->len > 0", w->msgs_held);
+    else if (w->text_msgs) snprintf(some, sizeof some, "sp_poly_arr_len(_t%d) > 0", w->text_msgs);
+    else snprintf(some, sizeof some, "0");
+    buf_printf(b, "sp_int _t%d = -1; int _t%d = sp_warn_opts(_t%d, %s, %s, &_t%d);\n",
+               w->opt_lv, w->opt_go, tk, some, vnil ? "&gv_VERBOSE" : "NULL", w->opt_lv);
     free(vb.p); free(pb.p);
     return;
   }
@@ -1530,15 +1534,6 @@ static void emit_output_warn(Compiler *c, int id, const int *argv, int argc, Buf
       unsupported(c, first, "warn(*msgs, uplevel:) (an empty splat prints no prefix)");
     emit_warn_upl_prefix(c, id, w.upn, &up_pre);
   }
-  if (w.to_text && !w.bad_cat[0]) {
-    if (w.text_msgs) {
-      emit_indent(b, indent);
-      if (guard[0]) buf_printf(b, "if (%s) ", guard);
-      buf_printf(b, "_wsink = sp_upl_warn_text(%s, _t%d);\n", up_pre.p ? up_pre.p : "sp_str_empty", w.text_msgs);
-    }
-    free(up_pre.p);
-    return;
-  }
   if (w.opt_go) {
     buf_printf(&up_pre, "(_t%d < 0 ? sp_str_empty : ", w.opt_lv);
     if (nt_int(c->nt, id, "warn_line", 0) > 0) {
@@ -1552,6 +1547,15 @@ static void emit_output_warn(Compiler *c, int id, const int *argv, int argc, Buf
       buf_puts(&up_pre, " : ");
     }
     buf_puts(&up_pre, "sp_warn_upl_unknown())");
+  }
+  if (w.to_text && !w.bad_cat[0]) {
+    if (w.text_msgs) {
+      emit_indent(b, indent);
+      if (guard[0]) buf_printf(b, "if (%s) ", guard);
+      buf_printf(b, "_wsink = sp_upl_warn_text(%s, _t%d);\n", up_pre.p ? up_pre.p : "sp_str_empty", w.text_msgs);
+    }
+    free(up_pre.p);
+    return;
   }
   if (!up_pre.p && !w.bad_cat[0] && !w.to_text) {
     int seen = 0;

@@ -1,0 +1,19 @@
+log in log
+log direct
+own "in plain\n"
+own "in self\n"
+own "in mix\n"
+log in log
+own "block\n"
+own "lambda\n"
+own "thread\n"
+own "text\n"
+own "x\n"
+own "x\n"
+own "a\nb\n"
+own "c\n"
+own "d\ne\n"
+own "f\n"
+own "g\n"
+own "h\n"
+own "exit\n"
