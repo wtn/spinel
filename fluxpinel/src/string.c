@@ -27,6 +27,12 @@ static const char *fx_str_mut(sp_RbVal r, const char *name) {
   return s;
 }
 
+/* Does scrub have a byte sequence of s to replace? */
+static int fx_str_scrub_any(const char *s) {
+  sp_int len, bl = (sp_int)sp_str_byte_len(s);
+  return !sp_str_is_binary(s) && sp_str_scrub_bad_as(s, bl, 0, &len, sp_str_ascii_name(s)) < bl;
+}
+
 /* The bytes of scrub!(repl) on s: s itself when nothing was invalid, else
    the scrubbed copy, which the caller stores (the runtime emits scrub! as
    the other String bangs and keeps no function for it). */
@@ -553,6 +559,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       return 1;
     }
     if (FX_IS("scrub!")) {
+      if (!fx_str_scrub_any(sp_poly_recv_s(r, name))) { *out = r; return 1; }
       const char *s = fx_str_mut(r, name);
       const char *t = fx_str_scrub_bang(s, NULL);
       if (!sp_poly_str_is_own(r, t)) sp_poly_str_become(r, t);
@@ -570,13 +577,17 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     }
     if (FX_IS("to_i")) { *out = fx_str_to_i(sp_poly_recv_s(r, name), sp_poly_arg_int_chk(a)); return 1; }
     if (FX_IS("getbyte")) { *out = sp_poly_getbyte(r, sp_poly_arg_int_chk(a)); return 1; }
-    /* scrub(repl) and scrub!(repl): the invalid byte sequences replaced */
+    /* scrub(repl) and scrub!(repl): the invalid byte sequences replaced. nil
+       is the default; the replacement is read only when there is one. */
     if (FX_IS("scrub") || FX_IS("scrub!")) {
-      const char *rep = sp_str_scrub_repl(sp_poly_arg_str_chk(a));
+      const int any = fx_str_scrub_any(sp_poly_recv_s(r, name));
+      if (!any && FX_IS("scrub!")) { *out = r; return 1; }
+      const char *rep = any && a.tag != SP_TAG_NIL ? sp_poly_arg_str_chk(a) : NULL;
       SP_GC_ROOT_STR(rep);
       if (FX_IS("scrub")) { *out = sp_box_str_new(sp_str_scrub(sp_poly_recv_s(r, name), rep)); return 1; }
-      const char *s = fx_str_mut(r, name);
-      const char *t = fx_str_scrub_bang(s, rep);
+      const char *t = fx_str_scrub_bang(sp_poly_recv_s(r, name), rep);
+      SP_GC_ROOT_STR(t);
+      fx_str_mut(r, name);   /* (a frozen String raises after the replacement is checked) */
       if (!sp_poly_str_is_own(r, t)) sp_poly_str_become(r, t);
       *out = r;
       return 1;

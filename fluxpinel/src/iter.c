@@ -1232,7 +1232,7 @@ static int fx_int_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 
 /* String#each_char: one String per UTF-8 character. String#each_grapheme_cluster:
    one per match of \X (re.c). */
-static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *blk, sp_RbVal *out) {
+static int fx_str_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   if (!fx_is_string(r) || !blk) return 0;
   if (FX_IS("each_byte")) {
     if (argc) fx_arity_error(argc, 0, 0, 0);
@@ -1246,20 +1246,28 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
     *out = r;
     return 1;
   }
-  if (argc) return 0;
-  if (!FX_IS("each_char") && !FX_IS("each_grapheme_cluster") && !FX_IS("scrub") && !FX_IS("scrub!")) return 0;
+  const int scrub = FX_IS("scrub") || FX_IS("scrub!");
+  if (scrub && argc > 1) fx_arity_error(argc, 0, 1, 0);
+  if (scrub && argc && argv[0].tag != SP_TAG_NIL) sp_raise_cls("ArgumentError", "both of block and replacement given");
+  if (argc && !scrub) return 0;
+  if (!FX_IS("each_char") && !FX_IS("each_grapheme_cluster") && !scrub) return 0;
   SP_GC_ROOT_RBVAL(r);
   /* scrub { |bad| } and scrub! { }: the block answers the replacement of
-     each invalid byte sequence (sp_str_scrub_bad finds them). The bytes
+     each invalid byte sequence (sp_str_scrub_bad_as finds them). The bytes
      are read once, as the block can change the String. */
-  if (name[0] == 's') {
-    const char *s = FX_IS("scrub!") ? fx_str_mut(r, name) : sp_poly_recv_s(r, name);
+  if (scrub) {
+    const char *s = sp_poly_recv_s(r, name);
+    if (!fx_str_scrub_any(s)) {
+      *out = FX_IS("scrub!") ? r : sp_box_str_new(sp_str_scrub(s, NULL));
+      return 1;
+    }
+    const int usascii = sp_str_ascii_name(s);
     sp_int bl = (sp_int)sp_str_byte_len(s);
     char *src = malloc((size_t)bl + 1), *o = malloc((size_t)bl + 1);
     memcpy(src, s, (size_t)bl);
     sp_int n = 0, cap = bl + 1;
     for (sp_int i = 0; i < bl;) {
-      sp_int len, bad = sp_str_scrub_bad(src, bl, i, &len);
+      sp_int len, bad = sp_str_scrub_bad_as(src, bl, i, &len, usascii);
       memcpy(o + n, src + i, (size_t)(bad - i));
       n += bad - i;
       i = bad;
@@ -1267,9 +1275,10 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
       char *c = sp_str_alloc((size_t)len);
       memcpy(c, src + i, (size_t)len);
       c[len] = 0;
+      if (usascii) sp_str_born_owner(c)->ascii_name = 1;
       sp_RbVal y = fx_y1(blk, sp_box_str_new(c));
       if (L.ctl != FX_CTL_NONE) { free(src); free(o); *out = sp_box_nil(); return 1; }
-      const char *rep = sp_str_scrub_repl(sp_poly_arg_str_chk(y));
+      const char *rep = sp_str_scrub_repl_as(sp_poly_arg_str_chk(y), usascii);
       sp_int rl = (sp_int)sp_str_byte_len(rep);
       if (n + rl + (bl - i) >= cap) o = realloc(o, (size_t)(cap = (n + rl + bl - i) * 2 + 1));
       memcpy(o + n, rep, (size_t)rl);
@@ -1281,7 +1290,13 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
     memcpy(t, o, (size_t)n);
     t[n] = 0;
     free(o);
+    if (usascii) {
+      sp_str_mark_ascii7(t);
+      sp_str_born_owner(t)->ascii_name = 1;
+    }
     if (FX_IS("scrub!")) {
+      SP_GC_ROOT_STR(t);
+      fx_str_mut(r, name);
       sp_poly_str_become(r, t);
       *out = r;
     } else {
@@ -2774,7 +2789,7 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
     return 0;
   }
   return fx_seq_iter(r, name, argc, argv, blk, out) || fx_int_iter(r, name, argc, argv, blk, out) ||
-         fx_str_iter(r, name, argc, blk, out);
+         fx_str_iter(r, name, argc, argv, blk, out);
 }
 
 /* ---- Proc ---- */
