@@ -21727,6 +21727,46 @@ static int dsend_call_args(NodeTable *nt, const int *lead, int nlead, const int 
   nt_node_set_arr(nt, args, "arguments", av, n);
   return args;
 }
+
+static int dsend_block_rest(const NodeTable *nt, int blk) {
+  int bp = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
+  int ps = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : bp;
+  return ps >= 0 && nt_ref(nt, ps, "rest") >= 0;
+}
+
+/* Does the send's receiver answer nm from a builtin at the send's count of arguments? The counts of the program's own
+   methods of the name are those of other receivers then: `def self.size(r)` of a module says nothing of a String's. */
+static int dsend_builtin_takes(Compiler *c, const DsendSite *st, const char *nm) {
+  int lo = 0, hi = -1;
+  if (st->obj_recv >= 0) return dsend_mixed_takes(c, st->id, st->obj_recv, nm, st->nrest);
+  /* (a builtin's loop may not take a block of `|x, *y|`, which the count left out) */
+  if (st->recv < 0 || dsend_block_rest(c->nt, st->sblk)) return 0;
+  TyKind rt = infer_type(c, st->recv);
+  /* (`any?(x) { }` of a box does not test that the value is a collection) */
+  if (ty_is_untyped(rt) && st->nrest && st->sblk >= 0 && comp_name_answered(c, nm, 1)) return 0;
+  if (ty_is_object(rt)) return dsend_mixed_takes(c, st->id, ty_object_class(rt), nm, st->nrest);
+  if (rt == TY_CLASS) {
+    int k = dsend_class_recv(c, st->id, st->recv);
+    if (k < 0 || call_target(c, st->id, k, nm, CT_CMETHOD, NULL) >= 0) return 0;
+  }
+  int row = st->sblk >= 0 ? builtin_name_arity_span(nm, 1, &lo, &hi) : builtin_recv_arity_span(nm, &lo, &hi);
+  return row && st->nrest >= lo && (hi < 0 || st->nrest <= hi);
+}
+
+/* May a method of the program's run the literal block of the send where it calls nm: `def self.b` where the receiver may
+   be a class, a top-level `def first`? One that reads no block leaves it out as the builtin does. */
+static int dsend_program_takes_block(Compiler *c, const DsendSite *st, const char *nm) {
+  TyKind rt = st->recv >= 0 ? infer_type(c, st->recv) : TY_UNKNOWN;
+  int cm = comp_name_answered(c, nm, 1), unreads = program_unreads_block(nm);
+  /* (a builtin's own method comes before a top-level def, as Object's is, so that one is for a class or an object) */
+  int self = st->recv < 0 || (ty_is_untyped(rt) && nt_kind(c->nt, st->recv) == NK_SelfNode);
+  int def = an_user_defines_method(c, nm), top = def && (self || rt == TY_CLASS || ty_is_object(rt));
+  int im = comp_name_answered(c, nm, 0);
+  if (!unreads && (im || top || (cm && (rt == TY_CLASS || ty_is_untyped(rt))))) return 1;
+  /* (a method_missing takes the block of a name its object lacks, but a boxed value's call with one runs a top-level def) */
+  return st->nmmk > 0 && (im || (!def && !is_object_method_name(nm) && !(cm && unreads)));
+}
+
 /* Build (or reuse) one candidate arm for `st->use[k]`. Returns 1 if an arm was
    added, 0 if skipped, -1 on node allocation OOM (stop building arms). */
 static int dsend_build_arm(Compiler *c, NodeTable *nt, const DsendSite *st, int k, int arg0,
@@ -21760,8 +21800,7 @@ static int dsend_build_arm(Compiler *c, NodeTable *nt, const DsendSite *st, int 
     }
   }
   else if (!record_ctor && st->splat_src < 0 && !st->rest_variadic && !st->builtin_recv && !st->sock_name &&
-           !(st->obj_recv >= 0 && dsend_mixed_takes(c, id, st->obj_recv, cn, st->nrest)) &&
-           dsend_arity_excludes_arm(c, st, cn) &&
+           dsend_arity_excludes_arm(c, st, cn) && !dsend_builtin_takes(c, st, cn) &&
            !(!sp_streq(nm, "public_send") && dsend_self_reaches_kernel(c, id, recv, cn, st->nrest))) {
     dsend_note_arity_miss(amiss, cn);
     return 0;
@@ -21840,10 +21879,11 @@ static int dsend_build_arm(Compiler *c, NodeTable *nt, const DsendSite *st, int 
     }
   }
 
-  int drop_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && !comp_name_answered(c, cn, 0) &&
+  int own = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && dsend_program_takes_block(c, st, cn);
+  int drop_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && !own &&
                  (builtin_read_ignores_block(cn) || is_ivar_reflection_name(cn));
   int drops = 0;   /* (a writer's arm, which takes no block) */
-  int kyield = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && !comp_name_answered(c, cn, 0) &&
+  int kyield = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && !own &&
                (sp_streq(cn, "tap") || sp_streq(cn, "then") || sp_streq(cn, "yield_self"));
   int arm_unused_blk = 0;
   if (sblk >= 0 && st->blk_by_name && !anh_has(&mm_blocks->with, cn)) {
@@ -78579,6 +78619,14 @@ int desugar_class_value_iters(Compiler *c) {
       /* (before the next receiver's copy takes its facts: they are held in the order of the nodes) */
       mm_copy_facts(c, nt->count);
       top = mm_if_call(nt, id, q, call, top, NULL);
+    }
+    /* (an arm of a runtime-name send is found by its dyn_name) */
+    if (nt_str(nt, id, "dyn_name")) {
+      const char *below = nt_str(nt, id, "dyn_arm_below");
+      nt_node_set_int(nt, top, "dyn_arm", nt_int(nt, id, "dyn_arm", 0));
+      nt_node_set_str(nt, top, "dyn_name", nt_str(nt, id, "dyn_name"));
+      if (nt_int(nt, id, "dyn_fwd", 0)) nt_node_set_int(nt, top, "dyn_fwd", nt_int(nt, id, "dyn_fwd", 0));
+      if (below) nt_node_set_str(nt, top, "dyn_arm_below", below);
     }
     an_replace_child(c, p, id, top);
     nt_node_set_int(nt, id, "cvi_split", 1);

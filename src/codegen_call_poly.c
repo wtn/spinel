@@ -421,7 +421,9 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      Preserve the block node until that staging point. */
   int block = nt_ref(nt, id, "block");
   int key_pass = row && row->kind == PBM_VALUES_AT && nt_kind(nt, block) == NK_BlockArgumentNode;
-  if (block >= 0 && !key_pass) row = NULL;
+  /* (nor is a block a bar to a reader that leaves it unused, `o.first { }`) */
+  int unread = block >= 0 && nt_kind(nt, block) == NK_BlockNode && builtin_read_ignores_block(name);
+  if (block >= 0 && !key_pass && !unread) row = NULL;
   /* sum(seed) on a container-read row: numeric-tower accumulation from the
      boxed seed (#3234). In a count's arm of a splatted call the dispatch
      has taken the values of the program's classes already. */
@@ -441,7 +443,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      count or as non_block below */
   if (emit_poly_queue_timeout(c, id, b, nt, name, recv, argc, argv, rt)) return 1;
   if (rt == TY_POLY && emit_builtin_op(c, id, recv, BOP_BOXED_FALLBACK, name, b)) return 1;
-  if (recv < 0 || rt != TY_POLY || (block >= 0 && !key_pass)) return 0;
+  if (recv < 0 || rt != TY_POLY || (block >= 0 && !key_pass && !unread)) return 0;
   /* a boxed Thread's priority, stop?, wakeup, run and its writers
      name=, report_on_exception= and priority= (sp_poly_thread_*), the
      receiver read first, where no class of the program has the method,

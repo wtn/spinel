@@ -7997,14 +7997,12 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
   buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", trecv, rb.p ? rb.p : "sp_box_nil()"); free(rb.p);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", trecv);
-  /* (a nil, Hash, Range or Enumerator receiver has no index or rindex, nor has an instance of a class
-     (a Struct, a Set) while no class of the program defines the name) */
-  char ucls[48] = "";
-  if (!an_user_defines_method(c, name)) snprintf(ucls, sizeof ucls, " || _t%d.cls_id >= 0", trecv);
+  /* (of the builtin values only an Array and a String have index and rindex, and an instance of a class
+     (a Struct, a Set) has none while no class of the program defines the name) */
+  const char *ucls = an_user_defines_method(c, name) ? "0" : "1";
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL || (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (sp_poly_is_hash_kind(_t%d.cls_id) || sp_poly_is_range_kind(_t%d.cls_id) || _t%d.cls_id == SP_BUILTIN_ENUMERATOR%s))) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));\n",
-             trecv, trecv, trecv, trecv, trecv, trecv,
-             ucls, name, trecv);
+  buf_printf(g_pre, "if (!sp_rbval_is_string(_t%d) && (_t%d.tag != SP_TAG_OBJ || (_t%d.v.p && (_t%d.cls_id >= 0 ? %s : !sp_poly_is_array_kind(_t%d.cls_id))))) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));\n",
+             trecv, trecv, trecv, trecv, ucls, trecv, name, trecv);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (sp_poly_is_user_obj(_t%d)) sp_raise_poly_nomethod(\"%s\", _t%d);\n", trecv, name, trecv);
   emit_indent(g_pre, g_indent);
