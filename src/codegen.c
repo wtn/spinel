@@ -32618,14 +32618,12 @@ static int cext_package_data(Compiler *c, int k) {
 
 static int cext_warn_redirect(Compiler *c) {
   HolderRef h;
-  return (holder_gvar(c, "VERBOSE", &h) && h.r.as_ty == TY_POLY) || holder_gvar(c, "stderr", &h);
+  return holder_gvar(c, "stderr", &h);
 }
 
 static void emit_cext_warn(Compiler *c, Buf *b) {
   HolderRef h;
   buf_puts(b, "static void _sp_cext_warn(const char *line) {\n");
-  if (holder_gvar(c, "VERBOSE", &h) && h.r.as_ty == TY_POLY)
-    buf_puts(b, "if (sp_poly_nil_p(gv_VERBOSE)) return;\n");
   if (std_stream_boxed(c, "$stderr")) {
     int sio = comp_core_class(c, CORE_STRINGIO);
     if (sio >= 0)
@@ -32636,6 +32634,25 @@ static void emit_cext_warn(Compiler *c, Buf *b) {
     buf_puts(b, "sp_upl_warn_write(line, gv_stderr);\n");
   else buf_puts(b, "sp_upl_warn_write(line, NULL);\n");
   buf_puts(b, "}\n");
+}
+
+static void emit_cext_verbose(Compiler *c, Buf *b) {
+  HolderRef h;
+  if (!holder_gvar(c, "VERBOSE", &h)) return;
+  buf_puts(b, "static int _sp_cext_verbose(void) { return ");
+  if (h.r.as_ty == TY_POLY) buf_puts(b, "sp_poly_nil_p(gv_VERBOSE) ? -1 : sp_poly_truthy(gv_VERBOSE)");
+  else if (h.r.as_ty == TY_BOOL) buf_puts(b, "gv_VERBOSE != 0");
+  else buf_puts(b, h.r.as_ty == TY_NIL ? "-1" : "1");
+  buf_puts(b, "; }\n");
+}
+
+/* ($__spinel_cext_own_warn is set where the definition runs: declare_warn_stubs) */
+static void emit_cext_own_warn(Compiler *c, Buf *b) {
+  HolderRef h;
+  if (!c->cext_own_warn || !holder_gvar(c, "__spinel_cext_own_warn", &h)) return;
+  buf_printf(b, "static int _sp_cext_own_warn(void) { return !%s ? 0 : ", h.r.as_ty == TY_POLY ? "sp_poly_truthy(gv___spinel_cext_own_warn)" : "gv___spinel_cext_own_warn");
+  if (c->cext_own_warn == 3 && holder_gvar(c, "__spinel_cext_own_one", &h)) buf_printf(b, "%s ? 1 : 2; }\n", h.r.as_ty == TY_POLY ? "sp_poly_truthy(gv___spinel_cext_own_one)" : "gv___spinel_cext_own_one");
+  else buf_printf(b, "%d; }\n", c->cext_own_warn);
 }
 
 static void emit_cext_runtime(Compiler *c, Buf *b) {
@@ -32735,6 +32752,9 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
     if (package_data) buf_puts(b, "sp_cext_package_data_fn = _sp_cext_package_data;\n");
     if (cext_warn_redirect(c))
       buf_puts(b, "sp_cext_warn_fn = _sp_cext_warn;\n");
+    HolderRef verbose;
+    if (holder_gvar(c, "VERBOSE", &verbose)) buf_puts(b, "sp_cext_verbose_fn = _sp_cext_verbose;\n");
+    if (c->cext_own_warn) buf_puts(b, "sp_cext_own_warn_fn = _sp_cext_own_warn;\n");
     emit_cext_to_int_routes(c, b);
     buf_puts(b, "}\n");
 }
@@ -33801,6 +33821,9 @@ static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
   if (c->n_cext_extensions) {
     buf_puts(b, "#include \"sp_cext.h\"\nstatic void _sp_cext_setup(void);\nstatic sp_RbVal _sp_cext_dispatch(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);\n");
     if (cext_warn_redirect(c)) buf_puts(b, "static void _sp_cext_warn(const char *);\n");
+    HolderRef verbose;
+    if (holder_gvar(c, "VERBOSE", &verbose)) buf_puts(b, "static int _sp_cext_verbose(void);\n");
+    if (c->cext_own_warn) buf_puts(b, "static int _sp_cext_own_warn(void);\n");
     for (int x = 0; x < c->n_cext_extensions; x++) {
       CextExtension *ext = &c->cext_extensions[x];
       buf_printf(b, "extern void %s(void);\nstatic VALUE (*_sp_cext_fns_%d[%d])(ANYARGS);\n"
@@ -33897,6 +33920,8 @@ static void emit_program_declarations(Compiler *c, Buf *b) {
   emit_exc_subclass_table(c, b);
   emit_global_marker(c, b, &marks);
   if (c->n_cext_extensions && cext_warn_redirect(c)) emit_cext_warn(c, b);
+  if (c->n_cext_extensions) emit_cext_verbose(c, b);
+  if (c->n_cext_extensions) emit_cext_own_warn(c, b);
   free(marks.p);
 
   prepare_program_hooks(c);

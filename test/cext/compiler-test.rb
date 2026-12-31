@@ -180,6 +180,13 @@ cruby_oracle('categories') do |tmp, _|
   raise "unexpected category warnings: #{warnings}" unless status.success? && warnings == expected
 end
 cruby_oracle('warnio')
+cruby_oracle('ownwarn')
+cruby_oracle('ownwarn', program: 'ownwarn_message')
+cruby_oracle('ownwarn', program: 'verbwarn')
+cruby_oracle('ownwarn', program: 'ownwarn_condition')
+cruby_oracle('ownwarn', program: 'ownwarn_later')
+cruby_oracle('ownwarn', program: 'ownwarn_value')
+cruby_oracle('ownwarn', program: 'ownwarn_two')
 cruby_oracle('hidden_ivars')
 cruby_oracle('errraise')
 cruby_oracle('attrget')

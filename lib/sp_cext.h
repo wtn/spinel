@@ -128,6 +128,12 @@ void sp_cext_exceptions_init(void);
 /* Installed by the future compiler bridge for exception classes carrying
  * Ruby ivars. It must allocate the complete generated struct and scan it. */
 extern void (*sp_cext_warn_fn)(const char *);
+/* $VERBOSE of the program: -1 for nil, 0 for false, 1 for another value; NULL where nothing assigns it */
+extern int (*sp_cext_verbose_fn)(void);
+/* the program's own Warning.warn, which declare_warn_stubs (analyze_cext.c) gives stubs: 0 until its definition has run,
+   then 1 where it takes the message only, 2 where it takes category: too; NULL in a program without one */
+extern int (*sp_cext_own_warn_fn)(void);
+VALUE sp_cext_run_stub(const char *code, int argc, const VALUE *argv);
 extern sp_RbVal (*sp_cext_exception_new_fn)(const char *, const char *);
 
 
