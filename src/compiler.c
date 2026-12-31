@@ -8336,15 +8336,31 @@ int comp_kind_next(const Compiler *c, int id) {
    version of the table and again when the table grows: BGS_OWN for the
    program's own gets, BGS_LAST for its $_, BGS_BLANK for a BasicObject
    named. A call that is Kernel's whatever self is (`Kernel.gets`, its
-   receiver dropped: kernel_recv) is asked for $_ alone. */
-enum { BGS_OWN = 1, BGS_BLANK = 2, BGS_LAST = 4 };
+   receiver dropped: kernel_recv) is asked for $_ alone.
+   A `def gets` standing in a class's body is BGS_CLASS alone: it is the
+   program's only where the call's self may be of that class
+   (bare_gets_self_clear). BGS_EVAL: a block may run with another self. */
+enum { BGS_OWN = 1, BGS_BLANK = 2, BGS_LAST = 4, BGS_CLASS = 8, BGS_EVAL = 16 };
+/* Is DefNode `def` a statement of a class's body? */
+static int bare_gets_def_in_class(Compiler *c, const NodeTable *nt, int def) {
+  const int *par = comp_parent_map(c);
+  int st = par[def], cls = st >= 0 ? par[st] : -1;
+  return nt_ref(nt, def, "receiver") < 0 && cls >= 0 &&
+         nt_kind(nt, st) == NK_StatementsNode && nt_kind(nt, cls) == NK_ClassNode;
+}
 static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
   int found = 0;
   for (int i = 0; i < nt->count; i++) {
     NodeKind ty_k = nt_kind(nt, i);
     if (ty_k == NK_NONE) continue;
     const char *v = NULL;
-    if (ty_k == NK_DefNode) v = nt_str(nt, i, "name");
+    if (ty_k == NK_DefNode) {
+      v = nt_str(nt, i, "name");
+      if (v && sp_streq(v, "gets") && bare_gets_def_in_class((Compiler *)c, nt, i)) {
+        found |= BGS_CLASS;
+        continue;
+      }
+    }
     else if (ty_k == NK_SymbolNode) {
       /* (not the literal a retargeted send's name was: the call names it now, desugar_public_send_recv) */
       if (nt_int(nt, i, "send_named", 0)) continue;
@@ -8372,6 +8388,8 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
          Regexp reads it as `$_` does (desugar_gets_sets_lastline) */
       if (cn && sp_streq(cn, "print") && splats_only && ac > 0) found |= BGS_LAST;
       if (cn && sp_streq(cn, "~") && ac == 0 && nt_ref(nt, i, "receiver") < 0) found |= BGS_LAST;
+      if (cn && (!strncmp(cn, "instance_e", 10) || !strncmp(cn, "class_e", 7) ||
+                 !strncmp(cn, "module_e", 8) || !strncmp(cn, "define_", 7))) found |= BGS_EVAL;
     }
     if (v && sp_streq(v, "gets")) found |= BGS_OWN;
     if (v && sp_streq(v, "print")) found |= BGS_LAST;
@@ -8391,6 +8409,84 @@ static int bare_gets_facts(Compiler *c) {
   cc->bare_gets.settled = g_scopes_settled;
   return cc->bare_gets.ans;
 }
+/* Is self main at each run of top-level def `m`, which holds node `id`? The
+   def stands in the program's own statements and is private: nothing makes
+   it public, the language calls no hook of its name, and no call reaches it
+   through a receiver or by a name made at run time. */
+static int bare_gets_top_def_private(Compiler *c, int id, const char *m) {
+  static const char *const hooks[] = {
+    "initialize", "initialize_copy", "initialize_dup", "initialize_clone", "method_missing", "respond_to_missing?",
+    "respond_to?", "inspect", "to_s", "to_str", "to_a", "to_ary", "to_h", "to_hash", "to_proc", "to_i", "to_int",
+    "to_path", "coerce", "each", "hash", "call", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int def = id;
+  while (def >= 0 && nt_kind(nt, def) != NK_DefNode) def = par[def];
+  if (def < 0 || nt_ref(nt, def, "receiver") >= 0) return 0;
+  int st = par[def];
+  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || par[st] < 0 || nt_kind(nt, par[st]) != NK_ProgramNode) return 0;
+  if (!isalpha((unsigned char)m[0]) && m[0] != '_') return 0;   /* (an operator) */
+  if (m[strlen(m) - 1] == '=') return 0;
+  for (int i = 0; hooks[i]; i++)
+    if (sp_streq(m, hooks[i])) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, i) {
+    const char *cn = nt_str(nt, i, "name");
+    if (!cn) continue;
+    int argc; const int *argv = nt_call_args(nt, i, &argc);
+    if (sp_streq(cn, m) && nt_ref(nt, i, "receiver") >= 0) return 0;
+    int named = sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send") ||
+                sp_streq(cn, "method") || sp_streq(cn, "public_method") || sp_streq(cn, "instance_method");
+    if (sp_streq(cn, "public") && (argc == 0 || argv[0] == def)) return 0;
+    if ((named || sp_streq(cn, "public")) && argc > 0 &&
+        nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode && nt_kind(nt, argv[0]) != NK_DefNode)
+      return 0;
+  }
+  return 1;
+}
+/* Is self at node `id` never an object whose class answers gets, where the
+   program's only gets are defs in class bodies? At the top level it is main.
+   In a class's method, that class may be neither above nor below one with a
+   gets; a module's method may run in any. A top-level def must be private
+   (bare_gets_top_def_private) and is asked at each call of its name. */
+static int bare_gets_self_clear(Compiler *c, int id, int facts, int depth) {
+  const NodeTable *nt = c->nt;
+  Scope *s = comp_scope_of(c, id);
+  if (!s || depth > 3) return 0;
+  if (facts & BGS_EVAL) {
+    const int *par = comp_parent_map(c);
+    for (int a = par[id]; a >= 0; a = par[a])
+      if (nt_kind(nt, a) == NK_BlockNode || nt_kind(nt, a) == NK_LambdaNode) return 0;
+  }
+  /* (a top-level def that a class calls is filed as Object's) */
+  int k = s->class_id;
+  if (k == c->toplevel_class || (k >= 0 && k == comp_core_class(c, CORE_OBJECT))) k = -1;
+  const char *m = k < 0 && s != &c->scopes[0] ? s->name : NULL;
+  if (k >= 0 && comp_class_is_module(c, &c->classes[k])) return 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    int r = c->scopes[i].class_id;
+    const char *n = c->scopes[i].name;
+    if (r < 0 || !n) continue;
+    if (m && &c->scopes[i] != s && sp_streq(n, m)) return 0;   /* (a super may reach the def) */
+    if (!sp_streq(n, "gets") || c->scopes[i].is_cmethod) continue;
+    if (class_is_builtin_reopen(c, r)) return 0;
+    for (int x = r; x >= 0 && k >= 0; x = c->classes[x].parent) if (x == k) return 0;
+    for (int x = k; x >= 0; x = c->classes[x].parent) if (x == r) return 0;
+  }
+  if (!m) return 1;
+  if (!bare_gets_top_def_private(c, id, m)) return 0;
+  for (int i = 0; i < nt->count; i++) {
+    NodeKind ty_k = nt_kind(nt, i);
+    if (ty_k == NK_SymbolNode || ty_k == NK_StringNode) {
+      const char *v = nt_str(nt, i, ty_k == NK_SymbolNode ? "value" : "content");
+      if (v && (sp_streq(v, m) || sp_streq(v, "public"))) return 0;
+    }
+    else if (ty_k == NK_CallNode) {
+      const char *cn = nt_str(nt, i, "name");
+      if (cn && sp_streq(cn, m) && comp_scope_of(c, i) != s && !bare_gets_self_clear(c, i, facts, depth + 1)) return 0;
+    }
+  }
+  return 1;
+}
 /* Does the program read $_ as bare_gets_scan asks, so that no gets of
    Kernel's is compiled in it? */
 int comp_gets_reads_last(Compiler *c) { return (bare_gets_facts(c) & BGS_LAST) != 0; }
@@ -8398,7 +8494,8 @@ int comp_bare_gets_is_argf(Compiler *c, int id, int kernel_self) {
   int facts = bare_gets_facts(c);
   if (facts & BGS_LAST) return 0;
   if (nt_ref(c->nt, id, "receiver") < 0 && nt_int(c->nt, id, "kernel_recv", 0)) return 1;
-  return !(facts & BGS_OWN) && (kernel_self || !(facts & BGS_BLANK));
+  if ((facts & BGS_OWN) || (!kernel_self && (facts & BGS_BLANK))) return 0;
+  return !(facts & BGS_CLASS) || bare_gets_self_clear(c, id, facts, 0);
 }
 
 static int comp_method_index_direct(Compiler *c, const char *name);
