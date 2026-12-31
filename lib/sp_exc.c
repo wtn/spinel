@@ -138,6 +138,7 @@ static const char *const SP_EXC_HIER[][2] = {
      let it through, as sp_exc_is_standard_error already said */
   {"LoadError",             "ScriptError"},
   {"RegexpError",           "StandardError"},
+  {"Regexp::TimeoutError",  "RegexpError"},
   {"StringScanner::Error",  "StandardError"},
   /* the json package raises these by name; NestingError is what a document
      too deep to serialize raises, and `rescue JSON::ParserError` catches it

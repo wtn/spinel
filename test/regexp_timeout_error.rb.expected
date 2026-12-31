@@ -1,0 +1,17 @@
+Regexp::TimeoutError
+"Regexp::TimeoutError"
+RegexpError
+[Regexp::TimeoutError, RegexpError, StandardError, Exception]
+[SlowMatch, Regexp::TimeoutError, RegexpError]
+Regexp::TimeoutError
+"constant"
+#<Regexp::TimeoutError: Regexp::TimeoutError>
+#<Regexp::TimeoutError: m>
+nil
+[Regexp::TimeoutError, "Regexp::TimeoutError"]
+[Regexp::TimeoutError, "limit"]
+[SlowMatch, "slow"]
+#<SlowMatch: sub>
+/a/
+2
+true

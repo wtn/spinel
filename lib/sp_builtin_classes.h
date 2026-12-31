@@ -116,6 +116,7 @@
   X(GC, "GC", 0, BC_CLASS | BC_MODULE | BC_SG_BOOT) \
   X(IO_EAGAINWAITREADABLE, "IO::EAGAINWaitReadable", 0, BC_EXCEPTION) \
   X(IO_TIMEOUTERROR, "IO::TimeoutError", 0, BC_EXCEPTION) \
+  X(REGEXP_TIMEOUTERROR, "Regexp::TimeoutError", 0, BC_EXCEPTION) \
   /* the socket library's: lib/sp_exc.c gives them their parents, so \
      `rescue SocketError` catches a failed lookup's Socket::ResolutionError */ \
   X(SOCKETERROR, "SocketError", 0, BC_EXCEPTION) \
