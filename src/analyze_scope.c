@@ -9953,10 +9953,12 @@ static int alias_copy_source(Compiler *c, const ElabEntry *e) {
      each spelling has its own __callee__ and the same def_node. */
   int saved = maybe || (q == e->cls && elab_reads_super_method(c) &&
               alias_def_after(c, q, t, e->node, e->sg) >= 0);
-  /* (the class's own def is bound by name, but for initialize, and for an alias that takes the original's visibility
+  /* (the class's own def is bound by name, but for an alias of or as initialize, which `new` calls by that name,
+     and for an alias that takes the original's visibility
      as the run has it where the alias runs (elab_alias_vis_runtime): a method of its own, whose visibility is its
      own cell's) */
   if (q < 0 || si <= 0 || (q == e->cls && !saved && !scope_is_initialize(&c->scopes[si]) &&
+                           (e->sg || !sp_streq(e->name, "initialize")) &&
                            (e->sg || !elab_alias_vis_runtime(c, e->cls, e->name, e->node))) ||
       c->scopes[si].class_id != q || c->scopes[si].def_node != d->node) return -1;
   /* the side the alias names: a class method of the ancestor's own, or on the class side an instance method of a
@@ -10207,6 +10209,21 @@ static int alias_string_reader_scope(Compiler *c, const ElabEntry *e) {
   return 1;
 }
 
+/* The super of di, the copy an alias in class cls made of def src ahead of the prepends: that of the def's method in the
+   class's ancestry, a prepend's copy of it first (no alias's copy), else a mixin's or the owner's own */
+static void alias_copy_super(Compiler *c, int cls, int src, int di) {
+  int dn = c->scopes[src].def_node, hold = -1;
+  for (int k = cls; k >= 0 && hold < 0; k = c->classes[k].parent)
+    for (int s = c->nscopes - 1; s >= 0 && hold < 0; s--) {
+      const Scope *m = &c->scopes[s];
+      if (s != di && m->def_node == dn && m->class_id == k && m->shadow == SHADOW_PREP && !m->is_cmethod && !m->alias_of) hold = s;
+    }
+  if (hold < 0) hold = comp_method_version(c, cls, c->scopes[src].name, 0, dn, NULL);
+  c->scopes[di].super_of = (hold >= 0 && hold != di ? hold : src) + 1;
+  comp_touch_scope(di);
+  if (scope_is_initialize(&c->scopes[src])) alias_init_super_values(c, di);
+}
+
 /* An alias of an ancestor class's def, or of an initialize, the class's own
    too (alias_copy_source, which register_aliases asks before any method is
    made and keeps on the alias as alias_copy_src), is a method of the
@@ -10226,8 +10243,10 @@ static int alias_string_reader_scope(Compiler *c, const ElabEntry *e) {
    module's table, which an include copies, so the modules' go first
    (modules), before the includes; the copy of a module's method has no
    ancestry yet for a super to start from, and its alias is bound by
-   name. */
-void register_alias_methods(Compiler *c, int modules) {
+   name. An instance alias is made before the prepends (early), whose copies
+   stand in front of it as they do of a def; the super of one of another
+   class's or a module's def is bound after them (alias_copy_super). */
+void register_alias_methods(Compiler *c, int modules, int early) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   int n = 0;
   ElabEntry *a = elab_entries(c, 1u << LR_ALIAS | 1u << LR_READER | 1u << LR_WRITER, &n);
@@ -10238,6 +10257,9 @@ void register_alias_methods(Compiler *c, int modules) {
   int copied = 0;
   int string_cls = modules ? -1 : comp_core_class(c, CORE_STRING);
   for (int i = 0; i < n; i++) {
+    int first = src[i] >= 0 && !a[i].sg, made = first && !early && !modules ? (int)nt_int(c->nt, a[i].node, "alias_copy_made", 0) - 1 : -1;
+    if (made >= 0) alias_copy_super(c, a[i].cls, src[i], made);
+    if (!modules && first != early) continue;
     if (string_cls >= 0 && a[i].cls == string_cls && !a[i].sg && a[i].kind == LR_ALIAS &&
         a[i].target && alias_string_reader_scope(c, &a[i])) {
       copied = 1;
@@ -10273,7 +10295,8 @@ void register_alias_methods(Compiler *c, int modules) {
     }
     int di = scope_copy_to_class(c, src[i], a[i].cls, a[i].name, a[i].sg);
     c->scopes[di].alias_of = sp_xstrdup(comp_scope_user_name(&c->scopes[src[i]]));
-    if (calls_super) {
+    if (calls_super && early) nt_node_set_int((NodeTable *)c->nt, a[i].node, "alias_copy_made", di + 1);
+    else if (calls_super) {
       /* the def's method in the class's ancestry: a prepend's copy of it,
          else a mixin's or the owner's own */
       /* a class method whose super reaches a module the class extends, behind a later def of its name: the plan finds
@@ -10292,7 +10315,7 @@ void register_alias_methods(Compiler *c, int modules) {
     elab_attr_scope(c, &a[i], di);
     copied = 1;
   }
-  if (!modules) {
+  if (!modules && !early) {
     int nb = 0;
     ElabEntry *b = elab_body_aliases(c, &nb);
     for (int i = 0; i < nb; i++) {
