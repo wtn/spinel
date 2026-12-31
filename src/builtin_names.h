@@ -197,6 +197,7 @@ int kernel_fn_few_refuses(const char *name, int argc, char *exp, size_t n);
 int builtin_super_cmethod_known(const char *cls, const char *name);
 void builtin_cmethod_each(const char *cls, void (*fn)(void *, const char *), void *ud);
 int builtin_io_method_known(const char *m);
+int io_answers_ahead_of_kernel(const char *m);
 int builtin_stat_method_known(const char *m);
 const SpAritySpec *builtin_arity_spec_find(const char *cls, const char *name, int cside, int every_lib);
 int builtin_arity_spec_row(const char *cls, const char *name, int cside,

@@ -12375,7 +12375,7 @@ static void fiber_collect_captures(FiberCtx *F, NameSet *fib_locals, NameSet *fi
   ScopeAbi e_abi = encl ? repr_scope_abi(c, (int)(encl - c->scopes)) : (ScopeAbi){0};
   if (e_abi.takes_self && uses_self) {
     F->cap_self = 1;
-    F->cap_self_class = c->classes[encl->class_id].c_name;
+    F->cap_self_class = io_family_class(c, encl->class_id) ? "File" : c->classes[encl->class_id].c_name;
     F->self_boxed = e_abi.self_kind == SA_SELF_BOXED;
     F->self_is_value = c->classes[encl->class_id].is_value_type;
     F->self_is_ptr = e_abi.self_kind != SA_SELF_VOBJ;
@@ -14222,7 +14222,8 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
   }
   int rself_boxed = rself_src.p && (from_boxed || own_proc || (g_cg.self.self && text_names_ident(rself_src.p, g_cg.self.self)));
   /* (a reopened exception class has no struct of its own: its methods take the sp_Exception) */
-  const char *self_cls = !cap_self ? NULL : class_is_exc_reopen(c, scls) ? "Exception" : c->classes[scls].c_name;
+  const char *self_cls = !cap_self ? NULL : class_is_exc_reopen(c, scls) ? "Exception" :
+                         io_family_class(c, scls) ? "File" : c->classes[scls].c_name;
   /* a reopened Integer's, Float's, Symbol's or true/false/nil's self is a
      scalar (emit_method_signature): captured by value, with nothing to mark */
   const char *self_sc = NULL;

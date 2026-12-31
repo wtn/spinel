@@ -15011,6 +15011,37 @@ int cplan_word_runs_on_main(Compiler *c, int id) {
   return 1;
 }
 int cplan_block_self_call(Compiler *c, int id) { return ct_block_self_call(c, id); }
+/* Does the program give an instance_eval, a class_eval or a define_method a Proc for its block? */
+static int ct_procs_change_self(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = call_sent_name(nt, id, NULL);
+    int def = nm && (is_define_method_name(nm) || is_define_singleton_method_name(nm)), ac = 0;
+    if (!nm || (!def && !is_eval_exec_family(nm))) continue;
+    nt_call_args(nt, id, &ac);
+    if (nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode || (def && ac > 1)) return 1;
+  }
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_block_moves_self(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents_pin(nt);
+  int moved = 0;
+  /* (an instance_eval or a class_eval spliced in line) */
+  for (int p = id; p >= 0 && !moved && !nt_is_scope_owner_kind(nt_kind(nt, p)); p = par[p])
+    moved = nt_int(nt, p, "ie_statement", 0) || (nt_kind(nt, p) == NK_ParenthesesNode && nt_pass_flag(nt, p, NT_PF_SELF_REBOUND));
+  nt_parents_unpin(nt);
+  for (int q = ct_block_self_call(c, id); q >= 0 && !moved; q = ct_block_self_call(c, q)) {
+    const char *nm = nt_kind(nt, q) == NK_CallNode ? call_sent_name(nt, q, NULL) : NULL;
+    int rv = nm ? nt_ref(nt, q, "receiver") : -1;
+    const char *rn = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL;
+    if (nm && is_block_self_call(rn, nm))
+      moved = (!is_instance_eval_family(nm) && !is_define_method_name(nm)) || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode);
+    else moved = ct_procs_change_self(c);
+  }
+  return moved;
+}
 /* Is call id written in an instance method of a class, outside any block whose self another object may be: its self
    is an instance of the class or of one below it? */
 static int ct_self_of_method(Compiler *c, int id, const Scope *s) {

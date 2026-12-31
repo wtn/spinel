@@ -282,6 +282,10 @@ int cplan_runs_on_main(Compiler *c, int id);
    self than the code around it (an instance_eval, a define_method, a block a
    method of the program's may hand on), or -1 */
 int cplan_block_self_call(Compiler *c, int id);
+/* May call id run with another self than its method's: in a block an instance_eval on another object, a class_eval or a
+   class builder runs, or one kept as a Proc or given to a method of the program's in a program that hands such a block
+   on to an instance_eval or a define_method? */
+int cplan_block_moves_self(Compiler *c, int id);
 /* The step of main's chain (EMC_*, elab_main_chain_at) a self-call of name at call id meets, at its point or over the
    window it may run in; EMC_NONE for none of the program's, EMC_STOP where an undef stops the lookup (no method answers,
    nor the core's); -1 where the record cannot say or the answer moves with

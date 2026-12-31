@@ -3339,6 +3339,13 @@ int builtin_class_arity_spec_blk(const char *cls, const char *m, int *min, int *
   *min = r->blk_min; *max = r->blk_max; *lo_exp = r->blk_lo_exp; *hi_exp = r->blk_hi_exp;
   return r->blk_max >= 0;
 }
+/* Is `m` one of Kernel's functions IO has a public method of its own for? On an IO a bare call runs IO's: `gets` reads
+   self, `puts` writes to it. */
+int io_answers_ahead_of_kernel(const char *m) {
+  static const char *const names[] = { "puts", "print", "printf", "putc", "gets", "readline", "readlines", NULL };
+  for (int i = 0; m && names[i]; i++) if (sp_streq(m, names[i])) return 1;
+  return 0;
+}
 /* Is `m` a method the builtin File (IO and its Enumerable included) has? */
 int builtin_io_method_known(const char *m) {
   if (!m) return 0;

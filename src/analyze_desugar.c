@@ -8599,7 +8599,8 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
    (an unknown name, or one whose argument types have not settled yet) takes
    the receiver away again for this round. A name the reopen or the program's
    top level defines is left alone, as is a Kernel function -- `puts` inside
-   a Range method is Kernel#puts, not a method the Range answers. */
+   a Range method is Kernel#puts, not a method the Range answers. In an IO or
+   a File it is IO#puts, which writes to self. */
 static int reopen_kernel_name(const char *nm) {
   /* Kernel FUNCTIONS: a bare `puts` is Kernel#puts whatever self is. A
      method every object answers on itself (respond_to?, nil?, to_s, dup,
@@ -8622,11 +8623,13 @@ int desugar_reopen_implicit_self(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     /* (a call the compiler made, a reason row of the method_missing split's among them, reaches no method of self's:
        its row answers it) */
-    if (!nm || reopen_kernel_name(nm) || is_codegen_intrinsic_name(nm) || cplan_builtin_call(c, id)) continue;
+    if (!nm || (reopen_kernel_name(nm) && !io_answers_ahead_of_kernel(nm)) || is_codegen_intrinsic_name(nm) || cplan_builtin_call(c, id)) continue;
     if (id >= c->node_cap) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc || !sc->name || sc->is_cmethod || sc->class_id < 0 || sc->class_id >= c->nclasses) continue;
     const char *cn = c->classes[sc->class_id].name;
+    int io_own = io_family_class(c, sc->class_id) && io_bare_call_is_own(c, id, nm) && !cplan_block_moves_self(c, id);
+    if (reopen_kernel_name(nm) && !io_own) continue;
     /* Object / Numeric: self is a boxed value of ANY class, so even the
        reopen's own name goes through self -- `present?` inside
        Object#presence reaches String#present? for a String, as Ruby's bare
@@ -8637,7 +8640,7 @@ int desugar_reopen_implicit_self(Compiler *c) {
                  io_family_class(c, sc->class_id) || sp_streq(cn, "Class") ||
                  sp_streq(cn, "Array") || sp_streq(cn, "Hash"))) continue;
     if (!boxed_any && call_target(c, id, sc->class_id, nm, 0, NULL) >= 0) continue;   /* the reopen's own */
-    if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;                            /* a top-level def */
+    if (!io_own && call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;                 /* a top-level def */
     /* the `self` a call was tried on is kept on the call and tried again the
        next round: a new one each round grew the program every round, and
        later passes waiting for the types to hold still saw them move
@@ -72576,6 +72579,7 @@ int desugar_self_kernel_call(Compiler *c) {
     /* (a Kernel function, or a top-level def of the program: Object's private methods, which a bare call and a
        `self.` call reach alike; not a setter or an operator, whose form is its own; only the written `self.`, which the parser marks to
        ignore visibility: `(self).m` is a call on another receiver) */
+    if (io_answers_ahead_of_kernel(nm) && infer_type(c, r) == TY_IO) continue;   /* (IO's own, on that self) */
     int kfn = is_kernel_module_function(nm);
     int top = is_identifier_method_name(nm) && nt_ignore_visibility(nt, id) && !nt_send_blind(nt, id) &&
               call_target(c, id, -1, nm, CT_TOP, NULL) >= 0;
