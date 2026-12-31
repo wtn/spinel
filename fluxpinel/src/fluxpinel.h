@@ -712,6 +712,7 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                           sp_RbVal *out);
 static int fx_array_hash(sp_RbVal r, const char *name, int argc, sp_RbVal *out);
+static void fx_zip_elements(sp_RbVal a, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out);
 static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
@@ -940,6 +941,9 @@ static int fx_slice_enum(sp_RbVal recv, const char *name, int argc, sp_RbVal *ar
                          sp_RbVal *out);
 static int fx_is_slice_enum(sp_RbVal r);
 static int fx_slice_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
+static int fx_gen_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
+static int fx_enum_slices(sp_RbVal r);
+static int fx_enum_no_size(sp_RbVal r);
 static int fx_reenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
 static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv);
 static sp_RbVal fx_slice_collect_step(void *ctx, int argc, sp_RbVal *argv);
