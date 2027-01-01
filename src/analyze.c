@@ -37284,6 +37284,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_kernel_kwsplat", desugar_kernel_kwsplat(c));   /* p(*r, **k) -> p(*[*r, **k]) */
   AN_STEP_V("desugar_kernel_name_ahead", desugar_kernel_name_ahead(c));   /* def m = p(1); m; def p(x) -> def m = ($set ? p(1) : Kernel.p(1)) */
   AN_STEP_V("desugar_kernel_mixins", desugar_kernel_mixins(c));   /* module Kernel; prepend N; end -> + class ::Object; include N; end */
+  AN_STEP_V("desugar_builtin_ancestor_defs", desugar_builtin_ancestor_defs(c));   /* class Numeric; def m; end; class Integer; def m; end -> + module N; def m; end; class Integer; include N; end */
   AN_STEP_V("desugar_object_hook_builtins", desugar_object_hook_builtins(c));   /* class Object; def method_missing -> + class Integer; end; class String; end ... */
   AN_STEP_V("desugar_object_kernel_def_supers", desugar_object_kernel_def_supers(c));   /* class Object; def puts(*a) = super(*a) -> Kernel.puts(*a) */
   AN_STEP_V("desugar_object_definers", desugar_object_definers(c));   /* define_singleton_method(:m) { } on an object's self -> raise where it runs */

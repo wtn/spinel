@@ -61211,6 +61211,202 @@ static void undef_beside(NodeTable *nt, int list, int at, int after, int st) {
   while (i < n && b[i] != at) i++;
   if (i < n) nt_arr_insert(nt, list, "body", i + (after != 0), st);
 }
+/* The name of the module that holds, for builtin class cls, the methods its reopened ancestor up shares with it */
+void up_module_name(char *out, size_t cap, const char *up, const char *cls) { snprintf(out, cap, "Spinel__%s__%s", up, cls); }
+typedef struct { int node, root; const char *name; } UpOpen;
+static int up_is_ancestor(const char *n) {
+  return n && (sp_streq(n, "Numeric") || sp_streq(n, "Comparable") || sp_streq(n, "Enumerable") || is_builtin_exception_name(n));
+}
+static const int *up_body(const NodeTable *nt, int k, int *n) {
+  int b = nt_ref(nt, k, "body");
+  *n = 0;
+  return b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", n) : NULL;
+}
+static int up_inst_def(const NodeTable *nt, int d) { return nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0; }
+/* Does the subtree at n hold a class variable (sup 0), or a super (sup 1)? */
+static int up_holds(const NodeTable *nt, int n, int sup) {
+  int ch;
+  const char *ty = nt_type(nt, n);
+  if (ty && (sup ? sp_streq(ty, "SuperNode") || sp_streq(ty, "ForwardingSuperNode") : !strncmp(ty, "ClassVariable", 13))) return 1;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (up_holds(nt, ch, sup)) return 1;
+  return 0;
+}
+/* Does each place that opens or changes ancestor up, of the nodes below end, stand in the collected openings, each body
+   holding defs alone? */
+static int up_plain(const NodeTable *nt, const UpOpen *o, int no, const char *up, int end) {
+  int seen = 0, all = 0, bn;
+  for (int i = 0; i < no; i++) {
+    if (!sp_streq(o[i].name, up)) continue;
+    seen++;
+    const int *b = up_body(nt, o[i].node, &bn);
+    if (!b && nt_ref(nt, o[i].node, "body") >= 0) return 0;
+    for (int j = 0; j < bn; j++) if (nt_kind(nt, b[j]) != NK_DefNode || up_holds(nt, b[j], 0)) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) all += k < end && sp_streq(nt_str(nt, nt_ref(nt, k, "constant_path"), "name"), up);
+  NT_FOREACH_KIND(nt, NK_ModuleNode, k) all += k < end && sp_streq(nt_str(nt, nt_ref(nt, k, "constant_path"), "name"), up);
+  if (!seen || all != seen) return 0;
+  static const char *const reads[] = { "new", "exception", "===", "==", "name", "to_s", "inspect", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver");
+    if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && sp_streq(nt_str(nt, r, "name"), up) && !str_in(nt_str(nt, id, "name"), reads)) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, k) if (sp_streq(nt_str(nt, nt_ref(nt, k, "expression"), "name"), up)) return 0;
+  return 1;
+}
+/* Does the program ask which module holds a method, or take one away? */
+static int up_reflects(const NodeTable *nt) {
+  static const char *const names[] = {
+    "ancestors", "included_modules", "include?", "owner", "instance_method", "public_instance_method", "instance_methods",
+    "public_instance_methods", "private_instance_methods", "method", "public_method", "methods", "public_methods", "singleton_method",
+    "super_method", "unbind", "remove_method", "undef_method", "method_defined?", "public_method_defined?", "instance_eval", "class_eval",
+    "module_eval", "class_exec", "module_exec", "eval", "constants", "each_object", "const_get", "define_method", "alias_method", "refine",
+    "method_added", "respond_to?", "nesting", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (str_in(nt_str(nt, id, "name"), names)) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (str_in(nt_str(nt, y, "value"), names)) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, s) if (str_in(nt_str(nt, s, "content"), names)) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (str_in(nt_str(nt, d, "name"), names)) return 1;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) return 1;
+  return 0;
+}
+/* Does the subtree at n call nm on self? */
+static int up_calls(const NodeTable *nt, int n, const char *nm) {
+  int ch;
+  if (nt_kind(nt, n) == NK_CallNode && sp_streq(nt_str(nt, n, "name"), nm)) {
+    int r = nt_ref(nt, n, "receiver");
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) return 1;
+  }
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (up_calls(nt, ch, nm)) return 1;
+  return 0;
+}
+/* Does a reopened exception class call nm on self, or its def of nm a method an exception class defines? Such a call does
+   not reach the entry over a class's versions. */
+static int up_exc_self_calls(const NodeTable *nt, const UpOpen *o, int no, const char *nm) {
+  int bn, en;
+  for (int i = 0; i < no; i++) {
+    if (!is_builtin_exception_name(o[i].name)) continue;
+    if (up_calls(nt, o[i].node, nm)) return 1;
+    const int *b = up_body(nt, o[i].node, &bn);
+    for (int j = 0; j < bn; j++) {
+      if (!up_inst_def(nt, b[j]) || !sp_streq(nt_str(nt, b[j], "name"), nm)) continue;
+      for (int k = 0; k < no; k++) {
+        const int *e = is_builtin_exception_name(o[k].name) ? up_body(nt, o[k].node, &en) : NULL;
+        for (int q = 0; e && q < en; q++) if (up_inst_def(nt, e[q]) && up_calls(nt, b[j], nt_str(nt, e[q], "name"))) return 1;
+      }
+    }
+  }
+  return 0;
+}
+/* Does an ancestor's def of nm call a method on self that an ancestor and the top level both define? In the copy, the
+   top level's would answer it. */
+static int up_helper_hidden(Compiler *c, const UpOpen *o, int no, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int bn, n;
+  for (int r = 0; r < nt_nroots(nt); r++) {
+    int top = prog_root_stmts(c, r);
+    const int *st = top >= 0 ? nt_arr(nt, top, "body", &n) : NULL;
+    for (int i = 0; st && i < n; i++) {
+      if (!up_inst_def(nt, st[i])) continue;
+      const char *h = nt_str(nt, st[i], "name");
+      int held = 0, calls = 0;
+      for (int k = 0; k < no; k++) {
+        const int *b = up_body(nt, o[k].node, &bn);
+        for (int j = 0; j < bn; j++) {
+          if (!up_inst_def(nt, b[j]) || !up_is_ancestor(o[k].name)) continue;
+          held |= sp_streq(nt_str(nt, b[j], "name"), h);
+          calls |= sp_streq(nt_str(nt, b[j], "name"), nm) && up_calls(nt, b[j], h);
+        }
+      }
+      if (held && calls) return 1;
+    }
+  }
+  return 0;
+}
+/* Does builtin class cls define nm in the program, and have no nm of its own? Not a name a literal send gives, nor a
+   super from Integer, or from Float into Comparable: a boxed receiver of another class takes Comparable's method on those
+   routes only where the number's class has one version of the name. A super from Range is refused, as it was. */
+static int up_shared(const NodeTable *nt, const UpOpen *o, int no, const char *up, const char *cls, const char *nm) {
+  int bn, an, found = 0, sup = sp_streq(cls, "Integer") || sp_streq(cls, "Range") || (sp_streq(cls, "Float") && sp_streq(up, "Comparable"));
+  if (core_method_vis(cls, nm, 1, NULL) > 0) return 0;
+  /* (a Rational or Complex with a mixin of its own, or of Numeric's, does not reach Comparable's other methods) */
+  if (sp_streq(cls, "Rational") || sp_streq(cls, "Complex") || sp_streq(cls, "Numeric")) return 0;
+  if (is_builtin_exception_name(cls) && up_exc_self_calls(nt, o, no, nm)) return 0;
+  for (int i = 0; i < no; i++) {
+    if (!sp_streq(o[i].name, cls)) continue;
+    const int *b = up_body(nt, o[i].node, &bn);
+    for (int j = 0; j < bn; j++) {
+      if (!up_inst_def(nt, b[j]) || !sp_streq(nt_str(nt, b[j], "name"), nm)) continue;
+      if (sup && up_holds(nt, b[j], 1)) return 0;
+      found = 1;
+    }
+  }
+  if (found) NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const int *av = is_send_family(nt_str(nt, id, "name")) ? nt_call_args(nt, id, &an) : NULL;
+    const char *v = !av || an < 1 ? NULL : nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : nt_str(nt, av[0], "content");
+    if (v && sp_streq(v, nm)) return 0;
+  }
+  return found;
+}
+/* `class Numeric; def m; end; class Integer; def m; end`: the chain of a reopened builtin class goes from the class
+   to Object, past the reopened ancestors between them. For a method both define, the ancestor's defs are copied into
+   a module after the ancestor's body, which the class includes from the program's start. */
+int desugar_builtin_ancestor_defs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  UpOpen *o = NULL;
+  int no = 0, co = 0, ups = 0, nh = 0, ch = 0, *heads = NULL, at = nt->count;
+  for (int r = 0; r < nt_nroots(nt); r++) {
+    int top = prog_root_stmts(c, r), n = 0;
+    const int *st = top >= 0 ? nt_arr(nt, top, "body", &n) : NULL;
+    for (int i = 0; i < n; i++) {
+      int cp = nt_is_class_or_mod_kind(nt_kind(nt, st[i])) ? nt_ref(nt, st[i], "constant_path") : -1;
+      const char *nm = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+      if (!nm || (!is_builtin_reopen_name(nm) && !is_builtin_exception_name(nm) && !up_is_ancestor(nm))) continue;
+      SP_VEC_ENSURE(o, co, no + 1, 16);
+      o[no++] = (UpOpen){ st[i], r, nm };
+      ups |= up_is_ancestor(nm);
+    }
+  }
+  if (!ups || no < 2 || up_reflects(nt)) { free(o); return 0; }
+  for (int i = 0; i < no; i++) {
+    const char *cls = o[i].name, *up;
+    int dup = nt_kind(nt, o[i].node) != NK_ClassNode || sp_streq(cls, "Object") || sp_streq(cls, "BasicObject") || sp_streq(cls, "Struct");
+    for (int j = 0; j < i && !dup; j++) dup = sp_streq(o[j].name, cls);
+    int incs[8], ni = 0;
+    for (int a = 0; !dup && ni < 8 && (up = builtin_ancestor_above_at(cls, a)); a++) {
+      char mod[160];
+      int made = 0, bn;
+      if (!up_is_ancestor(up) || !up_plain(nt, o, no, up, at)) continue;
+      up_module_name(mod, sizeof mod, up, cls);
+      for (int k = 0; k < no; k++) {
+        if (!sp_streq(o[k].name, up)) continue;
+        const int *b = up_body(nt, o[k].node, &bn);
+        int *ds = sp_xmalloc(sizeof(int) * (size_t)(bn + 1)), nd = 0;
+        for (int j = 0; j < bn; j++) if (up_inst_def(nt, b[j]) && up_shared(nt, o, no, up, cls, nt_str(nt, b[j], "name")) &&
+                                        !up_helper_hidden(c, o, no, nt_str(nt, b[j], "name"))) ds[nd++] = b[j];
+        for (int j = 0; j < nd; j++) ds[j] = nt_clone_subtree(nt, ds[j]);
+        if (nd) {
+          int m = kmx_opening(nt, o[k].node, NK_ModuleNode, mod, ds, nd);
+          undef_beside(nt, prog_root_stmts(c, o[k].root), o[k].node, 1, m);
+          made = 1;
+        }
+        free(ds);
+      }
+      if (!made) continue;
+      SP_VEC_ENSURE(heads, ch, nh + 2, 8);
+      int inc = fwd_new_node_like(nt, o[i].node, "CallNode"), ref = ast_const_read(nt, mod);
+      nt_node_set_str(nt, inc, "name", "include");
+      nt_node_set_ref(nt, inc, "arguments", ast_args(nt, &ref, 1));
+      memmove(incs + 1, incs, sizeof(int) * (size_t)ni++);   /* (the farthest first) */
+      incs[0] = inc;
+      heads[nh++] = kmx_opening(nt, o[i].node, NK_ModuleNode, mod, NULL, 0);
+    }
+    if (ni) heads[nh++] = kmx_opening(nt, o[i].node, NK_ClassNode, cls, incs, ni);
+  }
+  for (int i = nh - 1; i >= 0; i--) nt_arr_insert(nt, prog_root_stmts(c, 0), "body", 0, heads[i]);
+  for (int j = at; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+  free(o); free(heads);
+  if (nh) comp_grow_node_arrays(c);
+  return nh > 0;
+}
 static int sus_logic(NodeTable *nt, const char *kind, int left, int right) {
   int n = nt_new_node(nt, kind);
   nt_node_set_ref(nt, n, "left", left);

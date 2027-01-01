@@ -11006,7 +11006,13 @@ static int ver_builtin_none_raises(Compiler *c, int cls, const char *name) {
   for (int k = 0; k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
     if (k != cls && kn && (sp_streq(kn, "Numeric") || (!root && sp_streq(kn, "Kernel")) || sp_streq(kn, "Comparable") || sp_streq(kn, "Enumerable") || is_builtin_exception_name(kn)) &&
-        comp_method_in_class(c, k, name) >= 0) return 0;
+        comp_method_in_class(c, k, name) >= 0) {
+      /* (not where the class includes the ancestor's defs of the name, desugar_builtin_ancestor_defs) */
+      char mod[160];
+      up_module_name(mod, sizeof mod, kn, c->classes[cls].name);
+      int m = comp_class_at_ruby_path(c, mod);
+      if (m < 0 || comp_method_in_class(c, m, name) < 0) return 0;
+    }
   }
   return 1;
 }
