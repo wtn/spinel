@@ -4418,11 +4418,6 @@ int comp_ary_is_time(Compiler *c, int cid) {
 int comp_ary_is_range(Compiler *c, int cid) {
   return comp_ary_root(c, cid) >= 0 && c->classes[cid].ary_range;
 }
-/* ty_builtin_ivar_less, but for a Thread or a Fiber whose attributes the program keeps apart */
-int comp_ivar_less(const Compiler *c, TyKind t) {
-  return ty_builtin_ivar_less(t) && !(c->handle_attrs && (t == TY_THREAD || t == TY_FIBER));
-}
-
 /* Whether type t is an instance of a Time subclass. Such an instance is
    its Time: Time's comparisons take it as an operand (boxed, it is
    SP_BUILTIN_TIME, so the boxed operand arms read its Time). */

@@ -19787,7 +19787,7 @@ CplanUnrouted cplan_unrouted(Compiler *c, int id, char *owner, size_t cap, int *
     if (ty_is_object(rt)) subj_cls = class_ruby_name(c, undef_ci);
     subj = 2; subj_ci = undef_ci;
     rkinds[0] = rt;
-    if (comp_ivar_less(c, rt)) rkinds[1] = BOP_IVAR_LESS;
+    if (ty_builtin_ivar_less(rt)) rkinds[1] = BOP_IVAR_LESS;
   }
   if (v < 0 || (v > 0 && !own)) return CU_NONE;
   /* the program may undefine the name on the receiver's chain (or Object's) */

@@ -166,7 +166,6 @@ void sp_Fiber_storage_from_hash(sp_Fiber *f, sp_RbVal hash, const sp_FiberStorag
 sp_RbVal sp_Fiber_storage_hash_copy(sp_Fiber *f);
 
 sp_RbVal sp_Fiber_attr_get(sp_Fiber *f, sp_sym k);
-void sp_Fiber_attr_set(sp_Fiber *f, sp_sym k, sp_RbVal v);
 /* Reached from sp_re_mark_globals in the generated TU during a GC pass. */
 void sp_mark_fiber_root_storage(void);
 /* the fiber whose `$~` registers are live (an Enumerator records it) */

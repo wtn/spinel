@@ -1,0 +1,35 @@
+nil
+false
+[]
+nil
+"aaa"
+true
+[6, "bb"]
+[1]
+"instance-variable"
+[:@ctx, :@own]
+[1]
+[]
+[1]
+nil
+[:@ctx]
+:@own
+:v
+1.5
+[:@tag, :@note]
+1180591620717411303424
+nil
+[]
+[6, "bb"]
+1180591620717411303424
+nil
+"set"
+nil
+true
+["t0", "t1", "t2"]
+["t0", "t1", "t2"]
+200
+[49, 49, 49, 49]
+:main
+FrozenError
+nil

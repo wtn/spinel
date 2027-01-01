@@ -2319,9 +2319,6 @@ typedef struct {
      runtime's map (sp_bivar_*), and the boxed set gains its builtin arm */
   int ivar_remove_named_made;   /* codegen wrote sp_ivar_remove_named */
   int bivar_table;
-  /* an attribute or `@x` of a reopened Thread or Fiber lives in the handle's own store, which a reflection
-     call does not read (comp_ivar_less) */
-  int handle_attrs;
   /* per-arm facts (#7483, analyze_arm.c): a block's body typed under one
      arm's type for its first parameter, recorded once by the analysis */
   struct ArmFact *arm_facts; int narm_facts, carm_facts;
@@ -3743,7 +3740,6 @@ int        comp_ary_is_range(Compiler *c, int cid);
 int        comp_ty_is_rangesub(Compiler *c, TyKind t);
 int        comp_rangesub_args_viewed(Compiler *c, int id, TyKind rt);
 int        comp_ty_is_timesub(Compiler *c, TyKind t);
-int        comp_ivar_less(const Compiler *c, TyKind t);
 int        comp_timesub_copy_name(Compiler *c, const char *n);
 int        comp_arysub_emb(Compiler *c, int cid);
 int        comp_arysub_builtin(Compiler *c, int cid);
