@@ -18,8 +18,4 @@ class Sc < StringScanner; end
     end
   end
 end
-# a method_added of Module itself
-class Module; def method_added(n) = super; end
-class Any; def x = 1; end
-begin; Any.clone; puts "Any COPIED"; rescue NoMethodError; end
 puts "done"

@@ -148,6 +148,10 @@ static int fx_feature_required(const char *name) {
 
 static int fx_singleton_owner(const FxClass *c, sp_RbVal *out);
 
+static FxMethod *fx_find_hook(sp_RbVal r, const char *hook);
+static FxMethod *fx_module_hook(FxClass *m, const char *name);
+static int fx_library_defines(const FxClass *c);
+static const pm_node_t *fx_const_here(void);
 static __attribute__((noreturn)) void fx_raise_frozen(sp_RbVal self);
 static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
   if (c->frozen) fx_raise_frozen(fx_class_box(c));
@@ -168,7 +172,7 @@ static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
         fx_invoke(hook, owner, 1, &arg);
       }
     } else {
-      FxMethod *hook = fx_find_smethod(c, sp_sym_intern("method_added"));
+      FxMethod *hook = fx_module_hook(c, "method_added");
       if (hook) {
         sp_RbVal arg = sp_box_sym(m->name);
         fx_invoke(hook, fx_class_box(c), 1, &arg);
@@ -176,6 +180,7 @@ static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
     }
   } else {
     FxMethod *hook = fx_find_smethod(c, sp_sym_intern("singleton_method_added"));
+    if (!hook && !fx_library_defines(c)) hook = fx_find_hook(fx_class_box(c), "singleton_method_added");
     if (hook) {
       sp_RbVal arg = sp_box_sym(m->name);
       fx_invoke(hook, fx_class_box(c), 1, &arg);
@@ -306,8 +311,6 @@ static int fx_builtin_smethod(const FxClass *k, const char *name) {
   }
   return fx_row_singleton(k ? k->name : "Object", name);
 }
-
-static FxMethod *fx_find_hook(sp_RbVal r, const char *hook);
 
 /* The hook for a method that left k: of the object or the class that k is
    the singleton class of, else of k itself. */
@@ -1311,7 +1314,7 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   SP_GC_ROOT_RBVAL(v);
   FxClass *base = fx_class_of(v);
   FxClass *k = fx_class_new(NULL, 0, base, base);
-  k->by_program = 1;
+  k->by_program = !(fx_const_here() && fx_library_code(fx_const_here()));
   fx_class_set_name(k, fx_name_dup(sp_sprintf("#<Class:#<%s:0x%016llx>>", base->name,
                                             (unsigned long long)(uintptr_t)v.v.p)));
   k->singleton = 1;
@@ -2012,11 +2015,37 @@ static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
    from, or of the singleton class of from for a class method (single). */
 static int fx_entry_of(const FxEntry *e, const FxClass *from, int single);
 
-/* The hook (included, extended, prepended) of the module m: a singleton
-   method of its own or of a module that it extends, or one of its class. */
+/* Whether a file that Fluxpinel loads by itself (fx_autoload_builtin) now defines a class or method on c: in CRuby
+   these are builtin ones, which call no hook of Class, Module or Object. A file that a require loads is no such file. */
+static const char *fx_own_files[32];
+static int fx_nown_files;
+static int fx_library_defines(const FxClass *c) {
+  const pm_node_t *at = c->by_program ? NULL : fx_const_here();
+  if (!at || !fx_library_code(at)) return 0;
+  const char *real = fx_source_of(at)->real, *file = strrchr(real, '/');
+  file = file ? file + 1 : real;
+  for (int i = 0; i < fx_nown_files; i++) {
+    const size_t n = strlen(fx_own_files[i]);
+    if (!strncmp(file, fx_own_files[i], n) && (!file[n] || !strcmp(file + n, ".rb"))) return 1;
+  }
+  return 0;
+}
+
+/* Whether c is the builtin Set, whose builtin inherited calls no super. */
+static int fx_core_set(const FxClass *c) {
+  return !c->by_program && !strcmp(c->name, "Set");
+}
+static int fx_below_set(const FxClass *c) {
+  while (c && !fx_core_set(c)) c = c->super;
+  return c != NULL;
+}
+
+/* The hook (included, method_added, inherited, ...) of the class or module m:
+   a singleton method of its own or of a module that it extends, or one of its class. */
 static FxMethod *fx_module_method(FxClass *c, sp_sym sym, int *undef);
 static FxMethod *fx_module_hook(FxClass *m, const char *name) {
   int undef;
+  if (fx_library_defines(m) || (!strcmp(name, "inherited") && fx_below_set(m))) return fx_find_smethod(m, sp_sym_intern(name));
   return fx_module_method(m, sp_sym_intern(name), &undef);
 }
 
@@ -2277,12 +2306,13 @@ static const char *fx_const_full(const FxClass *scope, sp_sym name) {
    superclass of it, or on Class or Module (for example Module.prepend).
    NULL with *undef when an undef hides it. */
 static FxMethod *fx_module_method(FxClass *c, sp_sym sym, int *undef) {
-  FxMethod *hook = fx_find_smethod(c, sym);
-  *undef = !hook && fx_undef_in(c, sym, 1);
+  /* (a refinement is an object of Refinement, below Module, and has no singleton method of the class that it refines) */
+  FxMethod *hook = c->refined ? NULL : fx_find_smethod(c, sym);
+  *undef = !hook && !c->refined && fx_undef_in(c, sym, 1);
   if (hook || *undef) return hook;
-  /* up to Module, whose builtin comes before Object, Kernel and BasicObject */
-  const FxClass *module = fx_builtin("Module");
-  for (const FxEntry *e = fx_builtin(c->is_module ? "Module" : "Class")->chain; e; e = fx_entry_up(e)) {
+  /* up to Module, whose builtin comes before Object, Kernel and BasicObject; inherited is builtin in Class */
+  const FxClass *module = fx_builtin(!strcmp(sp_sym_to_s(sym), "inherited") ? "Class" : "Module");
+  for (const FxEntry *e = fx_builtin(c->is_module || c->refined ? "Module" : "Class")->chain; e; e = fx_entry_up(e)) {
     if (e->bare) continue;
     hook = fx_table_get(&e->mod->methods, sym);
     if (hook) {
@@ -2305,6 +2335,7 @@ static SP_NOINLINE void fx_const_added_call(FxClass *c, sp_sym name, sp_RbVal v)
   SP_GC_ROOT_RBVAL(v);
   int undef;
   FxMethod *hook = fx_const_added_hook(c, &undef);
+  if (fx_library_defines(c) && !fx_find_smethod(c, sp_sym_intern("const_added"))) return;
   sp_RbVal arg = sp_box_sym(name);
   if (hook) {
     fx_invoke(hook, fx_class_box(c), 1, &arg);
@@ -2345,6 +2376,8 @@ static void fx_autoload_builtin(FxClass *c, sp_sym name, const char *path) {
   fx_autoload_set(c, name, path);
   FxConst *k = fx_const_own(c, name);
   if (k && k->autoload) k->internal = 1;
+  const char *file = strrchr(path, '/');
+  if (fx_nown_files < (int)(sizeof fx_own_files / sizeof fx_own_files[0])) fx_own_files[fx_nown_files++] = strdup(file ? file + 1 : path);
 }
 
 /* The path of the autoload of c for autoload?: NULL for a constant that
@@ -5448,6 +5481,7 @@ static void fx_set_vis(FxClass *k, int singleton, int vis, sp_sym name) {
   FxMethod *m = fx_table_get(singleton ? &k->smethods : &k->methods, name);
   if (m) { m->vis = vis; return; }
   m = singleton ? fx_find_smethod(k, name) : fx_find_method(k, name);
+  if (m && m->vis == vis) return;
   if (m) {
     /* the copy is at the entry of the method it copies, as an alias is: a
        method of a module that k extends is not a class method */
@@ -5727,10 +5761,6 @@ static int fx_class_copyable(const FxClass *k) {
     if (c->ext_rec || c->native) return 0;
   /* (with a prepend into the singleton class CRuby's copy shares the source's methods there) */
   if (k->meta && (k->meta == k || k->meta->chain->origin != k->meta->chain)) return 0;
-  /* (a method_added of Module itself is not run on the copy) */
-  if ((k->methods.n || (!k->is_module && k->smethods.n)) && fx_find_hook(fx_class_box(k), "method_added") &&
-      !fx_find_smethod(k, sp_sym_intern("method_added")))
-    return 0;
   const FxClass *tables[2] = { k, k->meta };
   for (int t = 0; t < 2 && tables[t]; t++) {
     const FxMethodTable *mt[2] = { &tables[t]->methods, &tables[t]->smethods };
@@ -5805,7 +5835,7 @@ static void fx_copy_chain(const FxClass *src, FxClass *dst) {
 
 /* The method_added of the copy dv for each method of t, as CRuby calls it. */
 static void fx_copy_added(sp_RbVal dv, const FxMethodTable *t) {
-  FxMethod *hook = fx_find_smethod(fx_class_value(dv), sp_sym_intern("method_added"));
+  FxMethod *hook = fx_module_hook(fx_class_value(dv), "method_added");
   if (!hook || !t->n) return;
   SP_GC_ROOT_RBVAL(dv);
   /* (the names first: the hook can define a method) */
@@ -5842,7 +5872,7 @@ static void fx_copy_class_ivars(sp_RbVal src, sp_RbVal dst) {
    copied class's singleton chain. */
 static void fx_copy_added_meta(FxClass *d) {
   if (d->is_module || !d->smethods.n) return;
-  FxMethod *hook = fx_find_smethod(d, sp_sym_intern("method_added"));
+  FxMethod *hook = fx_module_hook(d, "method_added");
   if (!hook) return;
   FxClass *dm = fx_meta_of(d);
   sp_RbVal dmv = fx_class_box(dm);

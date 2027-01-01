@@ -54,7 +54,7 @@ static int fx_record_kind(const FxClass *rk) {
 
 static FxClass *fx_class_anon(int is_module, FxClass *super, FxClass *lexical) {
   FxClass *k = fx_class_new(NULL, is_module, super, lexical);
-  k->by_program = 1;
+  k->by_program = !(fx_const_here() && fx_library_code(fx_const_here()));
   fx_class_set_name(k, fx_name_dup(sp_sprintf("#<%s:0x%016llx>", is_module ? "Module" : "Class",
                                             (unsigned long long)(uintptr_t)k)));
   k->anon = 1;
@@ -156,7 +156,7 @@ static FxClass *fx_record_define(FxFrame *f, int kind, FxClass *super, int argc,
     fx_const_set(super, sp_sym_intern(cn), kv);
     fx_const_added(super, sp_sym_intern(cn), kv);
   }
-  FxMethod *hook = super->cls_id >= 0 ? fx_find_smethod(super, sp_sym_intern("inherited")) : NULL;
+  FxMethod *hook = fx_module_hook(super, "inherited");
   if (hook) fx_invoke(hook, fx_class_box(super), 1, &kv);
   k->record = kind;
   k->keyword_init = kw_init;
@@ -402,8 +402,9 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
       FxClass *c = fx_class_anon(mod, super, f ? f->cref : L.object);
       sp_RbVal cv = fx_class_box(c);
       SP_GC_ROOT_RBVAL(cv);
-      FxMethod *hook = super ? fx_find_smethod(super, sp_sym_intern("inherited")) : NULL;
-      if (hook) fx_invoke(hook, fx_class_box(super), 1, &cv);
+      FxClass *up = super ? super : L.object;
+      FxMethod *hook = mod ? NULL : fx_module_hook(up, "inherited");
+      if (hook) fx_invoke(hook, fx_class_box(up), 1, &cv);
       if (blk) fx_yield_under(blk, cv, c, 1, &cv);
       *out = cv;
       return 1;
