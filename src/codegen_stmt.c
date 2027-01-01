@@ -26464,9 +26464,9 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
           return 1;
         }
         int taP = str_mut_arg_first(c, tbR, argv[0], b);
-        buf_printf(b, "sp_String_set_bin(_t%d, sp_str_prepend_concat(", tbR);
+        buf_printf(b, "sp_String_set_bin(_t%d, sp_str_prepend_concat(sp_str_arg_not_nil(", tbR);
         if (taP >= 0) buf_printf(b, "_t%d", taP); else emit_str_expr(c, argv[0], b);
-        buf_printf(b, ", sp_String_cstr(_t%d))", tbR);
+        buf_printf(b, "), sp_String_cstr(_t%d))", tbR);
         buf_puts(b, "); }\n");
         return 1;
       }
@@ -26493,7 +26493,7 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
       emit_indent(b, indent); buf_puts(b, "sp_str_check_mutable("); emit_expr(c, recv, b); buf_puts(b, ");\n");
       /* a boxed argument reads as its string, TypeError for anything else,
          as replace's does */
-      emit_indent(b, indent); emit_recv_lvalue(c, recv, b); buf_puts(b, " = sp_str_prepend_concat("); emit_str_expr(c, argv[0], b); buf_puts(b, ", "); emit_expr(c, recv, b); buf_puts(b, ");\n");
+      emit_indent(b, indent); emit_recv_lvalue(c, recv, b); buf_puts(b, " = sp_str_prepend_concat(sp_str_arg_not_nil("); emit_str_expr(c, argv[0], b); buf_puts(b, "), "); emit_expr(c, recv, b); buf_puts(b, ");\n");
       return 1;
     }
     if (is_delete_affix_bang(name) && argc == 1) {
@@ -26683,7 +26683,7 @@ void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *
     free(rt.p);
     buf_printf(b, " if (sp_String_is_immutable(%s)) sp_raise_frozen_str((%s)->data);\n", sref, sref);
     emit_indent(b, indent + 1);
-    buf_printf(b, "sp_String_append_bin(%s, _t%d);\n", sref, base);
+    buf_printf(b, "sp_String_append_arg(%s, _t%d);\n", sref, base);
     emit_indent(b, indent); buf_puts(b, "}\n");
     return;
   }
@@ -26876,7 +26876,7 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
           g_pre = sv_pre;
           if (op.p && op.p[0]) { emit_indent(b, indent + held); buf_drain_to(&op, b); buf_puts(b, "\n"); }
           emit_indent(b, indent + held);
-          emit_str_append_text(c, arg, b, srefC.p, ab.p ? ab.p : "sp_str_empty");
+          emit_str_append_operand(c, arg, b, srefC.p, ab.p ? ab.p : "sp_str_empty");
           buf_puts(b, ";\n");
           free(rt.p); free(ab.p); }
       }
@@ -26946,7 +26946,7 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
           if (op.p && op.p[0]) { emit_indent(b, indent + 1); buf_drain_to(&op, b); buf_puts(b, "\n"); }
           emit_indent(b, indent + 1);
           { char rf[24]; snprintf(rf, sizeof rf, "_t%d", tbC);
-            emit_str_append_text(c, chain[j], b, rf, ab.p ? ab.p : "sp_str_empty"); }
+            emit_str_append_operand(c, chain[j], b, rf, ab.p ? ab.p : "sp_str_empty"); }
           buf_puts(b, ";\n");
           free(ab.p);
         }

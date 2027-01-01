@@ -1637,6 +1637,7 @@ static void emit_string_prepend_ordered(Compiler *c, int recv_tmp, int argc,
                temps[j], arg.p, temps[j]);
     free(arg.p);
   }
+  for (int j = 0; j < argc; j++) buf_printf(b, " if (!_t%d) sp_String_nil_arg(_t%d);", temps[j], recv_tmp);
   int result = ++g_tmp;
   buf_printf(b, " const char *_t%d = ", result);
   for (int j = 0; j < argc; j++) buf_puts(b, j ? "sp_str_concat(" : "sp_str_prepend_concat(");
@@ -1682,10 +1683,10 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
         /* (prepend builds its text with sp_str_concat, which allocates) */
         emit_route_recv_root(c, hr0, tb2, argc, is_append_concat(name) ? argv : NULL, TY_STRING, b);
         if (!is_append_concat(name)) {
-          int ordered = 0;
-          for (int j = 0; j < argc && argc > 1; j++)
-            if (!subtree_is_pure_read(c, argv[j])) ordered = 1;
-          if (ordered) emit_string_prepend_ordered(c, tb2, argc, argv, b);
+          int literals = 1;
+          for (int j = 0; j < argc; j++)
+            if (frozen_literal_id(c, argv[j]) < 0) literals = 0;
+          if (!literals) emit_string_prepend_ordered(c, tb2, argc, argv, b);
           else {
             int tp3 = ++g_tmp;
             buf_printf(b, " const char *_t%d = ", tp3);
@@ -1708,7 +1709,7 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
               snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tb2); snprintf(rf, sizeof rf, "_t%d", tb2);
               if (argc == 1) emit_str_append_arg_immediate(c, argv[j], rt, &ab);
               else emit_str_append_arg(c, argv[j], rt, &ab);
-              buf_puts(b, " "); emit_str_append_text(c, argv[j], b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p); }
+              buf_puts(b, " "); emit_str_append_operand(c, argv[j], b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p); }
             buf_puts(b, ";");
           }
         }
@@ -2102,7 +2103,12 @@ static int str_mut_convert(Compiler *c, const StrMutOp *o, int recv, Buf *b) {
     if (recv >= 0) buf_printf(b, ", &_one%d", ts);
     buf_puts(b, ")");
   }
-  else emit_str_insert_text(c, o->node, b);
+  else {
+    int lit = frozen_literal_id(c, o->node) >= 0;
+    if (!lit) buf_puts(b, "sp_str_arg_not_nil(");
+    emit_str_insert_text(c, o->node, b);
+    if (!lit) buf_puts(b, ")");
+  }
   buf_printf(b, "; SP_GC_ROOT_STR(_s%d);", ts);
   g_conv.hold = hold0;
   return ts;
