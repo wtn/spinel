@@ -1,0 +1,29 @@
+"abc"
+"ABC"
+"abc"
+nil
+3
+nil
+{k: 5, "s" => 6}
+{a: 1}
+0
+[1, "a"]
+nil
+{k: 5}
+[1, "a"]
+"s2"
+"s2t"
+"s2t"
+uninitialized constant EARLY
+nil
+"late"
+FrozenError
+nil
+"no"
+nil
+"later"
+run
+nil
+run as a value
+nil
+nil

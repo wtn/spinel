@@ -1131,8 +1131,6 @@ static int cov_reads_own(const NodeTable *nt, const int *par, int id) {
       int wt = nt_ref(nt, w, "target");
       if (!sp_streq(nt_str(nt, wt >= 0 ? wt : w, "name"), name)) continue;
       if (!cov_owner(nt, par, w, at, sizeof at) || !sp_streq(at, own)) { elsewhere = 1; continue; }
-      /* (`||=` does not give a constant that starts as nil its type) */
-      if (or && nt_kind(nt, nt_ref(nt, w, "value")) == NK_NilNode) return 0;
       proven |= cov_runs_before(nt, par, w, id);
     }
   if (proven) return 1;

@@ -23832,6 +23832,27 @@ static void emit_const_or_and_write_stmt(Compiler *c, int id, Buf *b, int indent
     if (is_path) emit_expr(c, v, b);
     else emit_coerce_into(c, v, ch.r, CO_HOLD, "a constant's `||=` or `&&=`", b);
     buf_printf(b, ";%s%s\n", after, close);
+  } else if (cv->type == TY_NIL) {
+    /* (nil each time: `||=` runs its value, `&&=` does not) */
+    if (is_or) {
+      emit_indent(b, indent);
+      buf_printf(b, "%s(void)(", open); emit_expr_for_effect(c, v, b); buf_printf(b, ");%s%s\n", after, close);
+    }
+  } else if (ty_null_is_nil(cv->type) || ch.r.handle || (ty_is_object(cv->type) && !comp_ty_value_obj(c, cv->type))) {
+    /* (a constant that may hold nil) */
+    int unset = is_or && const_has_flag(cv);
+    Buf ref = {0};
+    buf_printf(&ref, "cst_%s", nm);
+    emit_indent(b, indent);
+    if (undo.len) {
+      buf_puts(b, "if (");
+      if (unset) buf_printf(b, "!%s__set || ", ref.p);
+      buf_printf(b, "%s%s) { ", is_or ? "!" : "", ref.p);
+    }
+    buf_puts(b, "(void)");
+    emit_slot_orw_value(c, ch.r, ref.p, v, is_or, 0, NULL, -1, -1, NULL, NULL, NULL, unset, b);
+    buf_printf(b, ";%s%s\n", after, close);
+    free(ref.p);
   } else if (!is_or || const_has_flag(cv)) {
     emit_indent(b, indent);
     if (is_or) buf_printf(b, "if (!cst_%s__set) ", nm);
