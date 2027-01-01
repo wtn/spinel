@@ -36253,11 +36253,24 @@ int desugar_for_nonlocal_index_left(Compiler *c, LowerCtx *lc, int id) {
   int idx = nt_ref(nt, id, "index");
   return idx >= 0 && !dfi_local_index(nt, idx);
 }
+/* Whether a `for` collection is an empty container as written: `[]`, `{}`,
+   `Array.new`, `Array[]`, or a `Hash.new` with or without a default. */
+static int dfi_empty_coll(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (an_bare_empty_container(c, v) || value_is_hash_new(nt, v)) return 1;
+  if (nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "arguments") >= 0 || nt_ref(nt, v, "block") >= 0) return 0;
+  const char *name = nt_str(nt, v, "name");
+  int recv = nt_ref(nt, v, "receiver");
+  return name && sp_streq(name, "[]") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
+         is_array_new(nt_str(nt, recv, "name"), "new");
+}
 int desugar_for_nonlocal_index_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int F = id;
   if (!desugar_for_nonlocal_index_left(c, lc, id)) return 0;
   int idx = nt_ref(nt, F, "index");
+  /* (over an empty container no target is ever assigned) */
+  if (nt_kind(nt, idx) == NK_SplatNode && dfi_empty_coll(c, nt_paren_single(nt, nt_ref(nt, F, "collection")))) return 0;
   char nm[48]; snprintf(nm, sizeof nm, "__for_%s", comp_node_tag(c, F));
   int lt = nt_new_node(nt, "LocalVariableTargetNode");
   int rd = lt >= 0 ? nt_new_node(nt, "LocalVariableReadNode") : -1;
@@ -36266,6 +36279,13 @@ int desugar_for_nonlocal_index_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_str(nt, rd, "name", nm);
   int w;
   NodeKind ik = nt_kind(nt, idx);
+  if (ik == NK_SplatNode) {   /* `for *x in coll`: a list of the one splat */
+    int list = nt_new_node(nt, "MultiTargetNode");
+    if (list < 0) return 0;
+    nt_node_set_ref(nt, list, "rest", idx);
+    idx = list;
+    ik = NK_MultiTargetNode;
+  }
   if (ik == NK_MultiTargetNode) {
     w = nt_new_node(nt, "MultiWriteNode");
     if (w < 0 || !bdp_fill_targets(nt, idx, w)) return 0;
