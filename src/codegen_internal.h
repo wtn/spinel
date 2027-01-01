@@ -3973,7 +3973,7 @@ void emit_str_expr(Compiler *c, int node, Buf *b);
 void emit_abort_call(Compiler *c, int msg, Buf *b);
 void emit_path_expr(Compiler *c, int node, Buf *b);
 void emit_path_expr_slot(Compiler *c, int node, const char *slot, Buf *b);
-void emit_io_readlines_args(Compiler *c, const char *r, int path, const int *pos, int np, const char *chomp, Buf *b);
+void emit_io_readlines_args(Compiler *c, const char *r, int path, int bom, const int *pos, int np, const char *chomp, Buf *b);
 void emit_to_s_expr(Compiler *c, int node, Buf *b);
 /* Converted String operands held across the call they enter (codegen.c).
    `guarded` declines the hold: the arm wrapped its body in a nil-receiver

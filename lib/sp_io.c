@@ -2120,6 +2120,7 @@ SP_NORETURN SP_COLD void sp_io_raise_closed(void) {
    before an encoding suffix; a "+" in it takes both. A socket carries a
    kind label instead of an fopen mode and takes both; a handle with no
    mode reads. */
+sp_bool sp_File_readable_p(sp_File *f) { return sp_io_mode_allows(f, 0); }
 static int sp_io_mode_allows(sp_File *f, int writing) {
   if (f->is_sock) return !(f->shut & (writing ? 2 : 1));
   const char *m = f->mode && f->mode[0] ? f->mode : "r";
@@ -9018,7 +9019,7 @@ void sp_File_ungetbyte(sp_File *f, sp_int byte) {
 sp_bool sp_File_binmode_p(sp_File *f) {
   SP_IO_OPEN(f);
   if (f->bin_flag || f->is_sock) return 1;
-  return f->mode && strchr(f->mode, 'b') != NULL;
+  return f->mode && memchr(f->mode, 'b', strcspn(f->mode, ":")) != NULL;   /* ("r:bom|utf-8" is no "b" mode) */
 }
 /* binmode makes the external encoding ASCII-8BIT again, whatever an earlier
    #set_encoding chose */
@@ -9768,7 +9769,7 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* and the sync too: the new mode carries none */
   if (mode && mode[0] && f->sync_on) sp_File_set_sync(f, 0);
   if (om != km) f->mode = om;
-  if (encoding) sp_File_with_enc_val(f, sp_box_str_new(encoding));
+  if (encoding) sp_File_with_enc_name(f, encoding);
   f->lineno = 0;
   return f;
 }

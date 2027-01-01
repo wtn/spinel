@@ -367,8 +367,9 @@ static void emit_dir_glob_dot(Compiler *c, int pattern, Buf *b) {
    KWH_ENC_UTF8 for Encoding::UTF_8 or "UTF-8" -- Spinel's text is UTF-8
    already, so it reads as the call without it does -- and KWH_ENC_BINARY
    for an external Encoding::BINARY / ASCII_8BIT or "BINARY" / "ASCII-8BIT",
-   which reads as File.binread does. KWH_ENC_NONE for any other hash. */
-enum { KWH_ENC_NONE, KWH_ENC_UTF8, KWH_ENC_BINARY, KWH_ENC_DEFAULT };
+   which reads as File.binread does. KWH_ENC_BOM for "BOM|UTF-8", which skips
+   a byte order mark. KWH_ENC_NONE for any other hash. */
+enum { KWH_ENC_NONE, KWH_ENC_UTF8, KWH_ENC_BINARY, KWH_ENC_DEFAULT, KWH_ENC_BOM };
 
 static int kwh_enc_value(const NodeTable *nt, int v) {
   if (v < 0) return KWH_ENC_NONE;
@@ -403,6 +404,7 @@ static int kwh_read_options(const NodeTable *nt, int kwh, int *universal) {
   if (en == 0) return KWH_ENC_NONE;
   /* (`encoding:` is ignored beside external_encoding: or internal_encoding:) */
   int enc = KWH_ENC_NONE, ext = KWH_ENC_NONE, dedicated = 0;
+  if (en == (kwh_lookup(nt, kwh, "encoding") >= 0) + (kwh_lookup(nt, kwh, "mode") >= 0) && kwh_reads_bom(nt, kwh)) return KWH_ENC_BOM;
   for (int i = 0; i < en; i++) {
     if (nt_kind(nt, els[i]) != NK_AssocNode) return KWH_ENC_NONE;
     int k = nt_ref(nt, els[i], "key"), v = nt_ref(nt, els[i], "value");
@@ -541,7 +543,7 @@ static void emit_file_checked_paths(Compiler *c, const int *argv, int first, int
 
 static int emit_file_read_arm(Compiler *c, int id, const NodeTable *nt, int is_bin,
                               int argc, const int *argv, Buf *b) {
-  int read_bin = 0, read_utf8 = 0;
+  int read_bin = 0, read_utf8 = 0, read_bom = 0;
   if (!is_bin && argc >= 2 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
     int universal = 0;
     int enc = kwh_read_options(nt, argv[argc - 1], argc == 2 ? &universal : NULL);
@@ -558,9 +560,21 @@ static int emit_file_read_arm(Compiler *c, int id, const NodeTable *nt, int is_b
     }
     read_bin = enc == KWH_ENC_BINARY;
     read_utf8 = enc == KWH_ENC_UTF8;
+    read_bom = enc == KWH_ENC_BOM;
     argc--;
   }
   int bin_r = is_bin || read_bin;
+  if (argc == 1 && read_bom) {
+    const EmbedFile *emb = embed_for_read(c, argv[0]);
+    int skip = emb && emb->size >= 3 && !memcmp(emb->data, "\xef\xbb\xbf", 3) ? 3 : 0;
+    if (emb) {
+      buf_puts(b, "sp_str_from_bytes(\""); emit_c_escaped_n(b, emb->data + skip, emb->size - skip);
+      buf_printf(b, "\", %zu)", emb->size - skip);
+      return 1;
+    }
+    buf_puts(b, "sp_file_read_bom("); emit_path_expr(c, argv[0], b); buf_puts(b, ", sp_oint_nil(), sp_oint_nil())");
+    return 1;
+  }
   if (argc == 1) {
     const EmbedFile *emb = embed_for_read(c, argv[0]);
     if (emb) {
@@ -621,7 +635,11 @@ static int emit_file_read_arm(Compiler *c, int id, const NodeTable *nt, int is_b
     emit_oint_expr(c, argv[1], TY_INT, b);
   }
   TyKind ot = argc == 3 ? repr_as_ty(c, argv[2]) : TY_INT;
-  if (argc == 3 && (ot == TY_NIL || ot == TY_POLY || (ot == TY_INT && repr_opt_producer(c, argv[2])))) {
+  if (read_bom) {
+    buf_printf(b, "; sp_oint _t%d = ", to);
+    if (argc == 3) emit_oint_expr(c, argv[2], TY_INT, b); else buf_puts(b, "sp_oint_nil()");
+    buf_printf(b, "; const char *_t%d = sp_file_read_bom(_t%d, _t%d, _t%d); ", tr, tp, tl, to);
+  } else if (argc == 3 && (ot == TY_NIL || ot == TY_POLY || (ot == TY_INT && repr_opt_producer(c, argv[2])))) {
     buf_printf(b, "; sp_oint _t%d = ", to); emit_oint_expr(c, argv[2], TY_INT, b);
     buf_printf(b, "; const char *_t%d = _t%d.nil ? sp_file_read_o(_t%d, _t%d) : sp_file_read_at_o(_t%d, _t%d, _t%d.v); ",
                tr, to, tp, tl, tp, tl, to);
@@ -745,12 +763,13 @@ static int emit_file_delete_arm(Compiler *c, const NodeTable *nt, int rcore, int
 }
 
 static void emit_file_readlines_arm(Compiler *c, const NodeTable *nt, int argc, const int *argv, Buf *b) {
-  int csep = -1, pos[2], np = 0;
+  int csep = -1, pos[2], np = 0, bom = 0;
   Buf chomp = {0};
   for (int ki = 1; ki < argc; ki++) {
     if (nt_kind(nt, argv[ki]) == NK_KeywordHashNode) {
       int cv = struct_kwarg_value(c, argv[ki], "chomp");
       emit_kw_flag(c, cv, &chomp);
+      bom = kwh_reads_bom(nt, argv[ki]);
     } else {
       csep = argv[ki];
       if (np < 2) pos[np++] = argv[ki];
@@ -758,11 +777,11 @@ static void emit_file_readlines_arm(Compiler *c, const NodeTable *nt, int argc, 
   }
   Repr csep_r = np == 1 ? repr_of(c, csep) : (Repr){0};
   if (np == 2 || (np == 1 && (!ty_is_string(csep_r.as_ty) || csep_r.kind == RK_BOXED))) {
-    emit_io_readlines_args(c, NULL, argv[0], pos, np, chomp.p ? chomp.p : "0", b);
+    emit_io_readlines_args(c, NULL, argv[0], bom, pos, np, chomp.p ? chomp.p : "0", b);
     free(chomp.p); return;
   }
-  if (csep >= 0 || (chomp.p && !sp_streq(chomp.p, "0") && !sp_streq(chomp.p, "1"))) {
-    buf_puts(b, "sp_file_readlines_sep(");
+  if (bom || csep >= 0 || (chomp.p && !sp_streq(chomp.p, "0") && !sp_streq(chomp.p, "1"))) {
+    buf_puts(b, bom ? "sp_file_readlines_bom(" : "sp_file_readlines_sep(");
     emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
     if (csep >= 0) emit_str_expr(c, csep, b); else buf_puts(b, g_cgp.writes_rs ? "sp_rs_default()" : "\"\\n\"");
     buf_printf(b, ", %s)", chomp.p ? chomp.p : "0");

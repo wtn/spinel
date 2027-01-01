@@ -12864,6 +12864,8 @@ const char *sp_file_read_len(const char *path, sp_int n);
 const char *sp_file_read_at(const char *path, sp_int n, sp_int off);
 const char *sp_file_read_from(const char *path, sp_int off);
 const char *sp_file_read_o(const char *path, sp_oint n);
+const char *sp_file_read_bom(const char *path, sp_oint n, sp_oint off);
+sp_StrArray *sp_file_readlines_bom(const char *path, const char *sep, sp_bool chomp);
 void sp_file_read_open_check(const char *path);
 void sp_file_read_offset_check(const char *path, sp_int off, int bin);
 const char *sp_file_read_at_o(const char *path, sp_oint n, sp_int off);

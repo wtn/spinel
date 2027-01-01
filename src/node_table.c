@@ -1609,6 +1609,22 @@ int kwh_lookup(const NodeTable *nt, int kwh, const char *kname) {
   return v;
 }
 
+static int lit_bom_enc(const char *s) {
+  return s && strncasecmp(s, "BOM|UTF-8", 9) == 0 && (!s[9] || strcasecmp(s + 9, ":UTF-8") == 0);
+}
+/* Do the options of a File.read, readlines or foreach skip a byte order
+   mark: a literal `encoding: "BOM|utf-8"` or `mode: "r:BOM|utf-8"`, in a
+   mode that reads? */
+int kwh_reads_bom(const NodeTable *nt, int kwh) {
+  int ev = kwh_lookup(nt, kwh, "encoding"), mv = kwh_lookup(nt, kwh, "mode");
+  if (kwh_lookup(nt, kwh, "external_encoding") >= 0 || kwh_lookup(nt, kwh, "internal_encoding") >= 0) return 0;
+  const char *m = mv >= 0 ? nt_kind(nt, mv) == NK_StringNode ? nt_str(nt, mv, "content") : NULL : "r";
+  if (!m || m[0] != 'r') return 0;
+  size_t n = 1 + strspn(m + 1, "bt+");
+  if (ev >= 0) return !m[n] && nt_kind(nt, ev) == NK_StringNode && lit_bom_enc(nt_str(nt, ev, "content"));
+  return m[n] == ':' && lit_bom_enc(m + n + 1);
+}
+
 /* Does MatchData#named_captures(kwh) ask for String keys? Only when the
    last symbolize_names: written is a literal false or nil (CRuby tests the
    value with RTEST) and no `**` splat follows it in the hash, since a later

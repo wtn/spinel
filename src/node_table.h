@@ -1722,6 +1722,7 @@ static inline int nt_socket_recv_list(const NodeTable *nt, const char *name, con
 /* Value node for keyword `kname` inside a KeywordHashNode, the last when the
    key is written twice, or -1. */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);
+int kwh_reads_bom(const NodeTable *nt, int kwh);
 /* 1 when MatchData#named_captures(kwh) asks for String keys (literal false or
    nil symbolize_names: with no later `**` splat). */
 int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);

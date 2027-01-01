@@ -4360,6 +4360,14 @@ sp_StrArray *sp_File_readlines_sep(sp_File *f, const char *sep, sp_bool chomp) {
   while ((l = sp_File_gets_sep(f, sep, 0, chomp)) != NULL) sp_StrArray_push_e(a, sp_String_new_shared(l));
   return a;
 }
+sp_StrArray *sp_file_readlines_bom(const char *path, const char *sep, sp_bool chomp) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(sep);
+  sp_File *f = sp_File_open(path, SPL("r:BOM|UTF-8"));
+  SP_GC_ROOT(f);
+  sp_StrArray *a = sp_File_readlines_sep(f, sep, chomp);
+  SP_GC_ROOT(a);
+  sp_File_close(f);
+  return a;
+}
 sp_StrArray *sp_file_readlines_sep(const char *path, const char *sep, sp_bool chomp) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(sep); sp_file_path_nil(path);
   sp_File *f = sp_File_open(path, "r");
   SP_GC_ROOT(f);
@@ -5189,6 +5197,7 @@ sp_File *sp_File_open_extra(const char *path, const char *mode, sp_oint perm, sp
   if (ext) {
     int e = sp_io_mode_ext_enc(ext + 1);
     if (e >= 0) f->ext_enc = (unsigned char)e;
+    sp_File_skip_bom(f, ext + 1);
   }
   return f;
 }
@@ -10423,20 +10432,61 @@ static int sp_io_mode_enc(const char *name) {
    for a name no encoding has */
 static int sp_io_mode_ext_enc(const char *s) {
   char name[64];
+  if (!strncasecmp(s, "BOM|", 4)) s += 4;
   snprintf(name, sizeof name, "%.*s", (int)strcspn(s, ":"), s);
   const char *n = sp_encoding_canon(name);
   if (!n) return -1;
   return !strcmp(n, "ASCII-8BIT") ? 2 : !strcmp(n, "US-ASCII") ? 3 : 1;
 }
+/* A file opened with the encoding enc, "BOM|utf-8": a UTF-8 byte order mark
+   at the start of what f reads is skipped. Bytes that are no mark are put
+   back; a UTF-16 or UTF-32 mark names an encoding no String here has. */
+sp_File *sp_File_skip_bom(sp_File *f, const char *enc) {
+  if (!enc || strncasecmp(enc, "BOM|UTF-8", 9) || (enc[9] && enc[9] != ':')) return f;
+  SP_GC_ROOT(f);
+  if (!sp_File_readable_p(f) || !sp_io_wait_readable(f)) return f;
+  static const struct { const char *s; int n; } marks[] = { {"\xef\xbb\xbf", 3}, {"\xfe\xff", 2}, {"\xff\xfe", 2}, {"\0\0\xfe\xff", 4} };
+  int c = sp_io_getc(f), k = 0, n = 1;
+  if (c == EOF) return f;
+  while (k < 4 && (unsigned char)marks[k].s[0] != c) k++;
+  if (k == 4) { sp_io_ungetc(f, c); return f; }
+  while (n < marks[k].n && sp_io_wait_readable(f) && (c = sp_io_getc(f)) != EOF) {
+    if ((unsigned char)marks[k].s[n] != c) { sp_io_ungetc(f, c); break; }
+    n++;
+  }
+  if (n == marks[k].n) {
+    if (k == 0) return f;
+    sp_File_close(f);
+    sp_raise_cls("NotImplementedError", "a file with a UTF-16 or UTF-32 byte order mark: spinel's Strings are UTF-8 or ASCII-8BIT");
+  }
+  while (n > 0) sp_io_ungetc(f, (unsigned char)marks[k].s[--n]);
+  return f;
+}
+/* File.read(path, n, off, encoding: "BOM|utf-8"): the offset counts from the
+   start of the file, as CRuby's */
+const char *sp_File_read(sp_File *f);   /* lib/sp_poly_cold.c */
+const char *sp_File_read_n(sp_File *f, sp_int n);
+const char *sp_file_read_bom(const char *path, sp_oint n, sp_oint off) {SP_GC_ROOT_STR(path);
+  if (!off.nil) return n.nil ? sp_str_as_text(sp_file_read_from(path, off.v)) : sp_file_read_at_o(path, n, off.v);
+  if (!n.nil && n.v < 0) return sp_file_read_o(path, n);   /* (raises) */
+  sp_File *f = sp_File_open(path, SPL("r:BOM|UTF-8"));
+  SP_GC_ROOT(f);
+  const char *r = n.nil ? sp_File_read(f) : sp_File_read_n(f, n.v);
+  SP_GC_ROOT_STR(r);
+  sp_File_close(f);
+  return r;
+}
 /* File.open(path, encoding: v) with v known at run time: an Encoding or a
    name ("ext:int" too); anything else leaves the handle as it is */
-sp_File *sp_File_with_enc_val(sp_File *f, sp_RbVal v) {
-  const char *s = v.tag == SP_TAG_ENCODING ? v.v.s : sp_rbval_string_bytes(v);
-  if (s) {
-    int e = sp_io_mode_ext_enc(s);
-    if (e >= 0) f->ext_enc = (unsigned char)e;
-  }
+sp_File *sp_File_with_enc_name(sp_File *f, const char *s) {
+  int e = s ? sp_io_mode_ext_enc(s) : -1;
+  if (e >= 0) f->ext_enc = (unsigned char)e;
   return f;
+}
+sp_File *sp_File_with_enc_val(sp_File *f, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  const char *s = v.tag == SP_TAG_ENCODING ? v.v.s : sp_rbval_string_bytes(v);
+  return sp_File_skip_bom(sp_File_with_enc_name(f, s), s);
 }
 sp_RbVal sp_encoding_find(sp_RbVal v) {
   if (v.tag == SP_TAG_ENCODING) return v;
@@ -10575,13 +10625,14 @@ int sp_force_encoding_mode(sp_RbVal enc) {
 }
 /* The encoding a set_encoding argument names, of the two a String can
    have: 1 UTF-8, 3 US-ASCII (read as UTF-8, named as set), 2 ASCII-8BIT (nil is the default
-   external, one of the two), -1 another encoding, -2 a "BOM|" one, 0 a name
-   no encoding has. `*nm` is the name. */
+   external, one of the two), -1 another encoding, 0 a name no
+   encoding has. `*nm` is the name. ("BOM|utf-8" is UTF-8: only an open
+   skips a byte order mark.) */
 static int sp_io_enc_side(sp_RbVal v, const char *s, const char **nm) {
   const char *n = NULL;
   if (!s) s = sp_rbval_string_bytes(v);
   if (s) {
-    if (!strncasecmp(s, "BOM|", 4)) { *nm = s; return -2; }
+    if (!strncasecmp(s, "BOM|", 4)) s += 4;
     n = sp_encoding_canon(s);
     if (!n) { *nm = s; return 0; }
   }
@@ -10598,11 +10649,11 @@ static int sp_io_enc_side(sp_RbVal v, const char *s, const char **nm) {
    unless the encoding is a third one. So UTF-8, US-ASCII and ASCII-8BIT
    work, and an internal encoding that asks for no conversion: nil, the
    external one, or any under ASCII-8BIT, which CRuby ignores. A third
-   encoding, a conversion or a "BOM|" one is NotImplementedError: spinel has
-   no third encoding to tag a read with or to transcode a write into, and
-   does not strip a byte order mark. A name no encoding has is CRuby's
-   warning, and stands for none, as in CRuby: an external one is then the
-   default (UTF-8), or the internal one passed beside it, read as it is. */
+   encoding or a conversion is NotImplementedError: spinel has no third
+   encoding to tag a read with or to transcode a write into. A name no
+   encoding has is CRuby's warning, and stands for none, as in CRuby: an
+   external one is then the default (UTF-8), or the internal one passed
+   beside it, read as it is. */
 sp_File *sp_File_set_encoding(sp_File *f, sp_RbVal ext, sp_RbVal in) {
   SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(ext); SP_GC_ROOT_RBVAL(in);
   SP_IO_OPEN(f);
@@ -10621,8 +10672,6 @@ sp_File *sp_File_set_encoding(sp_File *f, sp_RbVal ext, sp_RbVal in) {
     e = sp_io_enc_side(ext, NULL, &en);
   }
   if (e == 0) { fprintf(stderr, "warning: Unsupported encoding %s ignored\n", en); e = 1; en = "UTF-8"; }
-  if (e == -2)
-    sp_raise_cls("NotImplementedError", sp_sprintf("IO#set_encoding to %s: spinel does not strip a byte order mark", en));
   if (e < 0)
     sp_raise_cls("NotImplementedError", sp_sprintf("IO#set_encoding to %s: spinel's Strings are UTF-8 or ASCII-8BIT", en));
   if (is || in.tag != SP_TAG_NIL) {
@@ -11252,7 +11301,8 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
   /* fdopen and binmode? read only the access part. A lowercase b in
      "r:binary" belongs to the encoding name. */
   int enc = -1;
-  const char *ext = strchr(mode, ':');
+  const char *ext = strchr(mode, ':'), *whole = mode;
+  SP_GC_ROOT_STR(whole);
   if (ext) {
     if (ext == mode) sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", mode));
     enc = sp_io_mode_ext_enc(ext + 1);
@@ -11273,6 +11323,7 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
     if (!autoclose) { f->no_autoclose = 1; f->fno_plus1 = (int)fd + 1; }
     if (enc >= 0) f->ext_enc = (unsigned char)enc;
     sp_io_take_own_buf(f);
+    if (ext) sp_File_skip_bom(f, ext + 1);
   }
   return f;
 }

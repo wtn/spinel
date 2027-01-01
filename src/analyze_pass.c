@@ -34727,7 +34727,7 @@ static int file_foreach_streams(Compiler *c, int id) {
     NodeKind ak = nt_kind(nt, a[k]);
     if (ak == NK_SplatNode || ak == NK_BlockArgumentNode) return 0;
     if (ak == NK_KeywordHashNode) {
-      if (k != n - 1 || k == 0) return 0;
+      if (k != n - 1 || k == 0 || kwh_reads_bom(nt, a[k])) return 0;
       int en = 0; const int *ev = nt_arr(nt, a[k], "elements", &en);
       for (int j = 0; j < en; j++) {
         if (nt_kind(nt, ev[j]) != NK_AssocNode) return 0;
