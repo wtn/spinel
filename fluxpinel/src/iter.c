@@ -289,11 +289,52 @@ static void fx_array_mut(sp_RbVal r) {
   if (sp_poly_array_frozen(r)) sp_raise_frozen_array_at(r.v.p, r.cls_id);
 }
 
-/* Replaces the elements of a mutable Array with those of src. */
-static void fx_array_replace(sp_RbVal r, sp_PolyArray *src) {
-  sp_PolyArray *a = (sp_PolyArray *)r.v.p;
-  a->len = 0;
-  for (sp_int i = 0; i < src->len; i++) sp_PolyArray_push(a, src->data[i]);
+/* Takes the elements from kept up to next out of an Array: what the block
+   of a filter refused. */
+static void fx_array_close_gap(sp_RbVal r, sp_int next, sp_int kept) {
+  if (kept >= next || kept >= sp_poly_length(r)) return;
+  if (sp_poly_array_frozen(r)) L.ctl = FX_CTL_NONE;   /* FrozenError takes the place of a break */
+  fx_array_mut(r);
+  sp_RbVal v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  for (; next < sp_poly_length(r); next++) {
+    v = sp_poly_arr_get(r, next);
+    sp_poly_arr_live_set(r, kept++, v);
+  }
+  sp_poly_arr_live_truncate(r, kept);
+}
+
+/* select! and its kind, as CRuby: an element that stays moves down at once,
+   and the gap closes when the walk ends, also by a raise or a jump. Answers
+   whether an element went. */
+static int fx_array_filter(sp_RbVal r, const FxBlock *blk, int keep) {
+  sp_RbVal v = sp_box_nil(), y = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(y);
+  volatile sp_int next = 0, kept = 0;
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    for (; next < sp_poly_length(r); next++) {
+      v = sp_poly_arr_get(r, next);
+      y = fx_y1(blk, v);
+      if (L.ctl != FX_CTL_NONE) break;
+      if (sp_poly_truthy(y) != keep) continue;
+      if (kept != next) {
+        fx_array_mut(r);
+        sp_poly_arr_live_set(r, kept, v);
+      }
+      kept++;
+    }
+    sp_exc_top--;
+  } else {
+    FX_TRY_LANDED(depth);
+    fx_array_close_gap(r, next, kept);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  fx_array_close_gap(r, next, kept);
+  return kept != next;
 }
 
 /* ---- the methods ---- */
@@ -1092,9 +1133,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   }
   /* the mutators of an Array. The block can freeze the receiver, so each
      change of it checks again. map! stores element by element, as CRuby
-     does. The others write once, at the end, and only when an element goes:
-     a poly Array takes the elements itself; a typed one (`str.chars`) takes
-     them through the write-back of the runtime. */
+     does. */
   int mmap = FX_IS("map!") || FX_IS("collect!");
   int msel = FX_IS("select!") || FX_IS("filter!") || FX_IS("keep_if");
   int mrej = FX_IS("reject!") || FX_IS("delete_if");
@@ -1111,22 +1150,9 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       *out = r;
       return 1;
     }
-    acc = sp_PolyArray_new();
-    sp_int before = sp_poly_length(r), gone = 0;
-    while (fx_seq_next(&s, &v)) {
-      y = fx_y1(blk, v);
-      FX_STOP();
-      if (sp_poly_truthy(y) != msel) { gone++; continue; }
-      if (gone) fx_array_mut(r);   /* CRuby moves the element down here */
-      sp_PolyArray_push(acc, v);
-    }
-    if (gone) {
-      fx_array_mut(r);
-      if (r.cls_id == SP_BUILTIN_POLY_ARRAY) fx_array_replace(r, acc);
-      else sp_poly_arr_writeback(r, acc);
-    }
-    int bang = name[strlen(name) - 1] == '!';
-    *out = bang && acc->len == before ? sp_box_nil() : r;
+    int gone = fx_array_filter(r, blk, msel);
+    FX_STOP();
+    *out = name[strlen(name) - 1] == '!' && !gone ? sp_box_nil() : r;
     return 1;
   }
   return 0;
