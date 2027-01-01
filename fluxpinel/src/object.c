@@ -1145,6 +1145,7 @@ static int fx_env_responds(sp_RbVal v, const char *meth) {
   return fx_builtin_responds(snap, meth);
 }
 
+static int fx_is_numeric_obj(sp_RbVal r);
 /* Whether the respond_to? of the program, if v has one, answers true for meth, private methods included. */
 static int fx_check_respond_to(sp_RbVal v, const char *meth) {
   FxMethod *rt = fx_find_hook(v, "respond_to?");
@@ -1162,7 +1163,8 @@ static int fx_check_funcall(sp_RbVal v, const char *meth, int argc, sp_RbVal *ar
   SP_GC_ROOT_RBVAL(v);
   FxMethod *rt = fx_find_hook(v, "respond_to?");
   if (!fx_check_respond_to(v, meth)) return 0;
-  if (fx_find_hook(v, meth) || fx_env_responds(v, meth)) {
+  if (fx_find_hook(v, meth) || fx_env_responds(v, meth) ||
+      (!strcmp(meth, "coerce") && fx_is_numeric_obj(v) && !fx_undef_hides(v, sp_sym_intern(meth)))) {
     *out = fx_send(v, meth, argc, argv);
     return 1;
   }
@@ -4487,6 +4489,7 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
   return 1;
 }
 
+static int fx_numeric_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static sp_RbVal fx_hook_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
@@ -4515,6 +4518,10 @@ static sp_RbVal fx_hook_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool 
     if ((!strcmp(op, "<") || !strcmp(op, "<=") || !strcmp(op, ">") || !strcmp(op, ">=")) &&
         fx_is_array_class(fx_lookup_class(a)) && !fx_is_a(a, fx_builtin("Comparable")))
       fx_no_method(a, op, FX_MISS_METHOD);
+    if (!strcmp(op, "%") && !fx_undef_hides(a, sp_sym_intern(op)) && fx_numeric_core(a, op, 1, &b, &out)) {
+      *handled = TRUE;
+      return out;
+    }
     if (!fx_comparable(op, a, b, &out)) return sp_box_nil();
     *handled = TRUE;
     return out;
@@ -4663,7 +4670,9 @@ static sp_RbVal fx_hook_coerce(const char *op, sp_RbVal num, sp_RbVal obj, sp_bo
 /* An infinite Float's <=> asks the object infinite? before coerce */
 static sp_RbVal fx_hook_infinite(sp_RbVal obj, sp_bool *ok) {
   *ok = FALSE;
-  if (!fx_is_fx_object(obj) || !fx_find_method(fx_lookup_class(obj), sp_sym_intern("infinite?"))) return sp_box_nil();
+  const sp_sym m = sp_sym_intern("infinite?");
+  if (!fx_is_fx_object(obj) || (!fx_find_method(fx_lookup_class(obj), m) && !(fx_is_numeric_obj(obj) && !fx_undef_hides(obj, m))))
+    return sp_box_nil();
   *ok = TRUE;
   sp_RbVal r;
   FX_HOOKED(r = fx_send(obj, "infinite?", 0, NULL));
@@ -4896,7 +4905,7 @@ static const char *const fx_numeric_names[] = {
   "zero?", "nonzero?", "positive?", "negative?", "integer?", "real?", "real", "imaginary", "imag", "finite?", "infinite?",
   "-@", "+@", "abs", "magnitude", "abs2", "to_int", "conj", "conjugate", "rect", "rectangular", "polar", "arg", "angle",
   "phase", "div", "%", "modulo", "divmod", "remainder", "numerator", "denominator", "fdiv", "quo", "floor", "ceil",
-  "round", "truncate", "step", NULL };
+  "round", "truncate", "step", "coerce", NULL };
 
 /* The Float or the Rational that r converts to, as rb_Float and
    rb_convert_type raise. */
@@ -4940,11 +4949,26 @@ static int fx_numeric_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     *out = two ? fx_call1(x, "/", argv[0]) : fx_send(x, name, 0, NULL);
     return 1;
   }
-  int want = !strcmp(name, "div") || !strcmp(name, "%") || !strcmp(name, "modulo") || !strcmp(name, "divmod") || !strcmp(name, "remainder");
+  int want = !strcmp(name, "div") || !strcmp(name, "%") || !strcmp(name, "modulo") || !strcmp(name, "divmod") ||
+             !strcmp(name, "remainder") || !strcmp(name, "coerce");
   if (argc != want) fx_arity_error(argc, want, 0, 0);
 #define FX_N(s) (!strcmp(name, (s)))
   if (want) {
-    if (FX_N("div")) {
+    if (FX_N("coerce")) {
+      sp_RbVal x = r, y = argv[0];
+      SP_GC_ROOT_RBVAL(x);
+      SP_GC_ROOT_RBVAL(y);
+      if (fx_lookup_class(r) != fx_lookup_class(y)) {
+        x = sp_box_float(sp_poly_Float(r));
+        y = sp_box_float(sp_poly_Float(argv[0]));
+      }
+      sp_PolyArray *a = sp_PolyArray_new();
+      SP_GC_ROOT(a);
+      sp_PolyArray_push(a, y);
+      sp_PolyArray_push(a, x);
+      *out = sp_box_poly_array(a);
+    }
+    else if (FX_N("div")) {
       if (sp_poly_truthy(fx_call1(zero, "==", argv[0]))) sp_raise_cls("ZeroDivisionError", "divided by 0");
       *out = fx_send(fx_call1(r, "/", argv[0]), "floor", 0, NULL);
     }
@@ -5064,6 +5088,15 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       return 1;
     }
     if (!strcmp(name, "itself")) { *out = r; return 1; }
+    /* dup and clone of a Numeric answer the object */
+    if ((!strcmp(name, "dup") || !strcmp(name, "clone")) && fx_is_numeric_obj(r)) {
+      if (argc) {
+        sp_RbVal fz = fx_clone_kwargs(argv[0]);
+        if (fz.tag == SP_TAG_BOOL && !fz.v.b) sp_raise_cls("ArgumentError", sp_sprintf("can't unfreeze %s", fx_class_of(r)->name));
+      }
+      *out = r;
+      return 1;
+    }
     /* dup and clone of an object of the program: a new instance with the
        ivars, then initialize_dup or initialize_clone of the program, else
        its initialize_copy. clone keeps the singleton class and the frozen

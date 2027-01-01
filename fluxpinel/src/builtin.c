@@ -685,7 +685,43 @@ static int fx_eq_reopened(sp_RbVal v) {
   return eq && eq->owner != L.object;
 }
 
+/* A builtin number with an object of a subclass of Numeric, where CRuby does
+   not ask the object's coerce: remainder goes by % and by the object's < and
+   >, the div and the % of a Rational are Numeric's, and a Complex compares by
+   its real part, or not at all. */
+static int fx_num_by_obj(sp_RbVal r, const char *name, sp_RbVal a, sp_RbVal *out) {
+  const int rat = sp_poly_is_rat_kind(r), real = r.tag == SP_TAG_INT || r.tag == SP_TAG_FLT;
+  const sp_RbVal zero = sp_box_int(0);
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_RBVAL(a);
+  if (rat && FX_IS("div")) {
+    if (sp_poly_truthy(fx_send(zero, "==", 1, &a))) sp_raise_cls("ZeroDivisionError", "divided by 0");
+    *out = fx_send(fx_send(r, "/", 1, &a), "floor", 0, NULL);
+    return 1;
+  }
+  if (rat && (FX_IS("%") || FX_IS("modulo"))) {
+    sp_RbVal q = fx_send(r, "div", 1, &a);
+    sp_RbVal m = fx_send(a, "*", 1, &q);
+    *out = fx_send(r, "-", 1, &m);
+    return 1;
+  }
+  if (real && FX_IS("remainder")) {
+    sp_RbVal z = fx_send(r, "%", 1, &a);
+    SP_GC_ROOT_RBVAL(z);
+    const double x = r.tag == SP_TAG_FLT ? r.v.f : (double)r.v.i;
+    const int off = !sp_poly_eq(z, zero) && (x < 0 || x > 0) && sp_poly_truthy(fx_send(a, x < 0 ? ">" : "<", 1, &zero));
+    *out = off ? fx_send(z, "-", 1, &a) : z;
+    return 1;
+  }
+  if (FX_IS("<=>") && fx_is_complex(r)) {
+    *out = sp_complex_im_f(*(sp_Complex *)r.v.p) != 0 ? sp_box_nil() : fx_send(fx_send(r, "real", 0, NULL), "<=>", 1, &a);
+    return 1;
+  }
+  return 0;
+}
+
 static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (argc == 1 && fx_is_numeric_obj(argv[0]) && fx_num_by_obj(r, name, argv[0], out)) return 1;
   if (fx_brat_core(r, name, argc, argv, out)) return 1;
   if (fx_int_core(r, name, argc, argv, out)) return 1;
   if (fx_float_core(r, name, argc, argv, out)) return 1;
