@@ -18,7 +18,8 @@ typedef struct {
   sp_RbVal src;           /* rooted by the caller: the receiver, the items of a
                              finite Enumerator, or a walker over a generator */
   int range;
-  int walk;               /* src is a walker (sp_enum_walker_boxed) */
+  int walk;               /* src is a walker (sp_enum_walker_boxed); 2: a Range of objects and the
+                             member that the walk is at (fx_orange_next) */
   sp_PolyPolyHash *hash;  /* a Hash: src itself, or a poly copy of a typed one */
   sp_int i, last;
   int mark;               /* the frame of a Hash on the path of the walks, which holds the
@@ -88,9 +89,14 @@ static sp_RbVal fx_walk_answer(sp_RbVal r, sp_RbVal src) {
   return fx_each_answer(r);
 }
 
+static int fx_is_orange(sp_RbVal r);
+static void fx_orange_walks(sp_RbVal r);
+static int fx_orange_next(FxSeq *s, sp_RbVal *v);
+
 static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   s->src = r;
   s->i = 0;
+  s->last = 0;
   s->range = 0;
   s->walk = 0;
   s->hash = NULL;
@@ -137,6 +143,17 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
     sp_raise_cls("TypeError", g->omitted & SP_FRANGE_NO_BEGIN ? "can't iterate from NilClass"
                                                                : "can't iterate from Float");
   }
+  if (fx_is_orange(r)) {
+    SP_GC_ROOT_RBVAL(r);
+    fx_orange_walks(r);
+    sp_PolyArray *at = sp_PolyArray_new();
+    SP_GC_ROOT(at);
+    sp_PolyArray_push(at, r);
+    sp_PolyArray_push(at, ((const sp_ObjRange *)r.v.p)->first);
+    s->src = sp_box_poly_array(at);
+    s->walk = 2;
+    return 1;
+  }
   if (!fx_is_range(r)) return 0;
   const sp_Range *g = (const sp_Range *)r.v.p;
   if (g->nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
@@ -163,6 +180,7 @@ static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
     return 1;
   }
   if (s->walk) {
+    if (s->walk == 2) return fx_orange_next(s, v);
     if (s->i >= sp_enum_walk_len(s->src)) return 0;
     *v = sp_enum_walk_at(s->src, s->i++);
     return 1;
@@ -519,7 +537,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
      (lib/fluxpinel/lazy.rb). The receiver is a builtin collection, or an
      object whose class includes Enumerable. */
   if (FX_IS("lazy") && argc == 0 &&
-      (fx_is_array(r) || fx_is_hash(r) || fx_is_range(r) ||
+      (fx_is_array(r) || fx_is_hash(r) || fx_is_range(r) || fx_is_orange(r) ||
        (r.tag == SP_TAG_OBJ && r.v.p &&
         (r.cls_id == SP_BUILTIN_ENUMERATOR || r.cls_id == SP_BUILTIN_STR_RANGE || r.cls_id == SP_BUILTIN_FLOAT_RANGE)) ||
        ((fx_is_fx_object(r) || r.tag == SP_TAG_CLASS) && fx_is_a(r, fx_builtin("Enumerable"))))) {
@@ -888,6 +906,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       FX_STOP();
       if (sp_poly_truthy(y)) { *out = find ? v : sp_box_int(i); return 1; }
     }
+    FX_STOP();   /* (a throw of the succ of a Range of objects) */
     /* The fallback runs after the walk and can add a key. */
     fx_hash_walked(&fx_seq_mark);
     fx_seq_mark = -1;
@@ -904,6 +923,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       if (FX_IS("any?") && n) break;
       if (FX_IS("all?") && n < total) break;
       if (FX_IS("none?") && n) break;
+      if (FX_IS("one?") && n > 1) break;
     }
     if (name[0] == 'c') *out = sp_box_int(n);
     else if (FX_IS("any?")) *out = sp_box_bool(n > 0);
@@ -973,6 +993,21 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       have = 1;
     }
     *out = best;
+    return 1;
+  }
+  if (argc == 0 && FX_IS("minmax_by") && fx_is_orange(r)) {
+    sp_RbVal lo = sp_box_nil(), hi = sp_box_nil(), lk = sp_box_nil(), hk = sp_box_nil();
+    SP_GC_ROOT_RBVAL(lo);
+    SP_GC_ROOT_RBVAL(hi);
+    SP_GC_ROOT_RBVAL(lk);
+    SP_GC_ROOT_RBVAL(hk);
+    for (int have = 0; fx_seq_next(&s, &v); have = 1) {
+      y = fx_y1(blk, v);
+      FX_STOP();
+      if (!have || fx_cmp(y, lk) < 0) { lo = v; lk = y; }
+      if (!have || fx_cmp(y, hk) > 0) { hi = v; hk = y; }
+    }
+    *out = fx_pair(lo, hi);
     return 1;
   }
   /* minmax with a block: min and max with the same block */
@@ -1081,6 +1116,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       fx_y1(blk, sp_box_poly_array(acc));
       FX_STOP();
     }
+    FX_STOP();
     fx_hash_walked(&fx_seq_mark);
     fx_seq_mark = -1;
     if (!cons && win->len) {
@@ -1577,19 +1613,21 @@ static int fx_range_via_array(sp_RbVal r, const char *name, int argc, sp_RbVal *
 }
 
 /* any?(pattern), all?, none? and one? of a sequence: pattern === each
-   value, in place of a block. */
+   value, in place of a block. A Range of objects has them with no
+   pattern too: the value itself. */
 static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (argc != 1 || !(FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?"))) return 0;
+  if (!(FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?"))) return 0;
+  if (argc != 1 && !(argc == 0 && fx_is_orange(r))) return 0;
   FxSeq s;
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
-  sp_RbVal pat = argv[0], v = sp_box_nil();
+  sp_RbVal pat = argc ? argv[0] : sp_box_nil(), v = sp_box_nil();
   SP_GC_ROOT_RBVAL(pat);
   SP_GC_ROOT_RBVAL(v);
   sp_int n = 0, total = 0;
   while (fx_seq_next(&s, &v)) {
     total++;
-    if (sp_poly_truthy(fx_send(pat, "===", 1, &v))) n++;
+    if (sp_poly_truthy(argc ? fx_send(pat, "===", 1, &v) : v)) n++;
     if ((FX_IS("any?") || FX_IS("none?")) && n) break;
     if (FX_IS("all?") && n < total) break;
     if (FX_IS("one?") && n > 1) break;
@@ -2239,6 +2277,34 @@ static void fx_orange_walks(sp_RbVal r) {
     sp_raise_cls("TypeError", sp_sprintf("can't iterate from %s", fx_class_of(first)->name));
 }
 
+/* The next member of the walk of fx_seq_open: src has the Range and the
+   member before it. succ runs when the next member is read, as in CRuby. */
+static int fx_orange_next(FxSeq *s, sp_RbVal *v) {
+  SP_GC_SAVE();
+  sp_PolyArray *at = (sp_PolyArray *)s->src.v.p;
+  SP_GC_ROOT(at);
+  const sp_ObjRange *g = (const sp_ObjRange *)at->data[0].v.p;
+  sp_RbVal x = at->data[1], last = g->last;
+  SP_GC_ROOT_RBVAL(x);
+  SP_GC_ROOT_RBVAL(last);
+  const int excl = g->excl != 0;
+  if (s->last) return 0;
+  if (s->i) {
+    x = fx_send(x, "succ", 0, NULL);
+    if (L.ctl != FX_CTL_NONE) return 0;
+    sp_PolyArray_set(at, 1, x);
+  }
+  s->i = 1;
+  if (last.tag != SP_TAG_NIL) {
+    int c = fx_orange_cmp(x, last);
+    if (L.ctl != FX_CTL_NONE) return 0;
+    s->last = c >= 0;
+    if (c == 2 || c > 0 || (c == 0 && excl)) return 0;
+  }
+  *v = x;
+  return 1;
+}
+
 /* The walk of the Range, as CRuby's range_each_func: each element goes to
    the block, or into acc, at most limit of them (-1: all). step is the
    value that + adds for Range#step, or nil for succ. Answers 0 when the
@@ -2566,6 +2632,92 @@ static int fx_orange_computed(sp_RbVal r, const char *name, int argc, sp_RbVal *
   return 1;
 }
 
+static int fx_orange_int(sp_RbVal v);
+static sp_RbVal fx_orange_op(sp_RbVal a, const char *op, sp_RbVal b);
+
+/* reverse_each of a Range that ends in an Integer: down from the end, as
+   CRuby's range_reverse_each. Answers 0 for another Range. */
+static int fx_orange_down(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
+  const sp_ObjRange *g = (const sp_ObjRange *)r.v.p;
+  sp_RbVal first = g->first, v = g->last, one = sp_box_int(1);
+  if (v.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  if (!fx_orange_int(v) || !(fx_orange_int(first) || first.tag == SP_TAG_NIL)) return 0;
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(first);
+  SP_GC_ROOT_RBVAL(v);
+  if (g->excl) v = fx_orange_op(v, "-", one);
+  for (; first.tag == SP_TAG_NIL || fx_orange_cmp(v, first) >= 0; v = fx_orange_op(v, "-", one)) {
+    fx_y1(blk, v);
+    FX_STOP();
+  }
+  *out = r;
+  return 1;
+}
+
+/* The Enumerator of a call with no block, for a Range of Integers or with
+   no end: that of enum_for, whose walk ends where its reader stops.
+   Answers 0 for a call that needs no block, and for a Range of objects
+   with an end, which is read first: enum_for walks in a fiber, and a throw
+   of the succ of the program does not leave it. */
+static int fx_orange_blockless(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  const int window = FX_IS("each_slice") || FX_IS("each_cons");
+  const int find = FX_IS("find") || FX_IS("detect");
+  int sized = window || FX_IS("each_with_index") || FX_IS("each_entry") || FX_IS("reverse_each") || FX_IS("group_by") ||
+              FX_IS("partition") || FX_IS("min_by") || FX_IS("max_by") || FX_IS("minmax_by") || fx_collector_kind(name);
+  const sp_ObjRange *g = (const sp_ObjRange *)r.v.p;
+  if (!fx_orange_int(g->first) && !fx_orange_int(g->last) && g->last.tag != SP_TAG_NIL) return 0;
+  if (FX_IS("each_with_object") && argc == 1) {
+    *out = fx_to_enum_memo(r, argv[0], 1);
+    return 1;
+  }
+  if (!sized && !find && !FX_IS("find_index") && !FX_IS("take_while") && !FX_IS("drop_while")) return 0;
+  if (argc != window && !(find && argc == 1)) return 0;
+  SP_GC_SAVE();
+  sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(name)), argc ? argv[0] : sp_box_nil() };
+  SP_GC_ROOT_RBVAL(args[1]);
+  if (window) {
+    args[1] = sp_box_int(sp_poly_arg_int_chk(argv[0]));
+    if (args[1].v.i <= 0) sp_raise_cls("ArgumentError", FX_IS("each_slice") ? "invalid slice size" : "invalid size");
+  }
+  *out = fx_to_enum(r, argc + 1, args);
+  if (sized) fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  return 1;
+}
+
+/* The methods of Enumerable that can answer before the end of the Range.
+   Answers 0 for the others, which read each member. */
+static int fx_orange_stream(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                            sp_RbVal *out) {
+  if (blk) {
+    if (argc == 0 && FX_IS("reverse_each")) return fx_orange_down(r, blk, out);
+    if (FX_IS("sort")) return 0;
+    if ((FX_IS("min") || FX_IS("max")) && ((const sp_ObjRange *)r.v.p)->last.tag == SP_TAG_NIL)
+      sp_raise_cls("RangeError", FX_IS("min") ? "cannot get the minimum of endless range with custom comparison method"
+                                              : "cannot get the maximum of endless range");
+    if (FX_IS("cycle") && argc <= 1) return fx_prelude_enum_call(r, name, argc, argv, blk, out);
+    if (!fx_seq_iter(r, name, argc, argv, blk, out)) return 0;
+    FX_STOP();
+    return 1;
+  }
+  if (argc == 0 && FX_IS("lazy")) return fx_seq_collector(r, name, argc, argv, out);
+  if (fx_orange_blockless(r, name, argc, argv, out) || fx_seq_pattern(r, name, argc, argv, out)) return 1;
+  const int at = FX_IS("find_index");
+  if (argc != 1 || !(at || FX_IS("include?") || FX_IS("member?"))) return 0;
+  FxSeq s;
+  sp_RbVal v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  fx_seq_open(r, &s);
+  FX_SEQ_ROOT(s);
+  *out = at ? sp_box_nil() : sp_box_bool(0);
+  for (sp_int i = 0; fx_seq_next(&s, &v); i++) {
+    if (!sp_poly_truthy(fx_send(v, "==", 1, &argv[0]))) continue;
+    *out = at ? sp_box_int(i) : sp_box_bool(1);
+    break;
+  }
+  FX_STOP();
+  return 1;
+}
+
 static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                           sp_RbVal *out) {
   if (!fx_is_orange(r)) return 0;
@@ -2609,6 +2761,7 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (!blk) {
       sp_RbVal m = sp_box_sym(sp_sym_intern("each"));
       *out = fx_to_enum(r, 1, &m);
+      fx_recv_size_attach((sp_Enumerator *)out->v.p);
       return 1;
     }
     fx_orange_walks(r);
@@ -2660,7 +2813,7 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
                /* max of a Range that leaves its end out: the last element of the walk */
                (FX_IS("max") && g->excl && g->last.tag != SP_TAG_NIL);
   if (!listed) return 0;
-  if (blk && FX_IS("uniq")) return fx_prelude_enum_call(r, name, argc, argv, blk, out);
+  if (fx_orange_stream(r, name, argc, argv, blk, out)) return 1;
   sp_RbVal av = sp_box_poly_array(fx_orange_array(r));
   SP_GC_ROOT_RBVAL(av);
   /* to_a and entries: the table has rows for them, which find succ only
