@@ -12251,6 +12251,12 @@ static int gvar_implicit_nil_writes(Compiler *c) {
   return changed;
 }
 
+/* Is v, the value of an `||=` or `&&=`, an empty Array or Hash for a constant whose other write is none (`X = nil;
+   X ||= {}`)? Its own type is unknown, and the constant stayed nil. */
+static int const_takes_empty(Compiler *c, const LocalVar *lv, int v) {
+  return lv->type != TY_UNKNOWN && !ty_is_array(lv->type) && !ty_is_hash(lv->type) &&
+         (node_is_empty_container(c, v) || node_is_empty_hash_producer(c, v));
+}
 /* A Hash literal written to a global or a constant that a store widened to
    the general Hash (infer_write_types: `TABLE["k"] = v` into a Symbol-keyed
    one, `TABLE.merge!(other)` of a Hash keyed by anything) is built as that
@@ -12454,7 +12460,7 @@ int infer_global_const_types(Compiler *c) {
       int is_orand = ty_k != NK_ConstantOperatorWriteNode;
       /* An or/and-write-only constant has no definite value before its first
          use, so it must default to nil (poly) for the truthiness check. */
-      if (is_orand && lv && !lv->const_def_write)
+      if (is_orand && lv && (!lv->const_def_write || const_takes_empty(c, lv, nt_ref(nt, id, "value"))))
         vt = TY_POLY;
       else
         vt = infer_type(c, nt_ref(nt, id, "value"));
@@ -12467,7 +12473,7 @@ int infer_global_const_types(Compiler *c) {
       int is_orand = ty_k == NK_ConstantPathOrWriteNode || ty_k == NK_ConstantPathAndWriteNode;
       /* An or/and-write-only constant has no definite value before its first
          use, so it must default to nil (poly) for the truthiness check. */
-      if (is_orand && lv && !lv->const_def_write)
+      if (is_orand && lv && (!lv->const_def_write || const_takes_empty(c, lv, nt_ref(nt, id, "value"))))
         vt = TY_POLY;
       else
         vt = infer_type(c, nt_ref(nt, id, "value"));
