@@ -4437,6 +4437,7 @@ sp_RbVal sp_File_ungetc(sp_File *f, sp_RbVal v) {
 }
 sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
   SP_IO_OPEN(f);
+  sp_io_sys_check(f, "sysseek");
   int w = (whence == 0) ? SEEK_SET : (whence == 1) ? SEEK_CUR : (whence == 2) ? SEEK_END : -1;
 #if defined(SEEK_DATA) && defined(SEEK_HOLE)
   if (whence == SEEK_DATA || whence == SEEK_HOLE) {

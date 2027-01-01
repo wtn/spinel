@@ -7334,7 +7334,7 @@ sp_File *sp_sock_accept_nb(sp_File *f, sp_bool exc) {SP_GC_ROOT(f);
    the OS worker, which never reaches a safepoint, so the next stop-the-world
    collection waited on it forever and one green thread idle in readpartial
    on a quiet socket froze every other thread's allocation (#4528). */
-const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
+static const char *sp_File_readpartial_held(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   sp_io_check_readable(f);
   if (n < 0) sp_raise_cls("EOFError", "end of file reached");
   if (n == 0) return sp_str_empty_binary();
@@ -7388,6 +7388,13 @@ const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   sp_str_mark_binary(r);   /* readpartial / sysread answer ASCII-8BIT, as CRuby */
   return r;
 }
+const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
+  if (n <= 0) return sp_File_readpartial_held(f, n);
+  int empty = sp_io_direct_begin(f);
+  const char *r = sp_File_readpartial_held(f, n);
+  sp_io_direct_end(f, empty);
+  return r;
+}
 
 #define SP_RP_STACK_MAX 4096
 #define SP_RP_TLS_MAX   65536
@@ -7432,7 +7439,7 @@ static const char *sp_rp_clear_buf(sp_String *buf) {
    no speculative over-growth on buf, and no mutation of a concurrently frozen
    buf under SP_THREADS. Larger reads fall back to sp_File_readpartial_or_nil.
    NULL at the end of the stream, with buf emptied; else buf's bytes. */
-const char *sp_File_readpartial_into(sp_File *f, sp_int n, sp_String *buf) {SP_GC_ROOT(f); SP_GC_ROOT(buf);
+static const char *sp_File_readpartial_into_held(sp_File *f, sp_int n, sp_String *buf) {SP_GC_ROOT(f); SP_GC_ROOT(buf);
   sp_io_check_readable(f);
   if (n < 0) sp_raise_cls("EOFError", "end of file reached");
   if (sp_String_is_immutable(buf)) sp_raise_frozen_str(buf->data);
@@ -7531,12 +7538,26 @@ const char *sp_File_readpartial_into(sp_File *f, sp_int n, sp_String *buf) {SP_G
   if (got == 0) return sp_rp_clear_buf(buf);
   return sp_rp_set_buf(buf, tmp, (size_t)got);
 }
+const char *sp_File_readpartial_into(sp_File *f, sp_int n, sp_String *buf) {SP_GC_ROOT(f); SP_GC_ROOT(buf);
+  if (n <= 0) return sp_File_readpartial_into_held(f, n, buf);
+  int empty = sp_io_direct_begin(f);
+  const char *r = sp_File_readpartial_into_held(f, n, buf);
+  sp_io_direct_end(f, empty);
+  return r;
+}
 
 /* readpartial / sysread: EOFError at the end of the stream. */
 const char *sp_File_readpartial(sp_File *f, sp_int n) {
   const char *r = sp_File_readpartial_or_nil(f, n);
   if (!r) sp_raise_cls("EOFError", "end of file reached");
   return r;
+}
+
+void sp_io_sys_check(sp_File *f, const char *name) {
+  if (name[3] == 'r') sp_io_check_readable(f);
+  else if (!sp_io_mode_allows(f, 0)) return;   /* (sysseek of a handle opened to write) */
+  size_t held = sp_io_held(f);
+  if (held && f->ahead != held + 1) sp_raise_cls("IOError", sp_sprintf("%s for buffered IO", name));
 }
 
 /* readpartial checks its count before the stream, as CRuby does; sysread
@@ -7548,6 +7569,8 @@ const char *sp_File_readpartial_checked(sp_File *f, sp_int n) {SP_GC_ROOT(f);
 
 const char *sp_File_sysread_checked(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   if (n < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
+  if (n == 0) return sp_str_empty_binary();
+  sp_io_sys_check(f, "sysread");
   return sp_File_readpartial(f, n);
 }
 
@@ -7576,7 +7599,7 @@ static inline void sp_sock_nb_rdbuf_return(char *buf, size_t cap) {
   }
 }
 
-const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv, sp_bool *eof) {SP_GC_ROOT(f);
+static const char *sp_sock_read_nb_held(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv, sp_bool *eof) {SP_GC_ROOT(f);
   /* a negative count (or out-of-int count for recv_nonblock) raises ahead of
      the stream, with or without `exception: false`, as CRuby does */
   if (is_recv) (void)sp_sock_int_arg(len);
@@ -7687,6 +7710,13 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
   }
   if (is_recv) sp_sock_raise_errno("recvfrom(2)");
   sp_io_raise_path_errno(f, "io_read_nonblock");
+}
+const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv, sp_bool *eof) {SP_GC_ROOT(f);
+  if (len <= 0 || is_recv) return sp_sock_read_nb_held(f, len, exc, is_recv, eof);
+  int empty = sp_io_direct_begin(f);
+  const char *r = sp_sock_read_nb_held(f, len, exc, is_recv, eof);
+  sp_io_direct_end(f, empty);
+  return r;
 }
 /* The receiver of recvfrom_nonblock, which of the socket classes only a
    Socket and a UDPSocket have: NoMethodError for any other, ahead of what
@@ -8375,6 +8405,11 @@ sp_int sp_File_flush(sp_File *f) {
   int r = fflush(sp_io_enter(f));
   sp_io_leave(f);
   if (r != 0 && errno != EBADF) sp_io_write_stopped(f);
+  /* (CRuby's flush drops what ungetc pushed back ahead of the start of the file) */
+  if (sp_io_held(f) && sp_File_tell(f) < 0) {
+    const off_t at = lseek(fileno(f->fp), 0, SEEK_CUR);
+    if (at >= 0) sp_File_seek(f, (sp_int)at, 0);
+  }
   return 0;
 }
 
@@ -8384,6 +8419,7 @@ sp_bool sp_File_eof_p(sp_File *f) {
   int c = sp_io_getc(f);
   if (c == EOF) return TRUE;
   sp_io_ungetc(f, c);
+  f->ahead = 0;   /* (CRuby's eof? fills the buffer) */
   return FALSE;
 }
 

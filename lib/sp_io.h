@@ -137,6 +137,9 @@ typedef struct {
                                   flush of stdio output timed out or failed */
   size_t wlen;
   unsigned char wlock;
+  size_t ahead;                /* 1 + the bytes that a read(n) left in the
+                                  buffer and CRuby leaves in the descriptor,
+                                  0 for none (sp_io_direct_end) */
 } sp_File;
 
 sp_RbVal sp_File_timeout(sp_File *f);
@@ -392,6 +395,26 @@ static inline size_t sp_io_pending(sp_File *f) {
   return __freadahead(fp);   /* musl */
 #endif
 }
+/* With an empty buffer CRuby's read(n), readpartial and read_nonblock take
+   from the descriptor; here such a read can fill the buffer. begin answers
+   whether CRuby's buffer is empty, and end notes what is held after the read,
+   so that sysread does not count it. */
+static inline size_t sp_io_held(sp_File *f) {
+  (void)sp_io_enter(f);
+  size_t held = sp_io_pending(f);
+  sp_io_leave(f);
+  return held;
+}
+static inline int sp_io_direct_begin(sp_File *f) {
+  if (!f || f->closed) return 0;
+  size_t held = sp_io_held(f);
+  return !held || f->ahead == held + 1;
+}
+static inline void sp_io_direct_end(sp_File *f, int empty) {
+  if (f) f->ahead = empty && !f->closed ? sp_io_held(f) + 1 : 0;
+}
+/* IOError where name (sysread, sysseek) finds bytes that an earlier read buffered. */
+void sp_io_sys_check(sp_File *f, const char *name);
 /* The caller holds a use. Recount under the stream lock so a read that
    consumed some buffered bytes cannot make this drain wait for more. */
 static inline size_t sp_io_take(sp_File *f, void *buf, size_t n) {

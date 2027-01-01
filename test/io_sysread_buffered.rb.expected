@@ -1,0 +1,153 @@
+getc
+IOError: sysread for buffered IO
+IOError: sysread for buffered IO
+"q"
+IOError: sysseek for buffered IO
+IOError: sysread for buffered IO
+getbyte
+IOError: sysread for buffered IO
+IOError: sysread for buffered IO
+"q"
+IOError: sysseek for buffered IO
+IOError: sysread for buffered IO
+gets
+IOError: sysread for buffered IO
+IOError: sysread for buffered IO
+"q"
+IOError: sysseek for buffered IO
+IOError: sysread for buffered IO
+eof
+IOError: sysread for buffered IO
+IOError: sysread for buffered IO
+"q"
+IOError: sysseek for buffered IO
+IOError: sysread for buffered IO
+each_char
+IOError: sysread for buffered IO
+IOError: sysread for buffered IO
+"q"
+IOError: sysseek for buffered IO
+IOError: sysread for buffered IO
+ungetc
+IOError: sysread for buffered IO
+IOError: sysread for buffered IO
+"q"
+IOError: sysseek for buffered IO
+IOError: sysread for buffered IO
+ungetbyte
+IOError: sysread for buffered IO
+IOError: sysread for buffered IO
+"q"
+IOError: sysseek for buffered IO
+IOError: sysread for buffered IO
+gets_partial
+IOError: sysread for buffered IO
+IOError: sysread for buffered IO
+"q"
+IOError: sysseek for buffered IO
+IOError: sysread for buffered IO
+getc_read
+IOError: sysread for buffered IO
+IOError: sysread for buffered IO
+"q"
+IOError: sysseek for buffered IO
+IOError: sysread for buffered IO
+read_eof
+IOError: sysread for buffered IO
+IOError: sysread for buffered IO
+"q"
+IOError: sysseek for buffered IO
+IOError: sysread for buffered IO
+read_gets
+IOError: sysread for buffered IO
+IOError: sysread for buffered IO
+"q"
+IOError: sysseek for buffered IO
+IOError: sysread for buffered IO
+none
+"ab\nc"
+"ab\nc"
+"ab\nc"
+[4, "de"]
+"ab\nc"
+read
+"cdef"
+"cdef"
+"cdef"
+[4, "de"]
+"cdef"
+read_all
+EOFError: end of file reached
+EOFError: end of file reached
+""
+[4, "de"]
+EOFError: end of file reached
+partial
+"\ncde"
+"\ncde"
+"\ncde"
+[4, "de"]
+"\ncde"
+nonblock
+"\ncde"
+"\ncde"
+"\ncde"
+[4, "de"]
+"\ncde"
+sysread
+"\ncde"
+"\ncde"
+"\ncde"
+[4, "de"]
+"\ncde"
+seek
+"b\ncd"
+"b\ncd"
+"b\ncd"
+[4, "de"]
+"b\ncd"
+rewind
+"ab\nc"
+"ab\nc"
+"ab\nc"
+[4, "de"]
+"ab\nc"
+tell
+"cdef"
+"cdef"
+"cdef"
+[4, "de"]
+"cdef"
+ungetc_getc
+"ab\nc"
+"ab\nc"
+"ab\nc"
+[4, "de"]
+"ab\nc"
+drained
+EOFError: end of file reached
+EOFError: end of file reached
+""
+[4, "de"]
+EOFError: end of file reached
+last
+EOFError: end of file reached
+EOFError: end of file reached
+""
+[4, "de"]
+EOFError: end of file reached
+""
+"q"
+"q"
+ArgumentError: negative string size (or size too big)
+IOError: sysread for buffered IO
+"b\ncdefgh\nij\n"
+"one\n"
+IOError: sysread for buffered IO
+"two\n"
+"th"
+"ree"
+1
+"b\n"
+0
+"ab"

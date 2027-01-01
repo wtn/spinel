@@ -16217,7 +16217,7 @@ const char *sp_File_read(sp_File *f) {
   return r;
 }
 
-const char *sp_File_read_n(sp_File *f, sp_int n) {
+static const char *sp_File_read_n_held(sp_File *f, sp_int n) {
   SP_GC_ROOT(f);   /* `File.new(path).read(n)` holds the handle nowhere else */
   /* a negative length is CRuby's ArgumentError, checked before the stream */
   if (n < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
@@ -16249,6 +16249,14 @@ const char *sp_File_read_n(sp_File *f, sp_int n) {
   sp_str_set_len(s, got);
   sp_str_mark_binary(s);
   return s;
+}
+const char *sp_File_read_n(sp_File *f, sp_int n) {
+  SP_GC_ROOT(f);
+  if (n <= 0) return sp_File_read_n_held(f, n);
+  int empty = sp_io_direct_begin(f);
+  const char *r = sp_File_read_n_held(f, n);
+  sp_io_direct_end(f, empty);
+  return r;
 }
 
 typedef struct {
@@ -22522,6 +22530,7 @@ sp_String *sp_io_read_buffer(sp_File *f, sp_int n, sp_RbVal buffer,
   SP_GC_ROOT(out);
   if (out && sp_String_is_immutable(out)) sp_raise_frozen_str(out->data);
   if (sysread && !n) return out ? out : sp_String_new_shared(sp_str_empty_binary());
+  if (sysread) sp_io_sys_check(f, "sysread");
   const char *bytes;
   if (read) {
     bytes = rest ? sp_File_read(f) : sp_File_read_n(f, n);

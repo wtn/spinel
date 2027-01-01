@@ -3435,6 +3435,7 @@ static void emit_poly_cases_io_read(Compiler *c, int cop, int flag, const char *
         if (!flag)
           buf_printf(b, "if (_t%d < 0) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"negative length %%lld given\", (long long)_t%d)); ", tn, tn);
         emit_root_ptr(b, "sp_String", th, hr.p, " ");
+        if (flag) buf_printf(b, "if (_t%d > 0) sp_io_sys_check((sp_File *)_t%d.v.p, \"sysread\"); ", tn, T->tv);
         buf_printf(b, "if (_t%d) { if (sp_String_is_frozen(_t%d)) sp_raise_frozen_str(_t%d->data); sp_str_check_mutable(_t%d->data); } "
                       "const char *_t%d = _t%d ? sp_File_readpartial_into((sp_File *)_t%d.v.p, _t%d, _t%d)"
                       " : sp_File_readpartial_or_nil((sp_File *)_t%d.v.p, _t%d); "
@@ -3451,7 +3452,7 @@ static void emit_poly_cases_io_read(Compiler *c, int cop, int flag, const char *
       }
       else {
         buf_printf(b, " case SP_BUILTIN_IO: { const char *_t%d = %s((sp_File *)_t%d.v.p, ", trp,
-                   !flag ? "sp_File_readpartial_checked" : "sp_File_readpartial", T->tv);
+                   !flag ? "sp_File_readpartial_checked" : "sp_File_sysread_checked", T->tv);
         poly_emit_int_arg(T, 0, b);
         buf_puts(b, "); ");
         if (nt_kind(nt, T->argv[1]) == NK_LocalVariableReadNode)

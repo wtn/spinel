@@ -1430,8 +1430,11 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
   if (!kw && argc == 2 && (FX_IS("readpartial") || FX_IS("sysread"))) {
     if (argv[1].tag == SP_TAG_NIL) return fx_io_core(r, name, 1, argv, out);
     sp_int n = sp_poly_arg_int_chk(argv[0]);
-    if (n < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
+    const int sys = name[0] == 's';
+    if (n < 0) sp_raise_cls("ArgumentError", sys ? "negative string size (or size too big)" : sp_sprintf("negative length %lld given", (long long)n));
     sp_str_check_mutable(sp_poly_arg_str_chk(argv[1]));
+    if (sys && !n) { *out = argv[1]; return 1; }
+    if (sys) sp_io_sys_check(io, name);
     const char *s;
     FX_UNLOCKED_ROOT(s = sp_File_readpartial_or_nil(io, n), SP_GC_ROOT_STR(s));
     *out = sp_poly_str_become(argv[1], s ? s : sp_str_empty);

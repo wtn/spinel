@@ -1788,6 +1788,7 @@ static void emit_poly_io_readpartial(Compiler *c, const NodeTable *nt, const cha
     buf_printf(b, "; sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th, sh.p, th);
     buf_printf(b, "if (_t%d) { if (sp_String_is_frozen(_t%d)) sp_raise_frozen_str(_t%d->data); "
                   "sp_str_check_mutable(_t%d->data); } ", th, th, th, th);
+    if (is_io_sysread(name)) buf_printf(b, "if (_t%d > 0) sp_io_sys_check(_t%d, \"sysread\"); ", tn, tio2);
     buf_printf(b, "const char *_t%d = _t%d ? sp_File_readpartial_into(_t%d, _t%d, _t%d)"
                   " : sp_File_readpartial_or_nil(_t%d, _t%d); ", tsp, th, tio2, tn, th, tio2, tn);
     buf_printf(b, "if (!_t%d) sp_raise_cls(\"EOFError\", \"end of file reached\"); _t%d; })", tsp, tsp);
@@ -1798,9 +1799,10 @@ static void emit_poly_io_readpartial(Compiler *c, const NodeTable *nt, const cha
       buf_puts(b, "sp_str_check_mutable("); emit_expr(c, argv[1], b); buf_puts(b, "); ");
       buf_printf(b, "const char *_t%d = ", tsp);
     }
+    if (argc >= 2 && is_io_sysread(name)) buf_printf(b, "(sp_io_sys_check(_t%d, \"sysread\"), ", tio2);
     buf_printf(b, "%s(_t%d, ", argc >= 2 ? "sp_File_readpartial_or_nil" : io_readpartial_entry(name), tio2);
     emit_int_expr(c, argv[0], b);
-    buf_puts(b, ")");
+    buf_puts(b, argc >= 2 && is_io_sysread(name) ? "))" : ")");
     if (argc >= 2) {
       if (sbp) { buf_puts(b, "; "); emit_local_ref(c, argv[1], sbp, b); buf_printf(b, " = _t%d ? _t%d : sp_str_empty", tsp, tsp); }
       buf_printf(b, "; if (!_t%d) sp_raise_cls(\"EOFError\", \"end of file reached\"); _t%d", tsp, tsp);
