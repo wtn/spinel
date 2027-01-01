@@ -24619,6 +24619,14 @@ static void pf_names_free(PfNames *x) {
   free(x->v);
   sp_strint_free_owned(&x->ix);
 }
+/* Does class k hold an instance method under the name, its own or an alias of one? */
+static int pf_class_answers(Compiler *c, int k, const char *name) {
+  if (comp_method_in_class(c, k, name) >= 0) return 1;
+  const ClassInfo *cls = &c->classes[k];
+  for (int i = 0; i < cls->naliases; i++)
+    if (cls->alias_new[i] && !(cls->alias_sg && cls->alias_sg[i]) && sp_streq(cls->alias_new[i], name)) return 1;
+  return 0;
+}
 static int pf_local_write_boxed(Compiler *c, int recv);
 static void pf_read_call(Compiler *c, PfName *p, const char *name, int id) {
   const NodeTable *nt = c->nt;
@@ -24673,13 +24681,13 @@ static void pf_read_call(Compiler *c, PfName *p, const char *name, int id) {
                     : rt == TY_NIL ? "NilClass"
                     : ty_is_numeric(rt) || rt == TY_RATIONAL || rt == TY_COMPLEX ? "Numeric" : NULL;
     int rci = rcn ? comp_builtin_class_named(c, rcn) : -1;
-    if (rci >= 0 && comp_method_in_class(c, rci, name) >= 0) { p->any = 1; return; }
+    if (rci >= 0 && pf_class_answers(c, rci, name)) { p->any = 1; return; }
     /* ...and on an instance of the program's subclass of one, which
        calls the reopening's method the same way (emit_arysub_call):
        `class Inq < Array` with Array#extract! named a function that
        was never emitted, with a block or without one */
     int sro = ty_is_object(rt) ? comp_arysub_reopen(c, ty_object_class(rt)) : -1;
-    if (sro >= 0 && comp_method_in_class(c, sro, name) >= 0) { p->any = 1; return; }
+    if (sro >= 0 && pf_class_answers(c, sro, name)) { p->any = 1; return; }
     /* a receiver not typed yet (an ivar an empty literal seeds, `@arr =
        []`) may settle as one of them: the clone is made, a static
        function the C compiler drops when nothing calls it (#10719) */
@@ -24687,7 +24695,7 @@ static void pf_read_call(Compiler *c, PfName *p, const char *name, int id) {
       static const char *const reopens[] = { "Array", "Hash", "Numeric", "String", "NilClass" };
       for (int q = 0; q < 5; q++) {
         int qci = comp_builtin_class_named(c, reopens[q]);
-        if (qci >= 0 && comp_method_in_class(c, qci, name) >= 0) { p->any = 1; return; }
+        if (qci >= 0 && pf_class_answers(c, qci, name)) { p->any = 1; return; }
       }
     }
     /* The runtime handle can select any matching IO-family method. */
@@ -24697,18 +24705,18 @@ static void pf_read_call(Compiler *c, PfName *p, const char *name, int id) {
        reaches it: core_reopen_calls_proc_form) */
     int own = core_of_type(rt);
     int oci = own >= 0 && core_reopen_calls_proc_form(own) ? comp_core_class(c, own) : -1;
-    if (oci >= 0 && comp_method_in_class(c, oci, name) >= 0) { p->any = 1; return; }
+    if (oci >= 0 && pf_class_answers(c, oci, name)) { p->any = 1; return; }
     /* and a TrueClass's or FalseClass's, on true or false */
     if (rt == TY_BOOL) {
       int tci = comp_core_class(c, CORE_TRUECLASS), fci = comp_core_class(c, CORE_FALSECLASS);
-      if ((tci >= 0 && comp_method_in_class(c, tci, name) >= 0) ||
-          (fci >= 0 && comp_method_in_class(c, fci, name) >= 0)) { p->any = 1; return; }
+      if ((tci >= 0 && pf_class_answers(c, tci, name)) ||
+          (fci >= 0 && pf_class_answers(c, fci, name))) { p->any = 1; return; }
     }
     /* and an Object reopening's, on a builtin receiver, with a block or
        without one: the Object fallback reaches it the same way */
     int obj = comp_core_class(c, CORE_OBJECT);
     if (obj >= 0 && rt != TY_UNKNOWN && !ty_is_object(rt) && root_receiver_class(rt)) {
-      if (comp_method_in_class(c, obj, name) >= 0) { p->any = 1; return; }
+      if (pf_class_answers(c, obj, name)) { p->any = 1; return; }
       p->boxable = 1;
     }
   }

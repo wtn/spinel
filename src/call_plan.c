@@ -9353,10 +9353,22 @@ static int builtin_module_undef(Compiler *c, const char *name) {
 static int builtin_level_undef(Compiler *c, int ci, const char *name) {
   return elab_own_has_undef(c, ci, name) || builtin_module_undef(c, name);
 }
+static int builtin_name_redefined(Compiler *c, int ci, const char *name);
+/* Does the program give an ancestor of builtin class core a method of the name: a root's, or for a number Numeric's or
+   Comparable's, which the class's own chain does not list? */
+static int builtin_inherits_program_method(Compiler *c, int core, const char *name) {
+  if (builtin_name_redefined(c, comp_core_class(c, core), name)) return 1;
+  if (core != CORE_INTEGER && core != CORE_FLOAT && core != CORE_RATIONAL && core != CORE_COMPLEX) return 0;
+  return cplan_core_method(c, -1, CORE_NUMERIC, name) >= 0 || cplan_core_method(c, -1, CORE_COMPARABLE, name) >= 0;
+}
 int cplan_builtin_may_undef(Compiler *c, int core, const char *name) {
-  int ci = comp_core_class(c, core);
+  int ci = comp_core_class(c, core), oc = comp_core_class(c, CORE_OBJECT);
+  /* (a Rational's or Complex's own def is a guarded one in Object, and its class's record has the undef alone) */
+  if ((core == CORE_RATIONAL || core == CORE_COMPLEX) && oc >= 0 && root_guard_serves(c, oc, name, core_class_name(core))) return 0;
   return ci >= 0 && ci < c->nclasses && elab_method_versions(c, name) &&
-         builtin_instance_method_known(c->classes[ci].name, name) && cplan_chain_undef(c, ci, name) &&
+         cplan_chain_undef(c, ci, name) &&
+         /* (or a method the program gives an ancestor: `class Numeric; def probe`, `class Rational; undef probe`) */
+         (builtin_instance_method_known(c->classes[ci].name, name) || builtin_inherits_program_method(c, core, name)) &&
          (!builtin_own_method(c, ci, name) || builtin_level_undef(c, ci, name));
 }
 int cplan_string_may_undef(Compiler *c, const char *name) {
