@@ -25601,7 +25601,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   if (k == NK_CaseMatchNode) { emit_case_match(c, id, b, indent, 1, -1); return; }
   if (k == NK_ConstantWriteNode && elab_header_class(c, id, NULL, NULL) >= 0) { emit_expr(c, id, b); return; }
   if (k == NK_ReturnNode)    { emit_return(c, id, b, indent); return; }
-  if (k == NK_RetryNode || k == NK_BreakNode ||
+  if (k == NK_RetryNode || k == NK_RedoNode || k == NK_BreakNode ||
       cplan_diverges(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) ||
       (k == NK_YieldNode && g_cg.yield.block_id < 0 && !g_cg.yield.proc_ref && !g_cg.fn.current_scope_is_lowered)) {
     emit_stmt_inner(c, id, b, indent);
@@ -25791,11 +25791,9 @@ void emit_stmts(Compiler *c, int id, Buf *b, int indent) {
      first sprite for every object on screen). */
   /* A block body's `redo` label (g_redo_pending, set by the loop that runs
      it) goes after that setup: the reset and the parameter rebindings. */
-  int redo_lbl = 0;
-  if (block_of_body(c, id) >= 0) {
-    emit_block_locals_reset(c, block_of_body(c, id), b, indent);
-    redo_lbl = g_redo.pending; g_redo.pending = 0;
-  }
+  int redo_lbl = g_redo.pending;
+  g_redo.pending = 0;
+  if (block_of_body(c, id) >= 0) emit_block_locals_reset(c, block_of_body(c, id), b, indent);
 
   if (id < 0) return;
   const NodeTable *nt = c->nt;
