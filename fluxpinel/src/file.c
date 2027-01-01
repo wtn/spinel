@@ -489,7 +489,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     return 1;
   }
   static const char *const one[] = { "exist?", "directory?", "file?", "symlink?", "size", "basename", "dirname",
-                                     "extname", "readable?", "writable?", "executable?", "mtime", "atime", "ctime",
+                                     "extname", "readable?", "writable?", "executable?", "mtime", "atime", "ctime", "birthtime",
                                      "path", "stat", "lstat", "ftype", "chardev?", "blockdev?", "pipe?", "socket?", "split",
                                      NULL };
   int is_one = 0;
@@ -497,7 +497,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     if (FX_IS(one[i])) is_one = 1;
   if (FX_IS("split") && argc != 1) fx_arity_error(argc, 1, 0, 0);
   /* an open IO (or an object with to_io) is asked by its descriptor, as CRuby does: its path may be another file's by now */
-  static const char *const by_fd[] = { "exist?", "directory?", "file?", "size", "mtime", "atime", "ctime", "chardev?",
+  static const char *const by_fd[] = { "exist?", "directory?", "file?", "size", "mtime", "atime", "ctime", "birthtime", "chardev?",
                                        "blockdev?", "pipe?", "socket?", NULL };
   int is_by_fd = 0;
   for (int i = 0; is_one && by_fd[i]; i++)
@@ -514,7 +514,8 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
       else if (strstr(name, "time")) {
         const char *path = sp_io_fd_path((sp_File *)io.v.p);
         SP_GC_ROOT_STR(path);
-        *out = sp_box_timev(FX_IS("mtime") ? sp_filev_mtime(path) : FX_IS("atime") ? sp_filev_atime(path) : sp_filev_ctime(path));
+        *out = sp_box_timev(FX_IS("mtime") ? sp_filev_mtime(path) : FX_IS("atime") ? sp_filev_atime(path)
+                            : FX_IS("ctime") ? sp_filev_ctime(path) : sp_filev_birthtime(path));
       } else {
         *out = sp_box_bool(FX_IS("exist?") || (FX_IS("directory?") ? S_ISDIR(m) : FX_IS("file?") ? S_ISREG(m) : FX_IS("chardev?") ? S_ISCHR(m)
                            : FX_IS("blockdev?") ? S_ISBLK(m) : FX_IS("pipe?") ? S_ISFIFO(m) : S_ISSOCK(m)));
@@ -566,6 +567,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     if (FX_IS("mtime")) { *out = sp_box_timev(sp_filev_mtime(path)); return 1; }
     if (FX_IS("atime")) { *out = sp_box_timev(sp_filev_atime(path)); return 1; }
     if (FX_IS("ctime")) { *out = sp_box_timev(sp_filev_ctime(path)); return 1; }
+    if (FX_IS("birthtime")) { *out = sp_box_timev(sp_filev_birthtime(path)); return 1; }
     /* File.stat and File.lstat: a handle of the runtime whose readers are
        in fx_stat_core (global.c) */
     if (FX_IS("stat")) { *out = sp_box_obj(sp_file_stat_handle(path), SP_BUILTIN_IO); return 1; }
@@ -1077,8 +1079,10 @@ static int fx_dir_glob(const char *name, int argc, sp_RbVal *argv, const FxBlock
   SP_GC_ROOT(a);
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal p = pats.tag == SP_TAG_NIL ? argv[i] : sp_poly_arr_get(pats, i);
+    SP_GC_ROOT_RBVAL(p);
     sp_StrArray *one = NULL;
     SP_GC_ROOT(one);
+    if (!sp_rbval_is_string(p)) p = sp_box_str_new(fx_path_arg(p));
     const char *ps = sp_rbval_is_string(p) ? sp_poly_arg_str_chk(p) : NULL;
     const char *bs = sp_rbval_is_string(base) ? sp_poly_arg_str_chk(base) : NULL;
     if (ps && memchr(ps, 0, sp_str_byte_len(ps))) sp_raise_cls("ArgumentError", "nul-separated glob pattern is deprecated");
@@ -1678,8 +1682,52 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
   return 1;
 }
 
+/* The ArgumentError of a class method of File or Dir that got another count of arguments than it takes.
+   A keyword is no argument where the method takes keywords (kw). */
+static void fx_path_fn_count(const char *cls, const char *name, int argc, sp_RbVal *argv) {
+  static const struct { const char *cls, *names; int req, opt, rest, kw; } rows[] = {
+    { "File", " absolute_path? atime birthtime blockdev? chardev? ctime directory? empty? executable? executable_real? exist?"
+              " extname file? ftype grpowned? lstat mtime owned? path pipe? readable? readable_real? readlink setgid? setuid?"
+              " size size? socket? split stat sticky? symlink? world_readable? world_writable? writable? writable_real? zero? ",
+      1, 0, 0, 0 },
+    { "File", " absolute_path basename dirname expand_path realdirpath realpath ", 1, 1, 0, 0 },
+    { "File", " identical? link rename symlink truncate ", 2, 0, 0, 0 },
+    { "File", " fnmatch fnmatch? ", 2, 1, 0, 0 },
+    { "File", " chmod ", 1, 0, 1, 0 },
+    { "File", " chown utime ", 2, 0, 1, 0 },
+    { "File", " umask ", 0, 1, 0, 0 },
+    { "Dir", " getwd pwd ", 0, 0, 0, 0 },
+    { "Dir", " chdir home ", 0, 1, 0, 0 },
+    { "Dir", " delete empty? exist? fchdir for_fd rmdir unlink ", 1, 0, 0, 0 },
+    { "Dir", " children entries new open ", 1, 0, 0, 1 },
+    { "Dir", " mkdir ", 1, 1, 0, 0 },
+    { "Dir", " glob ", 1, 1, 0, 1 },
+  };
+  const size_t len = strlen(name);
+  for (size_t i = 0; i < sizeof rows / sizeof *rows; i++) {
+    if (strcmp(rows[i].cls, cls)) continue;
+    for (const char *p = rows[i].names; (p = strstr(p, name)); p++) {
+      if (p[-1] != ' ' || p[len] != ' ') continue;
+      if (rows[i].kw && argc && fx_is_kwargs(argv[argc - 1])) argc--;
+      if (argc < rows[i].req || (!rows[i].rest && argc > rows[i].req + rows[i].opt))
+        fx_arity_error(argc, rows[i].req, rows[i].opt, rows[i].rest);
+      return;
+    }
+  }
+}
+
+static int fx_file_class_call(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                              sp_RbVal *out);
 static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
+  const int builtin = k->cls_id < 0;
+  if (builtin && !strcmp(k->name, "Dir")) fx_path_fn_count("Dir", name, argc, argv);   /* (Dir converts its path first) */
+  if (fx_file_class_call(k, name, argc, argv, blk, out)) return 1;
+  if (builtin && !strcmp(k->name, "File")) fx_path_fn_count("File", name, argc, argv);
+  return 0;
+}
+static int fx_file_class_call(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                              sp_RbVal *out) {
   if (!blk && (FX_IS("foreach") || FX_IS("each_child")) && fx_file_foreach_enum(k, name, argc, argv, out)) return 1;
   if (k->cls_id >= 0) return 0;
   if (!strcmp(k->name, "Dir")) return fx_dir_class(name, argc, argv, blk, out);
@@ -1689,6 +1737,8 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     if (argc != 1) fx_arity_error(argc, 1, 0, 0);
     const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
+    struct stat st;
+    if (stat(path, &st) != 0) sp_file_raise_errno("rb_stat_init", path);
     *out = sp_box_obj(sp_file_stat_handle(path), SP_BUILTIN_IO);
     return 1;
   }
@@ -1757,7 +1807,7 @@ static int fx_file_responds(sp_RbVal r, const char *name) {
                                        "exist?", "directory?", "file?", "symlink?", "chardev?", "blockdev?", "pipe?",
                                        "socket?", "size", "size?", "zero?", "empty?", "basename", "dirname", "split",
                                        "extname", "readable?", "writable?", "executable?", "mtime", "atime",
-                                       "ctime", "path", "stat", "lstat", "expand_path", "absolute_path",
+                                       "ctime", "birthtime", "path", "stat", "lstat", "expand_path", "absolute_path",
                                        "absolute_path?", "pipe", "select", "copy_stream", "owned?", "grpowned?", "setuid?",
                                        "setgid?", "sticky?", "world_readable?", "world_writable?", "readable_real?",
                                        "writable_real?", "executable_real?", NULL };
