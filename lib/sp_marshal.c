@@ -527,18 +527,74 @@ static void sp_mar_w_string(sp_mar_buf *b, const char *bytes, size_t len, int mo
   sp_mar_b(b, '"'); sp_mar_bytes(b, bytes, len);
   sp_mar_w_str_end(b, mode, iv);
 }
+/* The fields a builtin exception class has beside the message and the backtrace, by the ivar CRuby writes for
+   each. The receiver of a NameError or a FrozenError is not written, as in CRuby. */
+enum { XF_NAME, XF_KEY, XF_ARGS, XF_RECV, XF_RESULT, XF_STATUS, XF_PRIV };
+static const struct { int cid; const char *cls, *iv; int field; } sp_mar_exc_fields[] = {
+  { SP_BCLS_NAMEERROR, "NameError", "name", XF_NAME },
+  { SP_BCLS_NOMETHODERROR, "NoMethodError", "args", XF_ARGS },
+  { SP_BCLS_NOMETHODERROR, "NoMethodError", "private_call?", XF_PRIV },
+  { SP_BCLS_NOMATCHINGPATTERNKEYERROR, "NoMatchingPatternKeyError", "matchee", XF_RECV },
+  { SP_BCLS_NOMATCHINGPATTERNKEYERROR, "NoMatchingPatternKeyError", "key", XF_KEY },
+  { SP_BCLS_KEYERROR, "KeyError", "receiver", XF_RECV },
+  { SP_BCLS_KEYERROR, "KeyError", "key", XF_KEY },
+  { SP_BCLS_STOPITERATION, "StopIteration", "result", XF_RESULT },
+  { SP_BCLS_SYSTEMEXIT, "SystemExit", "status", XF_STATUS },
+  { SP_BCLS_SIGNALEXCEPTION, "SignalException", "signo", XF_ARGS },
+  { SP_BCLS_SYSTEMCALLERROR, "SystemCallError", "errno", XF_ARGS },
+  { SP_BCLS_UNCAUGHTTHROWERROR, "UncaughtThrowError", "tag", XF_ARGS },
+  { SP_BCLS_UNCAUGHTTHROWERROR, "UncaughtThrowError", "value", XF_RESULT },
+};
+#define SP_MAR_NEXC_FIELDS (int)(sizeof sp_mar_exc_fields / sizeof *sp_mar_exc_fields)
+/* field i of e into *out; 0 where the class of e has none or it is not set */
+static int sp_mar_exc_field(const sp_Exception *e, int i, sp_RbVal *out) {
+  if (!sp_exc_is_cls(e, sp_mar_exc_fields[i].cid, sp_mar_exc_fields[i].cls)) return 0;
+  switch (sp_mar_exc_fields[i].field) {
+    case XF_NAME:   *out = e->xname; return 1;
+    case XF_ARGS:   *out = e->xkey; return 1;
+    case XF_KEY:    *out = e->xkey; return e->has_key;
+    case XF_RECV:   *out = e->xrecv; return e->has_recv;
+    case XF_RESULT: *out = e->result; return e->result.tag != SP_TAG_NIL;
+    case XF_STATUS: *out = e->result.tag == SP_TAG_NIL ? mk_int(0) : e->result; return e->result.tag != SP_TAG_BOOL;
+    default:        *out = sp_box_bool(e->priv_call); return 1;
+  }
+}
+void sp_mar_exc_field_set(void *p, const char *iv, sp_RbVal v) {
+  sp_Exception *e = (sp_Exception *)p;
+  sp_gc_wb(p);
+  for (int i = 0; i < SP_MAR_NEXC_FIELDS; i++) {
+    if (strcmp(iv, sp_mar_exc_fields[i].iv) || !sp_exc_is_cls(e, sp_mar_exc_fields[i].cid, sp_mar_exc_fields[i].cls)) continue;
+    switch (sp_mar_exc_fields[i].field) {
+      case XF_NAME:   e->xname = v; break;
+      case XF_KEY:    e->xkey = v; e->has_key = 1; break;
+      case XF_ARGS:   e->xkey = v; break;
+      case XF_RECV:   e->xrecv = v; e->has_recv = 1; break;
+      case XF_RESULT: case XF_STATUS: e->result = v; break;
+      default:        e->priv_call = !(v.tag == SP_TAG_NIL || (v.tag == SP_TAG_BOOL && !v.v.b));
+    }
+    return;
+  }
+}
 /* An exception, as CRuby writes one: `o`, its class, then `mesg` (the
-   message, nil when none was given) and `bt` (the backtrace set on it, else
-   nil). `nivar` more ivars follow: a user subclass's own, written by its
-   sp_marshal_obj_dump arm. */
+   message, nil when none was given), `bt` (the backtrace set on it, else
+   nil), the fields of its builtin class and its cause. `nivar` more ivars
+   follow: a user subclass's own, written by its sp_marshal_obj_dump arm. */
 void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar) {
   sp_Exception *e = (sp_Exception *)p;
   const char *m = sp_exc_msg_text(e);
-  sp_mar_b(b, 'o'); sp_mar_sym(b, cls); sp_mar_long(b, 2 + nivar);
+  sp_RbVal f = mk_nil();
+  long more = e->cause != NULL;
+  for (int i = 0; i < SP_MAR_NEXC_FIELDS; i++) more += sp_mar_exc_field(e, i, &f);
+  sp_mar_b(b, 'o'); sp_mar_sym(b, cls); sp_mar_long(b, 2 + more + nivar);
   sp_mar_sym(b, "mesg");
   if (m) sp_mar_w_string(b, m, sp_str_byte_len(m), sp_str_encoding_mode_of(m), e->msg_h ? e->msg_h : m == e->msg ? (void *)m : NULL);
   else sp_mar_b(b, '0');
   sp_mar_sym(b, "bt"); { sp_StrArray *bt = sp_exc_backtrace(e); sp_mar_w(b, bt ? sp_box_str_array(bt) : mk_nil()); }
+  for (int i = 0; i < SP_MAR_NEXC_FIELDS; i++) {
+    if (!sp_mar_exc_field(e, i, &f)) continue;
+    sp_mar_sym(b, sp_mar_exc_fields[i].iv); sp_mar_w(b, f);
+  }
+  if (e->cause) { sp_mar_sym(b, "cause"); sp_mar_w(b, sp_box_obj(e->cause, SP_BUILTIN_EXCEPTION)); }
 }
 void sp_mar_w_userdef(sp_mar_buf *b, const char *cls, sp_RbVal str) {
   if (str.tag != SP_TAG_OBJ || str.cls_id != SP_BUILTIN_STRBUF) mar_raise("TypeError", "_dump() must return string");
@@ -732,7 +788,10 @@ static void sp_mar_w_value(sp_mar_buf *b, sp_RbVal v) {
         else if (v.cls_id == SP_BUILTIN_EXCEPTION) {
           if (sp_mar_seen_obj(b, v)) break;
           if (sp_marshal_v.exceptions && sp_marshal_v.obj_dump && sp_marshal_v.obj_dump(b, v.cls_id, v.v.p)) break;
-          sp_mar_w_exc_head(b, sp_exc_class_name((sp_Exception *)v.v.p), v.v.p, 0);
+          sp_RbVal iv = sp_mar_str_ivars(v.v.p); SP_GC_ROOT_RBVAL(iv);
+          sp_int n = iv.tag == SP_TAG_OBJ ? sp_json_len_fn(iv) : 0;
+          sp_mar_w_exc_head(b, sp_exc_class_name((sp_Exception *)v.v.p), v.v.p, (long)(n / 3));
+          for (sp_int i = 0; i + 2 < n; i += 3) { sp_mar_w(b, sp_json_aref_fn(iv, i)); sp_mar_w(b, sp_json_aref_fn(iv, i + 1)); }
         }
         else if (v.cls_id >= 0) {  /* user object */
           if (sp_mar_seen_obj(b, v)) break;

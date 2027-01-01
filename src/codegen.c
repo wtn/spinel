@@ -20355,11 +20355,9 @@ static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
     }
     free(ord); free(row);
   }
-  /* an exception dumps but does not load back yet */
-  int load = !exc;
   /* the class's Ruby name, qualified as CRuby writes it (`M::Page`) */
   const char *mname = class_ruby_name(c, i) ? class_ruby_name(c, i) : ci->name;
-  int flags = (load ? 1 : 0) | (exc ? 2 : 0) | (ci->ary_root > 0 ? 4 : 0) | (ranked ? 8 : 0);
+  int flags = 1 | (exc ? 2 : 0) | (ci->ary_root > 0 ? 4 : 0) | (ranked ? 8 : 0);
   /* a Struct or Data class writes `S`, its members by name (the first rows: inherit_members keeps the members
      first), as CRuby writes one; a Data's instance loads frozen */
   int nmem = ci->is_struct && !exc && ci->ary_root <= 0 && !ranked && ci->nmembers <= niv ? ci->nmembers : -1;
@@ -20367,6 +20365,12 @@ static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   if (nmem >= 0) flags |= 32 | (ci->is_data ? 64 : 0);
   /* its objects keep names it does not declare in a table of their own */
   if (ci->computed_ivar_set && !ci->is_value_type && !ci->is_data) flags |= 128;
+  if (exc) {
+    const char *dim;
+    buf_printf(b, "static void *sp_mar_xnew_%d(void) { return ", i);
+    emit_sysexit_alloc(c, i, &dim, b);
+    buf_puts(b, "; }\n");
+  }
   buf_printf(b, "static const sp_mar_cls sp_mar_c_%d = { ", i);
   if (comp_class_anonymous(c, i)) buf_printf(b, "NULL, &sp_class_assigned_name_%d, ", i);
   else if (marshal_nameless(c, i)) buf_puts(b, "NULL, NULL, ");
@@ -20383,14 +20387,14 @@ static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   /* what a load allocates the object from (the reader registers it before it
      reads what can link back to it): an Array subclass's own allocator, or
      the class's pool, as emit_obj_alloc_expr allocates */
-  if (load) buf_printf(b, "__builtin_offsetof(sp_%s, cls_id), ", ci->c_name); else buf_puts(b, "0, ");
-  if (load && ci->ary_root > 0) buf_printf(b, "(void *(*)(void))sp_%s__alloc, { NULL } };\n", ci->c_name);
-  else if (load)
+  if (exc) { buf_printf(b, "0, sp_mar_xnew_%d, { NULL } };\n", i); return 1; }
+  buf_printf(b, "__builtin_offsetof(sp_%s, cls_id), ", ci->c_name);
+  if (ci->ary_root > 0) buf_printf(b, "(void *(*)(void))sp_%s__alloc, { NULL } };\n", ci->c_name);
+  else
     buf_printf(b, "NULL, { &sp_pool_of_%s, sizeof(sp_%s), %s%s%s } };\n",
                ci->c_name, ci->c_name,
                class_needs_scan(ci) ? "sp_" : "", class_needs_scan(ci) ? ci->c_name : "NULL",
                class_needs_scan(ci) ? "__gc_scan" : "");
-  else buf_puts(b, "NULL, { NULL } };\n");
   return 1;
 }
 /* The generic dumper and loader, over the rows */
@@ -20457,6 +20461,8 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "    sp_mar_sym(b, sp_sym_to_s((sp_sym)sp_PolyArray_get(a, i).v.i)); sp_mar_w(b, sp_PolyArray_get(a, i + 1));\n"
     "  }\n"
     "}\n");
+  int any_exc = 0;
+  for (int i = 0; i < c->nclasses && !any_exc; i++) any_exc = class_is_exc_subclass(c, i);
   Buf tb_init = {0};
   if (table) {
     buf_puts(&tb_init, "  sp_SymPolyHash *_tb = d->flags & SP_MARC_TABLE ? (sp_SymPolyHash *)sp_ivtbl_get(p) : NULL;\n  ");
@@ -20464,7 +20470,9 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     buf_puts(&tb_init, "  sp_int _nt = _t0 ? _t0->len / 3 : 0, _nw = 0;\n");
   }
   buf_printf(b,
+    "%s"
     "static int sp_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {\n"
+    "%s"
     "  if (sp_mar_user_dump(b, cls_id, p)) return 1;\n"
     "%s"
     "%s"
@@ -20530,6 +20538,10 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "%s"
     "  return 1;\n"
     "}\n",
+    /* (an exception a rescue bound carries its class by name) */
+    any_exc ? "SP_UNUSED static int sp_exc_user_cls_id(sp_RbVal v);\n" : "",
+    any_exc ? "  if (cls_id == SP_BUILTIN_EXCEPTION && ((cls_id = sp_exc_user_cls_id(sp_box_obj(p, cls_id))) < 0 || cls_id == 0x7fffffff)) return 0;\n"
+            : "  if (cls_id == SP_BUILTIN_EXCEPTION) return 0;\n",
     c->n_cext_extensions ? "  _sp_cext_marshal_check(cls_id, p);\n" : "",
     /* an object whose class may be given accessors by its own method: one that has some is refused, any other is
        written as its class's */
@@ -20568,6 +20580,7 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "static sp_RbVal sp_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv_boxed, int *ok) {\n"
     "  sp_PolyArray *iv = (sp_PolyArray *)iv_boxed.v.p;\n"
     "  int beside = *ok == SP_MAR_BESIDE; *ok = 1; (void)iv;\n"
+    "  if (into.tag == SP_TAG_OBJ && into.cls_id == SP_BUILTIN_EXCEPTION) { sp_marv_exc_set(into.v.p, iv_boxed, 1); return into; }\n"
     /* the first class of the name: the leftmost of the sorted names, unless
        an anonymous class ahead of it is assigned the name now */
     "  int found = -1, lo = 0, hi = %d;\n"
@@ -20578,7 +20591,7 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "    const sp_mar_cls *d = sp_mar_tab[sp_mar_anon[a]]; const char *an = %s;\n"
     "    if (an && !strcmp(name, an)) { found = sp_mar_anon[a]; break; }\n"
     "  }\n"
-    "  if (found < 0) { *ok = 0; return sp_box_nil(); }\n"
+    "  if (found < 0) { sp_RbVal e = sp_marv_exc_new(name); *ok = e.tag == SP_TAG_OBJ; return e; }\n"
     "  const sp_mar_cls *d = sp_mar_tab[found];\n"
     "  void *p = into.tag == SP_TAG_OBJ ? into.v.p : sp_mar_alloc(d, found);\n"
     "  SP_GC_ROOT(p);\n"
@@ -20628,6 +20641,7 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "      }\n"
     "%s"
     "    }\n"
+    "  if ((d->flags & SP_MARC_EXC) && into.tag == SP_TAG_OBJ) sp_marv_exc_set(p, iv_boxed, 0);\n"
     "  if (d->flags & SP_MARC_DATA) sp_gc_freeze(p);\n"
     "  return d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid);\n"
     "}\n",
@@ -20843,7 +20857,7 @@ static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   int nn = 0, nanon = 0;
   buf_puts(b, "static const int sp_mar_anon[] = {");
   for (int i = 0; i < c->nclasses; i++) {
-    if (!has[i] || marshal_sg_raises(c, i) || class_is_exc_subclass(c, i) || marshal_nameless(c, i)) continue;
+    if (!has[i] || marshal_sg_raises(c, i) || marshal_nameless(c, i)) continue;
     if (comp_class_anonymous(c, i)) { buf_printf(b, " %d,", i); nanon++; continue; }
     names[2 * nn] = class_ruby_name(c, i) ? class_ruby_name(c, i) : c->classes[i].name;
     names[2 * nn + 1] = (const char *)(intptr_t)i;
@@ -27247,6 +27261,7 @@ static void emit_tu_init_obj_and_marshal_hooks(Compiler *c, const TuInitFlags *f
       "  sp_marshal_v.plain_set = sp_marv_plain_set;\n"
       "  sp_marshal_v.str_ivars = sp_marv_str_ivars;\n"
       "  sp_marshal_v.records = 1;\n"
+      "  sp_marshal_v.exceptions = 1;\n"
       "  sp_marshal_v.raise = sp_marv_raise;\n"
       "  sp_marshal_v.cls_name = sp_mar_cls_name;\n"
       "  sp_marshal_v.cls_of_name = sp_mar_cls_of_name;\n");

@@ -64,6 +64,9 @@ void sp_mar_w_bsub_end(sp_mar_buf *b, sp_RbVal v);
 /* An exception's `o` record up to its own ivars: the class, `nivar` + 2, its
    message and its backtrace (an sp_Exception or a subclass laid out like one). */
 void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar);
+/* a field the head of a loaded exception's record has beside its message
+   and backtrace; a name its class has no field for is dropped */
+void sp_mar_exc_field_set(void *p, const char *iv, sp_RbVal v);
 /* A _dump's record: `u`, the class and the String's bytes, under `I` with
    its encoding beside it unless the String is binary, and its ivars;
    TypeError for an answer that is no String. */
@@ -142,6 +145,10 @@ void sp_marv_plain_dump(sp_mar_buf *b, sp_RbVal v);
 sp_RbVal sp_marv_regexp_new(const char *src, sp_int len, int opts, int encoded);
 sp_RbVal sp_marv_plain_new(const char *clsname);
 void sp_marv_plain_set(sp_RbVal o, sp_RbVal iv);
+/* a new exception of the builtin class of that name (nil for another name); and an exception's message, backtrace
+   and fields set from the pairs iv, its instance variables too where `own` (the program's classes set theirs) */
+sp_RbVal sp_marv_exc_new(const char *clsname);
+void sp_marv_exc_set(void *p, sp_RbVal iv, int own);
 sp_RbVal sp_marv_str_ivars(void *h);
 const char *sp_marshal_dump(sp_RbVal v);
 /* Marshal.dump(v, limit): limit an Integer, or anything else for none */
