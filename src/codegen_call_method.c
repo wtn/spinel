@@ -2495,10 +2495,17 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
 
 /* Is argument arg a boxed value of any kind? */
 static int rr0_boxed(Compiler *c, int arg) { Repr r = repr_of(c, arg); return r.kind == RK_BOXED && r.as_ty == TY_POLY; }
-/* UnboundMethod#bind(obj): the same target with obj as self. */
+/* Is mi the wrapper a Method of Object's own def has on a builtin value (`7.method(:who)`), whose self slot takes that
+   value's type alone? */
+static int wraps_object_def(Compiler *c, int mi) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  const char *sym = mi >= 0 && oc >= 0 && c->scopes[mi].class_id < 0 ? bam_builtin_sym(c, mi, NULL) : NULL;
+  return sym && comp_method_in_class(c, oc, sym) >= 0;
+}
 /* Set while a subclass arm of a family capture's bind is emitted, its
    argument's class tested at run time ahead of it (emit_op_method_bind) */
 static int g_bind_owner_tested;
+/* UnboundMethod#bind(obj): the same target with obj as self. */
 static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2, int cap, int source) {
   const NodeTable *nt = c->nt;
   int recv = x->recv;
@@ -2507,6 +2514,12 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   /* (cap: the capture that made the UnboundMethod, where recv names none, emit_bind_held) */
   int mn2 = cap >= 0 ? cap : method_recv_node(c, recv);
   if (t2 < 0) return 0;
+  /* (an obj of another type than the one the wrapper's self slot holds) */
+  if (!bam_poly_wrapper(c, t2) && wraps_object_def(c, t2)) {
+    const LocalVar *lv = c->scopes[t2].nparams > 0 ? scope_local(&c->scopes[t2], c->scopes[t2].pnames[0]) : NULL;
+    TyKind at = repr_as_ty(c, argv[0]);
+    if (lv && lv->type != at && !(ty_is_string(lv->type) && ty_is_string(at))) return 0;
+  }
   /* (a guarded include's copy in a builtin, owned by its module: CRuby binds any value to it, which the copy's body,
      made for the builtin's values, does not take) */
   const char *gown = NULL;
@@ -2905,11 +2918,20 @@ static void emit_family_cls_id(Compiler *c, int k, const char *p, Buf *b) {
 }
 /* Binding preserves the captured fn. The entry's target list supplies
    each definition's descriptor and ABI; its live cells are not read again. */
+static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int argc, int typed, Buf *b);
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
   CallPlan plan = cplan_method_call(c, x->id);
   int mi = plan.mi;
-  if (plan.dispatch != CP_SWITCH && (mi < 0 || !bam_poly_wrapper(c, mi)))
-    return emit_method_bind_target(c, x, b, mi, -1, 0);
+  if (plan.dispatch != CP_SWITCH && (mi < 0 || !bam_poly_wrapper(c, mi))) {
+    size_t at = b->len;
+    if (emit_method_bind_target(c, x, b, mi, -1, 0)) return 1;
+    buf_erase(b, at, b->len - at);
+    if (mi >= 0) return 0;
+    /* (one another def returns, whose capture the call does not tell) */
+    int n = 0;
+    const int *av = call_args(c->nt, x->id, &n);
+    return emit_bind_held(c, x->id, x->recv, av, n, 1, b);
+  }
   /* A single boxed wrapper can stand for several definitions too.
      Hold the actual UnboundMethod before evaluating the new receiver. */
   size_t start = b->len;
@@ -5096,18 +5118,31 @@ static int emit_wrapper_bind_boxed(Compiler *c, const BopCtx *x, Buf *b, int obj
   return ok;
 }
 
+/* Can an UnboundMethod whose capture is not known hold a wraps_object_def wrapper, which no target lists? One called
+   where it is made goes nowhere else. */
+static int holds_object_def_wrapper(Compiler *c) {
+  int *ids, n = an_unbound_method_captures(c, &ids), found = 0;
+  const int *par = comp_parent_map(c);
+  for (int i = 0; i < n && !found; i++) {
+    int up = par[ids[i]];
+    const char *cn = up >= 0 && nt_kind(c->nt, up) == NK_CallNode && nt_ref(c->nt, up, "receiver") == ids[i] ? nt_str(c->nt, up, "name") : NULL;
+    found = !(cn && sp_streq(cn, "call")) && wraps_object_def(c, method_obj_target_mi(c, ids[i]));
+  }
+  free(ids);
+  return found;
+}
 /* `u.bind(obj)` on a boxed receiver (an UnboundMethod read out of a container): a value that is no UnboundMethod
    has no bind (CRuby's NoMethodError); else the method it holds, told by its function among those the program's
    captures take (cplan_held_methods), binds obj as a typed `bind` of that capture does (emit_method_bind_target:
    obj checked against its owner, the Method's call ABI stamped), one that takes a block by its proc form. A
    Method whose function is none of them raises NotImplementedError. 0, emitting nothing, for a receiver that is
-   not boxed. */
-static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b) {
-  if (recv < 0 || argc != 1 || repr_of(c, recv).kind != RK_BOXED || nt_kind(c->nt, argv[0]) == NK_SplatNode ||
+   not boxed, but where `typed` (emit_op_method_bind's, which knows no capture for it). */
+static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int argc, int typed, Buf *b) {
+  if (recv < 0 || argc != 1 || (repr_of(c, recv).kind != RK_BOXED && !typed) || nt_kind(c->nt, argv[0]) == NK_SplatNode ||
       an_user_defines_method(c, "bind")) return 0;
   int n;
   const CplanHeldMethod *targets = cplan_held_methods(c, &n);
-  if (!n) return 0;
+  if (!n || (typed && holds_object_def_wrapper(c))) return 0;
   int tu = ++g_tmp, tr = ++g_tmp;
   size_t start = b->len;
   buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tu, " ", b);
@@ -5116,6 +5151,7 @@ static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int ar
   buf_printf(b, "sp_BoundMethod *_t%d = (sp_BoundMethod *)_t%d.v.p; ", source, tu);
   BopCtx x = {0}; x.id = id; x.recv = recv;
   for (int i = 0; i < n; i++) {
+    if (typed && targets[i].singleton_ci) { buf_erase(b, start, b->len - start); return 0; }
     /* (a singleton method's bind has no typed form to share: the error below) */
     if (targets[i].singleton_ci) continue;
     buf_printf(b, "if (_t%d->fn == (sp_int)(uintptr_t)&%s) _t%d = ", source, mc_method(c, &c->scopes[targets[i].mi]), tr);
@@ -5798,7 +5834,7 @@ static void emit_method_capture(Compiler *c, int id, Buf *b, const NodeTable *nt
 
 static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int capture, const char *captured_name) {
   if (capture < 0 && emit_boxed_class_instance_method(c, id, name, recv, argc, b)) return 1;
-  if (capture < 0 && is_bind_name(name) && emit_bind_held(c, id, recv, argv, argc, b)) return 1;
+  if (capture < 0 && is_bind_name(name) && emit_bind_held(c, id, recv, argv, argc, 0, b)) return 1;
   MethodObjOp mop = lookup_method_obj_op(name);
   /* Klass.instance_method(:sym) -> the unbound object (emit_unbound_capture) */
   if (mop == MOBJ_OP_INSTANCE_METHOD && method_sym_arg(c, id) != NULL && capture >= 0) {

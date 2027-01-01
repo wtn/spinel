@@ -5738,6 +5738,8 @@ static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
       if (di >= 0 && !ents[di].self_via && !ents[di].blocked) { ents[di].self_via = 1; more = 1; }
     }
   }
+  /* (a Method of it on another object runs it, and what it calls, on that one) */
+  for (int i = 0; i < nent; i++) if (ents[i].captured && ents[i].self_via) ents[i].foreign_called = 1;
   for (int round = 0, more = 1; more && round < 16; round++) {
     more = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -6535,6 +6537,99 @@ static void tpo_mark_rebinds(Compiler *c, TpoEntry *ents, int nent) {
   }
   if (!known) NT_FOREACH_KIND(nt, NK_CallNode, id) if (is_bound_method_maker(nt_str(nt, id, "name"))) tpo_mark_rebound(c, id, ents, nent);
 }
+/* Is the self of node id, in the blocks that run where they stand, a class or module the program writes? Its node where
+   id stands in the class's body; 0 in its class method; -1 elsewhere */
+static int tpo_self_is_class(const NodeTable *nt, const int *par, int id) {
+  int def = -1;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode) {
+      const char *cn = k == NK_BlockNode && par[p] >= 0 ? nt_str(nt, par[p], "name") : NULL;
+      if (def < 0 && (!cn || tpo_holds_defs(nt, par, p) || sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method"))) return -1;
+      if (def >= 0) return -1;
+    }
+    else if (k == NK_DefNode) {
+      int dr = nt_ref(nt, p, "receiver");
+      if (def >= 0 || (dr >= 0 && nt_kind(nt, nt_def_receiver(nt, dr)) != NK_SelfNode)) return -1;
+      def = p;
+    }
+    else if (k == NK_SingletonClassNode) {
+      if (def < 0 || nt_ref(nt, def, "receiver") >= 0 || nt_kind(nt, nt_ref(nt, p, "expression")) != NK_SelfNode) return -1;
+      int q = par[p];
+      while (q >= 0 && nt_kind(nt, q) == NK_StatementsNode) q = par[q];
+      return q >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, q)) ? 0 : -1;
+    }
+    else if (nt_is_class_or_mod_kind(k)) {
+      if (def >= 0) return nt_ref(nt, def, "receiver") >= 0 ? 0 : -1;
+      return p;
+    }
+  }
+  return -1;
+}
+/* May the program give a class a method nm by a word that takes its name (`define_singleton_method(:nm)`, an alias)? */
+static int tpo_word_makes(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) if (sp_streq(nt_str(nt, nt_ref(nt, a, "new_name"), "value"), nm)) return 1;
+  const int *par = nt_parents((NodeTable *)nt);
+  static const NodeKind texts[] = { NK_SymbolNode, NK_StringNode };
+  for (int t = 0; t < 2; t++)
+    NT_FOREACH_KIND(nt, texts[t], y) {
+      if (!sp_streq(nt_str(nt, y, t ? "content" : "value"), nm)) continue;
+      int up = par[y], call = up >= 0 ? par[up] : -1;
+      if (nt_kind(nt, up) == NK_AssocNode && nt_ref(nt, up, "key") == y) continue;
+      const char *cn = nt_kind(nt, up) == NK_ArgumentsNode && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+      int read = cn && nt_ref(nt, call, "receiver") >= 0 && (sp_streq(cn, "[]") || sp_streq(cn, "fetch")) && !an_user_defines_method(c, cn);
+      if (!cn || (!read && !is_respond_to_name(cn) && !is_bound_method_maker(cn))) return 1;
+    }
+  return 0;
+}
+/* May `method(:m)` on a class be another method than Kernel's, or m one a class's method_missing answers? */
+static int tpo_method_taken(Compiler *c, const int *par) {
+  const NodeTable *nt = c->nt;
+  if (program_defines_name(nt, nt->count, "method") || tpo_word_makes(c, "method")) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!is_method_missing_method(nt_str(nt, d, "name"))) continue;
+    int p = par[d];
+    while (p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_SingletonClassNode) p = par[p];
+    const char *cn = p >= 0 && nt_kind(nt, p) == NK_ClassNode ? class_def_name(nt, p) : NULL;
+    if (nt_ref(nt, d, "receiver") >= 0 || !cn || is_object_root(cn) || sp_streq(cn, "Class") || sp_streq(cn, "Module")) return 1;
+  }
+  return 0;
+}
+/* `method(:m)` where self is a class and m a top-level def: `method(:m).unbind.bind(self)`, whose Method holds the class */
+static int tpo_class_captures(Compiler *c, const TpoEntry *ents, int nent) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, n = 0, *at = NULL, cap = 0;
+  const int *par = nt_parents(nt);
+  int taken = -1, ac = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0 || nt_ref(nt, id, "receiver") >= 0 || !sp_streq(nt_str(nt, id, "name"), "method")) continue;
+    nt_call_args(nt, id, &ac);
+    if (ac != 1 || nt_ref(nt, id, "block") >= 0) continue;
+    int ei = tpo_find((TpoEntry *)ents, nent, method_sym_arg(c, id));
+    if (ei < 0 || !ents[ei].has_def || ents[ei].cond_def || ents[ei].chosen || ents[ei].blocked || ents[ei].cmethod_named || ents[ei].inst_named ||
+        builtin_object_method_known(ents[ei].name) || is_kernel_module_function(ents[ei].name) ||
+        tpo_self_is_class(nt, par, id) < 0) continue;
+    int up = par[id];
+    if (nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id && sp_streq(nt_str(nt, up, "name"), "unbind")) continue;
+    if (taken < 0) taken = tpo_method_taken(c, par);
+    if (taken || tpo_word_makes(c, ents[ei].name)) continue;
+    SP_VEC_ENSURE(at, cap, n + 1, 8);
+    at[n++] = id;
+  }
+  for (int i = 0; i < n; i++) {
+    int first = nt->count, get = fwd_new_call(nt, -1, "method", -1), given = nt_ref(nt, at[i], "arguments");
+    int k = tpo_self_is_class(nt, par, at[i]), self = k > 0 ? nt_clone_subtree(nt, nt_ref(nt, k, "constant_path")) : nt_new_node(nt, "SelfNode"), un = fwd_new_call(nt, get, "unbind", -1), args = ast_args(nt, &self, 1);
+    nt_node_set_ref(nt, get, "arguments", given);
+    nt_node_reset_keep_loc(nt, at[i], "CallNode");
+    nt_node_set_str(nt, at[i], "name", "bind");
+    nt_node_set_ref(nt, at[i], "receiver", un);
+    nt_node_set_ref(nt, at[i], "arguments", args);
+    comp_stamp_scope_from(c, first, at[i]);
+  }
+  free(at);
+  return n;
+}
 int desugar_top_public_object(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   TpoEntry *ents = NULL;
@@ -6554,7 +6649,6 @@ int desugar_top_public_object(Compiler *c) {
   free(visited);
   /* A Method made on another receiver must run the body with that
      receiver as self. A self-free def can still use the top-level ABI. */
-  tpo_mark_rebinds(c, ents, nent);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) continue;
@@ -6587,6 +6681,8 @@ int desugar_top_public_object(Compiler *c) {
       else if (owner >= 0 && (nt_kind(nt, owner) == NK_ClassNode || nt_kind(nt, owner) == NK_ModuleNode)) ents[ei].inst_named = 1;
     }
   }
+  if (tpo_class_captures(c, ents, nent)) par = nt_parents(nt);
+  tpo_mark_rebinds(c, ents, nent);
   int need_ie_scan = 0;
   for (int i = 0; i < nent && !need_ie_scan; i++)
     if (ents[i].has_def && !ents[i].blocked && (ents[i].reads_self || ents[i].cmethod_named || ents[i].inst_named) &&

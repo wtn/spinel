@@ -232,6 +232,7 @@ src/codegen_call_method.c emit_method_obj_target =disp arity metadata for a boxe
 src/codegen_call_method.c bam_required_count the parameters of the program's method a __bam_ wrapper names, for a count check; no call node asks it
 src/codegen_call_method.c bam_recv_reopen_answers whether a reopening defines a name on a boxed receiver's builtin class chain, not an invocation target
 src/codegen_call_method.c emit_method_params_by_recv parameters metadata for a boxed receiver's method, as its arity, not an invocation target
+src/codegen_call_method.c wraps_object_def comp_method_in_class whether Object has a def of the name a __bam_ wrapper carries, to keep a bind from a mistyped self slot, not an invocation target
 src/codegen_call_method.c emit_op_method_arity a Symbol argument's method
 src/codegen_call_method.c emit_method_source_target a Symbol argument's method
 src/codegen_call_object.c emit_blank_slate_defined_ask a Symbol argument's method
