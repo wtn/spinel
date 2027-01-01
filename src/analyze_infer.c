@@ -15647,6 +15647,9 @@ static TyKind an_empty_arm_join(Compiler *c, int then_b, int else_b, TyKind tt, 
   if (et == TY_UNKNOWN && ek && tk == 0 && an_empty_container_disagrees(ek, tt)) return TY_POLY;
   /* (an_branch_ty opens no ElseNode: `f ? nil : []` boxes, as a NULL container would be read as an empty one) */
   if (et == TY_UNKNOWN && ek && tt == TY_NIL) return TY_POLY;
+  /* (beside a begin that only raises, the same join as with the arms turned round, where an_branch_ty reads the literal) */
+  if (!g_infer_optimistic && et == TY_UNKNOWN && ek && tt == TY_VOID)
+    return ty_unify(ek == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH, tt);
   /* ...and against an arm that settles on no type at all (a call nothing
      answers raises), once the rounds are no longer optimistic, the empty
      literal is the value: `if q then Parser.new.parse(q) else [] end`
