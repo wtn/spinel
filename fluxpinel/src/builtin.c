@@ -635,6 +635,7 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     else if (FX_IS("coerce")) *out = sp_poly_coerce(r, a);
     else if (FX_IS("digits")) *out = sp_box_int_array(sp_poly_int_digits(r, sp_poly_arg_int_chk(a)));
     else if (FX_IS("fdiv") && (b || a.tag == SP_TAG_BIGINT)) *out = sp_box_float(sp_poly_fdiv(r, a));
+    else if (FX_IS("inspect") && !b) *out = sp_box_str_new(sp_int_to_s_base(r.v.i, sp_poly_arg_int_chk(a)));
     else if (!b) return 0;
     else if (FX_IS("to_s") || FX_IS("inspect")) {
       sp_int base = sp_poly_arg_int_chk(a);
@@ -653,6 +654,7 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
       *out = sp_box_bigint(sp_bigint_powmod_arg(x, argv[0], (sp_Bigint *)argv[1].v.p));
       return 1;
     }
+    if (FX_IS("inspect")) sp_raise_cls("ArgumentError", "wrong number of arguments (given 2, expected 0..1)");
     if (!FX_IS("pow")) return 0;
     *out = sp_poly_int_powmod_recv(r, argv[0], argv[1]);
     return 1;

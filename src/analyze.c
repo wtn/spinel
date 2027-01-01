@@ -13576,8 +13576,9 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     int hop_rest = !is_toproc && recv0 >= 0 && nt_kind(nt, recv0) == NK_CallNode && nt_str(nt, recv0, "enum_hop") &&
                    sp_streq(nt_str(nt, recv0, "name"), "to_a") && cn0 && enum_pair_spread_iter_name(cn0) &&
                    !enum_pair_source_call(nt, recv0);
-    int open = is_toproc || hop_rest ? 0 : hi ? hi : sym_block_open(c, id);
-    if (open >= 2 && sym_block_arms(c, id, NULL, sym, lo, open)) npar = 0;
+    int any = 0, open = is_toproc || hop_rest ? 0 : hi ? hi : sym_block_open(c, id, &any);
+    if (any && open >= 0) open = any & SYM_OPEN_SPLAT ? 8 : open < 2 ? 1 : open;
+    if ((open >= 2 || any) && open > 0 && sym_block_arms(c, id, NULL, sym, lo, open)) npar = 0;
     else if (hop_rest) {
       npar = 0;
       snprintf(pn[0], sizeof pn[0], "__svp_r_%s", comp_node_tag(c, id));
@@ -17019,6 +17020,16 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
   case 'i':
     if (sp_streq(nm, "inject"))
       return demr_rewrite_reduce_indexed(c, nt, id, rty, changed);
+    /* Integer#inspect is its to_s, and takes the base */
+    if (sp_streq(nm, "inspect") && rty->recv >= 0 && demr_call_argc(nt, id) == 1 && nt_ref(nt, id, "block") < 0) {
+      TyKind it = demr_recv_ty(c, rty);
+      if ((it == TY_INT || it == TY_BIGINT) && comp_builtin_kind_reopen_mi(c, id, TY_INT, "inspect") < 0) {
+        nt_node_set_str(nt, id, "name", "to_s");
+        nt_mark_builtin_call(nt, id);
+        *changed = 1;
+        return 1;
+      }
+    }
     break;
   case 'm':
     if (sp_streq(nm, "map"))
@@ -17610,6 +17621,8 @@ static int demr_is_candidate(Compiler *c, const NodeTable *nt, int id, const cha
     return sp_streq(nm, "each_grapheme_cluster");
   case 'g':
     return sp_streq(nm, "grapheme_clusters");
+  case 'i':
+    return sp_streq(nm, "inspect") && blk < 0 && demr_call_argc(nt, id) == 1;
   case 'n':
     return sp_streq(nm, "new") && nt_kind(nt, recv) == NK_ConstantPathNode;
   case 'p':
