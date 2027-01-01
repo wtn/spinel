@@ -19062,6 +19062,58 @@ static int desugar_native_open_none(Compiler *c) {
   free(ids);
   return changed;
 }
+/* `f.each_slice(2) { }` on an IO in call id, whose value is read, over the Enumerator `each`: the value is the handle,
+   which a local holds for it, or what a break in the block gives:
+     (t = f; t.each.each_slice(2) { }; t)
+     (t = f; e = t.each; q = e.each_slice(2) { break 1 }; q.equal?(e) ? t : q)
+   `f&.` asks it in the arm of `t ? ... : nil`. */
+static int io_enum_hold_recv(Compiler *c, int id, int recv, int each, int base) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *sc = comp_scope_of(c, id);
+  int blk = nt_ref(nt, id, "block");
+  int brk = nt_kind(nt, blk) == NK_BlockNode && vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) >= 0;
+  if (!sc) return 0;
+  char tn[64], en[64], qn[64];
+  snprintf(tn, sizeof tn, "__iot_%s", comp_node_tag(c, id));
+  snprintf(en, sizeof en, "__ioe_%s", comp_node_tag(c, id));
+  snprintf(qn, sizeof qn, "__ioq_%s", comp_node_tag(c, id));
+  int walk = ast_call(nt, brk ? ast_lvar_read(nt, en) : each, nt_str(nt, id, "name"), nt_ref(nt, id, "arguments"));
+  nt_copy_loc(nt, walk, id);
+  nt_node_set_ref(nt, walk, "block", blk);
+  nt_node_set_int(nt, walk, "io_enum_each", 1);
+  nt_node_set_ref(nt, each, "receiver", ast_lvar_read(nt, tn));
+  int seq[4] = { ast_lvar_write(nt, tn, recv), walk, ast_lvar_read(nt, tn), -1 }, n = 3;
+  if (brk) {
+    int held = ast_lvar_read(nt, en), same = ast_call_args(nt, ast_lvar_read(nt, qn), "equal?", &held, 1);
+    nt_mark_builtin_call(nt, same);
+    int pick = nt_new_node(nt, "IfNode"), other = nt_new_node(nt, "ElseNode"), value = ast_lvar_read(nt, qn);
+    nt_node_set_ref(nt, other, "statements", ast_stmts(nt, &value, 1));
+    nt_node_set_ref(nt, pick, "predicate", same);
+    nt_node_set_ref(nt, pick, "statements", ast_stmts(nt, &seq[2], 1));
+    nt_node_set_ref(nt, pick, "subsequent", other);
+    seq[1] = ast_lvar_write(nt, en, each);
+    seq[2] = ast_lvar_write(nt, qn, walk);
+    seq[3] = pick;
+    n = 4;
+    scope_local_intern(sc, en);
+    scope_local_intern(sc, qn);
+  }
+  scope_local_intern(sc, tn);
+  if (nt_safe_nav(nt, id)) {
+    int arm = nt_new_node(nt, "IfNode"), none = nt_new_node(nt, "ElseNode"), nil = nt_new_node(nt, "NilNode");
+    nt_node_set_ref(nt, none, "statements", ast_stmts(nt, &nil, 1));
+    nt_node_set_ref(nt, arm, "predicate", ast_lvar_read(nt, tn));
+    nt_node_set_ref(nt, arm, "statements", ast_stmts(nt, seq + 1, n - 1));
+    nt_node_set_ref(nt, arm, "subsequent", none);
+    seq[1] = arm;
+    n = 2;
+  }
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, seq, n));
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
 /* An Enumerable method on a File or an IO: the class includes Enumerable,
    whose methods walk what its each yields, the lines. The call takes the
    Enumerator its each answers without a block for its receiver,
@@ -19073,33 +19125,50 @@ static int desugar_io_enum_via_each(Compiler *c) {
   static const char *const extra[] = { "lazy", "chunk", NULL };
   static const char *const blockless_enum[] = { "each_slice", "each_cons", "each_with_index", "each_with_object",
                                                 "lazy", "chunk_while", "slice_when", "chunk", NULL };
-  static const char *const answers_self[] = { "each_slice", "each_cons", "each_with_index", "reverse_each", NULL };
+  static const char *const answers_self[] = { "each_slice", "each_cons", "each_with_index", "each_entry", "reverse_each", NULL };
+  static const char *const args_to_each[] = { "each_with_index", "each_entry", "reverse_each", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, ntab = 0;
   while (builtin_enumerable_arity_name(ntab)) ntab++;
   for (int t = 0;; t++) {
     const char *nm = t < ntab ? builtin_enumerable_arity_name(t) : extra[t - ntab];
     if (!nm) break;
-    if (sp_streq(nm, "each_entry") || builtin_method_known("File", nm) || builtin_method_known("IO", nm)) continue;
+    if (builtin_method_known("File", nm) || builtin_method_known("IO", nm)) continue;
     for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
       int recv = nt_ref(nt, id, "receiver");
       if (recv < 0 || nt_int(nt, id, "io_enum_each", 0) || infer_type(c, recv) != TY_IO) continue;
       if (cplan_builtin_reopen_def(c, id, "File", nm, NULL) >= 0) continue;
       /* (one with no block answers an Enumerator over the handle, whose inspect names the handle, not the each
-         Enumerator; and the forms with a block that answer the receiver answer the handle, not the Enumerator,
-         so either keeps its call where the value is read) */
+         Enumerator, so it keeps its call where the value is read) */
       int blk = nt_ref(nt, id, "block") >= 0, an = 0;
-      call_args(nt, id, &an);
-      if (!blk && ((an == 0 && srange_blockless_enum_name(nm)) || str_in(nm, blockless_enum)) &&
+      const int *av = call_args(nt, id, &an);
+      if (!blk && ((an == 0 && (sp_streq(nm, "each_entry") || srange_blockless_enum_name(nm))) || str_in(nm, blockless_enum)) &&
           !ct_value_discarded(nt, nt_parents(nt), id) && !io_enum_consumed(nt, id, nm)) continue;
-      if (blk && str_in(nm, answers_self) && !ct_value_discarded(nt, nt_parents(nt), id)) continue;
-      int each = ast_call(nt, recv, "each", -1);
+      int held = blk && str_in(nm, answers_self) && !ct_value_discarded(nt, nt_parents(nt), id);
+      /* (`&b` with b nil answers the Enumerator) */
+      if (held && an_fwd_block_may_be_nil(c, id)) continue;
+      int base = nt->count, each = ast_call(nt, recv, "each", -1);
       if (each < 0) continue;
       nt_copy_loc(nt, each, recv);
       nt_node_set_str(nt, each, "io_enum_of", nm);
       /* (`f&.map { }` asks a nil handle for no each: nil is what the outer `&.` tests) */
       if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, each, 1);
       an_keep_written_name(nt, each, id);
+      /* (a separator or a limit is for each, and the chomp: of reverse_each: the other two hand it on as a Hash) */
+      if (blk && str_in(nm, args_to_each) && (an == 1 || (an > 1 && (infer_type(c, av[0]) == TY_STRING || nt_kind(nt, av[0]) == NK_NilNode))) &&
+          (nt_kind(nt, av[an - 1]) != NK_KeywordHashNode || sp_streq(nm, "reverse_each"))) {
+        nt_node_set_ref(nt, each, "arguments", nt_ref(nt, id, "arguments"));
+        nt_node_set_ref(nt, id, "arguments", -1);
+      }
+      /* (with_index is the same walk, and gives a rest parameter of the block its values) */
+      if (blk && sp_streq(nm, "each_with_index") && nt_ref(nt, id, "arguments") < 0) {
+        int ps = nt_ref(nt, nt_ref(nt, id, "block"), "parameters"), pn = ps >= 0 ? nt_ref(nt, ps, "parameters") : -1;
+        if (pn >= 0 && nt_ref(nt, pn, "rest") >= 0) nt_node_set_str(nt, id, "name", "with_index");
+      }
+      if (held) {
+        changed |= io_enum_hold_recv(c, id, recv, each, base);
+        continue;
+      }
       nt_node_set_ref(nt, id, "receiver", each);
       nt_node_set_int(nt, id, "io_enum_each", 1);
       comp_grow_node_arrays(c);
@@ -40084,9 +40153,9 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_multi_yield_map_param, ANPF_NONE),  /* multi-yield each: map's |x| takes the 1st */
   FP_MUT(desugar_ewi_pack_values, ANPF_NONE),  /* multi-yield each: each_with_index packs */
   FP_MUT(desugar_zip_splat_args, ANPF_NONE),  /* zip(*a) { } -> a.length > 0 ? zip(*a) { } : zip { } */
+  FP_MUT(desugar_io_enum_via_each, ANPF_NONE),  /* file.select{} -> file.each.select{} */
   FP_MUT(desugar_enum_walk_calls, ANPF_NONE),  /* enum.map { break } -> __enumw_map(enum) { } */
   FP_MUT(desugar_quant_callable_pattern, ANPF_NONE),  /* a.any?(a_proc) -> __quantc_any(a, a_proc) */
-  FP_MUT(desugar_io_enum_via_each, ANPF_NONE),  /* file.select{} -> file.each.select{} */
   FP_MUT(desugar_native_open_none, ANPF_NONE),  /* StringIO.open(s) { |i| x = i } -> __open_none */
   FP_MUT(undo_enum_direct_calls, ANPF_NONE),  /* __enum_m(x, a) { } -> x.m(a) { }, x boxed since */
   FP_MUT(desugar_enum_method_recv, ANPF_NONE),  /* obj.map{} -> obj.__enum_to_a.map{} */
