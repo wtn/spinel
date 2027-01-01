@@ -431,6 +431,7 @@ int an_dispatch_hands_block_nil(Compiler *c, int call, int cid, int mi, const ch
   int nd = 0, over = 0, takes = mi >= 0 && c->scopes[mi].yields;
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd && !(over && takes); i++) {
+    if (c->classes[ds[i]].unreferenced) continue;   /* (no instance: as the call is typed) */
     int kmi = call_target(c, call, ds[i], name, 0, NULL);
     if (kmi < 0 || kmi == mi) continue;
     over = 1;
