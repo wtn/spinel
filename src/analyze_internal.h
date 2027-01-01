@@ -1230,6 +1230,8 @@ int desugar_root_scoped_constants(Compiler *c);
 void desugar_reopened_builtin_constants(Compiler *c);
 int desugar_singleton_body_ivars(Compiler *c);
 int desugar_singleton_reflect_attrs(Compiler *c);
+int desugar_captured_attrs(Compiler *c);
+int desugar_single_forwardable(Compiler *c);
 int desugar_once_or_const_writes(Compiler *c);
 const char *errno_canonical_name(const char *n);   /* analyze_util.c */
 int errno_const_listed(const char *n);   /* analyze_util.c: Errno::N is a CRuby Errno constant */

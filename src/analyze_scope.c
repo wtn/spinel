@@ -19054,9 +19054,8 @@ static int cls_call_computed_send(Compiler *c, int id) {
   return ac > 0;
 }
 /* The next name call id may run as a class method of cls, from *it = 0:
-   the call's own name (cls_call_name; with raw, the name as written, which
-   is `send` for `send(:m)`, a method of the program's own when it defines
-   one, but the method's own for `method(:m)`), then for a computed send the
+   the call's own name (cls_call_name; with raw, `send` for `send(:m)` where
+   the program defines that method, else m, as for `method(:m)`), then for a computed send the
    name of each class method of cls and its ancestors, and with raw for a
    `method(name)` too. NULL past the last. */
 static const char *cm_call_next_name(Compiler *c, int id, int cls, int *it, int raw) {
@@ -19064,7 +19063,8 @@ static const char *cm_call_next_name(Compiler *c, int id, int cls, int *it, int 
   /* (a class's own `def self.method` is what `method :get` calls) */
   int mine = !raw && nm && sp_streq(nm, "method") && call_target(c, id, cls, nm, CT_CMETHOD, NULL) >= 0;
   const char *own = raw || mine ? nm : cls_call_name(c, id);
-  int taken = raw && cm_call_takes_method(c, id, cls);
+  int taken = raw && (cm_call_takes_method(c, id, cls) ||
+                      (is_send_family(nm) && nt_ref(c->nt, id, "arguments") >= 0 && call_target(c, id, cls, nm, CT_CMETHOD, NULL) < 0));
   const char *lit = taken ? method_sym_arg(c, id) : NULL;
   if (lit) own = lit;
   if (lit || (!taken && !cls_call_computed_send(c, id))) return (*it)++ == 0 ? own : NULL;

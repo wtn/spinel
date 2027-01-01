@@ -1,0 +1,27 @@
+[:shop, :shop, 3, nil]
+[:stall, :stall, nil, nil]
+[nil, nil, nil, nil]
+[:shop, :shop, :shop, :shop]
+[:stall, :stall, :stall, :stall]
+[nil, nil, nil, nil]
+:set
+:set
+:shop
+:shop
+:set
+[5, 5, 2]
+5
+7
+[:hidden, 4]
+private method 'm' called for class Hidden
+[1, 2]
+3
+[5, 5, 5, 5, 5, "TITLE"]
+:top
+:top_size
+[1, 1]
+[2, 2]
+2
+[0, [[:req]], "(_)"]
+[[:req]]
+"pair(_)"
