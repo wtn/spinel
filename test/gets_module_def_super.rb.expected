@@ -1,0 +1,7 @@
+"one\n"
+"TWO\n"
+"three"
+"four\n"
+"other"
+["five\n", "six\n"]
+nil

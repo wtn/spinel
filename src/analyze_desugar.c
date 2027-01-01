@@ -60145,6 +60145,68 @@ static int oks_line_read_alone(NodeTable *nt, int d, int ct, const char *dn) {
   NT_FOREACH_KIND(nt, NK_StringNode, y) if (sp_streq(nt_str(nt, y, "content"), dn)) return 0;
   return 1;
 }
+/* Does class cn of the program's reach Object through classes of the program's alone, none with a def of dn above it? */
+static int oks_plain_chain(NodeTable *nt, const char *cn, const char *dn) {
+  for (int depth = 0; cn && depth < 64; depth++) {
+    const char *up = NULL;
+    int found = 0;
+    if (is_builtin_reopen(cn)) return 0;
+    NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+      if (!sp_streq(class_def_bare_name(nt, k), cn)) continue;
+      int sup = nt_ref(nt, k, "superclass");
+      if (!mo_def_is_toplevel(nt, k) || (sup >= 0 && nt_kind(nt, sup) != NK_ConstantReadNode)) return 0;
+      if (sup >= 0) up = nt_str(nt, sup, "name");
+      found = 1;
+    }
+    if (!found) return 0;
+    if (!up) return 1;
+    NT_FOREACH_KIND(nt, NK_DefNode, o)
+      if (sp_streq(nt_str(nt, o, "name"), dn) && sp_streq(class_def_bare_name(nt, fwd_lex_parent(nt, o)), up)) return 0;
+    cn = up;
+  }
+  return 0;
+}
+/* Does the program make a method by a name that is not written as one literal, which may be any name? */
+static int oks_computed_def(const NodeTable *nt) {
+  static const char *const makers[] = { "alias_method", "define_method", NULL };
+  static const NodeKind texts[] = { NK_SymbolNode, NK_StringNode };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int an = 0;
+    const int *av = str_in(nt_str(nt, id, "name"), makers) && !ext_def_in_builtins(nt, id) ? nt_call_args(nt, id, &an) : NULL;
+    if (av && an > 0 && !sym_or_str_literal(nt, av[0])) return 1;
+  }
+  for (int t = 0; t < 2; t++)
+    NT_FOREACH_KIND(nt, texts[t], y) if (str_in(nt_str(nt, y, t ? "content" : "value"), makers) && !ext_def_in_builtins(nt, y)) return 1;
+  return 0;
+}
+/* ...and does one in the body ct of a module of the program's: the module is only ever included, at the top level or in
+   a class whose chain reads on to Object, and no other module has a def of the name */
+static int oks_module_line_read(NodeTable *nt, int d, int ct, const char *dn) {
+  const char *mn = ct >= 0 && nt_kind(nt, ct) == NK_ModuleNode && mo_def_is_toplevel(nt, ct) ? class_def_bare_name(nt, ct) : NULL;
+  if (!mn || !(is_line_read(dn) || sp_streq(dn, "readlines")) || sp_streq(mn, "Kernel") || oks_computed_def(nt)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, o) {
+    if (o == d || !sp_streq(nt_str(nt, o, "name"), dn)) continue;
+    int ot = fwd_lex_parent(nt, o);
+    if (ot < 0 || nt_kind(nt, ot) != NK_ClassNode || sp_streq(class_def_bare_name(nt, ot), "Object")) return 0;
+  }
+  static const NodeKind texts[] = { NK_SymbolNode, NK_StringNode };
+  for (int t = 0; t < 2; t++)
+    NT_FOREACH_KIND(nt, texts[t], y) {
+      const char *v = nt_str(nt, y, t ? "content" : "value");
+      if (sp_streq(v, dn) || sp_streq(v, mn)) return 0;
+    }
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, q) if (sp_streq(nt_str(nt, q, "name"), mn)) return 0;
+  int *par = an_parent_map(nt), ok = par != NULL;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, r) {
+    if (!ok || !sp_streq(nt_str(nt, r, "name"), mn) || nt_kind(nt, par[r]) == NK_ModuleNode) continue;
+    int call = par[r] >= 0 ? par[par[r]] : -1, st = call >= 0 ? par[call] : -1, at = st >= 0 ? par[st] : -1;
+    ok = at >= 0 && nt_kind(nt, call) == NK_CallNode && sp_streq(nt_str(nt, call, "name"), "include") && nt_ref(nt, call, "receiver") < 0 &&
+         nt_kind(nt, st) == NK_StatementsNode &&
+         (nt_kind(nt, at) == NK_ProgramNode || (nt_kind(nt, at) == NK_ClassNode && oks_plain_chain(nt, class_def_bare_name(nt, at), dn)));
+  }
+  free(par);
+  return ok;
+}
 int desugar_object_kernel_def_supers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -60152,8 +60214,9 @@ int desugar_object_kernel_def_supers(Compiler *c) {
     const char *dn = nt_str(nt, d, "name");
     if (!dn || !kmx_function(dn) || nt_ref(nt, d, "receiver") >= 0 || nt_int(nt, d, "node_bi", 0) || !kmx_calls_super(nt, d)) continue;
     int ct = fwd_lex_parent(nt, d), top = ct < 0 && def_at_top_level(nt, nt->count, d), between = 0;
-    if (!top && (ct < 0 || nt_kind(nt, ct) != NK_ClassNode || !mo_def_is_toplevel(nt, ct) ||
-                 !(sp_streq(class_def_bare_name(nt, ct), "Object") || oks_line_read_alone(nt, d, ct, dn)) || !oks_spreads(nt, d, d))) continue;
+    if (!top && (ct < 0 || !mo_def_is_toplevel(nt, ct) ||
+                 !(nt_kind(nt, ct) != NK_ClassNode ? oks_module_line_read(nt, d, ct, dn) :
+                   sp_streq(class_def_bare_name(nt, ct), "Object") || oks_line_read_alone(nt, d, ct, dn)) || !oks_spreads(nt, d, d))) continue;
     NT_FOREACH_KIND(nt, NK_DefNode, o) {
       int ot = o != d && sp_streq(nt_str(nt, o, "name"), dn) ? fwd_lex_parent(nt, o) : -1;
       if (ot >= 0 && nt_kind(nt, ot) != NK_ClassNode) { between = 1; break; }
