@@ -276,6 +276,10 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
       ic_push(s, "to_str", id, BCR_ARG, 0, NULL);
       ic_push(s, "to_int", id, BCR_ARG, 0, NULL);
     }
+    /* The chdir: of a spawn is a path. The rows probe no options. */
+    if (nk == NK_CallNode && (s->roles & BCR_ELEM) && (sp_streq(name, "spawn") || sp_streq(name, "exec") ||
+                                                       sp_streq(name, "system") || sp_streq(name, "__sp_popen_spawn")))
+      ic_push(s, "to_path", id, BCR_ELEM, 0, NULL);
     const BopCallback *any = NULL;
     int nany = bop_name_callbacks(name, &any);   /* the union over every receiver: no callback in it, none in a class's */
     if (nany == 0) return s->n;
@@ -384,6 +388,10 @@ int ic_extra_callbacks(const char *name, const char **out, int cap) {
     { "shutdown",            { "to_str", "to_int", NULL } },
     { "getsockopt",          { "to_str", "to_int", NULL } },
     { "setsockopt",          { "to_str", "to_int", NULL } },
+    { "spawn",               { "to_path", NULL, NULL } },
+    { "exec",                { "to_path", NULL, NULL } },
+    { "system",              { "to_path", NULL, NULL } },
+    { "__sp_popen_spawn",    { "to_path", NULL, NULL } },
   };
   if (!name || cap <= 0) return 0;
   int n = 0;

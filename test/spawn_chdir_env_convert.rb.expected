@@ -1,0 +1,32 @@
+/
+to_path: 0
+/
+to_str: 0
+/
+Dir: 0
+/
+system: 0
+/
+popen: 0
+/
+exec: 0
+missing: Errno::ENOENT No such file or directory - /nonesuch
+no path: TypeError no implicit conversion of Plain into String
+nil: TypeError no implicit conversion of nil into String
+null: ArgumentError path name contains null byte
+v
+value: 0
+n
+name: 0
+two
+last wins: 0
+s
+system env: 0
+p
+popen env: 0
+equals: ArgumentError environment name contains a equal : A=B
+null value: ArgumentError string contains null byte
+no string: TypeError no implicit conversion of Plain into String
+bad chdir: TypeError no implicit conversion of Plain into String
+bad env: TypeError no implicit conversion of Integer into String
+kept

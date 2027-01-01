@@ -573,7 +573,6 @@ const char *sp_process_option_keys_error(sp_RbVal opts);   /* lib/sp_poly_cold.c
 int sp_rlimit_option_known(const char *lower);   /* lib/sp_cold.c: does rlimit_<lower> name a resource here? */
 int sp_process_open_redirect_array(sp_RbVal v, int slot, int *owned);   /* lib/sp_poly_cold.c: `out: [path, mode, perm]` */
 int sp_process_open_redirect_flags(const char *path, int flags, int perm, int slot, int *owned);
-void sp_system_env_check(sp_RbVal env);   /* raises as system would, before argv is built */
 int sp_system_prog_env_args(sp_RbVal env, const char *prog, int argc, const char *const *argv);   /* lib/sp_process.c: prog NULL unless system([program, argv0], ...); env nil for none */
 void sp_command_ask(void);   /* lib/sp_system.c: before system's argv is made or a spawn's redirections are opened */
 void sp_process_exec(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);   /* lib/sp_process.c: Kernel#exec, with spawn's options */
@@ -3502,6 +3501,8 @@ static SP_O0_INLINE const char *sp_str_aset_rep_at(sp_String *s, sp_RbVal val, i
 }
 sp_RbVal sp_system_arg_box(sp_RbVal v);
 sp_RbVal sp_process_command_strings(sp_RbVal cmd, sp_PolyArray *args);
+sp_RbVal sp_process_chdir_path(sp_RbVal opts);
+sp_RbVal sp_process_env_strings(sp_RbVal env);
 /* String#split's separator slot: the one String slot CRuby documents nil in
    (nil = whitespace mode). NULL preserves that answer, where the loose form
    above stringifies nil to "" and turns the call into a character split; a

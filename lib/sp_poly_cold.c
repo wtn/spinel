@@ -16925,6 +16925,35 @@ sp_RbVal sp_process_command_strings(sp_RbVal cmd, sp_PolyArray *args) {
   return cmd;
 }
 
+/* The chdir: of spawn's options as a path, nil for none, as CRuby's rb_get_path reads it. */
+sp_RbVal sp_process_chdir_path(sp_RbVal opts) {
+  sp_bool found;
+  sp_RbVal dir = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("chdir")), &found);
+  if (!found) return sp_box_nil();
+  SP_GC_ROOT_RBVAL(dir);
+  const char *path = sp_poly_arg_path(dir); SP_GC_ROOT_STR(path);
+  if (memchr(path, 0, sp_str_byte_len(path))) sp_raise_cls("ArgumentError", SPL("path name contains null byte"));
+  return SP_SEBOX(sp_String_new_unfrozen(path));
+}
+/* The environment of spawn or system (nil for none) with each name and value a String, a value nil too, in a Hash of
+   its own. */
+sp_RbVal sp_process_env_strings(sp_RbVal env) {
+  if (env.tag == SP_TAG_NIL) return env;
+  SP_GC_ROOT_RBVAL(env);
+  sp_StrPolyHash *h = sp_StrPolyHash_new(); SP_GC_ROOT(h);
+  for (sp_int i = 0; i < sp_poly_length(env); i++) {
+    sp_RbVal key, val;
+    sp_poly_hash_pair(env, i, &key, &val);
+    SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(val);
+    key = sp_system_arg_box(key);
+    const char *name = sp_rbval_string_bytes(key);
+    if (strchr(name, '=')) sp_raise_cls("ArgumentError", sp_sprintf("environment name contains a equal : %s", name));
+    if (val.tag != SP_TAG_NIL) val = sp_system_arg_box(val);
+    sp_StrPolyHash_set(h, sp_rbval_string_bytes(key), val);
+  }
+  return sp_box_obj(h, SP_BUILTIN_STR_POLY_HASH);
+}
+
 mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v) { v = sp_arr_res(v);
   if (!(v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))) return sp_re_union_one(v);
   SP_GC_ROOT_RBVAL(v);

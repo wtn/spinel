@@ -430,7 +430,7 @@ static char **sp_spawn_envp(sp_RbVal env, int unsetenv_others) {
 /* Kernel#system with an environment Hash ahead of the command: the Hash is
    checked and the child's environment built as Process.spawn's is, then the
    command runs as sp_system_args runs it. */
-void sp_system_env_check(sp_RbVal env) {
+static void sp_system_env_check(sp_RbVal env) {
   sp_spawn_redir_failed = 0;
   int owned[3] = { -1, -1, -1 };
   sp_spawn_env_check(env, owned);

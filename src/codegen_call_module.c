@@ -2818,7 +2818,7 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
   }
   int tenv = 0;
   TyKind tfirst = nt_kind(nt, argv[0]) == NK_SplatNode ? TY_POLY : repr_as_ty(c, argv[0]);
-  if (ty_is_hash(tfirst) || ty_is_untyped(tfirst)) {
+  if (ty_is_hash(tfirst) || ty_is_untyped(tfirst) || ty_is_object(tfirst)) {
     tenv = ++g_tmp;
     buf_puts(b, " "); emit_root_rbval(b, tenv, NULL, "");
     buf_printf(b, " if (sp_json_kind(_t%d) == 2) { if (_t%d->len == 0) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 0, expected 1+)\");"
@@ -2833,10 +2833,13 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
   buf_puts(b, " "); emit_root_rbval(b, tunset, NULL, "");
   int tpast = ++g_tmp;
   buf_puts(b, " "); emit_root_rbval(b, tpast, NULL, "");
+  int tdir = last_is_opts ? ++g_tmp : 0;
   if (last_is_opts) {
     int tth = ++g_tmp, tkv = ++g_tmp, tfd = ++g_tmp;
     buf_puts(b, " "); emit_root_rbvalf(b, tth, "", "_t%d", tlast);
     buf_printf(b, " _t%d = sp_process_redirect_past_std(_t%d);", tpast, tth);
+    buf_puts(b, " "); emit_root_rbvalf(b, tdir, "", "sp_process_chdir_path(_t%d)", tth);
+    if (tenv) buf_printf(b, " _t%d = sp_process_env_strings(_t%d);", tenv, tenv);
     buf_printf(b, " { sp_bool _t%d; _t%d = sp_poly_hash_get_pair_val(_t%d, "
                   "sp_box_sym(sp_sym_intern(\"unsetenv_others\")), &_t%d); }", tfd, tunset, tth, tfd);
     emit_spawn_fd_options(b, tkv, tfd, tth, topts, town);
@@ -2846,16 +2849,18 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
       "if (_t%d && _t%d.tag == SP_TAG_BOOL) { sp_PolyArray_push(_t%d, _t%d.v.i ? sp_box_int(1) : sp_box_nil()); } "
       "\nelse { sp_PolyArray_push(_t%d, _t%d ? _t%d : sp_box_nil()); } }",
       tkv, tfd, tkv, tth, tfd, tfd, tkv, topts, tkv, topts, tfd, tkv);
-    static const char *const opt_slots[3] = { "rlimit_cpu", "rlimit_as", "chdir" };
-    for (int i = 0; i < 3; i++) {
+    static const char *const opt_slots[2] = { "rlimit_cpu", "rlimit_as" };
+    for (int i = 0; i < 2; i++) {
       buf_printf(b,
         " { sp_RbVal _t%d; sp_bool _t%d; "
         "_t%d = sp_poly_hash_get_pair_val(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), &_t%d); "
         "sp_PolyArray_push(_t%d, _t%d ? _t%d : sp_box_nil()); }",
         tkv, tfd, tkv, tth, opt_slots[i], tfd, topts, tfd, tkv);
     }
+    buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", topts, tdir);
   }
   else {
+    if (tenv) buf_printf(b, " _t%d = sp_process_env_strings(_t%d);", tenv, tenv);
     for (int i = 0; i < 3; i++) buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_int(-1));", topts);
     for (int i = 0; i < 4; i++) buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_nil());", topts);
   }
