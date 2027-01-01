@@ -27513,8 +27513,14 @@ void sp_marv_plain_set(sp_RbVal o, sp_RbVal iv) {
   sp_PolyArray *a = (sp_PolyArray *)iv.v.p;
   for (sp_int i = 0; i + 1 < a->len; i += 2) {
     sp_RbVal k = sp_PolyArray_get(a, i);
-    if (k.tag == SP_TAG_SYM) sp_Object_ivar_set((sp_Object *)o.v.p, (sp_sym)k.v.i, sp_PolyArray_get(a, i + 1));
+    if (k.tag != SP_TAG_SYM) continue;
+    if (o.cls_id == SP_BUILTIN_STRBUF) sp_bivar_put(o.v.p, (sp_sym)k.v.i, sp_PolyArray_get(a, i + 1), -1);
+    else sp_Object_ivar_set((sp_Object *)o.v.p, (sp_sym)k.v.i, sp_PolyArray_get(a, i + 1));
   }
+}
+sp_RbVal sp_marv_str_ivars(void *h) {
+  sp_SymPolyHash *t = h ? (sp_SymPolyHash *)sp_ivtbl_get(h) : NULL;
+  return t ? sp_box_poly_array(sp_bivar_tbl_pairs(t)) : sp_box_nil();
 }
 sp_SymPolyHash *sp_SymPolyHash_replace(sp_SymPolyHash *h, sp_SymPolyHash *o) {
   if (SP_UNLIKELY(!h)) sp_nil_recv("replace");
@@ -27646,7 +27652,8 @@ sp_RbVal sp_marshal_each_value(void *ctx, sp_RbVal v, int link, sp_RbVal *obj) {
   const sp_marshal_each *e = (const sp_marshal_each *)ctx;
   SP_GC_ROOT_RBVAL(v);
   if (e->freeze && !link && v.tag != SP_TAG_CLASS) {
-    if (sp_rbval_is_string(v) && !(sp_bsub_cls_fn && sp_bsub_cls_fn(v) >= 0))
+    int own = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF && sp_ivtbl_get(v.v.p);   /* (one with ivars is kept) */
+    if (!own && sp_rbval_is_string(v) && !(sp_bsub_cls_fn && sp_bsub_cls_fn(v) >= 0))
       v = sp_box_str_new(e->uminus(sp_rbval_string_bytes(v)));
     else v = sp_poly_freeze(v);
     *obj = v;

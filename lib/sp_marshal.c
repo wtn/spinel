@@ -508,11 +508,22 @@ static void sp_mar_w_int(sp_mar_buf *b, sp_int n) {
   sp_mar_b(b, 'l'); sp_mar_b(b, w < 0 ? '-' : '+'); sp_mar_long(b, (long)nwords);
   for (size_t i = 0; i < nwords * 2; i++) sp_mar_b(b, (unsigned char)(i < 8 ? m >> (8 * i) : 0));
 }
+/* The ivars of the String handle h, [name, value, cut, ...], nil for none */
+static sp_RbVal sp_mar_str_ivars(void *h) { return h && sp_marshal_v.str_ivars ? sp_marshal_v.str_ivars(h) : mk_nil(); }
+/* A String's record past its bytes: its encoding (`E`) unless `binary`, and its ivars iv */
+static void sp_mar_w_str_end(sp_mar_buf *b, int binary, unsigned char e, sp_RbVal iv) {
+  sp_int n = iv.tag == SP_TAG_NIL ? 0 : sp_json_len_fn(iv) / 3;
+  if (binary && !n) return;
+  sp_mar_long(b, (long)n + !binary);
+  if (!binary) { sp_mar_sym_e(b); sp_mar_b(b, e); }
+  for (sp_int i = 0; i < n; i++) { sp_mar_w(b, sp_json_aref_fn(iv, i * 3)); sp_mar_w(b, sp_json_aref_fn(iv, i * 3 + 1)); }
+}
 static void sp_mar_w_string(sp_mar_buf *b, const char *bytes, size_t len, int binary, void *identity) {
   if (sp_mar_seen(b, identity)) return;
-  if (!binary) sp_mar_b(b, 'I');
+  sp_RbVal iv = sp_mar_str_ivars(identity); SP_GC_ROOT_RBVAL(iv);
+  if (!binary || iv.tag != SP_TAG_NIL) sp_mar_b(b, 'I');
   sp_mar_b(b, '"'); sp_mar_bytes(b, bytes, len);
-  if (!binary) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, 'T'); }
+  sp_mar_w_str_end(b, binary, 'T', iv);
 }
 /* An exception, as CRuby writes one: `o`, its class, then `mesg` (the
    message, nil when none was given) and `bt` (the backtrace set on it, else
@@ -531,10 +542,24 @@ void sp_mar_w_userdef(sp_mar_buf *b, const char *cls, sp_RbVal str) {
   if (str.tag != SP_TAG_OBJ || str.cls_id != SP_BUILTIN_STRBUF) mar_raise("TypeError", "_dump() must return string");
   sp_String *h = (sp_String *)str.v.p;
   int bin = h && h->binary;
-  if (!bin) sp_mar_b(b, 'I');
+  sp_RbVal iv = sp_mar_str_ivars(h); SP_GC_ROOT_RBVAL(iv);
+  if (!bin || iv.tag != SP_TAG_NIL) sp_mar_b(b, 'I');
   sp_mar_b(b, 'u'); sp_mar_sym(b, cls);
   sp_mar_bytes(b, h ? h->data : "", h ? (size_t)h->len : 0);
-  if (!bin) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, h && h->ascii_name ? 'F' : 'T'); }
+  sp_mar_w_str_end(b, bin, h && h->ascii_name ? 'F' : 'T', iv);
+}
+void sp_mar_same_class(sp_RbVal v, int k, void *p, const char *cls) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return;
+  if (v.v.p == p || (v.cls_id < 0 && sp_bsub_cls_fn ? sp_bsub_cls_fn(v) : v.cls_id) == k)
+    mar_raise("RuntimeError", sp_sprintf("%s#marshal_dump returned same class instance", cls));
+}
+void sp_mar_unlink(sp_mar_buf *b, void *p) {
+  if (!sp_mar_written(b, p)) return;
+  size_t mask = b->cl - 1, slot = sp_mar_ptr_hash(p) & mask;
+  while (b->links[slot].ptr != p) slot = (slot + 1) & mask;
+  b->links[slot].ptr = NULL;
+  b->nl--;
+  b->link_next--;
 }
 void sp_mar_w_link(sp_mar_buf *b, void *p) {
   if (!sp_mar_written(b, p)) sp_mar_seen(b, p);
@@ -1087,6 +1112,13 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
   if (n) { sp_marshal_v.obj_load(cn, v, iv, &ok); sp_mar_ob_note(r, v, iv, cn, 0); }
   return v;
 }
+/* A String's ivar k of a record, named kn, into the pairs iv, made on the first */
+static void sp_mar_str_iv(sp_RbVal *iv, const char *kn, sp_RbVal k, sp_RbVal val) {
+  if (kn[0] != '@' || !sp_marshal_v.str_ivars) return;
+  if (iv->tag == SP_TAG_NIL) *iv = sp_marshal_v.arr_new();
+  sp_marshal_v.arr_push(*iv, k);
+  sp_marshal_v.arr_push(*iv, val);
+}
 /* `u`: a class's _dump record; with `ivars` (an `I` around it) the record's
    instance variables after it. A Time's (sp_time_mar_make) is the one class
    here: its loaded value takes the link id after the instance variables, as
@@ -1105,9 +1137,10 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
     sp_RbVal str = mk_strbuf(s); SP_GC_ROOT_RBVAL(str);
     int enc = SP_STR_BINARY;
     long niv = ivars ? sp_mar_rcount(r) : 0;
+    sp_RbVal siv = mk_nil(); SP_GC_ROOT_RBVAL(siv);
     for (long i = 0; i < niv; i++) {
       sp_RbVal k = sp_mar_r0(r); SP_GC_ROOT_RBVAL(k);
-      sp_RbVal val = sp_mar_r(r);
+      sp_RbVal val = sp_mar_r(r); SP_GC_ROOT_RBVAL(val);
       const char *kn = k.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)k.v.i) : "";
       /* (:E true is UTF-8 and false US-ASCII; :encoding names another) */
       if (!strcmp(kn, "E")) enc = val.tag == SP_TAG_BOOL && !val.v.b ? SP_STR_US_ASCII : SP_STR_UTF8;
@@ -1115,8 +1148,10 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
         const char *en = sp_rbval_string_bytes(val);
         enc = en && (!strcasecmp(en, "ASCII-8BIT") || !strcasecmp(en, "BINARY")) ? SP_STR_BINARY : SP_STR_UTF8;
       }
+      else sp_mar_str_iv(&siv, kn, k, val);
     }
     sp_String_force_encoding(s, enc);
+    if (siv.tag != SP_TAG_NIL) { sp_marshal_v.plain_set(str, siv); sp_mar_ob_note(r, str, siv, NULL, 0); }
     sp_RbVal v = sp_marshal_v.userdef_load(cn, str);
     int id = sp_mar_reg(r);
     return r->objs[id] = v;
@@ -1433,9 +1468,10 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
         if (nivar) { sp_marshal_v.obj_load(sp_obj_cls_name_fn(rk), inner, riv, &ok); sp_mar_ob_note(r, inner, riv, sp_obj_cls_name_fn(rk), 0); }
         return inner;
       }
+      sp_RbVal siv = mk_nil(); SP_GC_ROOT_RBVAL(siv);
       for (long i = 0; i < nivar; i++) {
         sp_RbVal k = sp_mar_r0(r);
-        sp_RbVal val = sp_mar_r(r);
+        sp_RbVal val = sp_mar_r(r); SP_GC_ROOT_RBVAL(val);
         if (k.tag != SP_TAG_SYM || !sp_sym_name_fn) continue;
         if (!sp_rbval_is_string(inner)) {
           if (sp_marshal_v.hash_kwflag && val.tag == SP_TAG_BOOL && val.v.b && !strcmp(sp_sym_name_fn((sp_sym)k.v.i), "K"))
@@ -1445,13 +1481,17 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
         /* The encoding ivar is :E for text or :encoding with a name. */
         const char *kn = sp_sym_name_fn((sp_sym)k.v.i);
         if (strcmp(kn, "E")) {
-          if (strcmp(kn, "encoding")) continue;
+          if (strcmp(kn, "encoding")) {
+            if (inner.tag == SP_TAG_OBJ) sp_mar_str_iv(&siv, kn, k, val);
+            continue;
+          }
           const char *enc = sp_rbval_string_bytes(val);
           if (enc && (!strcasecmp(enc, "ASCII-8BIT") || !strcasecmp(enc, "BINARY"))) continue;
         }
         if (inner.tag == SP_TAG_OBJ) sp_String_force_encoding((sp_String *)inner.v.p, 0);
         else sp_str_as_text(sp_rbval_string_bytes(inner));
       }
+      if (siv.tag != SP_TAG_NIL) { sp_marshal_v.plain_set(inner, siv); sp_mar_ob_note(r, inner, siv, NULL, 0); }
       return inner;
     }
     case 'c': case 'm': case 'M': {

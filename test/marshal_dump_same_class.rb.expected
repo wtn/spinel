@@ -1,0 +1,13 @@
+RuntimeError: Own#marshal_dump returned same class instance
+RuntimeError: Own#marshal_dump returned same class instance
+RuntimeError: Fresh#marshal_dump returned same class instance
+RuntimeError: Box#marshal_dump returned same class instance
+"\x04\bU:\bBoxU:\bSubi\x06"
+"\x04\bU:\bSubU:\bBoxi\x06"
+"\x04\bU:\bBox[\x06U;\x000"
+"\x04\bU:\bBoxc\bBox"
+RuntimeError: List#marshal_dump returned same class instance
+RuntimeError: Text#marshal_dump returned same class instance
+RuntimeError: Oops#marshal_dump returned same class instance
+RuntimeError: Pair#marshal_dump returned same class instance
+RuntimeError: Outer::In#marshal_dump returned same class instance

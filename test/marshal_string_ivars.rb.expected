@@ -1,0 +1,21 @@
+"\x04\bI\"\babc\a:\x06ET:\t@fooi\f"
+"\x04\bIu:\vDumped\babc\b:\x06ET:\t@fooi\f:\t@barI\"\x06x\x06;\x06T"
+"\x04\bIu:\vDumped\babc\x06:\t@fooi\f"
+"\x04\bu:\vDumped\babc"
+["a", #<Encoding:BINARY (ASCII-8BIT)>, [[:@a, [1, "x"]], [:@b, {k: 1}]]]
+["a", #<Encoding:US-ASCII>, [[:@a, nil]]]
+true
+["s", #<Encoding:UTF-8>, [[:@a, "t"]]]
+true
+"\x04\bIu:\vDumped\ame\a:\x06ET:\b@meI\"\ame\a;\x06T;\a@\x00"
+"\x04\b[\bIu:\vDumped\x06q\b:\x06ET:\a@dI\"\bstr\x06;\x06T:\a@ef\b1.5@\x06@\b"
+true
+"str"
+["q", #<Encoding:UTF-8>, [[:@d, "str"], [:@e, 1.5]]]
+["a", #<Encoding:UTF-8>, [[:@a, "z"]]]
+["a", #<Encoding:UTF-8>, [[:@a, [1]]]]
+true
+true
+["v", #<Encoding:UTF-8>, [[:@a, 1]]]
+"\x04\bo:\x12StandardError\a:\tmesgI\"\x06m\a:\x06ET:\a@ai\x06:\abt0"
+exceed depth limit

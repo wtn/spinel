@@ -10147,6 +10147,21 @@ SP_UNUSED static SP_O0_INLINE void sp_ivar_frozen_check(sp_RbVal o) {
 SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
   if (o.tag != SP_TAG_CLASS) sp_ivar_frozen_check(o);
 }
+/* Name k of the table under `key`, made on the first, with its cut (-1 for none) */
+static SP_O0_INLINE void sp_bivar_put(const void *key, sp_sym k, sp_RbVal v, sp_int cut) {
+  /* (the table is made and written under the tables' lock: two threads
+     setting two names on one object each keep theirs, #12254) */
+  sp_ivtbl_tables_lock();
+  sp_SymPolyHash *t = (sp_SymPolyHash *)sp_ivtbl_get(key);
+  if (!t) {
+    t = sp_SymPolyHash_new();
+    sp_ivtbl_put(key, t);
+    sp_ivtbl_inspect_fn = sp_bivar_tbl_inspect;
+  }
+  sp_SymPolyHash_set(t, k, v);
+  if (cut >= 0) sp_SymPolyHash_set(t, sp_bivar_marker_of(k), sp_box_int(cut));
+  sp_ivtbl_tables_unlock();
+}
 /* The map's part of sp_bivar_set. Marshal.load restores through it, onto an
    object which `freeze: true` may already have frozen. */
 static SP_O0_INLINE sp_RbVal sp_bivar_store(sp_RbVal o, sp_sym k, sp_RbVal v) {
@@ -10164,18 +10179,7 @@ static SP_O0_INLINE sp_RbVal sp_bivar_store(sp_RbVal o, sp_sym k, sp_RbVal v) {
     int id = o.cls_id < 0 && sp_bsub_cls_fn ? sp_bsub_cls_fn(o) : o.cls_id;
     cut = sp_bivar_nstatic_fn(o.v.p, id);
   }
-  /* (the table is made and written under the tables' lock: two threads
-     setting two names on one object each keep theirs, #12254) */
-  sp_ivtbl_tables_lock();
-  sp_SymPolyHash *t = (sp_SymPolyHash *)sp_ivtbl_get(key);
-  if (!t) {
-    t = sp_SymPolyHash_new();
-    sp_ivtbl_put(key, t);
-    sp_ivtbl_inspect_fn = sp_bivar_tbl_inspect;
-  }
-  sp_SymPolyHash_set(t, k, v);
-  if (cut >= 0) sp_SymPolyHash_set(t, sp_bivar_marker_of(k), sp_box_int(cut));
-  sp_ivtbl_tables_unlock();
+  sp_bivar_put(key, k, v, cut);
   return v;
 }
 static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {

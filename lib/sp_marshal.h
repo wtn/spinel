@@ -65,12 +65,18 @@ void sp_mar_w_bsub_end(sp_mar_buf *b, sp_RbVal v);
    message and its backtrace (an sp_Exception or a subclass laid out like one). */
 void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar);
 /* A _dump's record: `u`, the class and the String's bytes, under `I` with
-   its encoding beside it unless the String is binary; TypeError for an
-   answer that is no String. The caller has taken the object's link. */
+   its encoding beside it unless the String is binary, and its ivars;
+   TypeError for an answer that is no String. */
 void sp_mar_w_userdef(sp_mar_buf *b, const char *cls, sp_RbVal str);
 /* Object p's link id, for one written with none yet: an instance of a Time
    subclass, which takes it after its own `u` record, ahead of a `U`'s data. */
 void sp_mar_w_link(sp_mar_buf *b, void *p);
+/* Gives up the link id of object p, the last one taken: a _dump's object
+   takes its own after the record, whose ivars come first. */
+void sp_mar_unlink(sp_mar_buf *b, void *p);
+/* The RuntimeError for a marshal_dump of class `cls`, class id k, that
+   answers `v`, its own object p or another instance of the class. */
+void sp_mar_same_class(sp_RbVal v, int k, void *p, const char *cls);
 
 /* What obj_load's *ok says going in: iv has the instance variables that a
    Struct keeps beside its members */
@@ -120,7 +126,8 @@ typedef struct {
   void     (*plain_dump)(sp_mar_buf *b, sp_RbVal v);
   sp_RbVal (*regexp_new)(const char *src, sp_int len, int opts, int encoded);
   sp_RbVal (*plain_new)(const char *clsname);
-  void     (*plain_set)(sp_RbVal o, sp_RbVal iv);
+  void     (*plain_set)(sp_RbVal o, sp_RbVal iv);   /* (of a String too) */
+  sp_RbVal (*str_ivars)(void *h);   /* a String handle's ivars, [name, value, cut, ...]; nil for none */
   /* set by a program that requires socket: Addrinfo's marshal_dump, and the
      Addrinfo of what it answers */
   sp_RbVal (*addrinfo_dump)(sp_RbVal v);
@@ -135,6 +142,7 @@ void sp_marv_plain_dump(sp_mar_buf *b, sp_RbVal v);
 sp_RbVal sp_marv_regexp_new(const char *src, sp_int len, int opts, int encoded);
 sp_RbVal sp_marv_plain_new(const char *clsname);
 void sp_marv_plain_set(sp_RbVal o, sp_RbVal iv);
+sp_RbVal sp_marv_str_ivars(void *h);
 const char *sp_marshal_dump(sp_RbVal v);
 /* Marshal.dump(v, limit): limit an Integer, or anything else for none */
 const char *sp_marshal_dump_limit(sp_RbVal v, sp_RbVal limit);
