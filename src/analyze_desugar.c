@@ -8985,6 +8985,17 @@ static int ary_operand_wrap(NodeTable *nt, int op, int boxed) {
   if (conv >= 0) nt_mark_builtin_call(nt, conv);
   return conv;
 }
+/* Is recv, the receiver of call id, an Array? An empty `[]`, or a local that is assigned no other value, has no type
+   before its use gives it one; an operator the program defines in Array is not seen on such a local yet. */
+static int ary_op_recv_array(Compiler *c, int id, int recv) {
+  TyKind t = infer_type(c, recv);
+  if (t != TY_UNKNOWN) return ty_is_array(t);
+  if (nt_kind(c->nt, recv) == NK_LocalVariableReadNode)
+    return !cplan_builtin_overridden(c, "Array", nt_str(c->nt, id, "name")) &&
+           local_all_writes_empty_array(c, comp_scope_of(c, recv), nt_str(c->nt, recv, "name"));
+  return nt_kind(c->nt, nt_paren_single(c->nt, recv)) == NK_ArrayNode && an_bare_empty_container(c, recv) &&
+         !cplan_builtin_overridden(c, "Array", nt_str(c->nt, id, "name"));
+}
 /* union, difference and intersection of several operands: each object one is boxed, and the set operation
    converts it in its turn, as it does a boxed operand. */
 static int ary_setop_box_operands(Compiler *c, int id, int recv) {
@@ -8992,7 +9003,7 @@ static int ary_setop_box_operands(Compiler *c, int id, int recv) {
   int an, hit = 0;
   const int *av = nt_call_args(nt, id, &an);
   if (an < 2 || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
-  if (!cls_fact_may_hold_builtin(c, recv, CORE_ARRAY) || !ty_is_array(infer_type(c, recv))) return 0;
+  if (!cls_fact_may_hold_builtin(c, recv, CORE_ARRAY) || !ary_op_recv_array(c, id, recv)) return 0;
   for (int j = 0; j < an && !hit; j++) hit = ary_operand_has_to_ary(c, id, av[j]);
   if (!hit || cplan_user_fresh(c, id).dispatch != CP_NONE) return 0;
   int base = nt->count, *nv = sp_xmalloc(sizeof *nv * (size_t)an);
@@ -9064,7 +9075,7 @@ int desugar_array_op_to_ary(Compiler *c) {
       if (!any_k) continue;
     }
     if (!cls_fact_may_hold_builtin(c, recv, CORE_ARRAY)) continue;
-    if (!ty_is_array(infer_type(c, recv))) continue;
+    if (!ary_op_recv_array(c, id, recv)) continue;
     /* A selected program method of the name receives the original argument. */
     if (cplan_user_fresh(c, id).dispatch != CP_NONE) continue;
     TyKind at = infer_type(c, av[0]);
