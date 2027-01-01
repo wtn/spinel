@@ -14930,6 +14930,7 @@ static SP_O0_INLINE sp_RbVal sp_penum_call_kw(sp_Proc *blk, sp_RbVal v) {
   _sp_proc_kwpos = 2;
   _sp_proc_poly_args[0] = v;
   _sp_proc_poly_ret = sp_box_nil();
+  _sp_proc_kwpos = 1;   /* a yielded value is positional, a Hash too */
   sp_proc_call(blk, 1, a);
   return _sp_proc_poly_ret;
 }
@@ -14943,6 +14944,7 @@ static SP_O0_INLINE sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w
   _sp_proc_poly_args[0] = v;
   _sp_proc_poly_args[1] = w;
   _sp_proc_poly_ret = sp_box_nil();
+  _sp_proc_kwpos = 1;
   sp_proc_call(blk, 2, a);
   return _sp_proc_poly_ret;
 }

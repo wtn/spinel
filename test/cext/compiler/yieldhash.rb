@@ -11,3 +11,11 @@ def capture(*values, **kw)
 end
 p YieldHash.one({a: 8}, &method(:capture))
 p capture(a: 9)
+# A Hash proc reads no keyword mark: the yield leaves none for the next call
+def box(x) = [x, 1][0]
+collect = proc { |*values, **kw| [values, kw] }
+by_key = {x: 1}.to_proc
+p YieldHash.one({a: 10}, &by_key)
+p box([{a: 11}]).map(&collect)
+p YieldHash.one({a: 12}, &by_key)
+p box(collect).call(k: 13)
