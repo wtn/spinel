@@ -766,13 +766,20 @@ static int bam_def_may_reach_builtin(Compiler *c, const char *sym, int classes) 
   }
   return 0;
 }
+/* (a method_missing or respond_to_missing? of the program's: on a plain class's instances only?) */
+static int bam_hooks_plain(Compiler *c) {
+  static const char *const hooks[] = { METHOD_MISSING_NAME, RESPOND_TO_MISSING_NAME };
+  for (int i = 0; i < 2; i++)
+    if (!an_name_maker_free(c, hooks[i], NB_NO_DEFS) || bam_def_may_reach_builtin(c, hooks[i], 0)) return 0;
+  return 1;
+}
 static int bam_poly_may_lack(Compiler *c, const char *sym, int classes) {
   const char *const *priv = object_private_method_names();
   for (int u = 0; priv[u]; u++) if (sp_streq(priv[u], sym)) return 0;
-  /* (a def counts where a builtin value can have it, bam_def_may_reach_builtin; an alias, an
-     accessor or a binder call of the name, or a method_missing, wherever it is) */
-  if (!an_name_maker_free(c, sym, NB_MM | NB_NO_DEFS) || bam_def_may_reach_builtin(c, sym, classes) ||
-      !an_name_binder_free(c, RESPOND_TO_MISSING_NAME)) return 0;
+  /* (a def counts where a builtin value can have it, bam_def_may_reach_builtin, and so does one of
+     the two hooks unless classes count too; an alias, an accessor or a binder call of the name wherever it is) */
+  if (!an_name_maker_free(c, sym, (classes ? NB_MM : 0) | NB_NO_DEFS) || bam_def_may_reach_builtin(c, sym, classes) ||
+      (classes ? !an_name_binder_free(c, RESPOND_TO_MISSING_NAME) : !bam_hooks_plain(c))) return 0;
   /* (any feature a require loads, resolved or not read; a core library
      the program's start loads is read, and its defs are in the binder facts) */
   if (sp_requires_non_boot_feature() || g_require_unread) return 0;

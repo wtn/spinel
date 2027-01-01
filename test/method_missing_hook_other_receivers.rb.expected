@@ -1,0 +1,21 @@
+Base: base 1
+Own: own 1
+Mixed: mixed 1
+OnlyMissing: NameError: undefined method 'greet_me' for class 'OnlyMissing' :greet_me OnlyMissing
+Bare: NameError: undefined method 'greet_me' for class 'Bare' :greet_me Bare
+Failure: NameError: undefined method 'greet_me' for class 'Failure' :greet_me Failure
+ArgumentError: NameError: undefined method 'greet_me' for class 'ArgumentError' :greet_me ArgumentError
+Integer: NameError: undefined method 'greet_me' for class 'Integer' :greet_me Integer
+Integer: NameError: undefined method 'greet_me' for class 'Integer' :greet_me Integer
+String: NameError: undefined method 'greet_me' for class 'String' :greet_me String
+NilClass: NameError: undefined method 'greet_me' for class 'NilClass' :greet_me NilClass
+TrueClass: NameError: undefined method 'greet_me' for class 'TrueClass' :greet_me TrueClass
+Symbol: NameError: undefined method 'greet_me' for class 'Symbol' :greet_me Symbol
+Float: NameError: undefined method 'greet_me' for class 'Float' :greet_me Float
+Array: NameError: undefined method 'greet_me' for class 'Array' :greet_me Array
+Hash: NameError: undefined method 'greet_me' for class 'Hash' :greet_me Hash
+Range: NameError: undefined method 'greet_me' for class 'Range' :greet_me Range
+Object: NameError: undefined method 'greet_me' for class 'Object' :greet_me Object
+6
+"a"
+3

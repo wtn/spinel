@@ -28868,7 +28868,7 @@ sp_Complex sp_real_pow_complex(sp_float base, sp_Complex e) {
 
 sp_bool sp_poly_lacks_builtin_method(sp_RbVal v, const char *m) {
   static const char *const known[] = {
-    "NilClass", "TrueClass", "FalseClass", "String", "Array", "Hash",
+    "NilClass", "TrueClass", "FalseClass", "String", "Symbol", "Array", "Hash",
     "Integer", "Float", "Range", NULL };
   /* a boxed exception lacks a class-gated accessor (KeyError#key, LoadError#path)
      that its class does not define */

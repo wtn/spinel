@@ -22121,6 +22121,10 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
         ci->is_data || ci->is_anon_struct || ci->is_builtin_const) continue;
     if (capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
         comp_chain_core_answers(c, k, sym)) continue;
+    mtab_enter(c);   /* (an instance whose class has the hook may have the Method all the same) */
+    int hooked = comp_method_in_chain(c, k, RESPOND_TO_MISSING_NAME, NULL) >= 0;
+    mtab_leave(c);
+    if (hooked) continue;
     if (class_is_exc_subclass(c, k)) {
       if (has || !g.builtin) continue;
       SP_VEC_ENSURE(g.exc_miss, mcap, g.nexc_miss + 1, 4);
