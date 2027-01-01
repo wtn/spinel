@@ -5440,6 +5440,29 @@ static void sp_names_taken(SpNamesWalk *w, const pm_node_t *name) {
     sp_names_add(w->s, "x:", "original_message", 16);
 }
 
+static bool sp_name_in(const pm_constant_t *nm, const char *const *names) {
+  for (; *names; names++)
+    if (nm->length == strlen(*names) && !memcmp(nm->start, *names, nm->length)) return true;
+  return false;
+}
+typedef struct { const pm_parser_t *p; bool found; } SpReadsIo;
+static bool sp_reads_io_visit(const pm_node_t *n, void *data) {
+  static const char *const reads[] = { "lineno", "pos", "tell", "eof?", "eof", "gets", "readline", "getc", "readchar", "getbyte", "readbyte", "read",
+                                       "readlines", "rewind", "seek", "pos=", "ungetc", "ungetbyte", "close", NULL };
+  SpReadsIo *w = data;
+  const pm_call_node_t *cn = PM_NODE_TYPE(n) == PM_CALL_NODE ? (const pm_call_node_t *)n : NULL;
+  if (cn && cn->receiver && PM_NODE_TYPE(cn->receiver) != PM_CONSTANT_READ_NODE && sp_name_in(sp_pm_constant(w->p, cn->name), reads)) w->found = true;
+  return !w->found;
+}
+/* Is call cn a walk whose block reads or moves a handle's place, reads on in it or closes it: `f.map { f.lineno }`, whose steps are the lines? */
+static bool sp_names_walk_reads_io(const pm_parser_t *p, const pm_call_node_t *cn, const pm_constant_t *nm) {
+  static const char *const walks[] = { "map", "collect", "select", "filter", "find_all", "reject", "filter_map", "each_with_object", "inject", "reduce",
+                                       "sum", "sort_by", "zip", "uniq", "with_index", "each_with_index", NULL };
+  if (!cn->receiver || !cn->block || PM_NODE_TYPE(cn->block) != PM_BLOCK_NODE || !sp_name_in(nm, walks)) return false;
+  SpReadsIo w = { p, false };
+  pm_visit_node(cn->block, sp_reads_io_visit, &w);
+  return w.found;
+}
 static bool sp_names_visit(const pm_node_t *n, void *data) {
   SpNamesWalk *w = data;
   switch (PM_NODE_TYPE(n)) {
@@ -5459,7 +5482,8 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
         if (rc->length == 5 && !memcmp(rc->start, "Class", 5)) sp_names_subclassed(w, cn->arguments->arguments.nodes[0]);
       }
       /* A file of the program's own that can make an Enumerator of code's
-         steps (to_enum, enum_for, each_entry, a blockless gsub or gsub!, each_line, each_char or each_byte;
+         steps (to_enum, enum_for, each_entry, a blockless gsub or gsub!, each_line, each_char or each_byte, an IO's
+         read in a walk of the IO;
          Enumerator.new by the constant, below) or one with no end to read to (cycle, a blockless
          `loop`, a call on an endless Range, `(1..).each_slice(2)`) walks it
          one step at a time under map, select, inject and the rest, whether
@@ -5478,7 +5502,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
             (nm->length == 7 && !memcmp(nm->start, "to_enum", 7)) || (nm->length == 8 && !memcmp(nm->start, "enum_for", 8)) ||
             (nm->length == 10 && !memcmp(nm->start, "each_entry", 10)) || (nm->length == 5 && !memcmp(nm->start, "cycle", 5)) ||
             (cn->receiver && !cn->block && nm->length == 9 && (!memcmp(nm->start, "each_line", 9) ||
-             !memcmp(nm->start, "each_char", 9) || !memcmp(nm->start, "each_byte", 9))) ||
+             !memcmp(nm->start, "each_char", 9) || !memcmp(nm->start, "each_byte", 9))) || sp_names_walk_reads_io(w->p, cn, nm) ||
             (cn->receiver && !cn->block && cn->arguments && cn->arguments->arguments.size == 1 &&
              ((nm->length == 4 && !memcmp(nm->start, "gsub", 4)) || (nm->length == 5 && !memcmp(nm->start, "gsub!", 5)))))
           sp_names_add(w->s, "l:", "__enumw_map", strlen("__enumw_map")); }

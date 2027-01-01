@@ -1,0 +1,73 @@
+["a\n", 0, 1]
+["b\n", 1, 2]
+["c\n", 2, 3]
+true
+File
+[["a\n", "b\n"], 2]
+[["c\n"], 3]
+true
+["a\n", "b\n", 2]
+["b\n", "c\n", 3]
+true
+"c\n"
+"b\n"
+"a\n"
+true
+["a\n", 1]
+["b\n", 2]
+["c\n", 3]
+true
+["a\n", 0]
+["b\n", 1]
+["c\n", 2]
+true
+[1, 2]
+6
+2
+["a\n"]
+"c\n"
+nil
+"c\n"
+File
+File
+nil
+NilClass
+NilClass
+["a\nb", 0]
+["\nc\n", 1]
+true
+"a\nb\nc\n"
+"\nc\n"
+"a\n"
+true
+[["a\n", 1], ["b\n", 2], ["c\n", 3]]
+[["a\n", "b\n"], ["c\n", nil]]
+["b\n"]
+["a\n", "c\n"]
+6
+[1, 2, 3]
+6
+3
+["c\n", "b\n", "a\n"]
+["a\n", "b\n"]
+[["a\n", 0, 1], ["b\n", 1, 2], ["c\n", 2, 3]]
+true
+0
+true
+["a\n", "b\n", "c\n", ["a\n", "b\n"], ["c\n"]]
+"a\n"
+"b\n"
+"c\n"
+true
+"a\n"
+"a\nb"
+"\nc\n"
+true
+"a\nb"
+"\nc\n"
+true
+["a\n", 0]
+["b\n", 1]
+["c\n", 2]
+true
+["b\n", 1]

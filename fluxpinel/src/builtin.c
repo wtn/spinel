@@ -1405,6 +1405,38 @@ static int fx_block_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
   return 1;
 }
 
+/* A method of Enumerable on an IO: the Enumerator of its each takes it, and
+   reads one line for each step. With no block, one that iterates answers an
+   Enumerator over the IO itself. The arguments of each_with_index,
+   each_entry and reverse_each are those of each. (It calls the block, and no
+   row of the table takes one; the compiled code walks the same Enumerator.) */
+static int fx_io_enumerable(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                            sp_RbVal *out) {
+  static const char *const windows[] = { "each_slice", "each_cons", "each_with_object", NULL };
+  static const char *const each_args[] = { "each_with_index", "each_entry", "reverse_each", NULL };
+  if (!fx_is_io(recv) || !fx_enumerable_name(name)) return 0;
+  const sp_File *io = (const sp_File *)recv.v.p;
+  if (io->mode && (!strcmp(io->mode, "stat") || !strcmp(io->mode, "lstat"))) return 0;
+  int window = 0, to_each = 0;
+  for (int i = 0; windows[i]; i++) window |= !strcmp(name, windows[i]);
+  for (int i = 0; each_args[i]; i++) to_each |= !strcmp(name, each_args[i]);
+  if (!blk && (window || to_each || (argc == 0 && fx_blockless_name(name)))) {
+    sp_RbVal args[argc + 1];
+    args[0] = sp_box_sym(sp_sym_intern(name));
+    for (int i = 0; i < argc; i++) args[i + 1] = argv[i];
+    *out = fx_to_enum(recv, argc + 1, args);
+    return 1;
+  }
+  /* (each_with_index and each_entry hand chomp: on as a Hash, which CRuby's each refuses) */
+  if (to_each && argc && fx_is_hash(argv[argc - 1]) && strcmp(name, "reverse_each")) return 0;
+  SP_GC_ROOT_RBVAL(recv);
+  sp_RbVal e = fx_send(recv, "each", to_each ? argc : 0, to_each ? argv : NULL);
+  SP_GC_ROOT_RBVAL(e);
+  *out = fx_send_b(e, name, to_each ? 0 : argc, argv, blk);
+  if (blk && ((window && strcmp(name, "each_with_object")) || to_each)) *out = recv;
+  return 1;
+}
+
 static int fx_block_ignored(sp_RbVal recv, const char *name);
 /* Whether a builtin method does not read the block of the call, as in
    CRuby: the call goes on as one with no block. count, index, find_index
@@ -1630,6 +1662,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (fx_fiber_core(recv, name, argc, argv, blk, out)) return 1;
   if (fx_io_console(recv, name, argc, argv, blk, out)) return 1;
   if (!blk && fx_io_core(recv, name, argc, argv, out)) return 1;
+  if (fx_io_enumerable(recv, name, argc, argv, blk, out)) return 1;
   if (fx_dir_core(recv, name, argc, argv, blk, out)) return 1;
   if (fx_argf_core(recv, name, argc, argv, blk, out)) return 1;
   if (!blk && fx_time_core(recv, name, argc, argv, out)) return 1;
