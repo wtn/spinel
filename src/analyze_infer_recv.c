@@ -2615,11 +2615,12 @@ static int infer_poly_post_surface(PolyCallCtx *p, TyKind *out) {
       { "split",           0, 2,          0,             TY_STR_ARRAY      },
       { "each_index",      0, 0,          0,             TY_ENUMERATOR     },
       { "each_with_index", 0, 0,          0,             TY_ENUMERATOR     },
-      { "merge",           1, APR_AC_ANY, 0,             TY_POLY_POLY_HASH },
       { NULL, 0, 0, 0, TY_UNKNOWN }
     };
     static AnPolyRuleTable pre_os_tbl = { .rules = AN_POLY_PRE_OSTRUCT_RULES };
     if (pctx_rule_match(p, &pre_os_tbl, out)) return 1;
+    /* (beside a reader of the name, a Struct's member say, the value may be the reader's) */
+    if (argc >= 1 && sp_streq(name, "merge")) { *out = pctx_udr(p) ? TY_POLY : TY_POLY_POLY_HASH; return 1; }
   }
   if (argc >= 1 && has_blk && !pctx_urdm(p) && is_hash_merge_bang(name)) { *out = TY_POLY; return 1; }
   if (argc == 0 && sp_streq(name, "entries") && !pctx_urdm(p) &&

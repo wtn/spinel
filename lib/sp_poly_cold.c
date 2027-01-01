@@ -4719,6 +4719,21 @@ const char *sp_process_option_keys_error(sp_RbVal opts) {
   }
   return NULL;
 }
+/* The Hash that v is as spawn's options or environment, as CRuby's rb_check_hash_type: a Hash, the one in an instance
+   of a subclass, or #to_hash's answer. Another value is v itself. */
+sp_RbVal sp_process_hash_arg(sp_RbVal v) {
+  sp_RbVal a = sp_box_nil();
+  if (!sp_poly_is_user_obj(v) || !sp_obj_conv_fn) return v;
+  SP_GC_ROOT_RBVAL(v);
+  if (!sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a) || a.tag == SP_TAG_NIL) return v;
+  return sp_check_to_hash(a, NULL, v);
+}
+/* The same check for the options in IO.popen's command Array, which raises at once (builtins/io_popen.rb) */
+sp_bool sp_process_option_keys_check(sp_RbVal opts) {
+  const char *msg = sp_process_option_keys_error(sp_process_hash_arg(opts));
+  if (msg) sp_raise_cls("ArgumentError", msg);
+  return TRUE;
+}
 /* Process.spawn's redirections of the descriptors past 2, as slot 10 of the
    options array of lib/sp_process.c reads them: six values for each
    (the kinds are its SP_SPAWN_X_*: 0 a dup of a descriptor of this

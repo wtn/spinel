@@ -570,6 +570,8 @@ sp_RbVal sp_process_redirect_value(sp_RbVal opts, int slot, sp_bool *found, int 
 sp_RbVal sp_process_redirect_past_std(sp_RbVal opts);   /* lib/sp_poly_cold.c: the descriptors past 2, slot 10 of the options array */
 int sp_process_option_key_kind(sp_RbVal key);   /* lib/sp_poly_cold.c: 0 a key spawn takes, 1-3 one it refuses */
 const char *sp_process_option_keys_error(sp_RbVal opts);   /* lib/sp_poly_cold.c: the ArgumentError message for spawn's first unknown option key, or NULL */
+sp_RbVal sp_process_hash_arg(sp_RbVal v);   /* lib/sp_poly_cold.c: the Hash an object is as spawn's options or environment (a subclass's instance, #to_hash), else v */
+sp_bool sp_process_option_keys_check(sp_RbVal opts);   /* lib/sp_poly_cold.c: the same as an ArgumentError; TRUE for none */
 int sp_rlimit_option_known(const char *lower);   /* lib/sp_cold.c: does rlimit_<lower> name a resource here? */
 int sp_process_open_redirect_array(sp_RbVal v, int slot, int *owned);   /* lib/sp_poly_cold.c: `out: [path, mode, perm]` */
 int sp_process_open_redirect_flags(const char *path, int flags, int perm, int slot, int *owned);

@@ -1,0 +1,17 @@
+one
+two
+three
+four
+four
+2
+{err: :out}
+five
+five
+"five\n"
+five
+""
+"ArgumentError: wrong exec option symbol: bogus"
+"ArgumentError: wrong exec option symbol: bogus"
+"ArgumentError: wrong exec option symbol: bogus"
+"ArgumentError: wrong number of arguments (given 0, expected 1+)"
+six
