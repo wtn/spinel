@@ -57,6 +57,11 @@ typedef struct {
 
 sp_unwind_state sp_unwind_pause(void);
 void sp_unwind_restore(const sp_unwind_state *state);
+#ifdef SP_CEXT
+/* The throw, break or return that the fiber's last rb_protect stopped, for rb_jump_tag to go on with. Its value
+   stays marked in the slot of the catch, the break scope or the method, which outlives the C call. */
+extern SP_TLS sp_unwind_state sp_cext_stopped_exit;
+#endif
 
 /* Per-frame snapshots stored contiguously in sp_exc_ctx_t so each handler
    stack grows and frees with a single allocation instead of parallel arrays. */
@@ -102,6 +107,7 @@ typedef struct {
 typedef struct sp_exc_ctx {
 #ifdef SP_CEXT
   sp_cext_arena_context cext_arena;
+  sp_unwind_state cext_exit;
 #endif
   sp_exc_saved_frame *ef;   int en, ecap;
   sp_catch_saved_frame *cf; int cn, ccap;
