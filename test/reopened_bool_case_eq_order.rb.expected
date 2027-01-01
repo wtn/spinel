@@ -1,0 +1,15 @@
+[[], [:yes], false, false, 0]
+[[true], [true], true, false, 1]
+[[], [:no], false, false, 0]
+2
+2
+[[:yes], [:yes], true, false, 1]
+[[], [true], false, false, 0]
+[[], [:no], false, false, 0]
+1
+2
+[[:yes], [:yes], true, false, 1]
+[[], [true], false, false, 0]
+[[], [], false, true, 0]
+1
+1

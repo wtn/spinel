@@ -2028,6 +2028,11 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
      run time wherever the call runs. */
   int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1;
   if (mi >= 0 && !allow_guard && root == CORE_OBJECT && root_guard_marked(c, name) && !guard_own) mi = -1;
+  /* (NilClass's version entry tells at run time whether the def has run) */
+  if (mi >= 0 && root == CORE_NILCLASS && c->scopes[mi].class_id == rci && c->scopes[mi].entry == ENTRY_DISPATCH && elab_nil_timed(c, name)) {
+    cplan_set(p, mi, rci, UC_REOPEN, CP_DIRECT);
+    return;
+  }
   int told = mi >= 0 && ver_scope_answers_all(c, call, rci, name, mi);
   int in_clo = !told && cplan_root_keeps_builtin(c, call, cls, name);
   /* (...but not where the record proves the root's def, or an alias of a method to the name, the one version the call
@@ -18272,6 +18277,9 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
         int ici = comp_core_class(c, CORE_IO);
         if (ici >= 0 && ici != bci) ct_class_and_descendants(c, id, nm, ici, 0, fn, arg);
       }
+      /* (a value that may be nil runs NilClass's, whose entry tells at run time whether the def has run) */
+      int nlc = comp_core_class(c, CORE_NILCLASS);
+      if (nlc >= 0 && nlc != bci && elab_nil_timed(c, nm)) fn(c, id, nm, nlc, 0, arg);
     }
   }
   else {
@@ -35177,7 +35185,8 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
   /* (a program's exception class: Exception's own, which a call on self answers) */
   if (cls >= 0 && ar >= 0 && class_is_exc_subclass(c, cls) && exc_own_method_name(name, ar)) return 1;
   const char *root = cls >= 0 ? cu_instance_root(c, cls) : NULL;
-  int a = 0;
+  int a = 0, lo, hi;
+  if (root && sp_streq(root, "NilClass") && elab_nil_timed(c, name)) return nil_builtin_arity(name, &lo, &hi) && ar >= lo && ar <= hi;
   if (!root || is_object_base_name(root) || ver_builtin_walks_own_each(c, cls, name)) return 0;
   /* (...or Enumerable's, for a class over Array or Hash) */
   int en = !c->classes[cls].is_builtin_const && (sp_streq(root, "Array") || sp_streq(root, "Hash"));

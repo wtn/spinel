@@ -23078,6 +23078,24 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
   free(nb.p);
 }
 
+/* `b === x` on a true or false whose === the program gives by one plain def each: the === is asked from where that def
+   has run (sp_prim_eqq). One whose value is no true or false keeps the call that hands it on. */
+static int emit_bool_eqq_timed(Compiler *c, int id, int recv, int tmi, int fmi, Buf *b) {
+  int argc = 0;
+  const int *argv = nt_call_args(c->nt, id, &argc), mis[2] = { tmi, fmi };
+  if (!is_case_eq(nt_str(c->nt, id, "name")) || argc != 1 || nt_safe_nav(c->nt, id) || nt_ref(c->nt, id, "block") >= 0 ||
+      nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  for (int i = 0; i < 2; i++) {
+    if (mis[i] < 0) continue;
+    const Scope *m = &c->scopes[mis[i]];
+    if (m->def_node < 0 || (TyKind)m->ret != TY_BOOL || c->node_cbody[m->def_node] != m->class_id || !prim_eqq_def_bit(c, m->class_id, m->def_node)) return 0;
+  }
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  if (boxed) buf_puts(b, "sp_box_bool(");
+  emit_poly_cmp_ordered(c, "sp_poly_case_eq", recv, argv[0], b);
+  if (boxed) buf_puts(b, ")");
+  return 1;
+}
 /* A call on true or false where TrueClass or FalseClass defines the name
    itself (the call plan's CP_SWITCH, cplan_bool_sides): the value picks the
    side, as Ruby's lookup does. A side with no def of its own answers what
@@ -23095,6 +23113,7 @@ static int emit_call_bool_sides(Compiler *c, int id, Buf *b) {
      and NULL where the call passes none) */
   const CallPlan pl = cplan_user(c, id);
   if (pl.via != UC_REOPEN || pl.dispatch != CP_SWITCH || !cplan_bool_sides(c, id, &tmi, &fmi)) return 0;
+  if (emit_bool_eqq_timed(c, id, recv, tmi, fmi, b)) return 1;
   int bblk = nt_ref(c->nt, id, "block");
   int keeps = (tmi >= 0 && !c->scopes[tmi].yields && c->scopes[tmi].blk_param && c->scopes[tmi].blk_param[0]) ||
               (fmi >= 0 && !c->scopes[fmi].yields && c->scopes[fmi].blk_param && c->scopes[fmi].blk_param[0]);

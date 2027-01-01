@@ -1,0 +1,4 @@
+[false, true, nil, false, false, true, nil]
+true
+[true, :asked, :me, true, true, false, :copy]
+:asked

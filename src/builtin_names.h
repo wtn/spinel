@@ -164,6 +164,7 @@ int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,
 int builtin_class_arity_spec_blk(const char *cls, const char *m, int *min, int *max,
                                  const char **lo_exp, const char **hi_exp);
 int builtin_class_arity_unproved(const char *cls, const char *m);
+int nil_builtin_arity(const char *m, int *min, int *max);   /* the counts nil's builtin method m takes: 1 for NilClass's own and ==, 2 for Object's; 0 for another name */
 int builtin_counts_when_walked(const char *cls, const char *m);
 int builtin_splat_forward_bounded(const char *m, int cap);
 int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi);

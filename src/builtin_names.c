@@ -3331,6 +3331,15 @@ int builtin_class_arity_unproved(const char *cls, const char *m) {
   const SpAritySpec *r = bi_ispec_core(cls, m);
   return r ? r->min < 0 : 0;
 }
+/* See builtin_names.h. */
+int nil_builtin_arity(const char *m, int *min, int *max) {
+  const char *le, *he;
+  if (m && sp_streq(m, "==")) { *min = *max = 1; return 1; }
+  if (!m) return 0;
+  int own = builtin_class_arity_spec("NilClass", m, min, max, &le, &he);
+  if (!own && !(builtin_object_method_known(m) && builtin_class_arity_spec("Object", m, min, max, &le, &he))) return 0;
+  return *max < 0 ? 0 : own ? 1 : 2;
+}
 /* builtin_class_arity_spec's counts for the call with a block */
 int builtin_class_arity_spec_blk(const char *cls, const char *m, int *min, int *max,
                                  const char **lo_exp, const char **hi_exp) {

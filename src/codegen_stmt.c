@@ -19896,10 +19896,12 @@ static int body_edit_version(Compiler *c, int id) {
   return nm && (is_remove_method_name(nm) || is_undef_method_name(nm)) &&
          cplan_body_remove_targets(c, id, &target, 1) > 0;
 }
-/* Is def the only definition of NilClass#== the program (class ci's body) makes, with no removal of it? */
+/* Is def the only definition of NilClass#== the program (class ci's body) makes, with no removal of it, or one of those
+   whose entry tells which has run (elab_nil_timed)? */
 static int nil_eq_only_def(Compiler *c, int ci, int def) {
   const char *nm = nt_str(c->nt, def, "name");
   if (ci < 0 || ci != comp_core_class(c, CORE_NILCLASS) || !nm || !is_eqeq_name(nm) || nt_ref(c->nt, def, "receiver") >= 0) return 0;
+  if (c->node_cbody[def] == ci && elab_nil_timed(c, "==")) return 1;
   for (int i = 0; i < c->nver_entries; i++)
     if (c->ver_entries[i].cls == ci && !c->ver_entries[i].sg && sp_streq(c->ver_entries[i].name, "==")) return 0;
   int own = 0;
@@ -19912,14 +19914,14 @@ static int nil_eq_only_def(Compiler *c, int ci, int def) {
   return own;
 }
 /* The SP_OPEN_EQQ_* bit (lib/sp_open_eq.h) of the one plain `def ===` of NilClass, TrueClass or FalseClass, set where it stands: 0 for another def */
-static int prim_eqq_def_bit(Compiler *c, int ci, int def) {
+int prim_eqq_def_bit(Compiler *c, int ci, int def) {
   static const struct { int core, bit; } of[] = { { CORE_NILCLASS, 64 }, { CORE_TRUECLASS, 128 }, { CORE_FALSECLASS, 256 } };
   int bit = 0;
   for (size_t i = 0; ci >= 0 && i < sizeof of / sizeof *of; i++) if (ci == comp_core_class(c, of[i].core)) bit = of[i].bit;
   if (!bit || !is_case_eq(nt_str(c->nt, def, "name")) || nt_ref(c->nt, def, "receiver") >= 0) return 0;
   for (int i = 0; i < c->nscopes; i++) {
     const Scope *s = &c->scopes[i];
-    if (s->class_id == ci && !s->is_cmethod && s->name && is_case_eq(s->name) && s->def_node != def) return 0;
+    if (s->class_id == ci && !s->is_cmethod && s->name && is_case_eq(s->name) && s->def_node != def && s->entry != ENTRY_DISPATCH) return 0;
   }
   /* (nor where the program may take an === away) */
   NT_FOREACH_KIND(c->nt, NK_UndefNode, id) {

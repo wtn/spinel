@@ -1,0 +1,5 @@
+Integer
+Integer
+NoMethodError
+NoMethodError
+"protected method 'is_a?' called for nil"
