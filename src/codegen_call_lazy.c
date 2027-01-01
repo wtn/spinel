@@ -485,7 +485,7 @@ static void emit_lazy_item_binds(Compiler *c, int block, const char *value, cons
   buf_puts(g_pre, ";\n");
 }
 
-/* A stage block with a `next` of its own answers the `next`'s value, as
+/* A stage block with a `next` or a `redo` of its own answers the `next`'s value, as
    it answers its tail: the body runs in a do { } while (0), whose
    `continue` leaves the block and not the pipeline's loop, and both values
    land in the boxed carrier _t<carrier> that the stage then reads. */
@@ -497,11 +497,13 @@ static void emit_lazy_next_carrier(Compiler *c, int body, int carrier, int inden
   emit_indent(g_pre, indent);
   buf_printf(g_pre, "sp_RbVal %s = sp_box_nil(); SP_GC_ROOT_RBVAL(%s);\n", nx, nx);
   emit_indent(g_pre, indent); buf_puts(g_pre, "do {\n");
-  emit_iter_step_lead(c, body, bn - 1, g_pre, indent + 1);
+  emit_iter_step_lead(c, body, 0, g_pre, indent + 1);
+  int redo = emit_iter_step_stmts(c, body, g_pre, indent + 1, NULL);
   Buf eb = {0};
   int svind = g_indent; g_indent = indent + 1; emit_boxed(c, bb[bn - 1], &eb); g_indent = svind;
   emit_indent(g_pre, indent + 1);
   buf_printf(g_pre, "%s = %s;\n", nx, eb.p ? eb.p : "sp_box_nil()"); free(eb.p);
+  if (redo) g_cg.fn.redo_depth--;
   emit_indent(g_pre, indent); buf_puts(g_pre, "} while (0);\n");
   cg_loop_leave(sv_loop);
 }
@@ -1218,7 +1220,7 @@ static int lazy_pipe_run_stage_lead(Compiler *c, int blk, int indent, int *out_b
   int bbody = nt_ref(nt, blk, "body");
   int bn = 0;
   const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
-  int carrier = bn >= 1 && vp_first_jump(nt, blk, VJ_NEXT) >= 0 ? ++g_tmp : 0;
+  int carrier = bn >= 1 && vp_first_jump(nt, blk, VJ_NEXT | VJ_REDO) >= 0 ? ++g_tmp : 0;
   if (carrier) emit_lazy_next_carrier(c, bbody, carrier, indent);
   else emit_iter_step_lead(c, bbody, bn - 1, g_pre, indent);
   *out_bn = bn;

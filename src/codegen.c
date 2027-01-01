@@ -11235,6 +11235,8 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
         buf_printf(b, "    lv_%s = sp_rbs_need_box_val(lv_%s, %d);\n", rn, rn, pl->rbs_box);
     }
   }
+  /* (a define_method block's `redo` runs the body again after the parameters' setup) */
+  if (s->body >= 0 && vp_first_jump(c->nt, s->body, VJ_REDO) >= 0) g_redo.pending = redo_label_push(s->body);
   if (is_void) {
     emit_stmts(c, s->body, b, 1);
     if (pr_frame) { buf_puts(b, "    }\n  _pr_done: ;\n  sp_proc_ret_head = _h.prev;\n"); }
@@ -12582,11 +12584,12 @@ static void fiber_emit_body_tail(const FiberCtx *F, Buf *pb) {
     return;
   }
   int bn = 0; const int *bb = nt_arr(nt, F->body, "body", &bn);
-  for (int k = 0; k < bn - 1; k++) emit_stmt(c, bb[k], pb, 1);
   if (bn <= 0) {
     buf_puts(pb, "    _fb->yielded_value = sp_box_nil();\n");
     return;
   }
+  /* (the caller's cg_frame_leave drops the label) */
+  emit_iter_step_stmts(c, F->body, pb, 1, NULL);
   int last = bb[bn - 1];
   Repr lr = repr_of(c, last);
   TyKind lty = lr.as_ty;
