@@ -1,0 +1,36 @@
+put [1]
+put {a: 1}
+put "s"
+put nil
+put :y
+put 1..2
+put 2.5
+put 3
+put "t"
+"a"
+4
+[1]
+1
+"b"
+5
+4
+"s"
+"m"
+put [1]
+put {a: 1}
+put "s"
+put nil
+put :y
+put 1..2
+put 2.5
+put 3
+put "t"
+"a"
+4
+[1]
+1
+"b"
+5
+4
+"s"
+"m"
