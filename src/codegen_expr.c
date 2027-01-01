@@ -948,6 +948,17 @@ static void emit_arm_no_value(Compiler *c, TyKind res, int res_o, Buf *b) {
   emit_ctype(c, res, b);
   buf_puts(b, ")NULL");
 }
+/* The node that gives the value of nd: the last statement of a sequence in parentheses, `(s = a; if .. end)` */
+static int seq_tail(const NodeTable *nt, int nd) {
+  int tail = nt_value_unwrap(nt, nd);
+  while (nt_kind(nt, tail) == NK_ParenthesesNode) {
+    int sn = 0, body = nt_ref(nt, tail, "body");
+    const int *sv = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &sn) : NULL;
+    if (!sv || sn < 1) break;
+    tail = nt_value_unwrap(nt, sv[sn - 1]);
+  }
+  return tail;
+}
 /* `res_o`: the result slot is an sp_oint / sp_ofloat (cond_res_oint): the
    arm is its oint form, a nil arm its nil */
 static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *b) {
@@ -1068,13 +1079,7 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     Buf ab; memset(&ab, 0, sizeof ab);
     emit_expr(c, nd, &ab);
     int un = nt_value_unwrap(c->nt, nd);
-    int tail = un;   /* (the value of a sequence, `(s = a; if .. end)`, is its last statement's) */
-    while (nt_kind(nt, tail) == NK_ParenthesesNode) {
-      int sn = 0, body = nt_ref(nt, tail, "body");
-      const int *sv = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &sn) : NULL;
-      if (!sv || sn < 1) break;
-      tail = nt_value_unwrap(nt, sv[sn - 1]);
-    }
+    int tail = seq_tail(nt, nd);
     /* An arm that compiles to a NoMethodError raise (e.g. `u.details` where u is
        unresolvable) evaluates to sp_RbVal but never returns; the sibling arm has
        the concrete result type, so coerce the raise to it -- `(raise, default)`
@@ -2312,7 +2317,7 @@ static void emit_if_arm_value(Compiler *c, int last, TyKind res, int res_o, int 
 static void emit_if_arm_tail(Compiler *c, int last, TyKind res, int res_o, int tr) {
   TyKind lt = repr_as_ty(c, last);
   /* (a begin with a rescue or an ensure that only raises is held boxed: emit_ternary_arm_o unboxes it) */
-  int begin = nt_kind(c->nt, nt_value_unwrap(c->nt, last)) == NK_BeginNode && repr_of(c, last).kind == RK_BOXED &&
+  int begin = nt_kind(c->nt, seq_tail(c->nt, last)) == NK_BeginNode && repr_of(c, last).kind == RK_BOXED &&
               res != TY_POLY && !ty_is_nil_void_or_unknown(res);
   if (begin || (lt == TY_UNKNOWN && node_is_empty_container(c, last))) {
     Buf le; memset(&le, 0, sizeof le);
