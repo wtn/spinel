@@ -1,0 +1,152 @@
+int times(*a, *b): ArgumentError, wrong number of arguments (given 2, expected 0)
+int times(*a, 7, *b): ArgumentError, wrong number of arguments (given 2, expected 0)
+int first(1): [:first, [1]]
+int first(*a, *b): [:first, [1]]
+int last(2): [:last, 2]
+int values_at(1): [:values_at, [1]]
+int split: [:split, "b"]
+int key?(1): [:key?, 1]
+int has_key?(1): false
+int member?(1): "member 1"
+int cover?(2): [:cover?, [2]]
+int round(1, 2, 3): ArgumentError, wrong number of arguments (given 3, expected 0..1)
+int fetch(*a, *b): 1
+float times(*a, *b): [:times, [1, 1]]
+float times(*a, 7, *b): [:times, [1, 7]]
+float first(1): [:first, [1]]
+float first(*a, *b): [:first, [1]]
+float last(2): [:last, 2]
+float values_at(1): [:values_at, [1]]
+float split: [:split, "b"]
+float key?(1): [:key?, 1]
+float has_key?(1): false
+float member?(1): "member 1"
+float cover?(2): [:cover?, [2]]
+float round(1, 2, 3): ArgumentError, wrong number of arguments (given 3, expected 0..1)
+float fetch(*a, *b): 1
+string times(*a, *b): [:times, [1, 1]]
+string times(*a, 7, *b): [:times, [1, 7]]
+string first(1): [:first, [1]]
+string first(*a, *b): [:first, [1]]
+string last(2): [:last, 2]
+string values_at(1): [:values_at, [1]]
+string split: ["a"]
+string key?(1): [:key?, 1]
+string has_key?(1): false
+string member?(1): "member 1"
+string cover?(2): [:cover?, [2]]
+string round(1, 2, 3): [:round, [1, 2, 3]]
+string fetch(*a, *b): 1
+symbol times(*a, *b): [:times, [1, 1]]
+symbol times(*a, 7, *b): [:times, [1, 7]]
+symbol first(1): [:first, [1]]
+symbol first(*a, *b): [:first, [1]]
+symbol last(2): [:last, 2]
+symbol values_at(1): [:values_at, [1]]
+symbol split: [:split, "b"]
+symbol key?(1): [:key?, 1]
+symbol has_key?(1): false
+symbol member?(1): "member 1"
+symbol cover?(2): [:cover?, [2]]
+symbol round(1, 2, 3): [:round, [1, 2, 3]]
+symbol fetch(*a, *b): 1
+array times(*a, *b): [:times, [1, 1]]
+array times(*a, 7, *b): [:times, [1, 7]]
+array first(1): [1]
+array first(*a, *b): [1]
+array last(2): [2, 3]
+array values_at(1): [2]
+array split: [:split, "b"]
+array key?(1): [:key?, 1]
+array has_key?(1): false
+array member?(1): true
+array cover?(2): [:cover?, [2]]
+array round(1, 2, 3): [:round, [1, 2, 3]]
+array fetch(*a, *b): 2
+hash times(*a, *b): [:times, [1, 1]]
+hash times(*a, 7, *b): [:times, [1, 7]]
+hash first(1): [[1, 2]]
+hash first(*a, *b): [[1, 2]]
+hash last(2): [:last, 2]
+hash values_at(1): [2]
+hash split: [:split, "b"]
+hash key?(1): true
+hash member?(1): true
+hash cover?(2): [:cover?, [2]]
+hash round(1, 2, 3): [:round, [1, 2, 3]]
+hash fetch(*a, *b): 2
+range times(*a, *b): [:times, [1, 1]]
+range times(*a, 7, *b): [:times, [1, 7]]
+range first(1): [1]
+range first(*a, *b): [1]
+range last(2): [2, 3]
+range values_at(1): [:values_at, [1]]
+range split: [:split, "b"]
+range key?(1): [:key?, 1]
+range has_key?(1): false
+range member?(1): true
+range cover?(2): true
+range round(1, 2, 3): [:round, [1, 2, 3]]
+range fetch(*a, *b): 1
+strings times(*a, *b): [:times, [1, 1]]
+strings times(*a, 7, *b): [:times, [1, 7]]
+strings first(1): ["a"]
+strings first(*a, *b): ["a"]
+strings last(2): ["b", "c"]
+strings values_at(1): [:values_at, [1]]
+strings split: [:split, "b"]
+strings key?(1): [:key?, 1]
+strings has_key?(1): false
+strings member?(1): false
+strings cover?(2): false
+strings round(1, 2, 3): [:round, [1, 2, 3]]
+strings fetch(*a, *b): 1
+nil times(*a, *b): [:times, [1, 1]]
+nil times(*a, 7, *b): [:times, [1, 7]]
+nil first(1): [:first, [1]]
+nil first(*a, *b): [:first, [1]]
+nil last(2): [:last, 2]
+nil values_at(1): [:values_at, [1]]
+nil split: [:split, "b"]
+nil key?(1): [:key?, 1]
+nil has_key?(1): false
+nil member?(1): "member 1"
+nil cover?(2): [:cover?, [2]]
+nil round(1, 2, 3): [:round, [1, 2, 3]]
+nil fetch(*a, *b): 1
+own times(*a, *b): [:times, [1, 1]]
+own times(*a, 7, *b): [:times, [1, 7]]
+own first(1): [:first, [1]]
+own first(*a, *b): [:first, [1]]
+own last(2): [:last, 2]
+own values_at(1): [:values_at, [1]]
+own split: [:split, "b"]
+own key?(1): [:key?, 1]
+own has_key?(1): false
+own member?(1): "member 1"
+own cover?(2): [:cover?, [2]]
+own round(1, 2, 3): [:round, [1, 2, 3]]
+own fetch(*a, *b): 1
+keyed times(*a, *b): [:own_times, [1, 1]]
+keyed times(*a, 7, *b): [:own_times, [1, 7]]
+keyed first(1): [:first, [1]]
+keyed first(*a, *b): [:first, [1]]
+keyed last(2): [:last, 2]
+keyed values_at(1): [:values_at, [1]]
+keyed split: [:split, "b"]
+keyed key?(1): [:keyed, 1]
+keyed has_key?(1): false
+keyed member?(1): "member 1"
+keyed cover?(2): [:cover?, [2]]
+keyed round(1, 2, 3): [:round, [1, 2, 3]]
+keyed fetch(*a, *b): 1
+[:first, [1, 1, 2]]
+[1, 2]
+[:first, [1, 1]]
+nil
+a block: [:times, [1, 1]]
+[:apart, [1, 2, 3]]
+[:aside, [1, 2, 3]]
+undefined method 'min' for an instance of Integer
+undefined method 'max' for an instance of Integer
+undefined method 'sum' for an instance of Integer
