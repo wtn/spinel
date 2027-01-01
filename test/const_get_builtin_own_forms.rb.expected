@@ -1,0 +1,28 @@
+1
+File::Stat
+1.7976931348623157e+308
+"/"
+3.141592653589793
+uninitialized constant File::LOCK_EX
+uninitialized constant Float::Stat
+3.141592653589793
+1.7976931348623157e+308
+File::Stat
+Errno::ENOENT
+1.7976931348623157e+308
+1.7976931348623157e+308
+1.7976931348623157e+308
+2.2250738585072014e-308
+IO::Buffer
+Encoding::Converter
+Process::Tms
+Thread::Mutex
+Enumerator::Product
+ObjectSpace::WeakMap
+2.220446049250313e-16
+:extra
+1
+1
+:extra
+:extra
+:mixed

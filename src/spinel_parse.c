@@ -5418,6 +5418,20 @@ static void sp_names_const_value(SpNamesWalk *w, const pm_node_t *v) {
   if (v && sp_names_path(w->p, v, path, sizeof path)) sp_names_add(w->s, "v:", path, strlen(path));
 }
 
+/* `IO.const_get(:Buffer)`, `Object.const_get("IO::Buffer")` name the constant as the path does */
+static void sp_names_const_get(SpNamesWalk *w, const pm_call_node_t *c) {
+  char path[256];
+  if (!sp_pm_name_is(w->p, c->name, "const_get") || !c->arguments || !sp_names_path(w->p, c->receiver, path, sizeof path)) return;
+  const pm_node_t *a = c->arguments->arguments.nodes[0];
+  const pm_string_t *s = PM_NODE_TYPE(a) == PM_SYMBOL_NODE ? &((const pm_symbol_node_t *)a)->unescaped
+                       : PM_NODE_TYPE(a) == PM_STRING_NODE ? &((const pm_string_node_t *)a)->unescaped : NULL;
+  size_t len = s ? pm_string_length(s) : 0, at = strcmp(path, "Object") == 0 ? 0 : strlen(path);
+  if (!len || at + len + 3 > sizeof path) return;
+  if (at) { path[at++] = ':'; path[at++] = ':'; }
+  memcpy(path + at, pm_string_source(s), len);
+  sp_names_add(w->s, "c:", path, at + len);
+}
+
 /* A call on a constant (`Psych.parse`): an r: fact of the path and the
    name, "r:Psych.parse", beside the plain m: one; each constant among its
    arguments is a value (sp_names_const_value). */
@@ -5499,6 +5513,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       sp_names_ruby_const_set(w, cn);
       sp_names_detailed_message_call(w, cn);
       sp_names_const_call(w, cn);
+      sp_names_const_get(w, cn);
       if (cn->receiver && PM_NODE_TYPE(cn->receiver) == PM_CONSTANT_READ_NODE && cn->arguments &&
           cn->arguments->arguments.size >= 1 && nm->length == 3 && !memcmp(nm->start, "new", 3)) {
         const pm_constant_t *rc = sp_pm_constant(w->p, ((const pm_constant_read_node_t *)cn->receiver)->name);

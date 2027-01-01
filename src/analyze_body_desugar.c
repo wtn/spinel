@@ -833,6 +833,186 @@ static void lower_module_nesting(Compiler *c, int id) {
     nt_node_set_arr(nt, id, "elements", elems, nh);
   }
 }
+/* What the program binds, for lcg_builtin_read: `in` the constants written in a class or module body or by a path,
+   "Owner::N" and "N"; `names` what a write anywhere, or a header in a body, names; `mods` the constants of
+   modules. `off`: a const_get of the program's own, or a call that binds or takes constants by name. `mix`: the program
+   may mix a module into Object (2), or into another builtin (1). */
+typedef struct { SpStrSet in, names, mods; int off, mix; } LcgFacts;
+static void lcg_add_in(LcgFacts *f, const char *owner, const char *nm) {
+  char q[256];
+  if (owner && snprintf(q, sizeof q, "%s::%s", owner, nm) < (int)sizeof q) sp_strset_add_copy(&f->in, q, 16);
+  sp_strset_add_copy(&f->in, nm, 16);
+  sp_strset_add_copy(&f->names, nm, 16);
+}
+static int lcg_mix_of(const char *cls) {
+  return !is_builtin_toplevel_const(cls) ? 0 : is_object_root(cls) || sp_streq(cls, "Kernel") ? 2 : 1;
+}
+/* What the include or prepend call `id` may mix its module into: LcgFacts.mix */
+static int lcg_mixes(const NodeTable *nt, const int *par, int id) {
+  int r = nt_ref(nt, id, "receiver");
+  const char *on = r >= 0 ? nt_str(nt, r, "name") : NULL;
+  if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode) return lcg_mix_of(on);
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return 2;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode) return 2;
+    if (nt_is_class_or_mod_kind(k)) return lcg_mix_of(class_def_bare_name(nt, p));
+  }
+  return 2;
+}
+/* Is node p a call on `id`, a read of constant q, that the run answers and the path form does not: a question about the
+   methods of a class or module, its `allocate`, or a `new` that is no class's? */
+static int lcg_asks_class(const NodeTable *nt, int p, int id, const char *q, int on_object) {
+  static const char *const asks[] = { "method_defined?", "public_method_defined?", "private_method_defined?", "protected_method_defined?",
+    "instance_method", "public_instance_method", "instance_methods", "public_instance_methods", "private_instance_methods",
+    "protected_instance_methods", "allocate", NULL };
+  if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != id) return 0;
+  const char *nm = nt_str(nt, p, "name"), *leaf = strstr(q, "::") + 2;
+  int value = !strncmp(q, "Errno::", 7) ? 0 : !strpbrk(leaf, "abcdefghijklmnopqrstuvwxyz");
+  if (!nm) return 0;
+  if (sp_streq(nm, "new")) return value || is_builtin_module_name(q) || sp_streq(leaf, "Constants") || !strncmp(leaf, "Wait", 4);
+  if (sp_streq(nm, "respond_to?")) return !strncmp(q, "Enumerator::", 12) || sp_streq(q, "Process::Tms");
+  /* (of a value, where Object's call does not find it) */
+  for (int i = 0; !(value && on_object) && asks[i]; i++) if (sp_streq(nm, asks[i])) return 1;
+  return 0;
+}
+/* Is call `id` one on main: on self, outside a class, a module and a def? */
+static int lcg_on_main(const NodeTable *nt, const int *par, int id) {
+  int r = nt_ref(nt, id, "receiver");
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return 0;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_DefNode) return 0;
+  }
+  return 1;
+}
+static void lcg_facts(const NodeTable *nt, const int *par, int n0, LcgFacts *f) {
+  static const char *const binds[] = { "const_set", "remove_const", "private_constant", NULL };
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode || k == NK_CallNode) {
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm) continue;
+      if (k == NK_DefNode) f->off |= sp_streq(nm, "const_get");
+      else {
+        for (int i = 0; binds[i]; i++) f->off |= sp_streq(nm, binds[i]);
+        if (sp_streq(nm, "include") || sp_streq(nm, "prepend")) f->mix |= lcg_mixes(nt, par, id);
+        if (sp_streq(nm, "extend") && lcg_on_main(nt, par, id)) f->mix |= 2;
+      }
+      continue;
+    }
+    if (k == NK_SymbolNode || k == NK_StringNode) {
+      const char *t = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
+      if (sp_streq(t, "include") || sp_streq(t, "prepend")) f->mix |= 2;
+      continue;
+    }
+    int header = nt_is_class_or_mod_kind(k), cp = header ? nt_ref(nt, id, "constant_path") : -1;
+    int write = k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+                k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode;
+    int pw = k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+             k == NK_ConstantPathOperatorWriteNode ? nt_ref(nt, id, "target") : k == NK_ConstantPathTargetNode ? id :
+             header && nt_kind(nt, cp) == NK_ConstantPathNode ? cp : -1;
+    if (pw >= 0) {
+      const char *nm = nt_str(nt, pw, "name");
+      int q = nt_ref(nt, pw, "parent");
+      if (nm) lcg_add_in(f, q >= 0 ? nt_str(nt, q, "name") : NULL, nm);
+      if (nm) sp_strset_add_copy(&f->mods, nm, 16);
+      continue;
+    }
+    const char *nm = write ? nt_str(nt, id, "name") : header ? class_def_bare_name(nt, id) : NULL;
+    if (!nm) continue;
+    int p = par[id];
+    while (p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p))) p = par[p];
+    if (p >= 0) lcg_add_in(f, class_def_name(nt, p), nm);
+    if (p >= 0 && nt_kind(nt, p) == NK_ModuleNode) sp_strset_add_copy(&f->mods, nm, 16);
+    if (p < 0 && write) sp_strset_add_copy(&f->names, nm, 16);
+  }
+}
+/* The reopened builtin whose body or class method `id` stands in directly, a class or module at the top level; *cm
+   where a method, which a subclass may run */
+static const char *lcg_self_builtin(const NodeTable *nt, const int *par, int id, int *cm) {
+  int sc = 0;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode) return NULL;
+    if (k == NK_DefNode) {
+      int r = nt_ref(nt, p, "receiver");
+      if (*cm || sc || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) return NULL;
+      *cm = r >= 0 ? 1 : 2;
+    }
+    else if (k == NK_SingletonClassNode) {
+      if (*cm != 2 || sc || nt_kind(nt, nt_ref(nt, p, "expression")) != NK_SelfNode) return NULL;
+      sc = 1;
+    }
+    else if (nt_is_class_or_mod_kind(k)) {
+      if (*cm == 2 && !sc) return NULL;
+      for (int q = par[p]; q >= 0; q = par[q]) if (nt_is_class_or_mod_kind(nt_kind(nt, q)) || nt_kind(nt, q) == NK_DefNode) return NULL;
+      return class_def_bare_name(nt, p);
+    }
+  }
+  return NULL;
+}
+/* CRuby's nested constants that builtin_has_const does not list: a class keyed by its bare name (Thread::Mutex), one a
+   builtins/ or package file defines (by_path: loaded where the program spells its path), one Spinel lacks, whose path
+   raises NameError */
+static int lcg_listed(const char *q, int by_path) {
+  static const char *const bare[] = { "Thread::Mutex", "Thread::Queue", "Thread::SizedQueue", "Thread::ConditionVariable",
+    "Regexp::TimeoutError", "Random::Formatter", "Random::Base", "Enumerator::Yielder", "Enumerator::Generator", "Enumerator::Producer",
+    "Process::Sys", "Process::Waiter", "GC::Profiler", "GC::OPTS", "GC::INTERNAL_CONSTANTS", NULL };
+  static const char *const files[] = { "IO::Buffer", "Encoding::Converter", "ObjectSpace::WeakMap", "ObjectSpace::WeakKeyMap", NULL };
+  for (int i = 0; bare[i]; i++) if (sp_streq(q, bare[i])) return 1;
+  for (int i = 0; by_path && files[i]; i++) if (sp_streq(q, files[i])) return 1;
+  return 0;
+}
+/* `Process.const_get(:WNOHANG)`, `Object.const_get("Math::PI")` and `const_get(:MAX)` on self in a reopened Float read a
+   constant of the builtin's own: the path `::Process::WNOHANG`, past a top-level constant of the
+   name. `false` keeps to what the class itself holds, which File and IO do not of File::Constants. */
+static int lcg_builtin_read(Compiler *c, const int *par, const LcgFacts *f, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int rv = nt_ref(nt, id, "receiver"), ac, cm = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  NodeKind fk = ac == 2 ? nt_kind(nt, av[1]) : NK_TrueNode;
+  const char *lit = ac == 1 || ac == 2 ? sym_or_str_literal(nt, av[0]) : NULL;
+  if (!lit || (fk != NK_TrueNode && fk != NK_FalseNode && fk != NK_NilNode)) return 0;
+  NodeKind rk = nt_kind(nt, rv);
+  int self = rv < 0 || rk == NK_SelfNode;
+  const char *pn = self ? lcg_self_builtin(nt, par, id, &cm) :
+                   rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, rv, "parent") < 0) ? nt_str(nt, rv, "name") : NULL;
+  char head[128], q[256];
+  if (!pn) return 0;
+  if (sp_streq(pn, "Object") || sp_streq(pn, "Kernel")) {
+    if (self || sp_strset_has(&f->names, pn)) return 0;
+    if (lit[0] == ':' && lit[1] == ':') lit += 2;
+    const char *sep = strstr(lit, "::");
+    if (!sep || (size_t)(sep - lit) >= sizeof head || (fk != NK_TrueNode && sp_streq(pn, "Kernel"))) return 0;
+    memcpy(head, lit, (size_t)(sep - lit)); head[sep - lit] = '\0';
+    pn = head;
+    lit = sep + 2;
+  }
+  if (!an_plain_const_name(lit) || !is_builtin_toplevel_const(pn) || sp_strset_has(&f->names, pn)) return 0;
+  snprintf(q, sizeof q, "%s::%s", pn, lit);
+  if (!builtin_has_const(c, pn, lit) && !lcg_listed(q, !self)) return 0;
+  /* (Object's call finds Process::Status, whose path form says it has a `new`) */
+  int on_object = nt_kind(nt, rv) == NK_ConstantReadNode && nt_name_is(nt, rv, SYM_OBJECT);
+  if ((lcg_asks_class(nt, par[id], id, q, on_object) && (on_object || !sp_strset_has(&f->names, lit))) ||
+      (on_object && sp_streq(q, "Process::Status"))) return 0;
+  int io = sp_streq(pn, "IO") || sp_streq(pn, "File");
+  if ((f->mix & 2 || (io && f->mix)) && !is_builtin_module_name(pn) && sp_strset_has(&f->mods, lit)) return 0;
+  if (sp_strset_has(&f->in, q) || (cm && sp_strset_has(&f->in, lit))) return 0;
+  if (fk != NK_TrueNode && io && !is_builtin_class_name(q) && !is_builtin_module_name(q) &&
+      !is_builtin_exception_name(q) && !lcg_listed(q, 1) && !builtin_io_const_own_name(c, pn, lit)) return 0;
+  char name[128], own[128];
+  snprintf(name, sizeof name, "%s", lit);
+  snprintf(own, sizeof own, "%s", pn);
+  int root = fwd_new_node_like(nt, id, "ConstantPathNode");
+  nt_node_set_str(nt, root, "name", own);
+  comp_grow_node_arrays(c);
+  c->nscope[root] = c->nscope[id];
+  nt_node_reset_keep_loc(nt, id, "ConstantPathNode");
+  nt_node_set_str(nt, id, "name", name);
+  nt_node_set_ref(nt, id, "parent", root);
+  return 1;
+}
 /* `Object.const_get("R::Cam")` / `Object.const_get(:Cam)` with a literal
    name whose every segment the program defines is that constant, `R::Cam`:
    read as the call, a `new` or `[]` on it took a switch over every class of
@@ -840,9 +1020,17 @@ static void lower_module_nesting(Compiler *c, int id) {
 void desugar_literal_const_get(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
+  LcgFacts facts = {0};
+  int *par = NULL;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_CONST_GET) ||
         nt_ref(nt, id, "block") >= 0) continue;
+    if (!par) {
+      par = an_parent_map(nt);
+      if (!par) break;
+      lcg_facts(nt, par, n0, &facts);
+    }
+    if (!facts.off && lcg_builtin_read(c, par, &facts, id)) continue;
     int rv = nt_ref(nt, id, "receiver");
     if (rv < 0 || nt_kind(nt, rv) != NK_ConstantReadNode || !nt_name_is(nt, rv, SYM_OBJECT)) continue;
     int ac; const int *av = nt_call_args(nt, id, &ac);
@@ -877,25 +1065,29 @@ void desugar_literal_const_get(Compiler *c) {
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     int scope_of = c->nscope[id];
     /* the prefix as a chain of reads; this node becomes the last segment */
-    int par = -1;
+    int up = -1;
     for (int i = 0; i < ns - 1 && ok; i++) {
       int nn = nt_new_node(nt, i == 0 ? "ConstantReadNode" : "ConstantPathNode");
       if (nn < 0) { ok = 0; break; }
       nt_node_set_str(nt, nn, "name", segs[i]);
-      if (i > 0) nt_node_set_ref(nt, nn, "parent", par);
+      if (i > 0) nt_node_set_ref(nt, nn, "parent", up);
       nt_node_set_int(nt, nn, "const_get_read", 1);   /* (const_get reads a private constant: const_path_private) */
       nt_node_set_int(nt, nn, "node_line", line);
       nt_node_set_int(nt, nn, "node_file", file);
       comp_grow_node_arrays(c);
       c->nscope[nn] = scope_of;
-      par = nn;
+      up = nn;
     }
     if (!ok) continue;
     nt_node_reset_keep_loc(nt, id, ns == 1 ? "ConstantReadNode" : "ConstantPathNode");
     nt_node_set_str(nt, id, "name", segs[ns - 1]);
-    if (ns > 1) nt_node_set_ref(nt, id, "parent", par);
+    if (ns > 1) nt_node_set_ref(nt, id, "parent", up);
     nt_node_set_int(nt, id, "const_get_read", 1);
   }
+  free(par);
+  sp_strset_free_owned(&facts.in);
+  sp_strset_free_owned(&facts.names);
+  sp_strset_free_owned(&facts.mods);
 }
 
 /* `&(expr)`: the parentheses carry no meaning for a block argument, but they
