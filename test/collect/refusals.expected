@@ -934,6 +934,10 @@ spinel: 1 refusal, nothing written
 == test/reject/body_word_unrecorded_include_reach.rb [promote] rc=1
 spinel: test/reject/body_word_unrecorded_include_reach.rb:29: a call of the class method 'nm' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
+== test/reject/bool_eq_nil_for_integer.rb [default] rc=1
+spinel: test/reject/bool_eq_nil_for_integer.rb:6: nil written into a non-nullable Integer slot: parameter o of ==
+spinel: 1 refusal, nothing written
+== test/reject/bool_eq_nil_for_integer.rb [promote] rc=0
 == test/reject/bool_reopen_block_return_in_lambda.rb [default] rc=1
 spinel: test/reject/bool_reopen_block_return_in_lambda.rb:8: a `return` in a block given to a TrueClass's or FalseClass's yielding method, inside a lambda, is not supported by AOT compilation
 spinel: 1 refusal, nothing written

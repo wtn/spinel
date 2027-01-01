@@ -1912,10 +1912,29 @@ static int included_behind_builtin(Compiler *c, int ci, const char *cls, const c
   return !m->is_prepend_copy && (m->is_include_copy || m->class_id != ci);
 }
 
-/* The arm of nil, true or false: its class, or -1 where the class's own method answers ahead of an included module's. */
+/* Does a public == of class ci, TrueClass or FalseClass, answer true or false whichever def of it runs, and does the operator
+   hook test which has run (sp_poly_eq_op)? */
+static int bool_eq_timed(Compiler *c, int ci) {
+  CplanCells live;
+  if (ci < 0 || (ci != comp_core_class(c, CORE_TRUECLASS) && ci != comp_core_class(c, CORE_FALSECLASS)) ||
+      !cplan_hook_live_cells(c, ci, "==", 1, &live) || cplan_method_vis(c, -1, ci, "==", 0, NULL) != SP_VIS_PUBLIC) return 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (s->class_id == ci && !s->is_cmethod && s->name && is_eqeq_name(s->name) && (TyKind)s->ret != TY_BOOL) return 0;
+  }
+  return 1;
+}
+static int bool_op_arg_fits(Compiler *c, int ci, const char *nm, int arg);
+/* the one argument of the call whose dispatch key is written, or -1 */
+static int g_poly_key_arg = -1;
+/* The arm of nil, true or false: its class, or -1 where the class's own method answers ahead of an included module's,
+   or where the else arm's == asks the class's from where its def has run. */
 static int singleton_key(Compiler *c, int core, const char *name) {
   int ci = comp_core_class(c, core);
   const char *cls = core_class_name(core);
+  /* (the else arm of a `== nil` is a test for nil) */
+  if (name && is_eqeq_name(name) && g_poly_key_arg >= 0 && repr_as_ty(c, g_poly_key_arg) != TY_NIL && bool_eq_timed(c, ci) &&
+      bool_op_arg_fits(c, ci, name, g_poly_key_arg)) return -1;
   return ci >= 0 && name && builtin_answers_ahead_of(cls, name, "Object") && included_behind_builtin(c, ci, cls, name) ? -1 : ci;
 }
 
@@ -2718,11 +2737,13 @@ void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *
   int exc = name && exc_subclass_writes(c, name) && emit_exc_write_key_open(c, tv, setter_base(name), 1, b);
   /* (a call that is the builtin's alone, a reopening's super lowered to the call on self, has no arm of the
      reopening's: a boxed Array or Hash keys by its own kind, to the builtin's arms) */
-  int sv = g_poly_key_builtin;
+  int sv = g_poly_key_builtin, sv_arg = g_poly_key_arg, argc = 0;
+  const int *argv = id >= 0 ? nt_call_args(c->nt, id, &argc) : NULL;
   g_poly_key_builtin = id >= 0 && cplan_builtin_call(c, id);
+  g_poly_key_arg = argc == 1 ? argv[0] : -1;
   emit_poly_dispatch_key_top(c, id, tv, (form & (PPF_KEY_CLS0 | PPF_KEY_CLSV)) != 0, (form & PPF_KEY_PRIM) != 0,
                              (form & PPF_KEY_EXC) != 0, name, b);
-  g_poly_key_builtin = sv;
+  g_poly_key_builtin = sv; g_poly_key_arg = sv_arg;
   if (exc) buf_puts(b, "; })");
 }
 
@@ -23078,21 +23099,41 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
   free(nb.p);
 }
 
+/* Does the parameter of each def of class ci's operator nm take argument arg as it stands? The operator hook passes over
+   a def whose parameter does not (a nil for an Integer), where the call itself is refused. */
+static int bool_op_arg_fits(Compiler *c, int ci, const char *nm, int arg) {
+  for (int i = 0; i < c->nscopes; i++) {
+    Scope *s = &c->scopes[i];
+    if (s->class_id != ci || s->is_cmethod || !s->name || !sp_streq(s->name, nm)) continue;
+    LocalVar *p = s->nparams == 1 && s->pnames[0] ? scope_local(s, s->pnames[0]) : NULL;
+    if (!p) return 0;
+    if (p->type != TY_POLY && (repr_of(c, arg).kind == RK_BOXED || repr_of(c, arg).may_nil || repr_has_opt(c, arg) || repr_as_ty(c, arg) != p->type)) return 0;
+    if (!user_op_arm_takes(c, i, repr_as_ty(c, arg), 0)) return 0;   /* (a Range or Hash parameter has no arm) */
+  }
+  return 1;
+}
 /* `b === x` on a true or false whose === the program gives by one plain def each: the === is asked from where that def
-   has run (sp_prim_eqq). One whose value is no true or false keeps the call that hands it on. */
+   has run (sp_prim_eqq), as is a == the operator hook follows (bool_eq_timed). One whose value is no true or false
+   keeps the call that hands it on. */
 static int emit_bool_eqq_timed(Compiler *c, int id, int recv, int tmi, int fmi, Buf *b) {
   int argc = 0;
   const int *argv = nt_call_args(c->nt, id, &argc), mis[2] = { tmi, fmi };
-  if (!is_case_eq(nt_str(c->nt, id, "name")) || argc != 1 || nt_safe_nav(c->nt, id) || nt_ref(c->nt, id, "block") >= 0 ||
+  const char *nm = nt_str(c->nt, id, "name");
+  int eq = is_eqeq_name(nm);
+  if (eq ? cplan_builtin_call(c, id) || eq_in_version_entry(c, id) : !is_case_eq(nm)) return 0;
+  if (argc != 1 || (nt_safe_nav(c->nt, id) && (!eq || repr_of(c, recv).may_nil)) || nt_ref(c->nt, id, "block") >= 0 ||
       nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
   for (int i = 0; i < 2; i++) {
     if (mis[i] < 0) continue;
     const Scope *m = &c->scopes[mis[i]];
+    if (!bool_op_arg_fits(c, m->class_id, nm, argv[0])) return 0;
+    if (eq && !bool_eq_timed(c, m->class_id)) return 0;
+    if (eq) continue;
     if (m->def_node < 0 || (TyKind)m->ret != TY_BOOL || c->node_cbody[m->def_node] != m->class_id || !prim_eqq_def_bit(c, m->class_id, m->def_node)) return 0;
   }
   int boxed = repr_of(c, id).kind == RK_BOXED;
   if (boxed) buf_puts(b, "sp_box_bool(");
-  emit_poly_cmp_ordered(c, "sp_poly_case_eq", recv, argv[0], b);
+  emit_poly_cmp_ordered(c, eq ? "sp_poly_eq_op" : "sp_poly_case_eq", recv, argv[0], b);
   if (boxed) buf_puts(b, ")");
   return 1;
 }

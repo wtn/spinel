@@ -31450,6 +31450,12 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       if (rt == TY_BOOL && cplan_bool_sides(c, id, &tmi, &fmi)) {
         if (tmi >= 0) changed |= bind_call_params(c, id, tmi);
         if (fmi >= 0) changed |= bind_call_params(c, id, fmi);
+        /* (an == with an Array or a class: a boxed receiver's == may hand the same parameter a value of another class) */
+        int n7 = 0;
+        const int *av7 = is_eqeq_name(name) ? nt_call_args(nt, id, &n7) : NULL;
+        TyKind at7 = n7 == 1 ? infer_type(c, av7[0]) : TY_VOID;
+        for (int s7 = 0; s7 < 2 && (at7 == TY_CLASS || ty_is_array(at7) || ty_is_obj_array(at7)); s7++)
+          if ((s7 ? fmi : tmi) >= 0) changed |= widen_comparison_operand(c, s7 ? fmi : tmi, TY_POLY);
         /* the side with no method of its own reaches Object's, below */
         if (tmi >= 0 && fmi >= 0) continue;
       }
