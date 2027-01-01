@@ -6781,7 +6781,7 @@ int desugar_handle_ivars(Compiler *c) {
     }
     if (h) changed |= hiv_rewrite_body(nt, id, h == 2);
   }
-  if (changed) comp_grow_node_arrays(c);
+  if (changed) { c->handle_attrs = 1; comp_grow_node_arrays(c); }
   return changed;
 }
 
@@ -8868,6 +8868,7 @@ int handle_attr_form(Compiler *c, int call, int list, int j, int now, int file) 
     if (nt_is_block_kind(nt_kind(nt, a))) here = 0;
   int cls = ha_reopening(nt, call, rn, here && frame >= 0);
   if (cls < 0) return -1;
+  c->handle_attrs = 1;
   comp_grow_node_arrays(c);
   int at = j, owner = frame, top = list;
   if (!here) {

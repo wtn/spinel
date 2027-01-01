@@ -11417,7 +11417,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
      builtin class's own ivar access answers the row's whatever the receiver
      kind, and a read of a value whose ivars the runtime's map can hold is
      whatever was stored, once the program can store one. */
-  if (recv >= 0 && (ty_builtin_ivar_less(rt) || is_bivar_access(name)) && cplan_core_method(c, id, CORE_OBJECT, name) < 0) {
+  if (recv >= 0 && (comp_ivar_less(c, rt) || is_bivar_access(name)) && cplan_core_method(c, id, CORE_OBJECT, name) < 0) {
     const BuiltinOp *op = an_bop_find(c, id, BOP_IVAR_LESS, name, argc, nt_ref(nt, id, "block") >= 0);
     if (op && !is_bivar_access(name) && op->result == TY_NIL && (c->bivar_table || (g_ext_classes && *g_ext_classes)) && ty_bivar_keyed(rt))
       { *out = TY_POLY; return 1; }
