@@ -1,0 +1,26 @@
+p: NoMethodError: undefined method 'inspect' for an instance of Blank
+subclass: NoMethodError: undefined method 'inspect' for an instance of Below
+second argument: 1
+NoMethodError: undefined method 'inspect' for an instance of Blank
+Array: NoMethodError: undefined method 'inspect' for an instance of Blank
+nested Array: NoMethodError: undefined method 'inspect' for an instance of Blank
+Hash: NoMethodError: undefined method 'inspect' for an instance of Blank
+Struct: NoMethodError: undefined method 'inspect' for an instance of Blank
+Data: NoMethodError: undefined method 'inspect' for an instance of Blank
+ivar: NoMethodError: undefined method 'inspect' for an instance of Blank
+boxed: 3
+NoMethodError: undefined method 'inspect' for an instance of Blank
+format: NoMethodError: undefined method 'inspect' for an instance of Blank
+bare: NoMethodError: undefined method 'inspect' for an instance of BasicObject
+bare in an Array: NoMethodError: undefined method 'inspect' for an instance of BasicObject
+super: NoMethodError: undefined method 'inspect' for an instance of Passes
+super in an Array: NoMethodError: undefined method 'inspect' for an instance of Passes
+own: own
+[own]
+proxy: [1, "s"]
+[nil, :b]
+proxy in a Struct: #<struct Pair a=2, b=3>
+no String: inspect
+count: inspect 0 1
+[inspect 0 2]
+inspect 0 3

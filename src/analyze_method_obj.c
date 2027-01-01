@@ -4645,9 +4645,28 @@ static int desugar_conv_to_hash_question(Compiler *c) {
   }
   return changed;
 }
+/* An inspect of an object below BasicObject, which has none, is a call of its method_missing, and no respond_to? is
+   asked before it:
+     def `__mmc inspect` = method_missing(:inspect) */
+static int desugar_blank_slate_inspect(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, nsc = c->nscopes;
+  for (int s = 0; s < nsc; s++) {
+    int k = c->scopes[s].class_id, def = c->scopes[s].def_node, mm = 0;
+    if (k < 0 || def < 0 || c->scopes[s].is_cmethod || !c->scopes[s].name || !sp_streq(c->scopes[s].name, METHOD_MISSING_NAME)) continue;
+    if (cplan_blank_slate_lacks(c, -1, k, "inspect", &mm) || !mm ||
+        call_target(c, -1, k, "__mmc inspect", CT_OWN | CT_SHARED, NULL) >= 0) continue;
+    comp_sym_intern(c, "inspect");
+    int call = disp_method_missing_call(nt, "inspect", 0, 0, MM_WHY_NONE);
+    nt_node_set_int(nt, call, "no_splice", 1);
+    conv_mm_helper(c, k, "__mmc inspect", def, call);
+    changed = 1;
+  }
+  return changed;
+}
 int desugar_conv_method_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = desugar_conv_to_hash_question(c), nsc = c->nscopes;
+  int changed = desugar_conv_to_hash_question(c) | desugar_blank_slate_inspect(c), nsc = c->nscopes;
   if (an_scopes_named_first(c, METHOD_MISSING_NAME) < 0) return changed;
   const char *names[sizeof conv_mm_names / sizeof *conv_mm_names + sizeof conv_mm_gone_names / sizeof *conv_mm_gone_names];
   int nn = 0;
