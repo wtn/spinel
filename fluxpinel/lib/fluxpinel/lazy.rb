@@ -320,7 +320,7 @@ class Enumerator
     end
 
     def zip(*others, &b)
-      return to_a.zip(*others, &b) if b
+      return to_a.each.zip(*others, &b) if b
       __fx_stage(:zip, others, :same) do |_|
         i = -1
         ext = others.map { |o| o.is_a?(Array) ? o : o.to_enum }
@@ -392,37 +392,6 @@ class Enumerator
       false
     end
     alias member? include?
-
-    def find(ifnone = nil)
-      each { |*vs| v = vs.size > 1 ? vs : vs[0]; return v if yield(v) }
-      ifnone&.call
-    end
-    alias detect find
-
-    def find_index(*args)
-      i = 0
-      each do |*vs|
-        v = vs.size > 1 ? vs : vs[0]
-        return i if args.empty? ? yield(v) : v == args[0]
-        i += 1
-      end
-      nil
-    end
-
-    def any?(*pat)
-      each { |v| return true if pat.empty? ? (block_given? ? yield(v) : v) : pat[0] === v }
-      false
-    end
-
-    def all?(*pat)
-      each { |v| return false unless pat.empty? ? (block_given? ? yield(v) : v) : pat[0] === v }
-      true
-    end
-
-    def none?(*pat)
-      each { |v| return false if pat.empty? ? (block_given? ? yield(v) : v) : pat[0] === v }
-      true
-    end
 
     def lazy
       self

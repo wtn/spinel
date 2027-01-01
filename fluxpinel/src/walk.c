@@ -673,7 +673,12 @@ static FxFrame *fx_frame_heap(FxFrame *f) {
     e->frame.parent = parent;
   }
   if (f->block) {
-    const FxBlock *blk = f->block->proc ? f->block : &((FxProc *)fx_block_proc(f->block).v.p)->b;
+    const FxBlock *blk = f->block;
+    if (!blk->proc || blk != &((FxProc *)blk->proc)->b) {
+      FxBlock own = *blk;   /* (a copy with its own pairs is not in the Proc that it names) */
+      own.proc = NULL;
+      blk = &((FxProc *)fx_block_proc(blk->proc ? &own : blk).v.p)->b;
+    }
     sp_gc_wb(e);
     e->frame.block = blk;
   }
@@ -1102,10 +1107,10 @@ static int fx_block_slots(const FxFrame *f, const pm_parameters_node_t *ps, int 
 }
 
 /* Binds the arguments of a block call. A block spreads one Array argument
-   over two or more parameters. A lambda does so only when a method yields
-   to it (`h.map(&l)`), not when Proc#call calls it (strict). */
+   over two or more parameters. A lambda does not: the methods that yield
+   two values to one spread them (fx_yield), but for those of Lazy (lazy). */
 static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVal *argv, int lambda,
-                            int strict, int r2k, const FxBlock *call_blk) {
+                            int lazy, int r2k, const FxBlock *call_blk) {
   SP_GC_SAVE();
   if (!params) {
     if (lambda && argc != 0) fx_arity_error(argc, 0, 0, 0);
@@ -1142,7 +1147,7 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
     if (L.ctl != FX_CTL_NONE) return;
     if (fx_is_array_value(one)) argv = &one;
   }
-  int spread = !(lambda && strict) && argc == 1 && many >= 2 && fx_is_array_value(argv[0]);
+  int spread = (!lambda || lazy) && argc == 1 && many >= 2 && fx_is_array_value(argv[0]);
   sp_int length = spread ? sp_poly_length(argv[0]) : 0;
   /* A loose block with only required parameters drops the tail. */
   if (spread && !lambda && ps && !ps->optionals.size && !ps->rest && !ps->posts.size &&
@@ -1181,6 +1186,7 @@ static int fx_alias_data_enum_to_h(const FxMethod *m, sp_RbVal self, const char 
   return fx_data_enum_to_h(self, name);
 }
 
+static int fx_lazy_of_pairs(sp_RbVal r);
 static sp_RbVal fx_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv) {
   return fx_invoke_at(m, NULL, self, argc, argv, NULL);
 }
@@ -1213,6 +1219,12 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxBlock *blk) {
   self = fx_bsub_unview(self);
+  FxBlock lb;
+  if (blk && SP_UNLIKELY(blk->lambda) && !blk->pairs && fx_lazy_of_pairs(self)) {
+    lb = *blk;
+    lb.pairs = FX_PAIRS_LAZY;
+    blk = &lb;
+  }
   /* an accessor keeps the slot of its ivar in the method, which is heap
      memory that the callers see as const */
   if (m->kind == FX_M_READER) {
@@ -1418,7 +1430,8 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   bf.block = h->block;
   bf.lambda = b->lambda;
   fx_frame_tag_block(&bf, h, b->node);
-  fx_bind_block(&bf, params, argc, argv, b->lambda, strict, fx_r2k_used && b->node && fx_side(b->node)->r2k, mblk);
+  const int loose = b->pairs == FX_PAIRS_BLOCK || (b->pairs == FX_PAIRS_LOOSE && (argc != 1 || fx_is_array_value(argv[0])));
+  fx_bind_block(&bf, params, argc, argv, b->lambda && !loose, b->pairs == FX_PAIRS_LAZY && !strict, fx_r2k_used && b->node && fx_side(b->node)->r2k, mblk);
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
@@ -1482,8 +1495,34 @@ static sp_RbVal fx_yield_xb(const FxBlock *b, int argc, sp_RbVal *argv, const Fx
   return fx_yield_in(b, argc, argv, 1, NULL, NULL, 0, NULL, blk);
 }
 
+/* The elements of a yielded pair as the arguments of the lambda b (FxBlock.pairs). */
+static SP_COLD SP_NOINLINE sp_RbVal fx_yield_pair(const FxBlock *b, sp_RbVal pair) {
+  sp_RbVal argv[2] = { sp_poly_arr_get(pair, 0), sp_poly_arr_get(pair, 1) };
+  SP_GC_ROOT_RBVAL(argv[0]);
+  SP_GC_ROOT_RBVAL(argv[1]);
+  return fx_yield_x(b, 2, argv, 0);
+}
+
+/* The elements of an Array as the arguments of the lambda b. */
+static SP_COLD SP_NOINLINE sp_RbVal fx_yield_spread(const FxBlock *b, sp_RbVal v) {
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  for (sp_int i = 0; i < sp_poly_length(v); i++) sp_PolyArray_push(a, sp_poly_arr_get(v, i));
+  return fx_yield_x(b, (int)a->len, a->data, 0);
+}
+
 static sp_RbVal fx_yield(const FxBlock *b, int argc, sp_RbVal *argv) {
+  if (SP_UNLIKELY(b->pairs == FX_PAIRS_SPREAD) && argc == 1 && fx_is_array_value(argv[0])) return fx_yield_spread(b, argv[0]);
+  if (SP_UNLIKELY(b->pairs) && argc == 1 && fx_is_array_value(argv[0]) && sp_poly_length(argv[0]) == 2 &&
+      b->pairs == FX_PAIRS_VALUES) return fx_yield_pair(b, argv[0]);
   return fx_yield_x(b, argc, argv, 0);
+}
+
+/* Yields the Array of the several values that one yield of the program gave. */
+static SP_COLD SP_NOINLINE sp_RbVal fx_yield_several(const FxBlock *b, sp_RbVal v) {
+  FxBlock lb = *b;
+  if (lb.pairs == FX_PAIRS_GROUP) lb.pairs = FX_PAIRS_LOOSE;
+  return fx_yield(&lb, 1, &v);
 }
 
 /* Calls a block with self and the definee replaced: a def in it defines a
@@ -5988,7 +6027,10 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
     L.kwhash = kw;
     L.kwnone = kw_none;
     fx_flagged_kw = kw_flagged;
-    sp_RbVal v = fx_yield(f->block, argc, argv);
+    /* (the prelude's Enumerable: the values of one yield are the first local of its block) */
+    const int several = SP_UNLIKELY(f->block->pairs == FX_PAIRS_GROUP) && argc == 1 && f->names && f->names->size &&
+                        argv[0].tag == SP_TAG_OBJ && f->locals[0].tag == SP_TAG_OBJ && f->locals[0].v.p == argv[0].v.p;
+    sp_RbVal v = several ? fx_yield_several(f->block, argv[0]) : fx_yield(f->block, argc, argv);
     L.kwhash = L.kwnone = NULL;
     return v;
   }

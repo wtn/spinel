@@ -1800,8 +1800,18 @@ static SP_COLD SP_NOINLINE int fx_load_path_call(sp_RbVal recv, const char *name
   fx_lp.touched = 1;
   return r;
 }
+static int fx_pairs_mode(sp_RbVal r, const char *name, int argc, const FxBlock *b);
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
+  FxBlock lb;
+  if (blk && SP_UNLIKELY(blk->lambda) && !blk->pairs) {
+    const int mode = fx_pairs_mode(recv, name, argc, blk);
+    if (mode) {
+      lb = *blk;
+      lb.pairs = mode;
+      blk = &lb;
+    }
+  }
   const void *const kept = fx_flagged_kw;
   if (SP_UNLIKELY(fx_lp.own != NULL)) {
     if (recv.v.p == fx_lp.key) return fx_load_path_call(recv, name, argc, argv, blk, out);
