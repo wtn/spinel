@@ -29,9 +29,9 @@ static void fx_location_scan(void *p) {
    a native class, whose instance is a C struct. */
 static void fx_location_init(void) {
   FxClass *thread = fx_builtin("Thread");
-  FxClass *bt = fx_class_new("Thread::Backtrace", 1, NULL, thread);
+  FxClass *bt = fx_class_new(SPL("Thread::Backtrace"), 1, NULL, thread);
   fx_const_set(thread, sp_sym_intern("Backtrace"), fx_class_box(bt));
-  fx_location_cls = fx_class_new("Thread::Backtrace::Location", 0, L.object, bt);
+  fx_location_cls = fx_class_new(SPL("Thread::Backtrace::Location"), 0, L.object, bt);
   fx_location_cls->native = 1;
   fx_const_set(bt, sp_sym_intern("Location"), fx_class_box(fx_location_cls));
 }

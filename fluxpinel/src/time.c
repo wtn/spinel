@@ -197,7 +197,7 @@ static int fx_time_zone_core(sp_RbVal r, const FxTimeZone *z, const char *name, 
     return 1;
   }
   if (argc == 1 && FX_IS("strftime") && fx_is_string(argv[0]) && strchr(sp_poly_recv_s(argv[0], name), 'Z')) {
-    sp_RbVal ab = fx_responds(z->zone, "abbr") ? fx_send(z->zone, "abbr", 1, &r) : sp_box_str_new(sp_str_dup(z->name));
+    sp_RbVal ab = fx_responds(z->zone, "abbr") ? fx_send(z->zone, "abbr", 1, &r) : fx_text(z->name);
     SP_GC_ROOT_RBVAL(ab);
     sp_Time *c = sp_time_dup(t);
     SP_GC_ROOT(c);

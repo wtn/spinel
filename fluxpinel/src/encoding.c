@@ -51,7 +51,7 @@ static int fx_encoding_const(FxClass *enc, sp_sym name, sp_RbVal *out) {
     v = fx_unicode_version;
   }
   for (int i = 0; v.tag == SP_TAG_NIL && fx_enc_names[i][0]; i++)
-    if (fx_enc_const_of(fx_enc_names[i][0], c)) v = sp_encoding_find(sp_box_str_fresh(fx_enc_names[i][0]));
+    if (fx_enc_const_of(fx_enc_names[i][0], c)) v = fx_encoding_named(fx_enc_names[i][0]);
   if (v.tag == SP_TAG_NIL) return 0;
   SP_GC_ROOT_RBVAL(v);
   if (!enc->frozen) {
@@ -170,7 +170,7 @@ static sp_RbVal fx_enc_of(sp_RbVal v, int *str, int *ascii) {
   SP_GC_ROOT_STR(bytes);
   *ascii = sp_str_ascii_only(bytes);   /* by the byte length: a NUL is a byte of the value */
   if (*str) return fx_send(v, "encoding", 0, NULL);
-  return *ascii ? sp_encoding_find(sp_box_str_fresh("US-ASCII")) : sp_box_encoding(sp_encoding_utf8());
+  return sp_box_encoding(*ascii ? sp_encoding_us_ascii() : sp_encoding_utf8());
 }
 
 /* Encoding.compatible?(a, b): the Encoding a String of the two would have,

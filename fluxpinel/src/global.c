@@ -629,7 +629,7 @@ static int fx_env_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && !blk) {
-    if (FX_IS("to_s")) { *out = sp_box_str_new(sp_str_dup("ENV")); return 1; }
+    if (FX_IS("to_s")) { *out = fx_text("ENV"); return 1; }
     if (FX_IS("size") || FX_IS("length")) { *out = sp_box_int(sp_env_size()); return 1; }
     if (FX_IS("empty?")) { *out = sp_box_bool(sp_env_size() == 0); return 1; }
     if (FX_IS("clear")) { sp_env_clear(); *out = r; return 1; }
@@ -786,7 +786,7 @@ static void fx_global_init(void) {
   FxClass *ruby_mod = NULL;
   for (int i = 0; i < L.nbuiltins && !ruby_mod; i++)
     if (!strcmp(L.builtins[i]->name, "Ruby")) ruby_mod = L.builtins[i];
-  if (!ruby_mod) ruby_mod = fx_class_new("Ruby", 1, NULL, NULL);
+  if (!ruby_mod) ruby_mod = fx_class_new(SPL("Ruby"), 1, NULL, NULL);
   fx_const_set(L.object, sp_sym_intern("Ruby"), fx_class_box(ruby_mod));
   for (size_t i = 0; i < sizeof engine / sizeof engine[0]; i++) {
     sp_RbVal val = fx_frozen_cstr(engine[i][1]);
@@ -1512,7 +1512,7 @@ static int fx_argf_ensure(void) {
     if (fx_argf.started) return 0;
     fx_argf.started = 1;
     fx_argf.file = fx_gvar_get("$stdin");
-    fx_argf.name = sp_box_str_new(sp_str_dup("-"));
+    fx_argf.name = fx_text("-");
     return 1;
   }
   sp_RbVal fn = fx_send(av, "shift", 0, NULL);
@@ -1621,7 +1621,7 @@ static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   if ((FX_IS("filename") || FX_IS("path")) && argc == 0) {
     if (fx_argf.name.tag == SP_TAG_NIL) fx_argf_ensure();
-    *out = fx_argf.name.tag == SP_TAG_NIL ? sp_box_str_new(sp_str_dup("-")) : fx_argf.name;
+    *out = fx_argf.name.tag == SP_TAG_NIL ? fx_text("-") : fx_argf.name;
     return 1;
   }
   if (FX_IS("file") && argc == 0) {
@@ -1632,7 +1632,7 @@ static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (FX_IS("lineno") && argc == 0) { *out = sp_box_int(fx_argf.lineno); return 1; }
   if (FX_IS("lineno=") && argc == 1) { sp_last_lineno = fx_argf.lineno = sp_poly_arg_int_chk(argv[0]); *out = argv[0]; return 1; }
   if (FX_IS("argv") && argc == 0) { fx_const_scoped(L.object, sp_sym_intern("ARGV"), out); return 1; }
-  if ((FX_IS("to_s") || FX_IS("inspect")) && argc == 0) { *out = sp_box_str_new(sp_str_dup("ARGF")); return 1; }
+  if ((FX_IS("to_s") || FX_IS("inspect")) && argc == 0) { *out = fx_text("ARGF"); return 1; }
   if ((FX_IS("close") || FX_IS("skip")) && argc == 0) {
     if (fx_argf.file.tag != SP_TAG_NIL) fx_argf_next();
     *out = r;

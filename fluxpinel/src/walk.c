@@ -5893,7 +5893,7 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
   case PM_DEFINED_NODE: {
     const char *k = fx_defined(f, ((const pm_defined_node_t *)n)->value);
     /* CRuby answers a frozen String */
-    return fx_box_str_frozen(k);
+    return fx_box_str_frozen(sp_str_dup_external(k));
   }
   case PM_MATCH_PREDICATE_NODE: {
     const pm_match_predicate_node_t *m = (const pm_match_predicate_node_t *)n;
@@ -6169,7 +6169,7 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
   case PM_FLIP_FLOP_NODE:
     return fx_flip_flop(f, (const pm_flip_flop_node_t *)n);
   case PM_SOURCE_ENCODING_NODE:
-    return sp_encoding_find(sp_box_str_fresh(fx_source_of(n)->encoding->name));
+    return fx_encoding_named(fx_source_of(n)->encoding->name);
   case PM_SOURCE_FILE_NODE: {
     const pm_string_t *s = &((const pm_source_file_node_t *)n)->filepath;
     if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN))

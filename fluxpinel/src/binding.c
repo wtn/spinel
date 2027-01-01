@@ -32,7 +32,7 @@ static void fx_binding_scan(void *p) {
 
 /* The class Binding: a native class, whose instance is a C struct. */
 static void fx_binding_init(void) {
-  fx_binding_cls = fx_class_new("Binding", 0, L.object, L.object);
+  fx_binding_cls = fx_class_new(SPL("Binding"), 0, L.object, L.object);
   fx_binding_cls->native = 1;
   fx_const_set(L.object, sp_sym_intern("Binding"), fx_class_box(fx_binding_cls));
 }

@@ -1626,7 +1626,7 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       const int stop = name[2] == 'o';
       sp_RbVal v = stop ? sp_box_bool(sp_Thread_stop_p(t)) : sp_Thread_status(t);
       if (stop ? v.v.b : fx_is_string(v) && !strcmp(sp_poly_to_s(v), "sleep")) {
-        if (fx_lock_waits(t)) v = stop ? sp_box_bool(0) : sp_box_str_new(sp_str_dup(t->aborting ? "aborting" : "run"));
+        if (fx_lock_waits(t)) v = stop ? sp_box_bool(0) : fx_text(t->aborting ? "aborting" : "run");
       }
       *out = v;
       return 1;
