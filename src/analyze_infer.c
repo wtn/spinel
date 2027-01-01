@@ -17667,7 +17667,7 @@ static TyKind infer_ivar_write(Compiler *c, const NodeTable *nt, int id, NodeKin
      poly array), and of a typed Array the slot holds as the general Array
      (`k.v = @w = [1, 2]` with @w widened: the store converts it, and the
      value handed on is that one Array) */
-  if (wcls < 0 && !s->is_cmethod && id < c->node_cap && c->node_cbody[id] < 0) {
+  if (wcls < 0 && id < c->node_cap && c->node_cbody[id] < 0) {
     int tl = c->toplevel_class;
     int tiv = tl >= 0 && nm ? comp_ivar_index(&c->classes[tl], nm) : -1;
     TyKind tt = tiv >= 0 ? ivar_value_ty(&c->classes[tl], tiv) : TY_UNKNOWN;

@@ -22571,11 +22571,11 @@ static void emit_ivar_write_stmt(Compiler *c, int id, Buf *b, int indent, const 
     cls_slot = 1;
     emit_indent(b, indent);
     buf_printf(b, "civ_%s_%s = ", comp_class_sym(&c->classes[g_cg.self.class_body_id]), iv_c(nm + 1));
-  } else if (cws && cws->class_id < 0 && !cws->is_cmethod && c->toplevel_class >= 0) {
+  } else if (cws && cws->class_id < 0 && c->toplevel_class >= 0) {
     cls_slot = 1;
     emit_indent(b, indent);
     buf_printf(b, "civ_toplevel_%s = ", iv_c(nm + 1));
-  } else if (!cws || (cws->class_id < 0 && !cws->is_cmethod)) {
+  } else if (!cws || cws->class_id < 0) {
     return;
   } else {
     emit_indent(b, indent);
