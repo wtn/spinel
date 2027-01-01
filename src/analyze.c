@@ -37693,6 +37693,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* ahead of the per-call-site copies below, which its calls take as a
      written `v + x` does */
   AN_STEP_V("desugar_const_op_write_value", desugar_const_op_write_value(c));    /* p(X += 1) -> p(X = X + 1) */
+  AN_STEP_V("desugar_const_write_value", desugar_const_write_value(c));          /* p(M::X &&= 1) -> p((M::X &&= 1; M::X)) */
   AN_STEP_V("desugar_reopened_op_write", desugar_reopened_op_write(c));          /* v += x with Integer#+ reopened -> v = v + x */
   AN_STEP_V("desugar_rescue_eqq", desugar_rescue_eqq(c));   /* rescue M, M with its own === -> rescue M === $! */
   /* builtins/integer.rb, float.rb, comparable.rb: the same idea, one more
