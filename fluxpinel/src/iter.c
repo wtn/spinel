@@ -904,6 +904,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       if (FX_IS("any?") && n) break;
       if (FX_IS("all?") && n < total) break;
       if (FX_IS("none?") && n) break;
+      if (FX_IS("one?") && n > 1) break;
     }
     if (name[0] == 'c') *out = sp_box_int(n);
     else if (FX_IS("any?")) *out = sp_box_bool(n > 0);
@@ -1577,19 +1578,20 @@ static int fx_range_via_array(sp_RbVal r, const char *name, int argc, sp_RbVal *
 }
 
 /* any?(pattern), all?, none? and one? of a sequence: pattern === each
-   value, in place of a block. */
+   value, in place of a block. Without a pattern, a Range tests the values. */
 static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (argc != 1 || !(FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?"))) return 0;
+  const int bare = argc == 0 && r.tag == SP_TAG_OBJ && sp_poly_is_range_kind(r.cls_id);
+  if ((argc != 1 && !bare) || !(FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?"))) return 0;
   FxSeq s;
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
-  sp_RbVal pat = argv[0], v = sp_box_nil();
+  sp_RbVal pat = bare ? sp_box_nil() : argv[0], v = sp_box_nil();
   SP_GC_ROOT_RBVAL(pat);
   SP_GC_ROOT_RBVAL(v);
   sp_int n = 0, total = 0;
   while (fx_seq_next(&s, &v)) {
     total++;
-    if (sp_poly_truthy(fx_send(pat, "===", 1, &v))) n++;
+    if (sp_poly_truthy(bare ? v : fx_send(pat, "===", 1, &v))) n++;
     if ((FX_IS("any?") || FX_IS("none?")) && n) break;
     if (FX_IS("all?") && n < total) break;
     if (FX_IS("one?") && n > 1) break;
@@ -2653,6 +2655,15 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = sp_box_poly_array(a);
     return 1;
   }
+  /* minmax: min and max, which read the ends */
+  if (argc == 0 && !blk && FX_IS("minmax")) {
+    sp_RbVal lo = fx_send(r, "min", 0, NULL);
+    SP_GC_ROOT_RBVAL(lo);
+    sp_RbVal hi = fx_send(r, "max", 0, NULL);
+    SP_GC_ROOT_RBVAL(hi);
+    *out = fx_pair(lo, hi);
+    return 1;
+  }
   /* the methods of Enumerable, and last(n), min and max with an argument
      or a block: the same call on the Array of the elements */
   int listed = fx_orange_enumerable(name) || (argc == 1 && FX_IS("last")) ||
@@ -2740,6 +2751,9 @@ static int fx_str_upto(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 /* The builtin methods that take a block, and inject with a Symbol. */
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   const int range = r.tag == SP_TAG_OBJ && sp_poly_is_range_kind(r.cls_id);
+  if (range && argc <= 1 && (FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?")) && fx_find_hook(r, "each") &&
+      fx_prelude_enum_call(r, name, argc, argv, blk, out))
+    return 1;
   if (range && (fx_range_to_set(r, name, argc, blk, out) || fx_orange_core(r, name, argc, argv, blk, out))) return 1;
   if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR) {
@@ -4349,9 +4363,10 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     }
     if (FX_IS("exclude_end?")) { *out = sp_box_bool(excl); return 1; }
     /* min and max of an open Range or of a Float end, as CRuby's range_min
-       and range_max; minmax calls max first, as CRuby does */
+       and range_max; minmax asks for a begin ahead of max */
     if (FX_IS("min") || FX_IS("max") || FX_IS("minmax")) {
       sp_RbVal lo = sp_box_nil(), hi = sp_box_nil();
+      if (FX_IS("minmax") && g->nobeg) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
       if (!FX_IS("min")) {
         /* (a Float end of infinity is an end, and the maximum) */
         if (g->noend && !g->fe) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
