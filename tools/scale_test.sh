@@ -673,6 +673,12 @@ fi
 # name of the program, 2.67x at 2x the classes; the names that the class's
 # chain may hold (ver_names_of_class) are 2.01x.
 : "${CLASS_METHOD_DEFINED_LIMIT:=2.3}"
+# N pairs of a class that calls two of Kernel's functions and a subclass that
+# defines both names (test/scale/kernel_name_defs.sh), compiled to C at N=200
+# and N=400. desugar_kernel_name_ahead asked each definition of the name for
+# each call, and walked every class header for each of them, 7.75x at 2x the
+# classes; the definitions on the class's own family (kna_family) are 2.03x.
+: "${KERNEL_NAME_DEFS_LIMIT:=2.3}"
 # N class-body macros, each a define_method of a computed name with a block
 # that calls nothing, each called once (test/scale/computed_definer_macros.sh),
 # compiled to C at N=200 and N=400: the desugar-register phase's work. The
@@ -1456,6 +1462,9 @@ add_job case_ratio -s an_pre_fixpoint method_defined_readers 200 400 "$METHOD_DE
 add_job case_ratio class_method_defined 200 400 "$CLASS_METHOD_DEFINED_LIMIT" \
   "work at 2x the classes that ask their own method_defined? of a run-time name is" \
   "each class asked each versioned name of the program: see ver_names_of_class"
+add_job case_ratio kernel_name_defs 200 400 "$KERNEL_NAME_DEFS_LIMIT" \
+  "work at 2x the classes that call and define a Kernel function's name is" \
+  "each call of a Kernel function's name asked each definition of it against every class: see kna_family"
 add_job case_ratio -s an_desugar_register computed_definer_macros 200 400 "$COMPUTED_DEFINER_MACROS_LIMIT" \
   "computed definer macro work at 2x the macros is" \
   "the scope walk scanned the program again for each define_method of a computed name it made a NameError: see umk_edit_begin"

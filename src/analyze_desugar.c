@@ -59883,26 +59883,91 @@ static int kna_place(const NodeTable *nt, const int *par, const int *at, int n, 
   }
   return -1;
 }
+/* The program's modules and classes by leaf name, each with the names above it, and the definitions on each class:
+   made once from the headers, so that a call reads the definitions of its own class's family */
+typedef struct {
+  struct { const char *name; int depth; } *v;   /* the name itself and those above it, each with the deepest place seen */
+  int n, cap, open;                              /* open: a superclass no name tells, or a chain too long to follow */
+  int at, below;                                 /* the links of the definitions on the class, and of those on it or a class under it */
+} KnaUp;
+typedef struct {
+  NodeTable *nt;
+  ANameHash mods, heads, names;   /* modules; the class headers with a superclass; the names asked of */
+  int *sup, supcap;               /* each of heads' superclass node */
+  KnaUp *up; int upcap;           /* each of names' */
+  struct { int def, next; } *link; int nlink, linkcap;
+  int wide;                       /* the links of the definitions a call on a class outside their family may run */
+} KnaTree;
+static void kna_climb(KnaTree *t, KnaUp *u, const char *x, int depth) {
+  int i = 0, cls = 0;
+  if (depth > 32) u->open = 1;
+  if (u->open) return;
+  while (i < u->n && !sp_streq(u->v[i].name, x)) i++;
+  if (i < u->n && u->v[i].depth >= depth) return;
+  if (i == u->n) {
+    SP_VEC_ENSURE(u->v, u->cap, u->n + 1, 4);
+    u->v[u->n++].name = x;
+  }
+  u->v[i].depth = depth;
+  for (int h = anh_find(&t->heads, x); h >= 0; h = t->heads.next[h]) {
+    const char *sn = nt_str(t->nt, t->sup[h], "name");
+    cls = 1;
+    if (!sn || nt_kind(t->nt, t->sup[h]) == NK_CallNode) u->open = 1;
+    else kna_climb(t, u, sn, depth + 1);
+  }
+  size_t len;
+  for (const char *p = cls ? NULL : core_class_ancestors(x), *next; p && *p; p = next) {
+    next = core_ancestor_step(p, &len);
+    const char *a = nt_sym_cstr(t->nt, nt_sym_intern(t->nt, p, len));
+    for (i = 0; i < u->n && !sp_streq(u->v[i].name, a); i++) { }
+    if (i < u->n) continue;
+    SP_VEC_ENSURE(u->v, u->cap, u->n + 1, 4);
+    u->v[u->n].name = a;
+    u->v[u->n++].depth = -1;
+  }
+}
+static int kna_id(KnaTree *t, const char *x) {
+  int i = anh_find(&t->names, x);
+  if (i >= 0) return i;
+  i = t->names.n;
+  anh_add(&t->names, x);
+  SP_VEC_ENSURE(t->up, t->upcap, i + 1, 32);
+  KnaUp u = { .at = -1, .below = -1 };
+  kna_climb(t, &u, x, 0);
+  t->up[i] = u;
+  return i;
+}
+static void kna_tree_make(KnaTree *t, NodeTable *nt) {
+  memset(t, 0, sizeof *t);
+  t->nt = nt;
+  t->wide = -1;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    const char *n = nt_str(nt, class_def_path(nt, m), "name");
+    if (n && !anh_has(&t->mods, n)) anh_add(&t->mods, n);
+  }
+  NT_FOREACH_KIND(nt, NK_ClassNode, m) {
+    const char *n = nt_str(nt, class_def_path(nt, m), "name");
+    int sup = nt_ref(nt, m, "superclass");
+    if (!n || sup < 0) continue;
+    SP_VEC_ENSURE(t->sup, t->supcap, t->heads.n + 1, 32);
+    t->sup[t->heads.n] = sup;
+    anh_add(&t->heads, n);
+  }
+}
+static void kna_tree_free(KnaTree *t) {
+  for (int i = 0; i < t->names.n; i++) free(t->up[i].v);
+  anh_free(&t->mods); anh_free(&t->heads); anh_free(&t->names);
+  free(t->sup); free(t->up); free(t->link);
+}
 /* May an instance of class x be of class o as well: one stands above the other, or a module is one of them? By the
    leaf names the program's headers are written with; what is not told is a yes */
-static int kna_above(const NodeTable *nt, const char *o, const char *x, int depth) {
-  if (sp_streq(o, x) || depth > 32) return 1;
-  int cls = 0;
-  NT_FOREACH_KIND(nt, NK_ClassNode, m) {
-    if (!sp_streq(nt_str(nt, class_def_path(nt, m), "name"), x)) continue;
-    int sup = nt_ref(nt, m, "superclass");
-    if (sup < 0) continue;
-    const char *sn = nt_str(nt, sup, "name");
-    cls = 1;
-    if (!sn || nt_kind(nt, sup) == NK_CallNode || kna_above(nt, o, sn, depth + 1)) return 1;
-  }
-  const char *anc = cls ? NULL : core_class_ancestors(x);
-  return anc && core_ancestry_contains(anc, o);
+static int kna_above(KnaTree *t, const char *o, const char *x) {
+  int id = kna_id(t, x);
+  const KnaUp *u = &t->up[id];
+  for (int i = 0; i < u->n && !u->open; i++) if (sp_streq(u->v[i].name, o)) return 1;
+  return u->open;
 }
-static int kna_module(const NodeTable *nt, const char *n) {
-  NT_FOREACH_KIND(nt, NK_ModuleNode, m) if (sp_streq(nt_str(nt, class_def_path(nt, m), "name"), n)) return 1;
-  return 0;
-}
+static int kna_module(const KnaTree *t, const char *n) { return n && anh_has(&t->mods, n); }
 /* May the program put a module of its own on Object's chain, main's or a class's: an extend, an include or a prepend
    that is no word of a class or module but Object? */
 static int kna_mixes_wide(const NodeTable *nt) {
@@ -59915,10 +59980,10 @@ static int kna_mixes_wide(const NodeTable *nt) {
   }
   return 0;
 }
-static int kna_related(const NodeTable *nt, const char *o, const char *x) {
+static int kna_related(KnaTree *t, const char *o, const char *x) {
   if (!o || !x || is_object_base_name(o) || is_object_base_name(x) || sp_streq(o, "Kernel") || sp_streq(x, "Kernel")) return 1;
-  if (kna_module(nt, o) || kna_module(nt, x)) return 1;
-  return kna_above(nt, o, x, 0) || kna_above(nt, x, o, 0);
+  if (kna_module(t, o) || kna_module(t, x)) return 1;
+  return kna_above(t, o, x) || kna_above(t, x, o);
 }
 /* Is node in the block of a class builder that makes a class, `S = Struct.new(:x) do def puts ... end`? Its name is
    then the constant's it is written to, "" for none, and sup its superclass. Not of one whose superclass no name tells,
@@ -59945,8 +60010,63 @@ static int kna_built(const NodeTable *nt, const int *par, int node, const char *
   return 0;
 }
 /* May an instance of class x run the def of a class so built: x is below it, or it is below x? */
-static int kna_built_related(const NodeTable *nt, const KnaDef *d, const char *x) {
-  return !x || is_object_base_name(x) || kna_module(nt, x) || kna_above(nt, d->cls, x, 0) || kna_above(nt, x, d->sup, 0);
+static int kna_built_related(KnaTree *t, const KnaDef *d, const char *x) {
+  return !x || is_object_base_name(x) || kna_module(t, x) || kna_above(t, d->cls, x) || kna_above(t, x, d->sup);
+}
+static void kna_link(KnaTree *t, int *head, int def) {
+  SP_VEC_ENSURE(t->link, t->linkcap, t->nlink + 1, 32);
+  t->link[t->nlink].def = def;
+  t->link[t->nlink].next = *head;
+  *head = t->nlink++;
+}
+/* Does a class of this name have no family of its own: Object's, Kernel's or a module's methods may be on any class */
+static int kna_is_wide(KnaTree *t, const char *n) {
+  if (!n || is_object_base_name(n) || sp_streq(n, "Kernel") || kna_module(t, n)) return 1;
+  int id = kna_id(t, n);
+  return t->up[id].open;
+}
+static void kna_tree_defs(KnaTree *t, const KnaDef *v, int nv) {
+  for (int k = 0; k < nv; k++) {
+    const char *o = v[k].cls;
+    if (v[k].sup || kna_is_wide(t, o) || sp_streq(o, "Module") || sp_streq(o, "Class")) { kna_link(t, &t->wide, k); continue; }
+    int id = kna_id(t, o);
+    kna_link(t, &t->up[id].at, k);
+    for (int i = 0; i < t->up[id].n; i++) {
+      int a = kna_id(t, t->up[id].v[i].name);
+      kna_link(t, &t->up[a].below, k);
+    }
+  }
+}
+static void kna_take(const KnaTree *t, int l, const KnaDef *v, const char *nm, int **out, int *n, int *cap) {
+  for (; l >= 0; l = t->link[l].next) {
+    if (!sp_streq(v[t->link[l].def].name, nm)) continue;
+    SP_VEC_ENSURE(*out, *cap, *n + 1, 16);
+    (*out)[(*n)++] = t->link[l].def;
+  }
+}
+/* The definitions of nm that a call on class x may be related to, in the program's order */
+static int kna_family(KnaTree *t, const KnaDef *v, int nv, const char *nm, const char *x, int single, int **out, int *cap) {
+  int n = 0, m = 0;
+  if (x ? kna_is_wide(t, x) : single) {
+    for (int k = 0; k < nv; k++) {
+      if (!sp_streq(v[k].name, nm)) continue;
+      SP_VEC_ENSURE(*out, *cap, n + 1, 16);
+      (*out)[n++] = k;
+    }
+    return n;
+  }
+  kna_take(t, t->wide, v, nm, out, &n, cap);
+  if (x) {
+    int id = kna_id(t, x);
+    kna_take(t, t->up[id].below, v, nm, out, &n, cap);
+    for (int i = 1; i < t->up[id].n; i++) {
+      int a = kna_id(t, t->up[id].v[i].name);
+      kna_take(t, t->up[a].at, v, nm, out, &n, cap);
+    }
+  }
+  if (n > 1) qsort(*out, (size_t)n, sizeof **out, cmp_int_asc);
+  for (int i = 0; i < n; i++) if (!i || (*out)[i] != (*out)[i - 1]) (*out)[m++] = (*out)[i];
+  return m;
 }
 static void kna_def(NodeTable *nt, const int *par, const int *at, KnaDef **v, int *nv, int *cap, int node, const char *name) {
   if (!kna_any_name(name) || nt_int(nt, node, "node_bi", 0)) return;
@@ -60047,27 +60167,34 @@ int desugar_kernel_name_ahead(Compiler *c) {
     calls[nc++] = ids[i];
   }
   /* (each call's definitions first: the rewrites below change the parents) */
-  int *pick = sp_xmalloc(sizeof(int) * (size_t)(nc + 1) * (size_t)(nv + 1)), wide = nv && nc && kna_mixes_wide(nt);
+  int *pick = NULL, npick = 0, pickcap = 0, *from = sp_xmalloc(sizeof(int) * (size_t)(nc + 1)), wide = nv && nc && kna_mixes_wide(nt);
+  int *fam = NULL, famcap = 0;
+  KnaTree tree;
+  kna_tree_make(&tree, nt);
+  if (nc) kna_tree_defs(&tree, v, nv);
   for (int i = 0; i < nc; i++) {
-    int later, single, named, *w = pick + (size_t)i * (size_t)(nv + 1), nw = 0;
+    int later, single, named, nw = 0;
     const char *x, *nm = nt_str(nt, calls[i], "name");
     int t = kna_place(nt, par, at, calls[i], &later, &single, &x, &named);
-    w[0] = -1;
+    from[i] = -1;
     if (t < 0 || !named) continue;
     const char *bn, *bs;
     int bm, built = kna_built(nt, par, calls[i], &bn, &bs, &bm), below = tn;
-    for (int k = 0; k < nv; k++) {
-      if (!sp_streq(v[k].name, nm)) continue;
+    int nf = kna_family(&tree, v, nv, nm, x, single, &fam, &famcap);
+    SP_VEC_ENSURE(pick, pickcap, npick + nf + 1, 64);
+    int *w = pick + npick;
+    for (int f = 0; f < nf; f++) {
+      int k = fam[f];
       /* (main and a class have Object's methods and those of a module it may have mixed in, and a class its own
          singleton's and Class's) */
       const char *o = v[k].cls;
       if (v[k].sup && !v[k].own) {
         if (built) { nw = -1; break; }
-        if (x && !single && kna_built_related(nt, &v[k], x) && v[k].built_at < below) below = v[k].built_at;
+        if (x && !single && kna_built_related(&tree, &v[k], x) && v[k].built_at < below) below = v[k].built_at;
         continue;
       }
-      if (v[k].own ? !single || !kna_related(nt, o, x) : single || !x ? o && !is_object_base_name(o) && !(single && (sp_streq(o, "Module") || sp_streq(o, "Class"))) && !(wide && kna_module(nt, o))
-                                 : !kna_related(nt, o, x)) continue;
+      if (v[k].own ? !single || !kna_related(&tree, o, x) : single || !x ? o && !is_object_base_name(o) && !(single && (sp_streq(o, "Module") || sp_streq(o, "Class"))) && !(wide && kna_module(&tree, o))
+                                 : !kna_related(&tree, o, x)) continue;
       /* one made ahead of the call, or with no code of the program's between, answers it as it stands */
       if (v[k].top < 0 || v[k].top < t || (v[k].top == t && (!later || cdef_runs_ahead(nt, par, v[k].node, calls[i]) > 0)) ||
           code[v[k].top + 1] - code[t] == 0) { nw = -1; break; }
@@ -60076,11 +60203,16 @@ int desugar_kernel_name_ahead(Compiler *c) {
     /* (an object of a class built below x has its def from the start: told apart where one of these has run by then) */
     int told = below == tn;
     for (int j = 0; j < nw && !told; j++) told = v[w[j]].top < below;
-    w[nw < 0 || !told ? 0 : nw] = -1;
+    if (nw <= 0 || !told) continue;
+    w[nw] = -1;
+    from[i] = npick;
+    npick += nw + 1;
   }
+  kna_tree_free(&tree);
+  free(fam);
   for (int i = nc - 1; i >= 0; i--) {
-    const int *w = pick + (size_t)i * (size_t)(nv + 1);
-    if (w[0] < 0) continue;
+    if (from[i] < 0) continue;
+    const int *w = pick + from[i];
     int id = calls[i], test = -1;
     if (!kna_name(nt_str(nt, id, "name"))) { nt_node_set_int(nt, id, "kernel_ahead_only", 1); continue; }
     for (int j = 0; w[j] >= 0; j++) {
@@ -60107,7 +60239,7 @@ int desugar_kernel_name_ahead(Compiler *c) {
     ast_split_call(nt, id, test, on, off);
     changed = 1;
   }
-  free(v); free(at); free(code); free(calls); free(pick);
+  free(v); free(at); free(code); free(calls); free(pick); free(from);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
