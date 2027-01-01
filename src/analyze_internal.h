@@ -2006,6 +2006,7 @@ int mark_step_values_use(Compiler *c);
 int an_step_answers_aseq(Compiler *c, int id);
 int desugar_arith_seq_step(Compiler *c);
 int desugar_aseq_own_recv(Compiler *c);
+int aseq_own_name(const char *name);
 int desugar_nil_count_arg(Compiler *c);
 int desugar_defined_method_call(Compiler *c);
 int desugar_defined_sends(Compiler *c);

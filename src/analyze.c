@@ -36132,7 +36132,7 @@ static void lower_builtin_supers(Compiler *c) {
                                  : ((path == BSP_PREPENDED && !(rname && (sp_streq(rname, "Array") || sp_streq(rname, "Hash") || (sp_streq(rname, "String") && !blocks_read_match)))) ||
                                     (path == BSP_OBJECT && !(elems && sp_streq(mn, "sum")) && !object_method_reads_block(mn)));
     lower_super_call(c, id, s, mn, prep_init ? 1 : 0, args, blk, kfn, own_blk_only);
-    c->scopes[st->idx].super_lowered = 1;
+    if (c->scopes[st->idx].super_lowered != 2) c->scopes[st->idx].super_lowered = own_blk_only && blk < 0 ? 2 : 1;
     int m0 = nt->count;
     /* (the call, or for sum, which takes the method's block, each arm of its split on block_given?) */
     for (int n = id; elems && n < m0; n = n == id ? pre : n + 1) {

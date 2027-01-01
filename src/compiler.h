@@ -773,7 +773,8 @@ typedef struct {
   unsigned char super_lowered;  /* a super of the method became the
                                    builtin's own call on self
                                    (lower_builtin_supers): it calls super
-                                   still, where no super node is left */
+                                   still, where no super node is left (2: one
+                                   that hands on no block) */
   unsigned char mixin_plain_late;   /* a plain copy an include or prepend
                                        that may not run made where its
                                        guard could not tell a brought

@@ -129,7 +129,11 @@ void emit_penum_kind_test(Compiler *c, int id, const char *name, Buf *b, int tv)
   /* (and a Range of other ends, where the reopening takes self boxed: the kinds the key maps to it) */
   int own_ends = own_range && g_range_self_boxed;
   if (!own_ends) buf_printf(b, "_t%d.cls_id == SP_BUILTIN_STR_RANGE || ", tv);
-  buf_printf(b, "_t%d.cls_id == SP_BUILTIN_ENUMERATOR", tv);
+  /* (an Enumerator too, where the key maps it to the reopening: an arithmetic sequence has its own each) */
+  if (!poly_enum_reopened(c, id, name)) buf_printf(b, "_t%d.cls_id == SP_BUILTIN_ENUMERATOR", tv);
+  else if (is_each_name(name))
+    buf_printf(b, "(_t%d.cls_id == SP_BUILTIN_ENUMERATOR && ((sp_Enumerator *)_t%d.v.p)->is_aseq)", tv, tv);
+  else buf_puts(b, "0");
   if (!own_ends) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE", tv);
   if (!own_ends || g_range_walk_owned) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_OBJ_RANGE", tv);
   /* an IO walks its lines for Enumerable's names, unless the program's

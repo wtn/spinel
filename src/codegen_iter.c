@@ -4807,6 +4807,21 @@ static int emit_each_split(Compiler *c, int id, int as_value, Buf *b, int indent
     emit_indent(b, indent); buf_puts(b, "}\n");
   }
   free(rb.p); free(ib.p); free(db.p); free(dp.p);
+  /* (no inline arm, as beside a reopened Range#each: the dispatch alone, its value the walk's answer) */
+  if (!ok && wres) {
+    if (g_plan_check) pa_drop(frame);
+    g_enum_walk_res = 0;
+    Buf pre, dv; memset(&pre, 0, sizeof pre); memset(&dv, 0, sizeof dv);
+    Buf *sv_pre = g_pre;
+    g_pre = &pre;
+    emit_each_split_arm(c, id, 0, 1, &dv, indent);
+    g_pre = sv_pre;
+    buf_puts(b, pre.p ? pre.p : "");
+    emit_indent(b, indent);
+    buf_printf(b, "_t%d = %s;\n", wres, dv.p ? dv.p : "sp_box_nil()");
+    free(pre.p); free(dv.p);
+    return 1;
+  }
   if (g_plan_check) {
     if (ok) { pa_resume(frame); pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ENUM_INLINE, -1, TY_UNKNOWN, PC_SAME);
               pa_end(c, frame, cplan_each_split(c, id)); }

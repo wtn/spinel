@@ -17143,27 +17143,40 @@ static int enum_is_aseq(Compiler *c, int recv) {
   return nt_kind(c->nt, r) == NK_CallNode && sp_streq(nt_str(c->nt, r, "name"), "__aseq_step");
 }
 /* `e.size` on a typed Enumerator, where the program's Enumerator has a size -> `__enum#boxed(e).size`: an
-   arithmetic sequence has its own, which a boxed receiver's dispatch tells at run time (aseq_own_name). */
+   arithmetic sequence has its own, which a boxed receiver's dispatch tells at run time (aseq_own_name). A call
+   that only the builtin's method can answer is marked as one. */
 int desugar_aseq_own_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (g_infer_optimistic || comp_core_class(c, CORE_ENUMERATOR) < 0) return 0;
   static const char *const makers[] = { "step", "%", "__aseq_step", NULL };
-  /* (not `step`, which a boxed receiver has no arm for) */
+  /* Enumerator::ArithmeticSequence's own methods, and after them Enumerator's */
   static const char *const own[] = { "==", "===", "begin", "each", "end", "eql?", "exclude_end?", "first", "hash",
-                                     "inspect", "last", "size", NULL };
-  int *calls, n = an_calls_named_any(c, makers, nt->count, &calls), changed = 0;
+                                     "inspect", "last", "size", "step", "+", "each_with_index", "each_with_object",
+                                     "next", "next_values", "peek", "peek_values", "rewind", "with_index",
+                                     "with_object", NULL };
+  int *calls, n = an_calls_named_any(c, makers, nt->count, &calls), changed = 0, aseqs = n > 0;
   free(calls);
-  if (!n) return 0;
   n = an_calls_named_any(c, own, nt->count, &calls);
   for (int i = 0; i < n; i++) {
     int id = calls[i], recv = nt_ref(nt, id, "receiver");
+    const char *name = nt_str(nt, id, "name");
     if (recv < 0 || infer_type(c, recv) != TY_ENUMERATOR) continue;
-    /* (an included module's keeps its own route: a boxed receiver's dispatch puts it behind the builtin) */
     int mi = an_reopen_owner(c, id, CORE_ENUMERATOR);
-    if (mi < 0 || (c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy) ||
-        !cplan_reopen_def_public(c, id, mi, nt_str(nt, id, "name")) || !enum_may_be_aseq(c, recv)) continue;
+    if (mi < 0 || !cplan_reopen_def_public(c, id, mi, name)) continue;
+    /* (a module Enumerator includes stands behind the methods Enumerator has of its own) */
+    int behind = c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy &&
+                 builtin_answers_ahead_of("Enumerator", name, "Enumerable");
+    if (behind || (sp_streq(name, "step") && enum_is_aseq(c, recv))) {
+      nt_mark_builtin_call(nt, id);
+      changed = 1;
+      continue;
+    }
+    /* (nor step, whose by: the boxed dispatch would hand on as a limit) */
+    if (!aseqs || !aseq_own_name(name) || sp_streq(name, "step") || !enum_may_be_aseq(c, recv)) continue;
     /* (nor does it run the program's each on another Enumerator) */
-    if (sp_streq(nt_str(nt, id, "name"), "each") && !enum_is_aseq(c, recv)) continue;
+    if (sp_streq(name, "each") && !enum_is_aseq(c, recv)) continue;
+    /* (a boxed == that a module gives answers true or false) */
+    if (sp_streq(name, "==") && c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy) continue;
     int base = nt->count, box = ast_call(nt, -1, "__enum#boxed", ast_args(nt, &recv, 1));
     if (box < 0) continue;
     nt_node_set_ref(nt, box, "block", -1);

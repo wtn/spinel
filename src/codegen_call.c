@@ -1882,7 +1882,7 @@ int obj_class_unrelated(Compiler *c, int a, int b) {
 
 /* Enumerator::ArithmeticSequence.instance_methods(false): a reopened
    Enumerator's method of one of these names is not an arithmetic sequence's */
-static int aseq_own_name(const char *name) {
+int aseq_own_name(const char *name) {
   static const char *const own[] = {
     "==", "===", "begin", "each", "end", "eql?", "exclude_end?", "first", "hash", "inspect", "last", "size",
     "step", NULL };
@@ -1909,7 +1909,10 @@ static int included_behind_builtin(Compiler *c, int ci, const char *cls, const c
   int mi = call_target(c, -1, ci, name, 0, NULL);
   if (mi < 0 || (!builtin_method_known(cls, name) && !core_method_vis(cls, name, 1, NULL))) return 0;
   const Scope *m = &c->scopes[mi];
-  return !m->is_prepend_copy && (m->is_include_copy || m->class_id != ci);
+  if (m->is_prepend_copy) return 0;
+  if (m->class_id != ci) return 1;
+  /* (Enumerator has most names from Enumerable and Kernel, which a module it includes stands ahead of) */
+  return m->is_include_copy && (!sp_streq(cls, "Enumerator") || builtin_answers_ahead_of(cls, name, "Enumerable"));
 }
 
 /* The arm of nil, true or false: its class, or -1 where the class's own method answers ahead of an included module's. */
@@ -2739,6 +2742,34 @@ static int poly_key_reopen(Compiler *c, int cls, const char *nm) {
   if (idx < 0 || !nm) return idx;
   return call_answers(c, -1, idx, nm, 0, NULL) ? idx : -1;
 }
+/* The class a boxed Enumerator's key names for nm, the program's reopening, or -1 for the builtin's arms. */
+static int poly_key_enumerator(Compiler *c, const char *nm) {
+  int ei = poly_key_reopen(c, CORE_ENUMERATOR, nm);
+  if (ei < 0 || (!g_poly_key_enum && !reopened_ahead_of_calls(c, ei, nm))) return -1;
+  /* (an included module's stands behind the class's own method) */
+  return nm && included_behind_builtin(c, ei, "Enumerator", nm) ? -1 : ei;
+}
+/* Is call id the walk in the builtin definition of with_index, each_with_index or each_with_object, which Enumerator has
+   of its own and which call no each of the program's? */
+static int enum_own_method_walk(Compiler *c, int id) {
+  const Scope *s = id >= 0 ? comp_scope_of(c, id) : NULL;
+  if (!s || !s->name) return 0;
+  const char *n = !strncmp(s->name, "__enumw_", 8) ? s->name + 8 : !strncmp(s->name, "__enum_", 7) ? s->name + 7 : "";
+  return !strncmp(n, "with_index", 10) || !strncmp(n, "each_with_index", 15) || !strncmp(n, "each_with_object", 16);
+}
+/* Does a boxed Enumerator's call id of nm with a block run the program's reopening? (An arithmetic sequence has its own
+   each. One whose super hands on no block leaves the walk to the builtin.) */
+int poly_enum_reopened(Compiler *c, int id, const char *nm) {
+  if (enum_own_method_walk(c, id)) return 0;
+  int svb = g_poly_key_builtin, sve = g_poly_key_enum;
+  g_poly_key_builtin = id >= 0 && cplan_builtin_call(c, id);
+  g_poly_key_enum = id >= 0 && nt_int(c->nt, id, "aseq_box", 0);
+  int ei = nm ? poly_key_enumerator(c, nm) : -1;
+  g_poly_key_builtin = svb;
+  g_poly_key_enum = sve;
+  int mi = ei >= 0 ? call_target(c, id, ei, nm, 0, NULL) : -1;
+  return ei >= 0 && !(mi >= 0 && (c->scopes[mi].super_lowered == 2 || scope_calls_super(c, mi)));
+}
 /* The dispatch key, with a boxed exception of a class that has no method of
    its own for pick_name (when given) re-keyed to the builtin exception
    reopening defining it that is nearest the runtime class up its ancestry,
@@ -2864,11 +2895,9 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
       if (thi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD) ? %d : ", tv, tv, thi); }
       if (fbi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FIBER) ? %d : ", tv, tv, fbi); }
       if (mdi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA) ? %d : ", tv, tv, mdi); }
-      int eni = poly_key_reopen(c, CORE_ENUMERATOR, pick_name), rni = poly_key_reopen(c, CORE_RANDOM, pick_name);
-      if (eni >= 0 && !g_poly_key_enum && !reopened_ahead_of_calls(c, comp_core_class(c, CORE_ENUMERATOR), pick_name)) eni = -1;
+      int eni = poly_key_enumerator(c, pick_name), rni = poly_key_reopen(c, CORE_RANDOM, pick_name);
       if (rni >= 0 && !reopened_ahead_of_calls(c, comp_core_class(c, CORE_RANDOM), pick_name)) rni = -1;
       /* (an included module's stands behind the class's own method) */
-      if (eni >= 0 && pick_name && included_behind_builtin(c, eni, "Enumerator", pick_name)) eni = -1;
       if (rni >= 0 && pick_name && included_behind_builtin(c, rni, "Random", pick_name)) rni = -1;
       /* (an arithmetic sequence is an Enumerator too, and keeps the names
          Enumerator::ArithmeticSequence defines itself) */

@@ -1,0 +1,12 @@
+:range_done
+[:range]
+[:range, :left]
+:enum_done
+[:enum]
+[:enum, :left]
+:enum_done
+[:enum]
+[:enum, :left]
+[6]
+[6]
+[6, :left]
