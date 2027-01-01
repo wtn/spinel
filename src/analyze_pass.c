@@ -26265,6 +26265,29 @@ static int local_only_fresh_hash(Compiler *c, int anode) {
   return saw;
 }
 
+/* An empty `[]` / `{}` argument, positional or keyword, has no type of its own (at), so the unification skips it.
+   With `fill`, and post-convergence only, an empty array literal fills a parameter that no other call site typed, as
+   an (empty) poly array, so the callee's array methods dispatch: never during the fixpoint, where a concrete kind
+   from another call site must win. (A keyword takes no fill: its type would reach a forwarding method's callee a
+   round after the other literal had boxed it, and a class test there folded on the stale Array.) Where another site
+   typed the parameter as the other kind, the two cannot share one slot (the literal still emits as its own kind, and
+   the C assignment is ill-typed): only the boxed one holds both. Answers 1 when it bound the parameter. */
+static int bind_empty_literal_arg(Compiler *c, LocalVar *p, TyKind at, int anode, int fill, int *changed) {
+  if (at != TY_UNKNOWN) return 0;
+  int kind = node_is_empty_container(c, anode) ? an_empty_container_kind(c, anode) : 0;
+  if (!kind && local_only_fresh_hash(c, anode)) kind = 2;
+  if (fill && c->an.final_bind_pass && p->type == TY_UNKNOWN && kind == 1) {
+    slot_rule(c, p, TY_POLY_ARRAY, anode, "an empty `[]` argument and no other call site typing it: the parameter is the untyped array");
+  }
+  else if (kind && !ty_is_untyped(p->type) &&
+           ((kind == 2 && !ty_is_hash(p->type)) || (kind == 1 && !ty_is_array(p->type) && !ty_is_ptr_array(p->type)))) {
+    slot_rule(c, p, TY_POLY, anode, "an empty literal argument of one container kind where another call site passed the other: only the boxed slot holds both");
+  }
+  else return 0;
+  *changed = 1;
+  return 1;
+}
+
 /* Reverse binding: an empty-`{}`-only local passed to a hash parameter is
    that hash container, filled inside the callee through the reference.
    Type the local as the param's hash so it is constructed (sp_<H>Hash_new)
@@ -26870,29 +26893,9 @@ static void bind_pos_plain_arg(Compiler *c, int call_id, Scope *m, LocalVar *p, 
   TyKind at = infer_type(c, anode);
   int boxed_unknown = 0;
   resolve_untyped_pos_arg(c, p, anode, &at, &boxed_unknown);
-  /* Post-convergence backstop only: an empty array-literal arg fills a
-     parameter that no other call site typed, as an (empty) poly array so
-     the callee's array methods dispatch. Never during the fixpoint -- a
-     concrete kind from another call site must win the unification. */
+  if (bind_empty_literal_arg(c, p, at, anode, 1, changed)) return;
   int empty_kind = at == TY_UNKNOWN && node_is_empty_container(c, anode) ? an_empty_container_kind(c, anode) : 0;
   if (at == TY_UNKNOWN && !empty_kind && local_only_fresh_hash(c, anode)) empty_kind = 2;
-  if (c->an.final_bind_pass && p->type == TY_UNKNOWN && empty_kind == 1) {
-    slot_rule(c, p, TY_POLY_ARRAY, anode, "an empty `[]` argument and no other call site typing it: the parameter is the untyped array");
-    *changed = 1;
-    return;
-  }
-  /* An empty `{}` / `[]` literal carries no type of its own, so it is skipped
-     by the unification below. When ANOTHER call site typed the parameter as
-     the other container, though, the two cannot share one slot: the empty
-     literal still emits as its own kind and the C assignment is ill-typed.
-     Widen to poly, which holds either. */
-  if (empty_kind && !ty_is_untyped(p->type) &&
-      ((empty_kind == 2 && !ty_is_hash(p->type)) ||
-       (empty_kind == 1 && !ty_is_array(p->type) && !ty_is_ptr_array(p->type)))) {
-    slot_rule(c, p, TY_POLY, anode, "an empty literal argument of one container kind where another call site passed the other: only the boxed slot holds both");
-    *changed = 1;
-    return;
-  }
   /* An empty `[]` that shares its storage with other sites keeps the poly-array kind the group took before the
      parameter narrowed to an object array. It has no element to say so, and is built at the parameter's kind:
      bound as an array of another kind it widened the parameter, and the next round narrowed it again. */
@@ -27130,6 +27133,7 @@ static void bind_keyword_params(Compiler *c, Scope *m, int kwh, int *changed, in
        as the general one, and widens the caller's where it is built) */
     if (p->push_widened && p->type == TY_POLY_ARRAY && ty_is_array(at)) at = TY_POLY_ARRAY;
     if (p->push_widened && p->type == TY_POLY_POLY_HASH && ty_is_hash(at)) at = TY_POLY_POLY_HASH;
+    if (!p->rbs_seeded && bind_empty_literal_arg(c, p, at, val, 0, changed)) continue;
     int held = param_seed_holds_arg(c, p, val, at);
     if (!held) *changed |= slot_take(c, p, at, val);
     *changed |= bind_empty_hash_arg(c, p->type, val);
