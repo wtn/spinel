@@ -1,0 +1,6 @@
+1
+1
+[:again, Object]
+[:again, String]
+NameError
+"undefined method 'lost' for class 'Object'"

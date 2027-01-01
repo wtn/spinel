@@ -9305,6 +9305,11 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
         return cp;
       }
     }
+    /* (in a block the record places at no one point, main's chain is not known: Object's own, as for a bare call) */
+    if (mi < 0 && mst < 0 && ie_class_of(c, node) == -1) {
+      int oc = comp_core_class(c, CORE_OBJECT);
+      if (oc >= 0 && call_target(c, node, oc, sym, CT_OWN, NULL) >= 0) { k = oc, side = 0; goto found; }
+    }
     if (mi < 0) return cplan_capture_missing(c, node);
     k = c->scopes[mi].class_id, side = k >= 0 && c->scopes[mi].is_cmethod;
     if (k < 0) {

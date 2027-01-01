@@ -22024,6 +22024,10 @@ static void pf_names_free(PfNames *x) {
   sp_strint_free_owned(&x->ix);
 }
 static int pf_local_write_boxed(Compiler *c, int recv);
+/* Class k's own method `name`, or the one an alias of its own (`alias qux foo`) names */
+static int pf_own_method(Compiler *c, int k, const char *name) {
+  return comp_method_in_class(c, k, comp_resolve_alias(c, k, name));
+}
 static void pf_read_call(Compiler *c, PfName *p, const char *name, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return;
@@ -22077,13 +22081,13 @@ static void pf_read_call(Compiler *c, PfName *p, const char *name, int id) {
                     : rt == TY_NIL ? "NilClass"
                     : ty_is_numeric(rt) || rt == TY_RATIONAL || rt == TY_COMPLEX ? "Numeric" : NULL;
     int rci = rcn ? comp_builtin_class_named(c, rcn) : -1;
-    if (rci >= 0 && comp_method_in_class(c, rci, name) >= 0) { p->any = 1; return; }
+    if (rci >= 0 && pf_own_method(c, rci, name) >= 0) { p->any = 1; return; }
     /* ...and on an instance of the program's subclass of one, which
        calls the reopening's method the same way (emit_arysub_call):
        `class Inq < Array` with Array#extract! named a function that
        was never emitted, with a block or without one */
     int sro = ty_is_object(rt) ? comp_arysub_reopen(c, ty_object_class(rt)) : -1;
-    if (sro >= 0 && comp_method_in_class(c, sro, name) >= 0) { p->any = 1; return; }
+    if (sro >= 0 && pf_own_method(c, sro, name) >= 0) { p->any = 1; return; }
     /* a receiver not typed yet (an ivar an empty literal seeds, `@arr =
        []`) may settle as one of them: the clone is made, a static
        function the C compiler drops when nothing calls it (#10719) */
@@ -22091,7 +22095,7 @@ static void pf_read_call(Compiler *c, PfName *p, const char *name, int id) {
       static const char *const reopens[] = { "Array", "Hash", "Numeric", "String", "NilClass" };
       for (int q = 0; q < 5; q++) {
         int qci = comp_builtin_class_named(c, reopens[q]);
-        if (qci >= 0 && comp_method_in_class(c, qci, name) >= 0) { p->any = 1; return; }
+        if (qci >= 0 && pf_own_method(c, qci, name) >= 0) { p->any = 1; return; }
       }
     }
     /* The runtime handle can select any matching IO-family method. */
@@ -22101,18 +22105,18 @@ static void pf_read_call(Compiler *c, PfName *p, const char *name, int id) {
        reaches it: core_reopen_calls_proc_form) */
     int own = core_of_type(rt);
     int oci = own >= 0 && core_reopen_calls_proc_form(own) ? comp_core_class(c, own) : -1;
-    if (oci >= 0 && comp_method_in_class(c, oci, name) >= 0) { p->any = 1; return; }
+    if (oci >= 0 && pf_own_method(c, oci, name) >= 0) { p->any = 1; return; }
     /* and a TrueClass's or FalseClass's, on true or false */
     if (rt == TY_BOOL) {
       int tci = comp_core_class(c, CORE_TRUECLASS), fci = comp_core_class(c, CORE_FALSECLASS);
-      if ((tci >= 0 && comp_method_in_class(c, tci, name) >= 0) ||
-          (fci >= 0 && comp_method_in_class(c, fci, name) >= 0)) { p->any = 1; return; }
+      if ((tci >= 0 && pf_own_method(c, tci, name) >= 0) ||
+          (fci >= 0 && pf_own_method(c, fci, name) >= 0)) { p->any = 1; return; }
     }
     /* and an Object reopening's, on a builtin receiver, with a block or
        without one: the Object fallback reaches it the same way */
     int obj = comp_core_class(c, CORE_OBJECT);
     if (obj >= 0 && rt != TY_UNKNOWN && !ty_is_object(rt) && root_receiver_class(rt)) {
-      if (comp_method_in_class(c, obj, name) >= 0) { p->any = 1; return; }
+      if (pf_own_method(c, obj, name) >= 0) { p->any = 1; return; }
       p->boxable = 1;
     }
   }
@@ -22137,7 +22141,7 @@ static void pf_read_call(Compiler *c, PfName *p, const char *name, int id) {
     int obj = comp_core_class(c, CORE_OBJECT);
     if (obj >= 0 && ty_is_object(rt) && ty_object_class(rt) != obj &&
         comp_method_in_chain(c, ty_object_class(rt), name, NULL) < 0 &&
-        comp_method_in_class(c, obj, name) >= 0) p->any = 1;
+        pf_own_method(c, obj, name) >= 0) p->any = 1;
   }
 }
 /* Does a call of `name` want the clone of asker's method? */
@@ -22167,7 +22171,7 @@ static int pf_calls_want(Compiler *c, const char *name, const Scope *asker) {
   int obj = comp_core_class(c, CORE_OBJECT), mi = (int)(asker - c->scopes);
   if (p->boxable && asker->shadow == SHADOW_INC && ac == obj) return 1;
   if (mi < p->nhit && p->hit[mi]) return 1;
-  if (p->obj_miss && obj >= 0 && ac == obj && comp_method_in_class(c, obj, name) == mi) return 1;
+  if (p->obj_miss && obj >= 0 && ac == obj && pf_own_method(c, obj, name) == mi) return 1;
   return 0;
 }
 
@@ -22318,8 +22322,9 @@ static int pf_alias_wanted(Compiler *c, const Scope *src) {
     if (k != src->class_id && !is_descendant(c, k, src->class_id)) continue;
     const ClassInfo *cls = &c->classes[k];
     for (int i = 0; i < cls->naliases; i++)
-      if (cls->alias_old[i] && cls->alias_new[i] && sp_streq(cls->alias_old[i], src->name) &&
-          !(cls->alias_sg && cls->alias_sg[i]) == !src->is_cmethod &&
+      if (cls->alias_old[i] && cls->alias_new[i] && !(cls->alias_sg && cls->alias_sg[i]) == !src->is_cmethod &&
+          (sp_streq(cls->alias_old[i], src->name) ||
+           sp_streq(src->is_cmethod ? comp_resolve_cm_alias_at(c, k, cls->alias_new[i], NULL) : comp_resolve_alias(c, k, cls->alias_new[i]), src->name)) &&
           (pf_wanted(c, cls->alias_new[i], src) || (!src->is_cmethod && name_is_implicit_conv(cls->alias_new[i])))) return 1;
   }
   return 0;
@@ -35676,6 +35681,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_iter_block_vis_words", desugar_iter_block_vis_words(c));  /* class C; 1.times { private :m } -> a flag, then `private :m if flag` */
   AN_STEP_V("desugar_kernel_reopen", desugar_kernel_reopen(c));              /* module Kernel; def m -> a top-level def m */
   AN_STEP_V("desugar_top_public_object", desugar_top_public_object(c));      /* public self-reading / subclass-widened top-level def -> Object */
+  AN_STEP_V("desugar_top_alias_of_object", desugar_top_alias_of_object(c));  /* class Object; def m ... alias n m at the top level -> class Object; alias n m; end */
   AN_STEP_V("desugar_object_new_block_ivars", desugar_object_new_block_ivars(c));   /* o = Object.new; o.instance_eval { @x } -> its table's @x */
   AN_STEP_V("desugar_ffi_library_functions", desugar_ffi_library_functions(c));   /* attach_function :f -> def self.f (the ffi gem) */
   AN_STEP_V("desugar_native_func_defs", desugar_native_func_defs(c));          /* native_func :f -> def self.f = Mod.f (a module value finds it) */

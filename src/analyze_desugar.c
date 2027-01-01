@@ -1990,7 +1990,10 @@ static int bare_object_reopen_takes_self(Compiler *c, int id, const char *nm, in
   if (body >= 0 && cbody_class_side_answers(c, id, body, nm)) return 0;
   /* (main's own `def self.m`: self is main) */
   if (sc && sc->is_cmethod && (cls < 0 || cls == c->toplevel_class)) cls = -1;
-  else if (sc && sc->is_cmethod) return 0;
+  /* (a class method finds Object's own methods itself, and not an alias of one) */
+  else if (sc && sc->is_cmethod)
+    return call_target(c, id, obj, nm, CT_OWN, NULL) < 0 && !root_guard_marked(c, nm) && !cbody_class_side_answers(c, id, cls, nm) &&
+           call_target(c, id, -1, nm, CT_TOP, NULL) < 0;
   if (root_guard_marked(c, nm)) {
     int q = ie_literal_block_call(c, id);
     if (q >= 0) {
@@ -2029,6 +2032,16 @@ static int bare_object_reopen_takes_self(Compiler *c, int id, const char *nm, in
   }
   return 1;
 }
+static int class_alias_answers(Compiler *c, int id, int k, const char *nm);
+/* Does an alias in Object answer call id of nm, of a method of Object's own? (An included module's, or a dispatcher over
+   the copies of one, has its super below, which a call on self leaves out.) */
+static int object_alias_answers(Compiler *c, int id, int obj, const char *nm) {
+  if (!class_alias_answers(c, id, obj, nm)) return 0;
+  int mi = call_target(c, id, obj, comp_resolve_alias(c, obj, nm), CT_OWN, NULL);
+  int def = mi >= 0 ? c->scopes[mi].def_node : -1;
+  return def >= 0 && !c->scopes[mi].is_include_copy && !nt_pass_flag(c->nt, def, NT_PF_COND_DISPATCH) &&
+         !nt_pass_flag(c->nt, def, NT_PF_COND_LONE_DISP);
+}
 /* A method the program adds to Object (`class Object; def helper ...`) is
    every object's, so a receiverless `helper` in another class's instance
    method is `self.helper` (#5779). A class's chain stops short of Object, so
@@ -2048,7 +2061,7 @@ int desugar_bare_object_reopen_calls(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (nt_ref(nt, id, "receiver") >= 0 || id >= c->node_cap || nt_int(nt, id, "defined_bare", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || call_target(c, id, obj, nm, CT_OWN, NULL) < 0) continue;
+    if (!nm || (call_target(c, id, obj, nm, CT_OWN, NULL) < 0 && !object_alias_answers(c, id, obj, nm))) continue;
     if (!bare_object_reopen_takes_self(c, id, nm, obj)) continue;
     int sn = nt_new_node(nt, "SelfNode");
     if (sn < 0) continue;
@@ -4188,6 +4201,25 @@ static int kr_inner_word(const NodeTable *nt, int n, const char **names, int nn,
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (kr_inner_word(nt, _ch, names, nn, 0)) return 1; }
   return 0;
 }
+/* The new (old: the earlier) name of body statement n, an `alias b a` or an `alias_method :b, :a`, else NULL */
+static const char *kr_alias_name(const NodeTable *nt, int n, int old) {
+  if (nt_kind(nt, n) == NK_AliasMethodNode) return an_literal_name(nt, nt_ref(nt, n, old ? "old_name" : "new_name"));
+  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "receiver") >= 0 || !nt_str_is(nt, n, "name", "alias_method")) return NULL;
+  int an = 0; const int *av = nt_call_args(nt, n, &an);
+  return an == 2 ? an_literal_name(nt, av[old]) : NULL;
+}
+/* Is body statement n an alias of one of the reopening's defs, or of an alias among the nobj statements of its copy in
+   Object? The copy takes the alias too. */
+static int kr_alias_of_def(const NodeTable *nt, int n, const char **names, int nn, const int *objd, int nobj) {
+  const char *old = kr_alias_name(nt, n, 1);
+  if (!old || !kr_alias_name(nt, n, 0)) return 0;
+  for (int j = 0; j < nn; j++) if (sp_streq(names[j], old)) return 1;
+  for (int j = 0; j < nobj; j++) {
+    const char *nw = kr_alias_name(nt, objd[j], 0);
+    if (nw && sp_streq(nw, old)) return 1;
+  }
+  return 0;
+}
 static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const char **names, unsigned char *priv, int *nn) {
   if (top < 0) return 0;
   int tn = 0; const int *tb0 = nt_arr(nt, top, "body", &tn);
@@ -4286,6 +4318,10 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
           nt_node_set_int(nt, cl, "kernel_word_copy", 1);
           objd[nobj++] = cl;
         }
+      }
+      if (objd && kr_alias_of_def(nt, d, names, *nn, objd, nobj)) {
+        int cl = nt_clone_subtree(nt, d);
+        if (cl >= 0) objd[nobj++] = cl;
       }
       if (!marker) kr_object_arms(nt, d, names, priv, nn, sect, 1), rest[nrest++] = d;
       /* (its copy in Object's reopening is the word now: left a word in no body, this one would be a change to the
@@ -4960,6 +4996,158 @@ int desugar_kernel_reopen(Compiler *c) {
   }
   comp_grow_node_arrays(c);
   return 1;
+}
+
+/* The names that methods and aliases outside each class and module body make (also under a condition, in a method), each with
+   how many aliases of it there are. */
+typedef struct { ANameHash def, alias; int *nalias, cap; } TopNames;
+static void top_names_below(const NodeTable *nt, int n, TopNames *t) {
+  if (n < 0 || nt_is_module_body_kind(nt_kind(nt, n))) return;
+  if (nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") >= 0 && nt_ref(nt, n, "block") >= 0 &&
+      (nt_str_is(nt, n, "name", "class_eval") || nt_str_is(nt, n, "name", "class_exec"))) return;
+  const char *dn = nt_kind(nt, n) == NK_DefNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
+  if (dn && !anh_has(&t->def, dn)) anh_add(&t->def, dn);
+  if (nt_kind(nt, n) == NK_AliasMethodNode) {
+    const char *nw = kr_alias_name(nt, n, 0);
+    if (!nw) return;
+    int at = anh_find(&t->alias, nw);
+    if (at < 0) {
+      anh_add(&t->alias, nw);
+      at = anh_find(&t->alias, nw);
+      SP_VEC_ENSURE(t->nalias, t->cap, at + 1, 16);
+      t->nalias[at] = 0;
+    }
+    t->nalias[at]++;
+    return;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) top_names_below(nt, _ch, t); }
+}
+static int top_names_has(const TopNames *t, const char *name) {
+  int at = anh_find(&t->alias, name);
+  return anh_has(&t->def, name) || (at >= 0 && t->nalias[at] > 0);
+}
+/* The statement or class body that a statement n of a top level runs for Object (`class Object`, `Object.class_eval do`), else -1 */
+static int object_reopen_body(const NodeTable *nt, int n) {
+  int cp = nt_kind(nt, n) == NK_ClassNode ? nt_ref(nt, n, "constant_path") : -1, blk = -1;
+  if (nt_kind(nt, n) == NK_CallNode && (nt_str_is(nt, n, "name", "class_eval") || nt_str_is(nt, n, "name", "class_exec")))
+    cp = nt_ref(nt, n, "receiver"), blk = nt_ref(nt, n, "block");
+  if (cp < 0 || !nt_is_const_ref_kind(nt_kind(nt, cp)) || !nt_str_is(nt, cp, "name", "Object")) return -1;
+  return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : nt_kind(nt, n) == NK_ClassNode ? nt_ref(nt, n, "body") : -1;
+}
+/* The name that body statement n gives a method by a def or an alias, else NULL */
+static const char *body_statement_makes(const NodeTable *nt, int n) {
+  int wd = kr_worded_def(nt, n), d = wd >= 0 ? wd : n;
+  return nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : kr_alias_name(nt, n, 0);
+}
+/* The methods Object may have lost by now: the names a removal below n takes (`remove_method :m`, `undef m`), *any for one
+   whose name is not written out. A removal in the body of another class is that class's. `times`: the removals of it so far. */
+typedef struct { ANameHash at; struct { int gone, times; } *m; int cap, any; } GoneNames;
+static void gone_mark(GoneNames *g, const char *name, int gone) {
+  if (!name) { g->any |= gone; return; }
+  int at = anh_find(&g->at, name);
+  if (at < 0) {
+    if (!gone) return;
+    anh_add(&g->at, name);
+    at = anh_find(&g->at, name);
+    SP_VEC_ENSURE(g->m, g->cap, at + 1, 16);
+    g->m[at].times = 0;
+  }
+  g->m[at].gone = gone;
+  g->m[at].times += gone;
+}
+static void gone_below(const NodeTable *nt, int n, GoneNames *g) {
+  if (n < 0 || nt_is_module_body_kind(nt_kind(nt, n))) return;
+  int un = 0; const int *uv = nt_kind(nt, n) == NK_UndefNode ? nt_arr(nt, n, "names", &un) : NULL;
+  for (int i = 0; i < un; i++) gone_mark(g, an_literal_name(nt, uv[i]), 1);
+  if (nt_kind(nt, n) == NK_CallNode) {
+    int an = 0, from = 0; const int *av = nt_call_args(nt, n, &an);
+    const char *nm = nt_str(nt, n, "name");
+    if (nm && an > 0 && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) nm = an_literal_name(nt, av[0]), from = 1;
+    if (nm && (sp_streq(nm, "remove_method") || sp_streq(nm, "undef_method")))
+      for (int i = from; i < an; i++) gone_mark(g, an_literal_name(nt, av[i]), 1);
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) gone_below(nt, _ch, g); }
+}
+static int gone_times(const GoneNames *g, const char *name) { int at = anh_find(&g->at, name); return at < 0 ? 0 : g->m[at].times; }
+static void gone_through(const NodeTable *nt, int n, GoneNames *g) {
+  int body = object_reopen_body(nt, n), bn = 0;
+  if (body < 0) { gone_below(nt, n, g); return; }
+  const int *bb = nt_arr(nt, body, "body", &bn);
+  for (int i = 0; i < bn; i++) {
+    const char *nm = body_statement_makes(nt, bb[i]);
+    if (nm) gone_mark(g, nm, 0); else gone_below(nt, bb[i], g);
+  }
+}
+/* The names of the methods and aliases that statements `st` make: a top level's own, or those of its reopenings of
+   Object (`class Object`, `Object.class_eval do`). An alias there of a top-level def, or of such an alias, goes to
+   `top` instead. */
+static void object_body_names(const NodeTable *nt, int st, int of_object, const TopNames *t, ANameHash *out, ANameHash *top) {
+  int bn = 0; const int *bb = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    int n = bb[i];
+    if (of_object) { object_body_names(nt, object_reopen_body(nt, n), 0, t, out, top); continue; }
+    const char *nm = body_statement_makes(nt, n), *old = nm ? kr_alias_name(nt, n, 1) : NULL;
+    ANameHash *to = old && !anh_has(out, old) && (anh_has(top, old) || top_names_has(t, old)) ? top : out;
+    if (nm && !anh_has(to, nm)) anh_add(to, nm);
+  }
+}
+/* `alias n m` at the top level, where m is a method the program gives Object in a reopening and no top-level def: main's
+   alias is Object's in Ruby, and main's table has no m. It goes into a reopening of Object where it stands, so that a
+   later def of m, a removal and the order of running are those of Object's own alias. Where m may be removed by then, or
+   is later on and a send names n, the alias stays the top level's. */
+int desugar_top_alias_of_object(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  ANameHash obj, top; memset(&obj, 0, sizeof obj); memset(&top, 0, sizeof top);
+  int changed = 0, any = 0, nr = nt_nroots(nt);
+  for (int r = 0; r < nr && !any; r++) {
+    int bn = 0; const int *bb = nt_arr(nt, nt_ref(nt, nt_root(nt, r), "statements"), "body", &bn);
+    for (int i = 0; i < bn && !any; i++) any = nt_kind(nt, bb[i]) == NK_AliasMethodNode;
+  }
+  if (!any) return 0;
+  TopNames t; memset(&t, 0, sizeof t);
+  GoneNames g, all; memset(&g, 0, sizeof g); memset(&all, 0, sizeof all);
+  for (int r = 0; r < nr; r++) {
+    int st = nt_ref(nt, nt_root(nt, r), "statements"), bn = 0;
+    const int *bb = nt_arr(nt, st, "body", &bn);
+    top_names_below(nt, st, &t);
+    for (int i = 0; i < bn; i++) gone_through(nt, bb[i], &all);
+  }
+  ANameHash sent; memset(&sent, 0, sizeof sent);
+  if (all.at.n > 0) NT_FOREACH_KIND(nt, NK_CallNode, sc) {
+    const char *by = nt_str(nt, sc, "name");
+    int an = 0; const int *av = nt_call_args(nt, sc, &an);
+    const char *nm = by && an > 0 && (sp_streq(by, "send") || sp_streq(by, "__send__") || sp_streq(by, "public_send")) ? an_literal_name(nt, av[0]) : NULL;
+    if (nm && !anh_has(&sent, nm)) anh_add(&sent, nm);
+  }
+  for (int r = 0; r < nr; r++) object_body_names(nt, nt_ref(nt, nt_root(nt, r), "statements"), 1, &t, &obj, &top);
+  for (int r = 0; r < nr; r++) {
+    int st = nt_ref(nt, nt_root(nt, r), "statements"), bn = 0;
+    nt_arr(nt, st, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      int n = nt_arr(nt, st, "body", &bn)[i];
+      const char *od = nt_kind(nt, n) == NK_AliasMethodNode ? kr_alias_name(nt, n, 1) : NULL, *nw = od ? kr_alias_name(nt, n, 0) : NULL;
+      if (!nw) { gone_through(nt, n, &g); continue; }
+      int ga = anh_find(&g.at, od);
+      if (!anh_has(&obj, od) || anh_has(&top, od) || top_names_has(&t, od) || anh_has(&t.def, nw) || g.any || (ga >= 0 && g.m[ga].gone) ||
+          (gone_times(&all, od) > gone_times(&g, od) && anh_has(&sent, nw))) continue;
+      int cl = fwd_new_node_like(nt, n, "ClassNode"), cp = fwd_new_node_like(nt, n, "ConstantReadNode"), body = fwd_new_node_like(nt, n, "StatementsNode");
+      nt_node_set_str(nt, cp, "name", core_class_name(CORE_OBJECT));
+      nt_node_set_ref(nt, cl, "constant_path", cp);
+      nt_node_set_arr(nt, body, "body", &n, 1);
+      nt_node_set_ref(nt, cl, "body", body);
+      nt_arr_replace(nt, st, "body", i, cl);
+      if (!anh_has(&obj, nw)) anh_add(&obj, nw);
+      t.nalias[anh_find(&t.alias, nw)]--;
+      gone_mark(&g, nw, 0);
+      changed = 1;
+    }
+  }
+  anh_free(&obj); anh_free(&top);
+  anh_free(&t.def); anh_free(&t.alias); free(t.nalias);
+  anh_free(&g.at); free(g.m);
+  anh_free(&all.at); free(all.m); anh_free(&sent);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
 }
 
 /* ---- public self-reading & subclass-widened top-level defs on Object ----
@@ -8669,6 +8857,7 @@ static int reopen_kernel_name(const char *nm) {
     "require", "require_relative", "loop", "lambda", "proc", "block_given?",
     "rand", "srand", "sleep", "exit", "exit!", "abort", "at_exit", "catch", "throw",
     "binding", "caller", "gets", "open", "system", "exec", "fork", "spawn",
+    "caller_locations", "local_variables", "__method__", "__callee__", "__dir__",
     "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex", NULL };
   return str_in(nm, set);
 }
