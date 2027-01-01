@@ -1112,6 +1112,30 @@ static int accessor_declaration_class(Compiler *c, int mi) {
   int node = mi >= 0 ? c->scopes[mi].accessor_of - 1 : -1;
   return node >= 0 ? c->node_cbody[node] : -1;
 }
+/* The name of m where it is a def of Object's, a top-level one, and the only method of the name there, with no alias:
+   the wrapper a capture on a boxed value takes (`K.method(:m)` of a top-level m) reaches the same one. NULL elsewhere */
+static const char *object_def_lone(Compiler *c, const Scope *m) {
+  int obj = comp_core_class(c, CORE_OBJECT);
+  const char *nm = m->name ? tpo_shown_name(m->name) : NULL;
+  if (!nm || m->is_cmethod || m->alias_of || m->def_node < 0 || (m->class_id >= 0 && m->class_id != obj) ||
+      nt_kind(c->nt, m->def_node) != NK_DefNode || nt_ref(c->nt, m->def_node, "receiver") >= 0 || !an_name_unaliased(c, nm)) return NULL;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *o = &c->scopes[s];
+    if (o != m && !o->is_cmethod && o->name && o->def_node >= 0 && (o->class_id < 0 || o->class_id == obj) &&
+        (sp_streq(tpo_shown_name(o->name), nm) || (o->alias_of && o->def_node == m->def_node)) && !nt_str(c->nt, o->def_node, "bam_sym")) return NULL;
+  }
+  return nm;
+}
+/* The class a Method of a top-level def captured on self by call id names as its receiver's, `K(Object)#m`: the one
+   class whose instances run the method around it; -1 where that is not one class */
+static int capture_self_class(Compiler *c, int id, int recv, int mi) {
+  const Scope *in = comp_scope_of(c, id);
+  int k = in && !in->is_cmethod ? in->class_id : -1;
+  if (k < 0 || (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) || ie_class_of(c, id) != -1 || !object_def_lone(c, &c->scopes[mi]) ||
+      comp_class_is_module(c, &c->classes[k]) || is_builtin_reopen(c->classes[k].name) || is_object_root(c->classes[k].name) ||
+      class_has_subclass(c, k)) return -1;
+  return k;
+}
 /* A wrapper's address identifies its declaration, which determines
    source_location. Repeated accessors for the same slot instead compare
    by defining class and original reader or writer name, just as builtin
@@ -1139,6 +1163,8 @@ static const char *method_wrapper_ident(Compiler *c, int mn, int mi, int unbound
   }
   /* (Class#new on a class of the program, bam_class_new's wrapper: one method, whichever class's Method it is) */
   if (bam_ctor_class(c, mi) >= 0) { snprintf(buf, n, "Class#new"); return buf; }
+  const char *top = !sym && m ? object_def_lone(c, m) : NULL;
+  if (top && (size_t)snprintf(buf, n, "Object#%s", top) < n) return buf;
   if (!sym || cplan_method_owner(c, mn, mi, unbound, &(int){0}, &bn) >= 0 || !bn) return NULL;
   snprintf(buf, n, "%s#%s", bn, builtin_method_canonical(bn, sym));
   return buf;
@@ -5771,7 +5797,8 @@ static void emit_method_capture(Compiler *c, int id, Buf *b, const NodeTable *nt
   emit_method_arity_arg(c, id, nt, mi, sym, disp, st.tbr, bop_is_adapter, priv, b);
   if (mi >= 0) {
     buf_puts(b, ", ");
-    emit_method_desc_args(c, id, mi, from, bal ? baldesc : disp, (MethodDescArgs){ .recv = st.tbr, .desc = st.desc }, b);
+    int self_cls_id = capture_self_class(c, id, recv, mi);
+    emit_method_desc_args(c, id, mi, self_cls_id >= 0 ? self_cls_id : from, bal ? baldesc : disp, (MethodDescArgs){ .recv = st.tbr, .desc = st.desc }, b);
   } else if (bop) {
     const char *aown = builtin_method_owner("Array", sym);
     buf_puts(b, ", NULL, NULL, ");
