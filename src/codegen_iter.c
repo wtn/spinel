@@ -3526,14 +3526,19 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
    ... else <raise>`, the builtin emission of a boxed receiver)? Then the
    builtin surface declined the call, or the arm rebuilt a dispatch of its
    own; the raise only a receiver of no kind with the method reaches is
-   the builtin's answer, as CRuby's. */
-static int builtin_arm_raises_name(const char *text, const char *name) {
+   the builtin's answer, as CRuby's. So is the `default:` of such a dispatch
+   where the program gives a builtin class the method (`reopened`): the
+   dispatch has that class's arm. */
+static int builtin_arm_raises_name(const char *text, const char *name, int reopened) {
   char rtok[300];
   snprintf(rtok, sizeof rtok, "sp_raise_nomethod(sp_nomethod_msg(\"%s\"", name);
-  static const char tail[] = "else ";
-  for (const char *p = strstr(text, rtok); p; p = strstr(p + 1, rtok))
-    if ((size_t)(p - text) < sizeof tail - 1 || strncmp(p - (sizeof tail - 1), tail, sizeof tail - 1) != 0)
-      return 1;
+  static const char tail[] = "else ", dflt[] = "default: ";
+  for (const char *p = strstr(text, rtok); p; p = strstr(p + 1, rtok)) {
+    size_t at = (size_t)(p - text);
+    if (at >= sizeof tail - 1 && !strncmp(p - (sizeof tail - 1), tail, sizeof tail - 1)) continue;
+    if (reopened && at >= sizeof dflt - 1 && !strncmp(p - (sizeof dflt - 1), dflt, sizeof dflt - 1)) continue;
+    return 1;
+  }
   /* a declining emitter that names the method another way */
   char ntok[300];
   snprintf(ntok, sizeof ntok, "sp_nomethod_msg(\"%s\"", name);
@@ -3542,6 +3547,21 @@ static int builtin_arm_raises_name(const char *text, const char *name) {
         strncmp(p - strlen("sp_raise_nomethod("), "sp_raise_nomethod(", strlen("sp_raise_nomethod(")) != 0)
       return 1;
   return 0;
+}
+
+/* Does a builtin class the program reopens, Object aside, answer call id by a method of the program? Not where the call
+   may run ahead of the method's def and no version entry, which raises then, stands in for it. */
+static int reopened_builtin_has(Compiler *c, int id, const char *name) {
+  int has = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *cn = c->classes[k].name;
+    if (!is_builtin_reopen(cn) || sp_streq(cn, "Object") || sp_streq(cn, "BasicObject")) continue;
+    int mi = cplan_method_target(c, id, k, name, 0, NULL);
+    if (mi < 0) continue;
+    if (c->scopes[mi].entry == ENTRY_NONE && elab_scope_late(c, name, mi)) return 0;
+    has = 1;
+  }
+  return has;
 }
 
 static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int indent, int result) {
@@ -3807,7 +3827,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
       else emit_stmt(c, id, ab, indent + 1);
     }
     else ok = 0;
-    int keep = ok && ab->p && !gap && !builtin_arm_raises_name(ab->p, name);
+    int keep = ok && ab->p && !gap && !builtin_arm_raises_name(ab->p, name, reopened_builtin_has(c, id, name));
     emit_state_release(c, sv_state, !keep);
     memcpy(g_unsup.recover, sv_jb, sizeof(jmp_buf));
     g_conv.hold = sv_hold; g_cg.fn.open_defaults = sv_open_defaults;
