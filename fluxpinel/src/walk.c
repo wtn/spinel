@@ -3363,6 +3363,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     if (fx_load_call(n, f->self, 1, name, argc, argv, &out)) return out;
   }
   if (f->self.tag == SP_TAG_CLASS && fx_class_core(NULL, f->self, name, argc, argv, blk, &out)) return out;
+  if (blk && fx_hook_no_block(name)) blk = NULL;
   /* The default Class and Module hooks return nil, including with a block. */
   if (sk && argc == 1 && (fx_class_hook_name(sk, name) || !strcmp(name, "singleton_method_added")))
     return sp_box_nil();
@@ -3615,7 +3616,7 @@ static int fx_fill_wants_top(const pm_def_node_t *d) {
     for (int j = i; j + 1 < fx_nfills; j++) fx_fills[j] = fx_fills[j + 1];
     fx_nfills--;
   }
-  if (state && copy) fx_remove_method(L.object, 0, fx_sym(d->name));
+  if (state && copy) fx_remove_entry(L.object, 0, fx_sym(d->name));
   fx_fill_note(L.object, d, state ? 'g' : 'i');
   return !state;
 }
