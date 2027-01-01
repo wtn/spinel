@@ -1,0 +1,24 @@
+5
+nil
+false
+false
+false
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+true
+[:yes]
+[:nil, :nil]
+[:true, :true]
+[:false, :false]
+[:true, :true]
+[:other, :other]
+[:nil, :nil]
+[:other, :other]
