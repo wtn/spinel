@@ -7184,7 +7184,7 @@ static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int res_oint, 
   }
   Buf le; memset(&le, 0, sizeof le);
   int saved_gi = g_indent; g_indent = indent;
-  if (rt == TY_POLY && lr.kind != RK_BOXED) emit_boxed(c, last, &le);
+  if ((rt == TY_POLY && lr.kind != RK_BOXED) || (rt == TY_NIL && lt == TY_POLY)) emit_boxed(c, last, &le);
   else if (res_o) emit_oint_expr(c, last, rt, &le);
   else if (lt == TY_POLY && rt != TY_POLY) {
     Buf boxed = {0};
