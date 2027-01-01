@@ -14,5 +14,30 @@ no error
 no error
 NoMethodError
 NoMethodError
+no error
 NoMethodError
 NoMethodError
+NoMethodError
+NoMethodError
+[1, 2]
+NoMethodError
+NoMethodError
+[["a", "b"], ["c"]]
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+[1, 4]
+[1, 2]
+[1]
+[1, 4]
