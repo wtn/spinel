@@ -171,6 +171,14 @@ static const char *fx_embed_text(const char *path) {
   return bytes ? sp_str_from_bytes(bytes, len) : NULL;
 }
 
+/* The encoding "BOM|UTF-8" of a whole read: the text with no byte order mark */
+enum { FX_READ_BOM = 2 };
+static int fx_bom_name(const char *e) { return !strncasecmp(e, "BOM|UTF-8", 9) && (!e[9] || e[9] == ':'); }
+static const char *fx_bom_skipped(const char *s) {
+  const size_t n = sp_str_byte_len(s);
+  return n >= 3 && !memcmp(s, "\xef\xbb\xbf", 3) ? sp_str_from_bytes(s + 3, n - 3) : s;
+}
+
 /* The lines of a file in the binary, for File.readlines and File.foreach:
    NULL for a path that fx_embed_text does not answer. sep and limit are
    the arguments after the path, as sp_io_line_args converts them: a NULL
@@ -185,6 +193,7 @@ static sp_StrArray *fx_embed_lines(const char *path, const char *sep, sp_int lim
   const char *text = fx_embed_text(path);
   if (!text) return NULL;
   SP_GC_ROOT_STR(text);
+  if (bin == FX_READ_BOM) { bin = 0; text = fx_bom_skipped(text); }
   if (limit) fx_gap(sp_sprintf("File.%s with a limit, on a file in the binary", name));
   sp_StrArray *lines = sp_StrArray_new();
   SP_GC_ROOT(lines);
@@ -204,6 +213,8 @@ static sp_StrArray *fx_embed_lines(const char *path, const char *sep, sp_int lim
 
 /* File.read(path[, length[, offset]]): a nil length reads to the end. */
 static sp_RbVal fx_file_read(int bin, int argc, sp_RbVal *argv) {
+  const int bom = bin == FX_READ_BOM;
+  if (bom) bin = 0;
   const char *path = fx_path_arg(argv[0]);
   SP_GC_ROOT_STR(path);
   const char *s;
@@ -221,6 +232,11 @@ static sp_RbVal fx_file_read(int bin, int argc, sp_RbVal *argv) {
     if (!n.nil && n.v > 0 && rest == 0) return sp_box_nil();
     s = sp_str_from_bytes(bytes + at, !n.nil && (size_t)n.v < rest ? (size_t)n.v : rest);
     if (!n.nil) sp_str_mark_binary((char *)s);
+    else if (bom && !off) s = fx_bom_skipped(s);
+  } else if (bom) {
+    sp_oint n = argc >= 2 ? sp_poly_arg_perm(argv[1]) : sp_oint_nil();
+    sp_oint at = argc == 3 ? sp_poly_arg_perm(argv[2]) : sp_oint_nil();
+    FX_UNLOCKED_ROOT(s = sp_file_read_bom(path, n, at), SP_GC_ROOT_STR(s));
   } else if (argc == 1) {
     FX_UNLOCKED_ROOT(s = sp_file_read(path), SP_GC_ROOT_STR(s));   /* an open of a FIFO waits */
   } else {
@@ -272,7 +288,8 @@ static long long fx_file_size_of(sp_RbVal v) {
 }
 
 /* 1 when the keywords of File.read or File.readlines ask for binary text:
-   a mode with b, binmode, or a BINARY encoding */
+   a mode with b, binmode, or a BINARY encoding; FX_READ_BOM for the encoding
+   "BOM|UTF-8", which skips a byte order mark */
 static int fx_read_kwargs_bin(sp_RbVal kwargs) {
   int bin = 0;
   sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kwargs);
@@ -281,10 +298,16 @@ static int fx_read_kwargs_bin(sp_RbVal kwargs) {
   if (enc.tag == SP_TAG_NIL) enc = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("encoding")));
   SP_GC_ROOT_RBVAL(mode);
   SP_GC_ROOT_RBVAL(enc);
-  if (mode.tag != SP_TAG_NIL && strchr(sp_poly_arg_str_chk(mode), 'b')) bin = 1;
+  if (mode.tag != SP_TAG_NIL) {
+    const char *m = sp_poly_arg_str_chk(mode);
+    size_t n = strcspn(m, ":");
+    if (m[0] == 'r' && fx_bom_name(m[n] ? m + n + 1 : m + n)) return FX_READ_BOM;
+    if (strchr(m, 'b')) bin = 1;
+  }
   if (sp_poly_truthy(sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("binmode"))))) bin = 1;
   if (enc.tag != SP_TAG_NIL) {
     const char *e = fx_is_string(enc) ? sp_poly_arg_str_chk(enc) : sp_poly_to_s(enc);
+    if (fx_bom_name(e)) return FX_READ_BOM;
     if (!strncasecmp(e, "BINARY", 6) || !strncasecmp(e, "ASCII-8BIT", 10)) bin = 1;
   }
   return bin;
@@ -327,7 +350,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
       return 1;
     }
     sp_File *f;
-    FX_UNLOCKED_ROOT(f = sp_File_open(path, bin ? SPL("rb") : SPL("r")), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
+    FX_UNLOCKED_ROOT(f = sp_File_open(path, bin == FX_READ_BOM ? SPL("r:BOM|UTF-8") : bin ? SPL("rb") : SPL("r")), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
     SP_GC_ROOT(f);
     sp_StrArray *a = sp_StrArray_new();
     SP_GC_ROOT(a);
@@ -351,7 +374,8 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     int bin = name[0] == 'b';
     if (fx_is_kwargs(argv[argc - 1])) {
       if (!fx_kwargs_only(argv[argc - 1], keys)) return 0;
-      if (fx_read_kwargs_bin(argv[argc - 1])) bin = 1;
+      const int b = fx_read_kwargs_bin(argv[argc - 1]);
+      if (b) bin = b;
       argc--;
     }
     if (argc > 3) return 0;
@@ -763,6 +787,7 @@ static int fx_file_foreach(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVa
     sp_RbVal kc = sp_box_sym(sp_sym_intern("chomp")), km = sp_box_sym(sp_sym_intern("mode"));
     chomp = sp_PolyPolyHash_has_key(h, kc) && sp_poly_truthy(sp_PolyPolyHash_get(h, kc));
     if (sp_PolyPolyHash_has_key(h, km)) mode = sp_PolyPolyHash_get(h, km);
+    if (fx_read_kwargs_bin(argv[argc - 1]) == FX_READ_BOM) mode = sp_box_str_new(SPL("r:BOM|UTF-8"));
     argc--;
   }
   if (argc < 1) return 0;
@@ -779,7 +804,8 @@ static int fx_file_foreach(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVa
   /* a file in the binary: its lines are there before the first call of
      the block. A mode with "b" makes them binary, as the open of a file
      of the disk in that mode does. */
-  int bin = fx_is_string(mode) && strchr(sp_poly_arg_str_chk(mode), 'b');
+  const char *ms = fx_is_string(mode) ? sp_poly_arg_str_chk(mode) : "";
+  int bin = !strcmp(ms, "r:BOM|UTF-8") ? FX_READ_BOM : strchr(ms, 'b') != NULL;
   sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, bin, "foreach");
   if (lines) {
     SP_GC_ROOT(lines);
@@ -1418,6 +1444,8 @@ static void fx_io_encoding_kw(sp_File *f, sp_RbVal kw) {
   sp_RbVal in = sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern("internal_encoding")), &found);
   if (!found || (fx_is_string(in) && !strcmp(sp_poly_to_s(in), "-"))) in = sp_box_nil();
   sp_File_set_encoding(f, ext, in);
+  const char *enc = fx_is_string(ext) ? sp_poly_arg_str_chk(ext) : NULL;
+  FX_UNLOCKED(sp_File_skip_bom(f, enc));
 }
 
 static const char *fx_fd_mode(int fl) {
@@ -1657,12 +1685,17 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
   if (((write || plus) && acc == O_RDONLY) || ((!write || plus) && acc == O_WRONLY))
     sp_raise_cls("Errno::EINVAL", "Invalid argument");
   sp_File *f;
-  if (!autoclose) f = sp_io_for_fd(fd, mode, 0);
+  if (!autoclose) FX_UNLOCKED_ROOT(f = sp_io_for_fd(fd, mode, 0), SP_GC_ROOT(f));
   else {
     f = sp_io_fdopen_ex(fd, mode, 0);
     if (fd <= 2) f->no_autoclose = 1;   /* a close, or the collector, flushes and leaves the descriptor */
   }
   SP_GC_ROOT(f);
+  if (autoclose && strchr(mode, ':')) {
+    const char *enc = strchr(mode, ':') + 1;
+    sp_File_with_enc_name(f, enc);
+    FX_UNLOCKED(sp_File_skip_bom(f, enc));   /* a read of a pipe waits */
+  }
   f->is_file = file;
   if (kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
   if (path) {

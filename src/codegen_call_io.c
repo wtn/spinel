@@ -23,7 +23,7 @@ static int emit_boxed_positional_io(Compiler *c, int recv, const char *name, int
    after a nil handle's NoMethodError, and the lines are read as gets reads
    them (sp_File_gets_sep). File.readlines(path, ...) passes the path node:
    the file is opened after the arguments are read, and closed after. */
-void emit_io_readlines_args(Compiler *c, const char *r, int path, const int *pos, int np, const char *chomp, Buf *b) {
+void emit_io_readlines_args(Compiler *c, const char *r, int path, int bom, const int *pos, int np, const char *chomp, Buf *b) {
   int tf = ++g_tmp, ta = ++g_tmp, tb = ++g_tmp, tc = ++g_tmp, ts = ++g_tmp, tl = ++g_tmp, tr = ++g_tmp, tn = ++g_tmp;
   if (path >= 0) {
     buf_printf(b, "({ const char *_t%d_p = ", tf); emit_path_expr(c, path, b);
@@ -53,8 +53,8 @@ void emit_io_readlines_args(Compiler *c, const char *r, int path, const int *pos
                ts, ta, ta, tb, tl, tb, zr);
   /* the file is opened before a limit of 0 is refused, as CRuby's */
   if (path >= 0)
-    buf_printf(b, "sp_File *_t%d = sp_File_open(_t%d_p, \"r\"); SP_GC_ROOT(_t%d); "
-                  "if (_t%d_z) { sp_File_close(_t%d); %s; } ", tf, tf, tf, tf, tf, zraise);
+    buf_printf(b, "sp_File *_t%d = sp_File_open(_t%d_p, SPL(\"%s\")); SP_GC_ROOT(_t%d); "
+                  "if (_t%d_z) { sp_File_close(_t%d); %s; } ", tf, tf, bom ? "r:BOM|UTF-8" : "r", tf, tf, tf, zraise);
   buf_printf(b, "SP_GC_ROOT_STR(_t%d); sp_StrArray *_t%d = sp_StrArray_new(); SP_GC_ROOT(_t%d); const char *_t%d; "
                 "while ((_t%d = sp_File_gets_sep(_t%d, _t%d, _t%d < 0 ? 0 : _t%d, _t%d)) != NULL) ",
              ts, tr, tr, tn, tn, tf, ts, tl, tl, tc);
@@ -1730,7 +1730,7 @@ static void emit_poly_io_readlines(Compiler *c, const NodeTable *nt, int tio2, c
       for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "); "); }
       buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0..2)\"); "
                     "(sp_StrArray *)0", np);
-    } else if (np) emit_io_readlines_args(c, tio, -1, pos, np, kc.p ? kc.p : "0", b);
+    } else if (np) emit_io_readlines_args(c, tio, -1, 0, pos, np, kc.p ? kc.p : "0", b);
     else buf_printf(b, "sp_File_readlines_sep(_t%d, %s, %s)", tio2, g_cgp.writes_rs ? "sp_rs_default()" : "\"\\n\"", kc.p ? kc.p : "0");
     buf_puts(b, "; })");
     free(kc.p);
@@ -2627,7 +2627,7 @@ static void emit_io_readlines_arm(Compiler *c, const NodeTable *nt, const char *
   }
   Repr sr = np == 1 ? repr_of(c, pos[0]) : (Repr){ .as_ty = TY_UNKNOWN };
   if (np == 2 || (np == 1 && (!ty_is_string(sr.as_ty) || sr.kind == RK_BOXED)))
-    emit_io_readlines_args(c, r, -1, pos, np, rchomp.p ? rchomp.p : "0", b);
+    emit_io_readlines_args(c, r, -1, 0, pos, np, rchomp.p ? rchomp.p : "0", b);
   else if (rsep < 0 && (!rchomp.p || sp_streq(rchomp.p, "0")))
     buf_printf(b, "sp_File_readlines(%s)", r);
   else {
