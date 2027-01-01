@@ -82845,6 +82845,129 @@ int desugar_once_or_const_writes(Compiler *c) {
   return changed;
 }
 
+/* A class or module header, and the only write of its constant, which stands after it: `module B; end; B &&= C`.
+   B holds the class there, which is true, so the write is `B = C`. The write is marked with the header
+   ("slot_header"), whose class the constant's slot has from the start (emit_const_slots). Headers and writes are
+   taken where they are statements of the top level or of a class or module body, which run in the source's order. */
+typedef struct { ANameIndex hdr; const ANameIndex *bound; int changed, *at, *end, clock, hooks; } HwWalk;
+/* A node's place in the source's order (at), and that of the last node in it (end) */
+static void hw_order(const NodeTable *nt, int id, HwWalk *w) {
+  w->at[id] = ++w->clock;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) if (ch >= 0) hw_order(nt, ch, w);
+  w->end[id] = w->clock;
+}
+/* The first place ahead of `to` where a method, block or lambda body reads a constant nm, 0 for none */
+static int hw_deferred_read(const NodeTable *nt, int id, const char *nm, int to, int in, const HwWalk *w) {
+  NodeKind k = nt_kind(nt, id);
+  if (w->at[id] >= to) return 0;
+  if (in && nt_is_const_ref_kind(k) && nt_str_is(nt, id, "name", nm)) return w->at[id];
+  in |= k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode;
+  int ch, r = 0;
+  for (NtChildIter ci = nt_children(nt, id); !r && nt_child_next(nt, &ci, &ch); )
+    if (ch >= 0) r = hw_deferred_read(nt, ch, nm, to, in, w);
+  return r;
+}
+/* Does the program define a method that Ruby calls when a class is opened, a method is added or a constant is set? */
+static int hw_defines_hook(const NodeTable *nt) {
+  static const NodeKind kinds[] = { NK_DefNode, NK_SymbolNode, NK_StringNode };
+  static const char *const keys[] = { "name", "value", "content" };
+  for (int q = 0; q < 3; q++) NT_FOREACH_KIND(nt, kinds[q], id) {
+    const char *nm = nt_str(nt, id, keys[q]);
+    if (nm && (is_definition_hook_name(nm) || is_hook_protocol_name(nm))) return 1;
+  }
+  return 0;
+}
+/* May a statement of list between two places call a method or a lambda? With hooks, each statement may. */
+static int hw_may_call(const NodeTable *nt, int list, int from, int to, const HwWalk *w) {
+  int n = 0;
+  const int *st = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? nt_arr(nt, list, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, st[i]);
+    if (w->end[st[i]] < from || w->at[st[i]] >= to) continue;
+    if (!w->hooks && (k == NK_DefNode || k == NK_AliasMethodNode)) continue;
+    if (nt_is_class_or_mod_kind(k)) {
+      if (w->hooks && w->at[st[i]] > from) return 1;
+      if (hw_may_call(nt, nt_ref(nt, st[i], "body"), from, to, w)) return 1;
+      continue;
+    }
+    if (w->hooks) return 1;
+    if (k == NK_CallNode && nt_ref(nt, st[i], "receiver") < 0 && nt_str(nt, st[i], "name") &&
+        is_attr_reader_family(nt_str(nt, st[i], "name"))) continue;
+    int v = k == NK_LocalVariableWriteNode || k == NK_ConstantWriteNode ? nt_ref(nt, st[i], "value") : -1;
+    if (v >= 0 && (nt_is_simple_literal_kind(nt_kind(nt, v)) || nt_kind(nt, v) == NK_LambdaNode)) continue;
+    return 1;
+  }
+  return 0;
+}
+/* Refuse write id of constant nm where a method, block or lambda that reads nm may run ahead of it: the read is
+   compiled for the class that the constant has in the end. */
+static void hw_check_reads(Compiler *c, int id, const char *nm, HwWalk *w) {
+  const NodeTable *nt = c->nt;
+  if (!w->at) {
+    w->at = sp_xcalloc((size_t)nt->count, sizeof(int));
+    w->end = sp_xcalloc((size_t)nt->count, sizeof(int));
+    for (int r = nt_nroots(nt) - 1; r > 0; r--) hw_order(nt, nt_root(nt, r), w);
+    hw_order(nt, nt->root_id, w);
+    w->hooks = hw_defines_hook(nt);
+  }
+  int from = 0;
+  for (int r = 1; r < nt_nroots(nt) && !from; r++) from = hw_deferred_read(nt, nt_root(nt, r), nm, w->at[id], 0, w);
+  if (!from) from = hw_deferred_read(nt, nt->root_id, nm, w->at[id], 0, w);
+  if (!from || !hw_may_call(nt, nt_ref(nt, nt->root_id, "statements"), from, w->at[id], w)) return;
+  char msg[512];
+  snprintf(msg, sizeof msg, "%s &&= on a class or module that a method, block or lambda ahead of the write reads: "
+           "the read would see the new value", nm);
+  unsupported_feature(c, id, msg);
+}
+static void hw_walk(Compiler *c, int list, const char *path, HwWalk *w) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0;
+  const int *st = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? nt_arr(nt, list, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, st[i]);
+    int def = k == NK_ClassNode || k == NK_ModuleNode, cp = def ? nt_ref(nt, st[i], "constant_path") : -1;
+    const char *nm = def ? (nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL)
+                   : k == NK_ConstantWriteNode || k == NK_ConstantAndWriteNode ? nt_str(nt, st[i], "name") : NULL;
+    if (!nm) continue;
+    char q[512];
+    if ((size_t)snprintf(q, sizeof q, "%s%s%s", path, *path ? "::" : "", nm) >= sizeof q) continue;
+    int h = -1, writes = 0;
+    for (int b = ani_first(w->bound, nm); b < w->bound->n && sp_streq(w->bound->e[b].name, nm); b++)
+      writes += !nt_is_class_or_mod_kind(nt_kind(nt, w->bound->e[b].v));
+    for (int j = 0; writes == 1 && j < w->hdr.n && h < 0; j++) if (sp_streq(w->hdr.e[j].name, q)) h = w->hdr.e[j].v;
+    if (def) {
+      if (h < 0 && writes == 1) ani_add(&w->hdr, sp_xstrdup(q), st[i]);
+      hw_walk(c, nt_ref(nt, st[i], "body"), q, w);
+      continue;
+    }
+    if (h < 0) continue;
+    if (k == NK_ConstantAndWriteNode) {
+      hw_check_reads(c, st[i], nm, w);
+      nt_node_set_type(nt, st[i], "ConstantWriteNode");
+    }
+    nt_node_set_int(nt, st[i], "slot_header", h + 1);
+    w->changed = 1;
+  }
+}
+int desugar_header_const_writes(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  ANameIndex bound = {0};
+  HwWalk w = { .bound = &bound };
+  int dyn = 0;
+  for (int id = 0; id < nt->count && !dyn; id++) {
+    const char *bn = const_bound_name(nt, id), *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (bn) ani_add(&bound, bn, id);
+    dyn = cn && (sp_streq(cn, "const_set") || sp_streq(cn, "remove_const") || sp_streq(cn, "autoload"));
+  }
+  ani_sort(&bound);
+  if (!dyn) hw_walk(c, nt_ref(nt, nt->root_id, "statements"), "", &w);
+  for (int i = 0; i < w.hdr.n; i++) free((char *)w.hdr.e[i].name);
+  ani_free(&bound); ani_free(&w.hdr);
+  free(w.at); free(w.end);
+  return w.changed;
+}
+
 /* engine_lexically_nested by the parent map: is id in the body of a class,
    module or singleton class other than itself? */
 static int biv_nested(const NodeTable *nt, const int *parent, int id) {
