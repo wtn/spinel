@@ -3398,7 +3398,7 @@ static void poly_emit_int_ret_assign(Compiler *c, int id, TyKind ret, int tr, co
   else buf_printf(b, "_t%d = %s; ", tr, expr);
 }
 
-static void emit_poly_cases_io_read(Compiler *c, int cop, int flag, const char *name,
+static void emit_poly_cases_io_read(Compiler *c, int id, int cop, int flag, const char *name,
                                     int kwh, int splat_a, const PolyTemps *T, Buf *b) {
   const NodeTable *nt = c->nt;
   switch (cop) {
@@ -3483,8 +3483,11 @@ static void emit_poly_cases_io_read(Compiler *c, int cop, int flag, const char *
         buf_puts(b, " case SP_BUILTIN_IO: ");
         if (T->ret == TY_POLY || T->ret == (flag ? TY_INT : TY_STRING)) buf_printf(b, "_t%d = ", T->tr);
         if (flag) {
+          int so = T->ret == TY_INT && plan_slot_oint(c, id, T->ret);
           if (T->ret == TY_POLY) buf_puts(b, "sp_box_int(");
+          else if (so) buf_puts(b, "sp_oint_of(");
           buf_printf(b, "sp_File_seek((sp_File *)_t%d.v.p, %s, %s)", T->tv, iv[0], T->argc == 2 ? iv[1] : "0");
+          if (so) buf_puts(b, ")");
         }
         else {
           if (T->ret == TY_POLY) buf_puts(b, "sp_box_nullable_str_new(");
@@ -4176,7 +4179,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
   }
   switch (cop) {
   case PCN_READ_NB: case PCN_READPARTIAL: case PCN_SEEK_READ:
-    emit_poly_cases_io_read(c, cop, flag, name, ps->kwh, splat_a, T, b);
+    emit_poly_cases_io_read(c, id, cop, flag, name, ps->kwh, splat_a, T, b);
     break;
   case PCN_IOCTL: case PCN_DESC: case PCN_TIMEOUT_SET: case PCN_MAX_SET: case PCN_SETSOCKOPT: case PCN_WRITE:
   case PCN_SYSWRITE: case PCN_PUTS_PRINT: case PCN_PUTC: case PCN_PRINTF:
