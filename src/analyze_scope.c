@@ -4667,8 +4667,9 @@ static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *chil
        and `respond_to?` at main, where CRuby defines the method on the
        receiver at run time (`def self.included(base)` in a hook). */
     if (!dm_ok && !own_answers && dm_recv >= 0 && !recv_is_method_param(c, dm_recv, scope_idx) &&
-        (dsm_rk == NK_ConstantReadNode || dsm_rk == NK_LocalVariableReadNode ||
-         dsm_rk == NK_InstanceVariableReadNode || dsm_rk == NK_ClassVariableReadNode ||
+        (nt_is_static_const_ref(c->nt, dm_recv) ||
+         dsm_rk == NK_LocalVariableReadNode || dsm_rk == NK_InstanceVariableReadNode ||
+         dsm_rk == NK_ClassVariableReadNode ||
          dsm_rk == NK_GlobalVariableReadNode)) {
       dm_ok = 1; dm_cmethod = 0; dm_cls = -1;
     }
@@ -7160,6 +7161,12 @@ static int sg_call_writes_ivar(Compiler *c, int w, const char *name, int oc) {
   return 0;
 }
 
+/* Is the constant node w names another than the one node recv does, where the record resolved both? */
+static int sg_const_other(Compiler *c, int w, int recv) {
+  int a = elab_const_node_id(c, w), b = elab_const_node_id(c, recv);
+  return a >= 0 && b >= 0 && a != b;
+}
+
 /* The single defining write of a binding `name` of kind `bk`: a local of scope
    `owner_scope`, a constant, an instance variable of `owner_scope`'s class, or
    a class variable or a global of that name anywhere (for the variables every
@@ -7167,9 +7174,9 @@ static int sg_call_writes_ivar(Compiler *c, int w, const char *name, int oc) {
    than one). Returns the write node if there is exactly one and
    its value is `<UserClass>.new(...)`, else -1; *out_ci gets the class. */
 static int sg_single_new_write(Compiler *c, const char *name, int bk,
-                               Scope *owner_scope, int use, int *out_ci) {
+                               Scope *owner_scope, int use, int recv, int *out_ci) {
   const NodeTable *nt = c->nt;
-  int write = -1, ci = -1, count = 0;
+  int write = -1, ci = -1, count = 0, path = nt_kind(nt, recv) == NK_ConstantPathNode;
   /* $_ is a method frame's own (desugar_lastline_frame_local): a write in
      another frame is another variable's, and a `def $_.m` at the top level
      and one in a method each trace their own frame's one `new` */
@@ -7180,7 +7187,7 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
     int ivar_call = bk == SG_IVAR && k == NK_CallNode;
     /* a local's `||=`, `+=`, multiple assignment or `rescue => o` writes it
        too, and then it is not the one `new` */
-    if (bk == SG_CONST ? k != NK_ConstantWriteNode :
+    if (bk == SG_CONST ? k != NK_ConstantWriteNode && (!path || k != NK_ConstantPathWriteNode) :
         bk == SG_LOCAL ? !nt_is_lvar_write_kind(k) : !ivar_call && !sg_var_write_kind(bk, k)) continue;
     NT_FOREACH_KIND(nt, k, w) {
       if (ivar_call) {
@@ -7188,8 +7195,9 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
         continue;
       }
       if (ll_par && ll_frame_def(c, nt, ll_par, w) != ll_frame) continue;
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, name)) continue;
+      int pt = k == NK_ConstantPathWriteNode ? nt_ref(nt, w, "target") : -1;
+      const char *wn = nt_str(nt, pt >= 0 ? pt : w, "name");
+      if (!wn || !sp_streq(wn, name) || (bk == SG_CONST && sg_const_other(c, w, recv))) continue;
       if (bk == SG_LOCAL && comp_scope_of(c, w) != owner_scope) continue;
       /* an instance variable is the object's: a subclass's, a superclass's or
          a module's method writes the same one */
@@ -7394,6 +7402,9 @@ static int sg_binding(Compiler *c, int id, int recv, int *bk, const char **rn, S
   if (recv < 0) return -1;
   NodeKind rk = nt_kind(nt, recv);
   switch (rk) {
+    case NK_ConstantPathNode:   /* (one the record resolved) */
+      if (elab_const_node_id(c, recv) < 0) return -1;
+      /* fallthrough */
     case NK_ConstantReadNode: *bk = SG_CONST; break;
     case NK_LocalVariableReadNode: *bk = SG_LOCAL; break;
     case NK_InstanceVariableReadNode: *bk = SG_IVAR; break;
@@ -7797,11 +7808,14 @@ static void sg_number_defs(Compiler *c, int id, int ci) {
    as the ENCLOSING class's and names an undeclared `self`. A body that touches
    neither compiles as a plain function, dead or not, which is what several
    ruby/spec examples rely on -- so only the ones that cannot are refused. */
+static int sg_scope_of_def(Compiler *c, int def_id) {
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].def_node == def_id) return s;
+  return -1;
+}
 static int sg_def_needs_self(Compiler *c, int def_id) {
   const NodeTable *nt = c->nt;
-  int sc = -1;
-  for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].def_node == def_id) { sc = s; break; }
+  int sc = sg_scope_of_def(c, def_id);
   if (sc < 0) return 0;
   for (int n = 0; n < nt->count && n < c->node_cap; n++) {
     if (c->nscope[n] != sc) continue;
@@ -7813,6 +7827,17 @@ static int sg_def_needs_self(Compiler *c, int def_id) {
         k == NK_InstanceVariableTargetNode)
       return 1;
   }
+  return 0;
+}
+/* Is the def one of no class whose body needs a self or calls super? As a method of the top level such a body does not
+   compile once a call reaches its name. */
+static int sg_def_needs_class(Compiler *c, int def_id) {
+  const NodeTable *nt = c->nt;
+  int sc = sg_scope_of_def(c, def_id);
+  if (sc < 0 || c->scopes[sc].class_id >= 0) return 0;
+  if (sg_def_needs_self(c, def_id)) return 1;
+  NT_FOREACH_KIND(nt, NK_SuperNode, n) if (c->nscope[n] == sc) return 1;
+  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, n) if (c->nscope[n] == sc) return 1;
   return 0;
 }
 
@@ -7897,13 +7922,15 @@ static int sg_class_value(Compiler *c, int v) {
          is_class_builder(nt_str(nt, r, "name"), nt_str(nt, v, "name"));
 }
 
-/* Does constant `name` hold a class, whose `def NAME.m` is a class method:
+/* Does the constant node recv names hold a class, whose `def NAME.m` is a class method:
    is every write of it in the program a plain `NAME = <class>`
    (sg_class_value)? One the program never writes is a builtin's: a class
    (Mutex, Encoding) but for the objects ARGV, ENV, the standard streams and
    RUBY_*. */
-static int sg_const_holds_class(Compiler *c, const char *name) {
+static int sg_const_holds_class(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, recv, "name");
+  if (!name) return 0;
   int writes = 0;
   for (int w = 0; w < nt->count; w++) {
     NodeKind k = nt_kind(nt, w);
@@ -7919,7 +7946,7 @@ static int sg_const_holds_class(Compiler *c, const char *name) {
       wn = t >= 0 ? nt_str(nt, t, "name") : nt_str(nt, w, "name");
     }
     else continue;
-    if (!wn || !sp_streq(wn, name)) continue;
+    if (!wn || !sp_streq(wn, name) || sg_const_other(c, w, recv)) continue;
     if ((k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode) ||
         !sg_class_value(c, nt_ref(nt, w, "value"))) return 0;
     writes++;
@@ -8318,7 +8345,7 @@ void register_singleton_defs(Compiler *c) {
      subclass; a non-traceable receiver keeps today's behavior. */
   for (int id = 0; id < nt->count; id++) {
     NodeKind idk = nt_kind(nt, id);
-    int recv, is_extend = 0, is_dsm = 0, is_scls = 0, dsm_stays = 0;
+    int recv, is_extend = 0, is_dsm = 0, is_scls = 0, dsm_stays = 0, path = 0;
     if (idk == NK_DefNode) {
       recv = nt_ref(nt, id, "receiver");
       /* `def (obj).m` is `def obj.m`: a variable, or a constant that may
@@ -8331,11 +8358,11 @@ void register_singleton_defs(Compiler *c) {
       if (nt_is_lvar_or_ivar_read_kind(uk) ||
           uk == NK_ClassVariableReadNode || uk == NK_GlobalVariableReadNode ||
           (uk == NK_ConstantReadNode && nt_str(nt, ur, "name") &&
-           const_node_class_index(c, ur) < 0 &&
-           !sg_const_holds_class(c, nt_str(nt, ur, "name")))) {
+           const_node_class_index(c, ur) < 0 && !sg_const_holds_class(c, ur))) {
         nt_node_set_ref(nt, id, "receiver", ur);
         recv = ur;
       }
+      else if (uk == NK_ConstantPathNode) recv = ur;
     }
     else if (idk == NK_CallNode) {
       const char *cn = nt_str(nt, id, "name");
@@ -8365,6 +8392,8 @@ void register_singleton_defs(Compiler *c) {
          call on the object reaches. Left alone: self, a class's constant and
          `self.class`, in parentheses or not, which name that class. */
       if (recv < 0) continue;
+      if (is_dsm && nt_kind(nt, recv) == NK_ConstantPathNode && const_node_class_index(c, recv) < 0)
+        sg_reattach_scopes(c, id, sg_parked_class(c, id), 0);
       int ur = nt_def_receiver(nt, recv);
       NodeKind rk = ur >= 0 ? nt_kind(nt, ur) : NK_SelfNode;
       const char *un = rk == NK_CallNode ? nt_str(nt, ur, "name") : NULL;
@@ -8392,11 +8421,12 @@ void register_singleton_defs(Compiler *c) {
       continue;
     }
     int parent_ci = -1;
-    int wnode = sg_single_new_write(c, rn, bk, owner, id, &parent_ci);
+    int wnode = sg_single_new_write(c, rn, bk, owner, id, recv, &parent_ci);
+    path = nt_kind(nt, recv) == NK_ConstantPathNode;
     /* the call on one object is refused where it runs, and the method the walk
        made of its block is no method of the top level or of the class around it */
     if (dsm_stays) {
-      if (!(bk == SG_CONST ? sg_const_holds_class(c, rn) : is_reopen_self_name(rn)) &&
+      if (!(bk == SG_CONST ? sg_const_holds_class(c, recv) : is_reopen_self_name(rn)) &&
           (parent_ci < 0 || comp_method_in_chain(c, parent_ci, "define_singleton_method", NULL) < 0))
         sg_reattach_scopes(c, id, sg_parked_class(c, id), 0);
       continue;
@@ -8405,7 +8435,7 @@ void register_singleton_defs(Compiler *c) {
       wnode = sg_block_param_new(c, id, rn, &parent_ci);
     if (parent_ci == -2 || parent_ci == -3) {
       const char *mn = idk == NK_DefNode ? nt_str(nt, id, "name") : NULL;
-      if (idk == NK_DefNode && mn && sp_streq(mn, "to_a")) {
+      if (idk == NK_DefNode && !path && mn && sp_streq(mn, "to_a")) {
         int si = -1;
         for (int ds = 1; ds < c->nscopes; ds++)
           if (c->scopes[ds].def_node == id) { si = ds; break; }
@@ -8447,6 +8477,13 @@ void register_singleton_defs(Compiler *c) {
         root = c->classes[root].is_singleton_of - 1;
       if (root == c->object_standin - 1) wnode = -1;
     }
+    /* (an untraced object behind a path gets no method, and nothing is refused: the program may never call it. A def
+       that needs a class stays a top-level one: parked, a call of its name would answer the object's own method) */
+    if (path && wnode < 0) {
+      if (is_dsm || (idk == NK_DefNode && !sg_def_needs_class(c, id))) sg_reattach_scopes(c, id, sg_parked_class(c, id), 0);
+      continue;
+    }
+    if (path && idk == NK_DefNode) nt_node_set_ref(nt, id, "receiver", recv);
     if (wnode < 0) {
       /* Not traceable to one `new` of a user class, so there is no subclass to
          synthesize. A `def <recv>.m` then fell through to the ordinary def
@@ -8470,7 +8507,7 @@ void register_singleton_defs(Compiler *c) {
          class body, one instance inside a method (`def self.m` there). */
       /* a constant that holds a class, or a builtin reopening's receiver
          (`__self`), keeps the class-method filing the walk gave it */
-      int class_side = bk == SG_CONST ? sg_const_holds_class(c, rn) : is_reopen_self_name(rn);
+      int class_side = bk == SG_CONST ? sg_const_holds_class(c, recv) : is_reopen_self_name(rn);
       int refused = 0;
       if (nt_int(nt, id, "mixin_behind", 0)) {   /* (what stands behind a def goes the way of that def) */
         sg_reattach_scopes(c, id, sg_parked_class(c, id), 0);
