@@ -9219,6 +9219,14 @@ static int iwcu_classify_replace(Compiler *c, const NodeTable *nt, int id, int a
     }
     return 0;
   }
+  /* (an Array given a boxed value, or an object with a #to_ary: the evidence a concat of it is) */
+  if (ty_is_array(rrt) ? a0t == TY_POLY || ty_is_object(a0t)
+                       : rrt == TY_POLY && a0t == TY_POLY && nt_kind(nt, recv) == NK_CallNode) {
+    st->is_push = 1; st->cat_argv = argv; st->cat_an = an;
+    st->vt = splice_incoming_elem(c, id, argv[0]);
+    st->concat_scalar = a0t != TY_POLY;
+    return 1;
+  }
   /* Hash / Hash-subclass / #to_hash replace */
   TyKind ot = a0t;
   if (ty_is_object(ot) && comp_ary_is_hash(c, ty_object_class(ot))) {
