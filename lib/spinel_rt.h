@@ -2544,7 +2544,7 @@ sp_bool sp_poly_has_binop(sp_RbVal recv, const char *op);
    keyword_init Struct class owner is written as Class#inspect writes it. */
 const char *sp_method_unbound_desc(const char *d, const char *name, sp_Class owner);   /* lib/sp_poly_cold.c */
 static SP_O0_INLINE const char *sp_method_desc_cstr(sp_BoundMethod *m) {
-  if (!m) return SPL("#<Method>");
+  if (!m) return SPL("");   /* (nil.to_s) */
   if (m->desc && m->unbound && strncmp(m->desc, "#<Method: ", 10) == 0) {
     m->desc = sp_method_unbound_desc(m->desc, m->name, m->owner);
     sp_gc_wb(m);
