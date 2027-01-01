@@ -11002,7 +11002,7 @@ static int kfa_function(const char *od) {
     "puts", "print", "p", "pp", "printf", "sprintf", "format", "putc", "warn", "raise", "fail", "loop",
     "catch", "throw", "rand", "srand", "sleep", "gets", "readline", "readlines", "Integer", "Float",
     "String", "Array", "Hash", "Rational", "Complex", "exit", "exit!", "abort", "at_exit", "system",
-    "spawn", "select", "open", NULL };
+    "spawn", "select", "open", "`", NULL };
   for (int i = 0; od && names[i]; i++) if (sp_streq(od, names[i])) return 1;
   return 0;
 }
@@ -11554,7 +11554,7 @@ static int kfa_forward_arity(const char *od, int *priv) {
   for (int i = 0; pub[i].name; i++) if (sp_streq(od, pub[i].name)) return pub[i].ar;
   *priv = 1;
   if (sp_streq(od, "gets") || sp_streq(od, "readline") || sp_streq(od, "readlines")) return -2;
-  if (sp_streq(od, "require") || sp_streq(od, "load") || sp_streq(od, "catch")) return 1;
+  if (sp_streq(od, "require") || sp_streq(od, "load") || sp_streq(od, "catch") || is_backtick_name(od)) return 1;
   if (sp_streq(od, "loop")) return 0;
   return kfa_function(od) ? -1 : -2;
 }
