@@ -328,7 +328,13 @@ class Enumerator
     end
 
     def zip(*with, &b)
-      return super if b
+      if b
+        return super unless with.empty?
+        # (with no list the block takes each value itself, which only an Array's zip wraps; several that one step
+        # yields are one Array, as __sp_run passes them)
+        __sp_run(proc { |x, m| b.call(x) })
+        return nil
+      end
       of = with.map { |a|
         v = __sp_ary(a) || a
         raise TypeError, "wrong argument type #{a.class} (must respond to :each)" unless v.respond_to?(:each)
