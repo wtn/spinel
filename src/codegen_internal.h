@@ -1973,6 +1973,8 @@ int scope_is_quantifier_body(Compiler *c, const Scope *m);
 const char *pattern_eqq_fn(void);
 int scope_match_is_callers(const Compiler *c, const Scope *m);   /* a Method's wrapper of a builtin, whose matches are its caller's `$~` */
 int args_perform_match(Compiler *c, const int *argv, int argc);
+/* Whether evaluating `id` may leave another match in the registers, in a program that reads them */
+int operand_may_set_match(Compiler *c, int id);
 int ensure_region_has_retval(void);
 void emit_retf_return(int eid, int has_retval, Buf *b);
 void emit_main_exit(Buf *b);

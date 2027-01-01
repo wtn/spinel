@@ -3553,8 +3553,12 @@ int block_may_set_match(Compiler *c, int block) {
   if (!g_cgp.reads_match_regs || block < 0) return 0;
   int ch;
   for (NtChildIter ci = nt_children(c->nt, block); nt_child_next(c->nt, &ci, &ch); )
-    if (subtree_performs_match(c, ch) || subtree_may_run_proc(c, ch) || subtree_assigns_match(c, ch)) return 1;
+    if (operand_may_set_match(c, ch)) return 1;
   return 0;
+}
+int operand_may_set_match(Compiler *c, int id) {
+  return g_cgp.reads_match_regs &&
+         (subtree_performs_match(c, id) || subtree_may_run_proc(c, id) || subtree_assigns_match(c, id));
 }
 
 int args_perform_match(Compiler *c, const int *argv, int argc) {
