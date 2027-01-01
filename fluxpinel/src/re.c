@@ -1095,7 +1095,7 @@ static int fx_re_grep(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, co
   SP_GC_ROOT_RBVAL(w);
   while (fx_seq_next(&s, &v)) {
     if (sp_poly_truthy(fx_send(argv[0], "===", 1, &v)) != keep) continue;
-    w = blk ? fx_y1(blk, v) : v;
+    w = blk ? fx_y_item(s.several > 0, blk, v) : v;
     FX_STOP();
     sp_PolyArray_push(a, w);
   }

@@ -344,6 +344,8 @@ typedef struct FxFrameStack {
   const FxClass *const_private_ref; /* scope whose const_missing runs for a private constant */
 } FxFrameStack;
 
+enum { FX_LOOSE = 1, FX_SPREAD };
+
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the
    block of a Proc. A block literal lives in the C frame of its call. */
 typedef struct FxBlock {
@@ -357,6 +359,9 @@ typedef struct FxBlock {
   int depth;                      /* home->depth; the home is live while
                                      fs->serial[depth] == serial */
   int lambda;
+  int loose;                      /* a lambda that takes its arguments as a plain block does
+                                     (FX_LOOSE), or that takes one Array as its arguments
+                                     (FX_SPREAD) */
   struct sp_re_home_box *re_home; /* sp_re_home() where the block was written ($~) */
   void *proc;                     /* the FxProc that carries the block, or NULL */
   /* a block of C: a yield calls cfn(ctx, argc, argv). It stops the call
@@ -700,7 +705,9 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
                             int check, const sp_RbVal *caller);
 static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk);
 static sp_RbVal fx_yield(const FxBlock *b, int argc, sp_RbVal *argv);
+static const char *fx_toenum_meth(sp_RbVal r, sp_RbVal *recv);   /* fiber.c */
 static sp_RbVal fx_block_proc(const FxBlock *b);
+static const FxBlock *fx_spread_block(const FxBlock *blk);
 static __attribute__((noreturn)) void fx_arity_error(int argc, int nreq, int nopt, int rest);
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_proc_frozen(sp_RbVal r);

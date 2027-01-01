@@ -23,6 +23,8 @@ typedef struct {
   sp_int i, last;
   int mark;               /* the frame of a Hash on the path of the walks, which holds the
                              next place (sp_hash_iter_relocate), or -1 */
+  int pair;               /* the yields_pair of the Enumerator, or 0 */
+  int several;            /* the last item is the values of one step: 1, or -1 for a step with no value */
 } FxSeq;
 
 /* A Hash that a block walks: a new key raises, and a delete moves the place
@@ -94,6 +96,7 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   s->range = 0;
   s->walk = 0;
   s->hash = NULL;
+  s->pair = s->several = 0;
   if (fx_is_array(r)) return 1;
   /* a String or Symbol Range: the Enumerator of the runtime that steps one
      element at a time (sp_srange_endless_enum for an endless one,
@@ -121,6 +124,8 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
        holds its items as they are now */
     r = s->src = sp_box_obj(sp_enum_walk((sp_Enumerator *)r.v.p), SP_BUILTIN_ENUMERATOR);
     SP_GC_ROOT_RBVAL(s->src);
+    s->pair = ((const sp_Enumerator *)r.v.p)->yields_pair;
+    if (!s->pair) s->pair = SP_PAIR_PACKED;   /* a generator marks its own steps */
     sp_PolyArray *items = sp_enum_finite_items(r);
     if (items) { s->src = sp_box_poly_array(items); return 1; }
     s->src = sp_enum_walker_boxed(r);
@@ -153,6 +158,16 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   return 1;
 }
 
+/* Notes whether the item v is the values of one step. As a value it is an
+   Array of them, or nil for none. */
+static void fx_seq_step(FxSeq *s, sp_RbVal *v) {
+  s->several = 0;
+  if (!s->pair) return;
+  if (sp_poly_is_empty_step(*v)) s->several = -1;
+  else if (sp_yielded_packed(s->pair, *v)) s->several = 1;
+  *v = sp_yield_one(*v);
+}
+
 /* An Array is read live, so that elements that the block appends are seen. */
 static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
   if (s->range) {
@@ -164,7 +179,8 @@ static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
   }
   if (s->walk) {
     if (s->i >= sp_enum_walk_len(s->src)) return 0;
-    *v = sp_enum_walk_at(s->src, s->i++);
+    *v = sp_enum_walk_step(s->src, s->i++);
+    fx_seq_step(s, v);
     return 1;
   }
   if (s->hash) {
@@ -175,6 +191,7 @@ static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
   }
   if (s->i >= sp_poly_length(s->src)) return 0;
   *v = sp_poly_arr_get(s->src, s->i++);
+  fx_seq_step(s, v);
   return 1;
 }
 
@@ -209,6 +226,32 @@ static sp_RbVal fx_y2(const FxBlock *b, sp_RbVal v, sp_RbVal w) {
   SP_GC_ROOT_RBVAL(argv[0]);
   SP_GC_ROOT_RBVAL(argv[1]);
   return fx_yield(b, 2, argv);
+}
+
+/* Yields the values v, an Array of them, as arguments. */
+static sp_RbVal fx_y_values(const FxBlock *b, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  if (sp_poly_length(v) == 2) return fx_y2(b, sp_poly_arr_get(v, 0), sp_poly_arr_get(v, 1));
+  sp_PolyArray *a = sp_yielded_args(SP_PAIR_EACH, v);
+  SP_GC_ROOT(a);
+  return fx_yield(b, (int)a->len, a->data);
+}
+
+/* Yields the item v as map and most methods of Enumerable do: the values of one
+   step are separate arguments. several is that of FxSeq. */
+static sp_RbVal fx_y_step(int several, const FxBlock *b, sp_RbVal v) {
+  if (SP_EXPECT(!several, 1)) return fx_y1(b, v);
+  return several < 0 ? fx_yield(b, 0, NULL) : fx_y_values(b, v);
+}
+
+/* Yields the item v as select, find and group_by do: the values of one step
+   are one Array, which a lambda literal takes as a plain block does. */
+static sp_RbVal fx_y_item(int several, const FxBlock *b, sp_RbVal v) {
+  if (several < 0) return fx_yield(b, 0, NULL);
+  if (!several || !b->lambda) return fx_y1(b, v);
+  FxBlock loose = *b;
+  loose.loose = FX_LOOSE;
+  return fx_y1(&loose, v);
 }
 
 static sp_RbVal fx_pair(sp_RbVal a, sp_RbVal b) {
@@ -675,6 +718,9 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   sp_Enumerator *e = sp_Enumerator_new_from_items(a);
   SP_GC_ROOT(e);
   sp_enum_with_src(e, r, m);
+  /* the select of a Hash yields the key and the value */
+  const int k = fx_collector_kind(name);
+  if (fx_is_hash(r) && (k == 3 || k == 4)) e->yields_pair = SP_PAIR_EACH;
   *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
   return 1;
 }
@@ -717,6 +763,27 @@ static int fx_array_combination(sp_RbVal r, int argc, sp_RbVal *argv, const FxBl
   }
 }
 
+/* Whether the items of r are the pairs of a Hash or of a Struct: 1 for a Hash
+   and for the Enumerator of an each, 2 for that of a map. */
+static int fx_seq_pairs(sp_RbVal r) {
+  if (fx_is_hash(r)) return 1;
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
+  sp_RbVal of = sp_box_nil();
+  const char *m = fx_toenum_meth(r, &of);
+  if (m) return !strcmp(m, "each_pair") && fx_is_fx_object(of) && fx_record_of(fx_class_of(of));
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (!e->meth || !fx_is_hash(e->source)) return 0;
+  return !strcmp(e->meth, "each") || !strcmp(e->meth, "each_pair") ? 1 : fx_collector_kind(e->meth) == 1 ? 2 : 0;
+}
+
+/* Whether b is a lambda that needs more than one argument: CRuby's each of a
+   Hash gives it the key and the value when map calls that each. */
+static int fx_lambda_of_two(const FxBlock *b) {
+  if (!b->lambda) return 0;
+  int n = fx_proc_arity(b);
+  return n > 1 || n < -2;
+}
+
 /* The methods of an Array or a Range that take a block. */
 static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
@@ -730,10 +797,13 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   if (FX_IS("cycle") && fx_is_array(r)) {
     if (argc > 1) fx_arity_error(argc, 0, 1, 0);
     const int endless = !argc || argv[0].tag == SP_TAG_NIL;
+    /* the values of an Enumerator come here in one Array each */
+    FxBlock b = *blk;
+    b.loose = FX_SPREAD;
     sp_int n = endless ? 1 : sp_poly_arg_int_chk(argv[0]);
     while (n > 0 && sp_poly_length(r) > 0) {
       for (sp_int i = 0; i < sp_poly_length(r); i++) {
-        fx_y1(blk, sp_poly_arr_get(r, i));
+        fx_y1(&b, sp_poly_arr_get(r, i));
         FX_STOP();
       }
       if (!endless) n--;
@@ -782,6 +852,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = !found ? sp_box_nil() : FX_IS("bsearch_index") ? sp_box_int(lo) : sp_poly_arr_get(r, lo);
     return 1;
   }
+  const int pairs = blk->lambda ? fx_seq_pairs(r) : 0, two = pairs && fx_lambda_of_two(blk);
   /* the Enumerator of a blockless collector (`a.map.with_index { }`): each,
      with_index and with_object run the block and collect as the method does */
   int memo = FX_IS("with_object") || FX_IS("each_with_object");
@@ -792,7 +863,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     sp_int i = argc == 1 && !memo ? argv[0].v.i : 0;
     acc = sp_PolyArray_new();
     while (fx_seq_next(&s, &v)) {
-      y = FX_IS("each") ? fx_y1(blk, v) : fx_y2(blk, v, memo ? argv[0] : sp_box_int(i++));
+      y = FX_IS("each") ? fx_y_step(k == 1 && two ? 1 : s.several, blk, v) : fx_y2(blk, v, memo ? argv[0] : sp_box_int(i++));
       FX_STOP();
       fx_collect(k, acc, v, y);
     }
@@ -800,7 +871,12 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && (FX_IS("each") || FX_IS("each_entry") || (s.hash && FX_IS("each_pair")))) {
-    while (fx_seq_next(&s, &v)) { fx_y1(blk, v); FX_STOP(); }
+    const int entry = FX_IS("each_entry");
+    while (fx_seq_next(&s, &v)) {
+      if (entry) fx_y_item(s.several, blk, v);
+      else fx_y_step(s.several, blk, v);
+      FX_STOP();
+    }
     /* each_entry is a method of Enumerable: it answers its receiver, an
        Enumerator too */
     *out = FX_IS("each_entry") ? r : fx_walk_answer(r, s.src);
@@ -817,13 +893,12 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     sp_PolyPolyHash *seen = sp_PolyPolyHash_new();
     SP_GC_ROOT(seen);
     while (fx_seq_next(&s, &v)) {
-      y = fx_y1(blk, v);
+      y = fx_y_step(s.several, blk, v);
       FX_STOP();
       /* A separate membership test would call hash twice for a new key. */
       sp_int before = seen->len;
       sp_PolyPolyHash_set(seen, y, sp_box_nil());
       if (seen->len > before) {
-        if (sp_poly_is_pack(v)) v = sp_box_poly_array(sp_PolyArray_dup((sp_PolyArray *)v.v.p));
         sp_PolyArray_push(acc, v);
       }
     }
@@ -874,7 +949,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     }
     acc = sp_PolyArray_new_cap(n <= (1 << 20) ? n : 0);
     while (fx_seq_next(&s, &v)) {
-      y = fx_y1(blk, v);
+      y = k == 3 || k == 4 || k == 6 ? fx_y_item(s.several, blk, v) : fx_y_step(k == 1 && two ? 1 : s.several, blk, v);
       FX_STOP();
       fx_collect(k, acc, v, y);
     }
@@ -884,7 +959,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   int find = FX_IS("find") || FX_IS("detect");
   if ((find && argc <= 1) || (argc == 0 && (FX_IS("find_index") || FX_IS("index")))) {
     for (sp_int i = 0; fx_seq_next(&s, &v); i++) {
-      y = fx_y1(blk, v);
+      y = find ? fx_y_item(pairs == 1 ? 1 : s.several, blk, v) : fx_y_step(s.several, blk, v);
       FX_STOP();
       if (sp_poly_truthy(y)) { *out = find ? v : sp_box_int(i); return 1; }
     }
@@ -897,7 +972,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   if (argc == 0 && (FX_IS("count") || FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?"))) {
     sp_int n = 0, total = 0;
     while (fx_seq_next(&s, &v)) {
-      y = fx_y1(blk, v);
+      y = fx_y_step(s.several, blk, v);
       FX_STOP();
       total++;
       if (sp_poly_truthy(y)) n++;
@@ -951,7 +1026,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     SP_GC_ROOT_RBVAL(bkey);
     int have = 0, max = name[1] == 'a';
     while (fx_seq_next(&s, &v)) {
-      y = fx_y1(blk, v);
+      y = fx_y_item(s.several, blk, v);
       FX_STOP();
       if (!have || (max ? fx_cmp(y, bkey) > 0 : fx_cmp(y, bkey) < 0)) { best = v; bkey = y; have = 1; }
     }
@@ -1017,7 +1092,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     sp_int nel = 0;
     while (fx_seq_next(&s, &v)) {
       nel++;
-      y = fx_y1(blk, v);
+      y = group ? fx_y_item(s.several, blk, v) : s.hash ? fx_y_values(blk, v) : fx_is_array(r) ? fx_y_item(1, blk, v) : fx_y_step(s.several, blk, v);
       FX_STOP();
       if (group) {
         sp_RbVal list = sp_PolyPolyHash_get(h, y);
@@ -1041,7 +1116,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     SP_GC_ROOT(no);
     no = sp_PolyArray_new();
     while (fx_seq_next(&s, &v)) {
-      y = fx_y1(blk, v);
+      y = fx_y_item(s.several, blk, v);
       FX_STOP();
       sp_PolyArray_push(sp_poly_truthy(y) ? yes : no, v);
     }
@@ -1053,7 +1128,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     int take = name[0] == 't', dropping = 1;
     while (fx_seq_next(&s, &v)) {
       if (take || dropping) {
-        y = fx_y1(blk, v);
+        y = take ? fx_y_step(s.several, blk, v) : fx_y_item(s.several, blk, v);
         FX_STOP();
         if (take && !sp_poly_truthy(y)) break;
         if (!take && sp_poly_truthy(y)) continue;
@@ -1594,7 +1669,7 @@ static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
 /* What a block of C does with each value that each yields. */
 enum {
   FX_EN_COLLECT, FX_EN_FIND, FX_EN_INCLUDE, FX_EN_INDEX, FX_EN_TAKE_WHILE, FX_EN_TO_H, FX_EN_SELECT,
-  FX_EN_FLAT_MAP, FX_EN_GROUP_BY, FX_EN_DROP_WHILE, FX_EN_SLICE, FX_EN_CONS,
+  FX_EN_FLAT_MAP, FX_EN_GROUP_BY, FX_EN_DROP_WHILE, FX_EN_SLICE, FX_EN_CONS, FX_EN_TEST,
   FX_EN_MIN_BY, FX_EN_MAX_BY, FX_EN_MINMAX_BY, FX_EN_MIN_BY_N, FX_EN_MAX_BY_N
 };
 
@@ -1611,7 +1686,8 @@ typedef struct {
   sp_int index;
   int hit;
   sp_PolyPolyHash *hash;   /* FX_EN_TO_H / FX_EN_GROUP_BY */
-  int reject;              /* FX_EN_SELECT: keep values where the block is falsy */
+  int reject;              /* FX_EN_SELECT: keep values where the block is falsy; FX_EN_TEST: count them */
+  int pat;                 /* FX_EN_TEST: arg is a pattern */
   const FxBlock *self;     /* block of C, which a stop targets */
 } FxEnumWalk;
 
@@ -1650,6 +1726,7 @@ static sp_RbVal fx_to_h_pair(sp_RbVal pair, sp_int idx) {
 static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
   FxEnumWalk *w = (FxEnumWalk *)ctx;
   sp_RbVal v = argc == 0 ? sp_box_nil() : argv[0];
+  const int several = argc == 0 ? -1 : argc > 1;   /* as in FxSeq */
   SP_GC_ROOT_RBVAL(v);
   if (argc > 1) {
     sp_PolyArray *p = sp_PolyArray_new();
@@ -1663,7 +1740,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     return sp_box_nil();
   case FX_EN_SELECT: {
     /* the block runs as each yields its value, so a change of the state that each makes shows in it */
-    sp_RbVal t = fx_y1(w->user, v);
+    sp_RbVal t = fx_y_item(several, w->user, v);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     if (sp_poly_truthy(t) != w->reject) sp_PolyArray_push(w->acc, v);
     return sp_box_nil();
@@ -1683,7 +1760,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     return sp_box_nil();
   }
   case FX_EN_GROUP_BY: {
-    sp_RbVal k = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_y1(w->user, v);
+    sp_RbVal k = fx_y_item(several, w->user, v);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     SP_GC_ROOT_RBVAL(k);
     sp_RbVal list = sp_PolyPolyHash_get(w->hash, k);
@@ -1698,7 +1775,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
   }
   case FX_EN_DROP_WHILE: {
     if (!w->hit) {
-      sp_RbVal t = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_y1(w->user, v);
+      sp_RbVal t = fx_y_item(several, w->user, v);
       if (L.ctl != FX_CTL_NONE) return sp_box_nil();
       if (sp_poly_truthy(t)) return sp_box_nil();
       w->hit = 1;
@@ -1708,7 +1785,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
   }
   case FX_EN_MIN_BY:
   case FX_EN_MAX_BY: {
-    sp_RbVal k = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_y1(w->user, v);
+    sp_RbVal k = fx_y_item(several, w->user, v);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     SP_GC_ROOT_RBVAL(k);
     int max = w->mode == FX_EN_MAX_BY;
@@ -1720,7 +1797,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     return sp_box_nil();
   }
   case FX_EN_MINMAX_BY: {
-    sp_RbVal k = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_y1(w->user, v);
+    sp_RbVal k = fx_y_item(several, w->user, v);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     SP_GC_ROOT_RBVAL(k);
     if (!w->hit) {
@@ -1735,7 +1812,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
   }
   case FX_EN_MIN_BY_N:
   case FX_EN_MAX_BY_N: {
-    sp_RbVal k = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_y1(w->user, v);
+    sp_RbVal k = fx_y_item(several, w->user, v);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     SP_GC_ROOT_RBVAL(k);
     int max = w->mode == FX_EN_MAX_BY_N;
@@ -1779,7 +1856,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
   }
   case FX_EN_FIND:
   case FX_EN_TAKE_WHILE: {
-    sp_RbVal t = fx_y1(w->user, v);
+    sp_RbVal t = w->mode == FX_EN_FIND ? fx_y_item(several, w->user, v) : fx_yield(w->user, argc, argv);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     if (w->mode == FX_EN_TAKE_WHILE) {
       if (!sp_poly_truthy(t)) return fx_cblock_stop(w->self);
@@ -1791,11 +1868,17 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     w->hit = 1;
     return fx_cblock_stop(w->self);
   }
+  case FX_EN_TEST: {
+    /* any? and its kin: index counts the hits, and the each stops at the hit number limit */
+    int t = sp_poly_truthy(w->pat ? fx_send(w->arg, "===", 1, &v) : w->user ? fx_yield(w->user, argc, argv) : v);
+    if (L.ctl != FX_CTL_NONE || t == w->reject) return sp_box_nil();
+    return ++w->index >= w->limit ? fx_cblock_stop(w->self) : sp_box_nil();
+  }
   default: {
-    int eq = w->user ? sp_poly_truthy(fx_y1(w->user, v))
+    int eq = w->user ? sp_poly_truthy(fx_yield(w->user, argc, argv))
                      : (v.tag == SP_TAG_CLASS && sp_poly_equal(v, w->arg)) || sp_poly_truthy(fx_send(v, "==", 1, &w->arg));
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    if (!eq) { w->index++; return sp_box_nil(); }
+    if (eq == w->reject) { w->index++; return sp_box_nil(); }
     w->hit = 1;
     return fx_cblock_stop(w->self);
   }
@@ -2140,17 +2223,32 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     *out = argc == 1 ? sp_box_poly_array(w.acc) : w.acc->len ? w.acc->data[0] : sp_box_nil();
     return 1;
   }
-  int find = (FX_IS("find") || FX_IS("detect")) && argc == 0 && blk;
+  int find = (FX_IS("find") || FX_IS("detect")) && argc <= 1 && blk;
   int incl = (FX_IS("include?") || FX_IS("member?")) && argc == 1;
   int index = FX_IS("find_index") && ((argc == 1 && !blk) || (argc == 0 && blk));
   int twhile = FX_IS("take_while") && argc == 0 && blk;
   if (find || incl || index || twhile) {
+    if (find) blk = fx_spread_block(blk);
+    void *proc = blk ? blk->proc : NULL;
+    SP_GC_ROOT(proc);
     w.mode = find ? FX_EN_FIND : twhile ? FX_EN_TAKE_WHILE : incl ? FX_EN_INCLUDE : FX_EN_INDEX;
-    w.user = argc == 0 ? blk : NULL;
+    w.user = find || argc == 0 ? blk : NULL;
     if (argc == 1) w.arg = argv[0];
     if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
+    if (find && !w.hit && w.arg.tag != SP_TAG_NIL) { *out = fx_send(w.arg, "call", 0, NULL); return 1; }
     *out = find ? w.found : twhile ? sp_box_poly_array(w.acc) : incl ? sp_box_bool(w.hit)
                                    : w.hit ? sp_box_int(w.index) : sp_box_nil();
+    return 1;
+  }
+  if (argc <= 1 && (FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?"))) {
+    w.mode = FX_EN_TEST;
+    w.user = blk;
+    w.pat = argc;
+    if (argc) w.arg = argv[0];
+    w.reject = FX_IS("all?");
+    w.limit = FX_IS("one?") ? 2 : 1;
+    if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
+    *out = sp_box_bool(FX_IS("any?") ? w.index > 0 : w.index == FX_IS("one?"));
     return 1;
   }
   if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
@@ -2159,6 +2257,9 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   if (FX_IS("zip") && fx_zip_empty(w.acc->len, argc, argv, blk, out)) return 1;
   /* (an Enumerator of these would be over the Array, not over r) */
   if (!blk && argc == 0 && fx_blockless_name(name)) return 0;
+  blk = fx_spread_block(blk);
+  void *proc = blk ? blk->proc : NULL;
+  SP_GC_ROOT(proc);
   /* each_with_index { } and its kin answer the receiver, as CRuby does;
      each_with_object answers the memo */
   sp_RbVal v = fx_send_b(a, FX_IS("each_entry") ? "each" : name, argc, argv, blk);
