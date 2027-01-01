@@ -1,0 +1,27 @@
+subject :no
+[7, :integer]
+["zz", :string]
+["q", :symbol]
+[:q, :symbol]
+[5, :nil]
+[1, :integer]
+[2, :integer]
+[3, :none]
+["l", :list]
+[2.5, :list]
+[1.5, 2.5]
+["t", "T"]
+[nil, :none]
+:constant
+:splat
+:none
+:one
+:after
+nil
+nil
+7
+2 3 4 
+[:in, :out]
+:class
+:ivar
+:bare

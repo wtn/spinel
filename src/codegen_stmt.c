@@ -10203,6 +10203,16 @@ static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
     else { buf_puts(b, "sp_re_case_eq("); emit_expr(c, cond, b); buf_puts(b, ", "); }
     emit_boxed_text(c, pt, sref, b); buf_puts(b, ")");
   }
+  /* (nor does a Regexp match a Regexp, itself included) */
+  else if ((reidx >= 0 || repr_of(c, cond).as_ty == TY_REGEX) && pt == TY_REGEX) {
+    if (reidx >= 0) buf_printf(b, "sp_re_case_eq(%s, sp_box_regexp(_t%d))", re_pat_name(reidx), t);
+    else {
+      int tr = ++g_tmp;
+      buf_printf(b, "({ mrb_regexp_pattern *_t%d = ", tr);
+      emit_expr(c, cond, b);
+      buf_printf(b, "; _t%d ? sp_re_case_eq(_t%d, sp_box_regexp(_t%d)) : _t%d == NULL; })", tr, tr, t, t);
+    }
+  }
   /* Regexp#=== answers false for a number, true, false or nil: there is no
      String to match. Left to the equality below, a literal's pattern pointer
      was compared with the Integer (`case 5 when /\d/`), C the compiler
