@@ -1912,7 +1912,6 @@ static int emit_kflow_backtick(Compiler *c, int id, int recv, const char *name,
      module the top level includes or main extends, as inference asks), and
      Kernel.`("cmd"), and self's in a poly self dispatch's builtin default */
   if (nt_kind(nt, argv[0]) == NK_SplatNode ||
-      repr_of(c, argv[0]).as_ty != TY_STRING ||
       !(recv < 0 ? !cplan_has_method(c, id, -1, name, CT_INCLUDED)
                  : an_kernel_backtick_recv(c, id, recv, 0, view_builtin_arm_call(id))))
     return 0;

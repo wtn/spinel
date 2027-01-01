@@ -22828,7 +22828,8 @@ static BareArm bare_arm_answer(Compiler *c, int id, int self, int settle) {
                                                 core_class_value_answers("Module#", nm) ||
                                                 mm_object_answers(c, id, nm, self, 1)
                                             : bop_find(BOP_KERNEL, nm, argc, blk) != NULL || builtin_object_method_known(nm) ||
-                                                is_kernel_module_function(nm) || kernel_private_method(nm));
+                                                is_kernel_module_function(nm) || kernel_private_method(nm) ||
+                                                is_backtick_name(nm));
   if (row && (!pub || (a.priv = (unsigned char)bare_pub_vis(c, id, ci, cs >= 0, nm, -1, 0)) == SP_VIS_PUBLIC)) {
     a.priv = 0;
     /* (the builtin above self's chain by a method of its own, ahead of Object: a Kernel function a Hash subclass
