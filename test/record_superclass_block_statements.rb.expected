@@ -1,0 +1,20 @@
+start
+struct
+body
+2
+#<struct K a=2>
+data
+[:u, 3]
+[:v, 3]
+Class
+true
+Class
+[:a, :b]
+3
+#<struct W a=5, b=6>
+2
+true
+2
+4
+6
+8

@@ -27,7 +27,7 @@
    make's scope finds it.
 
    A Struct.new or Data.define with a block that has a method the class
-   below calls super from is written out the same way,
+   below calls super from, or a statement to run, is written out the same way,
      SpinelAnonClass<n> = Struct.new(:a) { def z = 1 }
 
    Which def the call reaches is asked where the walk enters the class
@@ -778,15 +778,18 @@ static unsigned char *sm_used(NodeTable *nt, const SmNames *makers) {
   }
   return used;
 }
+/* Is statement st of a class block a def, an alias or a word that declares methods? */
+static int sm_declares(const NodeTable *nt, int st) {
+  static const char *const words[] = { "define_method", "attr_reader", "attr_writer", "attr_accessor", "private", "public", "protected", "alias_method", NULL };
+  NodeKind k = nt_kind(nt, st);
+  return k == NK_DefNode || k == NK_AliasMethodNode || (k == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && sm_is(nt_str(nt, st, "name"), words));
+}
 /* Does a class block (or none, -1) only declare methods? */
 static int sm_declares_only(const NodeTable *nt, int blk) {
-  static const char *const words[] = { "define_method", "attr_reader", "attr_writer", "attr_accessor", "private", "public", "protected", "alias_method", NULL };
   int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1, n = 0;
   if (body < 0) return 1;
   const int *b = nt_arr(nt, body, "body", &n);
-  for (int i = 0; i < n; i++)
-    if (nt_kind(nt, b[i]) != NK_DefNode && nt_kind(nt, b[i]) != NK_AliasMethodNode &&
-        !(nt_kind(nt, b[i]) == NK_CallNode && nt_ref(nt, b[i], "receiver") < 0 && sm_is(nt_str(nt, b[i], "name"), words))) return 0;
+  for (int i = 0; i < n; i++) if (!sm_declares(nt, b[i])) return 0;
   return nt_kind(nt, body) == NK_StatementsNode;
 }
 /* make's body runs no more once its calls are written out. Its Class.new
@@ -864,6 +867,134 @@ static int sm_record_super(const SmIndex *ix, const NodeTable *nt, int cls, int 
   }
   return 0;
 }
+/* The words that set up a class and run nothing else */
+static const char *const sm_class_words[] = { "include", "extend", "prepend", "private_constant", NULL };
+static int sm_named(const NodeTable *nt, int id, const char *name) {
+  const char *nm = nt_str(nt, id, "name");
+  return nm && sp_streq(nm, name);
+}
+/* Are call's arguments Symbols, Strings, constants or a def as written? */
+static int sm_plain_args(const NodeTable *nt, int call) {
+  int n = 0;
+  const int *a = nt_call_args(nt, call, &n);
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, a[i]);
+    if (k != NK_SymbolNode && k != NK_StringNode && k != NK_DefNode && !nt_is_const_ref_kind(k)) return 0;
+  }
+  return 1;
+}
+/* Has the program a top-level def of this name? (one a computed define_method may make is none) */
+static int sm_has_def(const SmIndex *ix, const NodeTable *nt, const char *name) {
+  int n = 0;
+  const int *d = nt_nodes_of_kind(nt, NK_DefNode, &n), *par = ix->par;
+  for (int i = 0; i < n; i++)
+    if (d[i] < ix->n && nt_ref(nt, d[i], "receiver") < 0 && sm_named(nt, d[i], name) && par[d[i]] >= 0 && nt_kind(nt, par[par[d[i]]]) == NK_ProgramNode) return 1;
+  return 0;
+}
+/* The one plain parameter block blk writes, or NULL */
+static const char *sm_one_param(const NodeTable *nt, int blk) {
+  int pn = nt_ref(nt, blk, "parameters"), pp = nt_kind(nt, pn) == NK_BlockParametersNode ? nt_ref(nt, pn, "parameters") : -1, rn = 0;
+  const int *req = pp >= 0 ? nt_arr(nt, pp, "requireds", &rn) : NULL;
+  return rn == 1 && nt_ref(nt, pp, "rest") < 0 ? nt_str(nt, req[0], "name") : NULL;
+}
+/* Is call an each over Symbols and Strings as written whose block, of one plain parameter, is one define_method named
+   by that parameter or by a String built of it? That each is written out. */
+static int sm_defines_each(const NodeTable *nt, int call) {
+  int r = nt_ref(nt, call, "receiver"), blk = nt_ref(nt, call, "block"), n = 0;
+  if (!sm_named(nt, call, "each") || nt_kind(nt, r) != NK_ArrayNode || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  const int *el = nt_arr(nt, r, "elements", &n);
+  for (int i = 0; i < n; i++) if (nt_kind(nt, el[i]) != NK_SymbolNode && nt_kind(nt, el[i]) != NK_StringNode) return 0;
+  const char *kp = sm_one_param(nt, blk);
+  int body = nt_ref(nt, blk, "body"), bn = 0, an = 0;
+  const int *b = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (!kp || bn != 1 || nt_kind(nt, b[0]) != NK_CallNode || nt_ref(nt, b[0], "receiver") >= 0 || !sm_named(nt, b[0], "define_method") ||
+      nt_kind(nt, nt_ref(nt, b[0], "block")) != NK_BlockNode) return 0;
+  const int *a = nt_call_args(nt, b[0], &an);
+  NodeKind k = an == 1 ? nt_kind(nt, a[0]) : NK_NONE;
+  return k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode || (k == NK_LocalVariableReadNode && sm_named(nt, a[0], kp));
+}
+/* Is call, whose receiver r is written and is not the class, one that is compiled wherever it is? On a constant: new of
+   a class of the program or of the builtin ones below, a def of the program, and what the modules below answer. On
+   another value: a name that neither reads nor changes the methods, the constants or the variables of its receiver. */
+static int sm_call_on(const NodeTable *nt, int call, int r) {
+  static const char *const reflects[] = { "send", "__send__", "public_send", "eval", "instance_eval", "instance_exec", "class_eval", "class_exec",
+    "module_eval", "module_exec", "binding", "define_method", "define_singleton_method", "singleton_class", "extend", "include", "prepend",
+    "instance_variable_get", "instance_variable_set", "instance_variable_defined?", "remove_instance_variable", "instance_variables",
+    "class_variable_get", "class_variable_set", "class_variables", "remove_class_variable", "class_variable_defined?", "const_get", "const_set",
+    "const_missing", "const_defined?", "const_source_location", "constants", "remove_const", "private_constant", "public_constant",
+    "deprecate_constant", "autoload", "instance_method", "public_instance_method", "instance_methods", "public_instance_methods",
+    "private_instance_methods", "protected_instance_methods", "method", "public_method", "singleton_method", "methods", "public_methods",
+    "private_methods", "protected_methods", "singleton_methods", "alias_method", "attr", "attr_reader", "attr_writer", "attr_accessor",
+    "undef_method", "remove_method", "private", "public", "protected", "module_function", "private_class_method", "public_class_method",
+    "refine", "using", "bind", "bind_call", "unbind", "load", "require", "require_relative", "subclasses", "attached_object", NULL };
+  static const char *const made[] = { "Object", "Array", "Hash", "String", "Struct", "Mutex", "Queue", "Set", "Time", "Random", "StringIO", "Range", NULL };
+  static const char *const modules[] = { "Math", "Time", "Process", "File", "Dir", "ENV", "JSON", "GC", "STDOUT", "STDERR", NULL };
+  const char *nm = nt_str(nt, call, "name");
+  if (!nm || sm_is(nm, reflects)) return 0;
+  if (!nt_is_const_ref_kind(nt_kind(nt, r))) return 1;
+  const char *cn = nt_str(nt, r, "name");
+  if ((sm_is(cn, modules) && nm[strlen(nm) - 1] != '=') || (sm_is(cn, made) && sp_streq(nm, "new"))) return 1;
+  int n = 0;
+  if (!sp_streq(nm, "new")) {
+    const int *d = nt_nodes_of_kind(nt, NK_DefNode, &n);
+    for (int i = 0; i < n; i++) if (sm_named(nt, d[i], nm)) return 1;
+    return 0;
+  }
+  const int *k = nt_nodes_of_kind(nt, NK_ClassNode, &n);
+  for (int i = 0; i < n; i++) if (sm_named(nt, nt_ref(nt, k[i], "constant_path"), cn)) return 1;
+  return 0;
+}
+/* Is what node id of a record's block runs compiled there? Where the class is the receiver (none written, self, or the
+   block's parameter kp) only the calls below are, and the words that declare methods where they name them as written.
+   `top`: id is a statement of the block. */
+static int sm_block_runs(const SmIndex *ix, const NodeTable *nt, int id, const char *kp, int top) {
+  static const char *const on_class[] = { "puts", "print", "p", "pp", "printf", "putc", "warn", "format", "sprintf", "raise", "lambda", "proc",
+    "loop", "catch", "throw", "rand", "srand", "sleep", "at_exit", "trap", "Integer", "Float", "String", "Array",
+    "block_given?", "__method__", "caller", "members", "name", "class", "superclass", "ancestors", "hash", "object_id", "frozen?", "nil?",
+    "is_a?", "instance_of?", "include?", "respond_to?", "method_defined?", "==", "!=", "<", "<=", ">", ">=", NULL };
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return 1;
+  if (k == NK_UnsupportedNode || nt_int(nt, id, "autoload", 0)) return 0;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, id, "name");
+    int r = nt_ref(nt, id, "receiver");
+    NodeKind rk = nt_kind(nt, r);
+    if (r < 0 && (sm_declares(nt, id) || sm_is(nm, sm_class_words))) return top && sm_plain_args(nt, id);
+    if (r < 0 || rk == NK_SelfNode || (rk == NK_LocalVariableReadNode && kp && sm_named(nt, r, kp))) {
+      if (!sm_is(nm, on_class) && !(r < 0 && (sp_streq(nm, "new") || sm_has_def(ix, nt, nm)))) return 0;
+    }
+    else if (!sm_call_on(nt, id, r)) return 0;
+    if (sm_defines_each(nt, id)) return 1;
+  }
+  int stmts = top && (k == NK_StatementsNode || k == NK_SingletonClassNode), ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);)
+    if (!sm_block_runs(ix, nt, ch, kp, stmts)) return 0;
+  return 1;
+}
+/* Does the block of a superclass's record call sc run a statement that is more than a declaration? It runs where the
+   class is made, which the body of the class below is not. Not one with a class variable, which is no variable of the
+   class made, nor with a def under a condition, which is refused beside another method of its name, nor one that is
+   not compiled there (sm_block_runs). */
+static int sm_record_runs(const SmIndex *ix, const NodeTable *nt, int sc) {
+  static const NodeKind cvars[] = { NK_ClassVariableReadNode, NK_ClassVariableWriteNode, NK_ClassVariableTargetNode,
+                                    NK_ClassVariableOrWriteNode, NK_ClassVariableAndWriteNode, NK_ClassVariableOperatorWriteNode };
+  int blk = nt_ref(nt, sc, "block"), body = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1, n = 0;
+  const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (body < 0 || nt_subtree_has_any_kind(nt, body, cvars, (int)(sizeof cvars / sizeof *cvars))) return 0;
+  int runs = 0;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, b[i]);
+    if (sm_declares(nt, b[i]) || k == NK_UndefNode) continue;
+    if (k != NK_SingletonClassNode && nt_subtree_has_kind(nt, b[i], NK_DefNode)) return 0;
+    runs |= !(k == NK_CallNode && nt_ref(nt, b[i], "receiver") < 0 && sm_is(nt_str(nt, b[i], "name"), sm_class_words));
+  }
+  if (!runs) return 0;
+  /* (the class is the one parameter of a block that writes it; `it` and `_1` read nil) */
+  const char *kp = sm_one_param(nt, blk);
+  int pn = nt_ref(nt, blk, "parameters");
+  if (pn >= 0 && !kp && (nt_kind(nt, pn) != NK_BlockParametersNode || nt_ref(nt, pn, "parameters") >= 0)) return 0;
+  return sm_block_runs(ix, nt, body, kp, 1);
+}
 int desugar_superclass_maker(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, serial = 0;
@@ -886,7 +1017,7 @@ int desugar_superclass_maker(Compiler *c, HostStep *h) {
     if (list < 0 || nt_kind(nt, list) != NK_StatementsNode || !sm_runs_once(nt, s.par, cls)) continue;
     /* (a number desugar_class_new_blocks does not reach) */
     snprintf(s.hidden, sizeof s.hidden, "SpinelAnonClass%d", 1000001 + serial);
-    if (record && !sm_record_super(&ix, nt, cls, sc)) continue;
+    if (record && !sm_record_super(&ix, nt, cls, sc) && !sm_record_runs(&ix, nt, sc)) continue;
     if (record) {   /* SpinelAnonClass<n> = Struct.new(:a) { .. }, ahead of the header */
       s.def = -1;
       hid = sm_node(nt, sc, "ConstantWriteNode");
