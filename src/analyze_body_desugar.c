@@ -3789,6 +3789,175 @@ int desugar_struct_subclass_new_write_gate(Compiler *c, LowerCtx *lc) {
   }
   return any;
 }
+/* Is each class definition of class_def `def`'s last name one of the same class, and is no constant write of the name there? */
+static int struct_base_name_sole(const NodeTable *nt, const int *par, int def) {
+  const char *cn = class_def_name(nt, def);
+  char q[600], q2[600];
+  if (!cn || !def_qualified(nt, par, def, q, sizeof q)) return 0;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) if (sp_streq(nt_str(nt, w, "name"), cn)) return 0;
+  int ndk = 0;
+  const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id) {
+    const char *on = class_def_name(nt, id);
+    if (on && sp_streq(on, cn) && !(def_qualified(nt, par, id, q2, sizeof q2) && sp_streq(q, q2))) return 0;
+  }
+  return 1;
+}
+/* The value of `J = K`, the one thing the program binds J to, a statement of the top level ahead of node id; else -1 */
+static int struct_base_alias_value(const NodeTable *nt, const int *par, int id, const char *name) {
+  int w = -1;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, k) {
+    if (!sp_streq(nt_str(nt, k, "name"), name)) continue;
+    if (w >= 0) return -1;
+    w = k;
+  }
+  if (w < 0 || w > id || par[w] < 0 || par[par[w]] < 0 || nt_kind(nt, par[par[w]]) != NK_ProgramNode) return -1;
+  int ndk = 0, v = nt_ref(nt, w, "value");
+  const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], d) if (class_def_name(nt, d) && sp_streq(class_def_name(nt, d), name)) return -1;
+  return v >= 0 && nt_kind(nt, v) == NK_ConstantReadNode ? v : -1;
+}
+/* The class definition whose class method call id stands in, with that class's self (`def self.make`, or a def in its
+   `class << self`), or -1 */
+static int struct_base_cmethod_class(const NodeTable *nt, const int *par, int id) {
+  int p = par[id];
+  for (; p >= 0 && nt_kind(nt, p) != NK_DefNode; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return -1;
+  }
+  if (p < 0) return -1;
+  int r = nt_ref(nt, p, "receiver"), up = par[p] >= 0 ? par[par[p]] : -1;
+  if (r < 0 && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, up, "expression")) == NK_SelfNode)
+    up = par[up] >= 0 ? par[par[up]] : -1;
+  else if (r < 0 || nt_kind(nt, r) != NK_SelfNode) return -1;
+  return up >= 0 && nt_kind(nt, up) == NK_ClassNode ? up : -1;
+}
+/* Does node id run in an instance method (a def, a define_method or an attribute) of a class under Struct, or of a module? */
+static int struct_base_instance_code(const NodeTable *nt, const int *par, int id) {
+  int inst = nt_kind(nt, id) == NK_CallNode, def = 0;
+  for (int p = nt_kind(nt, id) == NK_DefNode ? id : par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_SingletonClassNode) return 0;
+    if (k == NK_DefNode && !def) {
+      if (nt_ref(nt, p, "receiver") >= 0) return 0;
+      inst = def = 1;
+    }
+    if (k == NK_CallNode && is_define_method_name(nt_str(nt, p, "name"))) inst = 1;
+    if (!nt_is_class_or_mod_kind(k)) continue;
+    const char *cn = class_def_name(nt, p);
+    return inst && (k == NK_ModuleNode || (cn && sp_strset_has(&struct_base_names, cn)));
+  }
+  return 0;
+}
+/* Has a class under Struct an instance method of its own that the Struct K.new(:z) makes cannot run (an initialize, a
+   super or an instance variable, which check_class_layout_prefix refuses)? */
+static int struct_base_keeps_methods(const NodeTable *nt, const int *par) {
+  static const NodeKind ks[] = { NK_SuperNode, NK_ForwardingSuperNode, NK_InstanceVariableReadNode, NK_InstanceVariableWriteNode,
+                                 NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode,
+                                 NK_InstanceVariableTargetNode };
+  for (size_t k = 0; k < sizeof ks / sizeof *ks; k++) NT_FOREACH_KIND(nt, ks[k], id)
+    if (!ext_def_in_builtins(nt, id) && struct_base_instance_code(nt, par, id)) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (sp_streq(nt_str(nt, d, "name"), "initialize") && !ext_def_in_builtins(nt, d) && struct_base_instance_code(nt, par, d)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && !strncmp(nm, "attr", 4) && nt_ref(nt, id, "receiver") < 0 && !ext_def_in_builtins(nt, id) &&
+        struct_base_instance_code(nt, par, id)) return 1;
+  }
+  return 0;
+}
+/* `new(:z)` in a class method of K, where K < Struct: self may be K, which makes a class, or a class below K, which
+   makes an instance -> equal?(K) ? K.new(:z) : new(:z) */
+static int struct_base_bare_new(Compiler *c, const int *par, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int an = 0;
+  nt_call_args(nt, id, &an);
+  if (!an || nt_ref(nt, id, "block") >= 0) return 0;
+  int def = struct_base_cmethod_class(nt, par, id);
+  if (def < 0 || !sp_strset_has(&struct_base_names, class_def_name(nt, def)) || !struct_base_name_sole(nt, par, def)) return 0;
+  int cp = nt_ref(nt, def, "constant_path");
+  if (!struct_members_readable(c, id) || !struct_maker_const(c, cp)) return 0;
+  int base = nt->count, kc = nt_clone_subtree(nt, cp), made = nt_clone_subtree(nt, id), kept = nt_clone_subtree(nt, id);
+  nt_node_set_ref(nt, made, "receiver", nt_clone_subtree(nt, cp));
+  int same = ast_call_args(nt, nt_new_node(nt, "SelfNode"), "equal?", &kc, 1);
+  nt_mark_builtin_call(nt, same);
+  int other = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, other, "statements", ast_stmts(nt, &kept, 1));
+  int then = ast_stmts(nt, &made, 1);
+  comp_grow_node_arrays(c);
+  for (int k = base; k < nt->count; k++) {
+    if (nt_int(nt, k, "node_line", 0) <= 0) nt_copy_loc(nt, k, id);
+    c->nscope[k] = c->nscope[id];
+  }
+  nt_node_reset_keep_loc(nt, id, "IfNode");
+  nt_node_set_ref(nt, id, "predicate", same);
+  nt_node_set_ref(nt, id, "statements", then);
+  nt_node_set_ref(nt, id, "subsequent", other);
+  return 1;
+}
+/* Does the program name :new in a `private` or `private_class_method` call? */
+static int struct_new_made_private(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(sp_streq(nm, "private_class_method") || sp_streq(nm, "private"))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++) {
+      const char *s = sym_or_str_literal(nt, av[i]);
+      if (s && sp_streq(s, "new")) return 1;
+    }
+  }
+  return 0;
+}
+/* The other spellings of a call that makes a class, as the plain one, which the passes below read: `Struct&.new(:z)`
+   (a class is never nil), and where K < Struct `K&.new(:z)`, `K.send(:new, :z)`, `J.new(:z)` after `J = K`, and a bare
+   `new(:z)` in a class method of K */
+int desugar_class_maker_spellings(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count, sends = 1;
+  int bases = desugar_struct_subclass_new_write_gate(c, NULL) && !struct_new_made_private(nt);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (d < n0 && is_send_family(nt_str(nt, d, "name"))) sends = 0;
+  int *par = bases ? an_parent_map(nt) : NULL;
+  if (par && struct_base_keeps_methods(nt, par)) { free(par); par = NULL; }
+  for (int id = 0; id < n0; id++) {
+    const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!nm) continue;
+    int r = nt_ref(nt, id, "receiver");
+    const char *rn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
+    if (rn && nt_safe_nav(nt, id) && is_class_builder(rn, nm)) {
+      int bound = 0;
+      NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) bound |= sp_streq(nt_str(nt, w, "name"), rn);
+      if (!bound) { nt_set_safe_nav(nt, id, 0); changed = 1; }
+      continue;
+    }
+    if (!par || ext_def_in_builtins(nt, id)) continue;
+    if (!rn) {
+      if (sp_streq(nm, "new") && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) changed |= struct_base_bare_new(c, par, id);
+      continue;
+    }
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    const char *sent = sends && an && is_send_family(nm) ? sym_or_str_literal(nt, av[0]) : NULL;
+    if (!sp_streq(nm, "new") && !(sent && sp_streq(sent, "new"))) continue;
+    if (!sp_strset_has(&struct_base_names, rn)) {
+      int v = nt_kind(nt, r) == NK_ConstantReadNode ? struct_base_alias_value(nt, par, id, rn) : -1;
+      if (v < 0 || !sp_strset_has(&struct_base_names, nt_str(nt, v, "name")) || !struct_maker_const(c, v)) continue;
+      int sole = 0, ndk = 0;
+      const NodeKind *dk = class_def_kinds(&ndk);
+      for (int dh = 0; dh < ndk && !sole; dh++) NT_FOREACH_KIND(nt, dk[dh], d)
+        if (class_def_name(nt, d) && sp_streq(class_def_name(nt, d), nt_str(nt, v, "name"))) { sole = struct_base_name_sole(nt, par, d); break; }
+      if (!sole) continue;
+      nt_node_set_str(nt, r, "name", nt_str(nt, v, "name"));
+      changed = 1;
+    }
+    else if (!struct_maker_const(c, r)) continue;
+    if (nt_safe_nav(nt, id)) { nt_set_safe_nav(nt, id, 0); changed = 1; }
+    if (!sent) continue;
+    nt_node_set_str(nt, id, "name", "new");
+    nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", av + 1, an - 1);
+    changed = 1;
+  }
+  free(par);
+  return changed;
+}
 /* Is call id a `K.new(..)` that no write and no class header has as its value (an argument, a receiver, a method's
    last statement)? */
 static int struct_new_value_call(Compiler *c, LowerCtx *lc, int id) {

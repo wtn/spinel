@@ -18980,6 +18980,33 @@ static int cm_eqq_is_nonclass_literal(NodeKind k) {
   }
 }
 
+/* May the constant node r reads hold a class a call made? A write of its name with a value that is no constant and no
+   literal, one that shows no value of its own (a target, an operator write), or a const_set that may name it */
+static int const_holds_made_class(Compiler *c, int r) {
+  static const NodeKind bare[] = { NK_ConstantTargetNode, NK_ConstantPathTargetNode };
+  static const NodeKind wrs[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode,
+                                  NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, r, "name");
+  if (!nm) return 0;
+  for (size_t k = 0; k < sizeof bare / sizeof *bare; k++)
+    NT_FOREACH_KIND(nt, bare[k], w) if (nt_str(nt, w, "name") && sp_streq(nt_str(nt, w, "name"), nm)) return 1;
+  for (size_t k = 0; k < sizeof wrs / sizeof *wrs; k++) NT_FOREACH_KIND(nt, wrs[k], w) {
+    int t = nt_ref(nt, w, "target"), v = nt_ref(nt, w, "value");
+    const char *wn = nt_str(nt, t >= 0 ? t : w, "name");
+    if (wn && sp_streq(wn, nm) && v >= 0 && !nt_is_const_ref_kind(nt_kind(nt, v)) &&
+        !cm_eqq_is_nonclass_literal(nt_kind(nt, v))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !sp_streq(cn, "const_set")) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    const char *s = an ? sym_or_str_literal(nt, av[0]) : NULL;
+    if (!s || sp_streq(s, nm)) return 1;
+  }
+  return 0;
+}
+
 /* Is the class method mi called anywhere, on one of the classes `from`, with
    a receiver that is neither a constant nor self, one that may hold a Class
    value known only at run time? By its name, an alias's, or a send's (or
@@ -19048,7 +19075,8 @@ static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int
       continue;
     }
     NodeKind rk = nt_kind(nt, r);
-    if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) continue;
+    /* (a constant that names no class may hold one: `X = K.make`) */
+    if (nt_is_const_ref_kind(rk) && (const_node_class_index(c, r) >= 0 || !const_holds_made_class(c, r))) continue;
     if (rk == NK_SelfNode) {
       if (has_ie && node_inside_block(c, id)) found = 1;
       continue;

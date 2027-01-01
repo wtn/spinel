@@ -37153,6 +37153,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_DEFINE_METHOD_ZSUPER);   /* define_method(:m) { super } -> define_method(:m) { raise RuntimeError, ... } */
   lower_run(c, &lc, LW_SEQ_OPERAND);   /* (f; x).m -> (f; x.m), v = (f; x) -> f; v = x */
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);   /* X = [Foo, 1][0] -> X = Foo, so X names the class to every pass */
+  AN_STEP_V("desugar_class_maker_spellings", desugar_class_maker_spellings(c));   /* Struct&.new(:z) -> Struct.new(:z), K.send(:new, :z) -> K.new(:z) where K < Struct */
   lower_run(c, &lc, LW_SYM_PROC_BLOCK);
   lower_run(c, &lc, LW_FWD_SUPER_TO_REST);
   lower_run(c, &lc, LW_FORWARDABLE_DELEGATORS);
