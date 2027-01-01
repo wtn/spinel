@@ -1,12 +1,16 @@
-# spinel: not-cruby -- CRuby replaces fd 0 with /dev/null on IO#close instead of freeing descriptor 0
+# spinel: not-cruby -- closes descriptor 0 through the FFI, as IO#close leaves it open
 require "tmpdir"
+
+module CStdio
+  ffi_func :close, [:int], :int
+end
 
 path = File.join(Dir.tmpdir, "spinel_redir_fd0_#{Process.pid}")
 begin
-  IO.for_fd(0).close
+  CStdio.close(0)
   f0 = File.open("/dev/null")
   fd0_was_closed = (f0.fileno == 0)
-  f0.close
+  CStdio.close(f0.fileno)
   raise "fd 0 was not reclaimed; the err: :in case was skipped" unless fd0_was_closed
 
   begin

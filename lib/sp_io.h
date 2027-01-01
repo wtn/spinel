@@ -105,6 +105,7 @@ typedef struct {
                                   pipe end, a socket, IO.for_fd, popen and
                                   the standard streams are IO, whatever
                                   path string they carry (#4706) */
+  unsigned char keeps_std_fd; /* made on descriptor 0, 1 or 2 by number (IO.new(1)): close leaves the descriptor open */
   int fno_plus1;               /* IO.for_fd(fd, autoclose: false) wraps a dup(2)
                                   of fd so close/fin never touch the caller's
                                   descriptor; this carries the ORIGINAL fd (+1,
