@@ -43,6 +43,8 @@ static void cext_exit_resume(CextExit e) {
 }
 extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 extern int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
+extern const char *sp_poly_to_s(sp_RbVal);
+extern const char *sp_poly_inspect(sp_RbVal);
 #define SP_CEXT_DEFINE(var, name, module) VALUE var;
 SP_CEXT_BUILTINS(SP_CEXT_DEFINE)
 #undef SP_CEXT_DEFINE
@@ -58,6 +60,7 @@ static size_t next_function, next_constant, next_anonymous;
  * newly registered constant addresses, not the process-wide root registry. */
 typedef struct { VALUE **addresses; size_t count; } InitRoots;
 static volatile InitRoots *init_roots;
+enum { CEXT_TO_S = -4, CEXT_INSPECT = -5 };
 #define current_block ((sp_Proc *)sp_cext_current_block)
 
 enum { CEXT_OBJECT_TO_INT = -1, CEXT_HASH_GET = -2 };
@@ -82,6 +85,8 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     sp_RbVal result;
     if (kind == CEXT_OBJECT_TO_INT) {
         result = sp_box_int(sp_cext_object_to_int(receiver));
+    } else if (kind == CEXT_TO_S || kind == CEXT_INSPECT) {
+        result = sp_box_str_new(kind == CEXT_TO_S ? sp_poly_to_s(receiver) : sp_poly_inspect(receiver));
     } else if (kind == CEXT_HASH_GET) {
         result = sp_cext_hash_get(receiver, args[0]);
     } else if (raw) {
@@ -98,6 +103,9 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     sp_exc_disarm(); sp_cext_lock_resume(depth);
 #endif
     return result;
+}
+const char *sp_cext_value_text(sp_RbVal value, int inspect) {
+    return sp_rbval_string_bytes(call_ruby_unlocked(inspect ? CEXT_INSPECT : CEXT_TO_S, NULL, value, 0, NULL, NULL, NULL));
 }
 
 static const char *class_name(VALUE v) {
@@ -2170,12 +2178,11 @@ void rb_iter_break(void) { rb_iter_break_value(Qnil); }
 #endif
 
 #ifdef SP_CEXT
-extern const char *sp_poly_inspect(sp_RbVal);
 VALUE rb_to_symbol(VALUE v) {
     if(SYMBOL_P(v))return v;
     VALUE name=rb_check_string_type(v);
     if(!NIL_P(name))return rb_str_intern(name);
-    const char *text=sp_poly_inspect(sp_cext_rbval(v));
+    const char *text=sp_cext_value_text(sp_cext_rbval(v),1);
     SP_GC_ROOT_STR(text);
     rb_raise(rb_eTypeError,"%s is not a symbol nor a string",text);
 }

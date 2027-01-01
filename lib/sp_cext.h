@@ -102,6 +102,8 @@ extern void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);
 
 VALUE sp_cext_value(sp_RbVal value);
 sp_RbVal sp_cext_rbval(VALUE value);
+/* to_s, or inspect, run without the extension lock */
+const char *sp_cext_value_text(sp_RbVal value, int inspect);
 typedef struct { size_t handles, depth; } sp_cext_arena_mark;
 /* Restore depth but leave handles pinned for the enclosing C call. */
 #define SP_CEXT_KEEP_PINS ((size_t)-1)
