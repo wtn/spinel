@@ -319,6 +319,8 @@ int nullable_elem_ivar_in(const Compiler *c, int cid, const char *nm, ClassInfo 
 int nullable_elem_ivar(Compiler *c, int at, ClassInfo **out);
 void mark_array_or_nil_slots(Compiler *c);
 int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi);
+int args_have_nil(Compiler *c, const int *av, int an);
+int mark_nullable_block_methods(Compiler *c);
 void bind_case_callable_subjects(Compiler *c, int nullable, int *changed);
 
 /* The calls named `name`, ascending: for (id = an_calls_named_first(c, nm);

@@ -5577,9 +5577,8 @@ static int nil_arg_value(Compiler *c, int a) {
   return a >= 0 && (obj_nil_arg(c, a) || nullable_int_value(c, a) ||
                     arg_reads_nil_default_param(c, a) || box_nullable_arg(c, a));
 }
-static int call_has_nil_arg(Compiler *c, int id) {
+int args_have_nil(Compiler *c, const int *av, int an) {
   const NodeTable *nt = c->nt;
-  int an; const int *av = nt_call_args(nt, id, &an);
   for (int i = 0; i < an; i++) {
     if (nil_arg_value(c, av[i])) return 1;
     if (nt_kind(nt, av[i]) != NK_KeywordHashNode) continue;
@@ -5588,6 +5587,10 @@ static int call_has_nil_arg(Compiler *c, int id) {
       if (nt_kind(nt, els[e]) == NK_AssocNode && nil_arg_value(c, nt_ref(nt, els[e], "value"))) return 1;
   }
   return 0;
+}
+static int call_has_nil_arg(Compiler *c, int id) {
+  int an; const int *av = nt_call_args(c->nt, id, &an);
+  return args_have_nil(c, av, an);
 }
 /* A builtin `new` at call id binds each initialize the call plan lists for
    the site (cplan_entries): `new(...)` or `self.new(...)` in a class method
@@ -8058,6 +8061,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
   /* ... and a Thread.new block's Integer or Float parameter takes the nil
      its argument can be */
   changed |= mark_nullable_thread_params(c);
+  changed |= mark_nullable_block_methods(c);
   bind_case_callable_subjects(c, 1, &changed);
   NT_FOREACH_KIND(nt, NK_SuperNode, id)
     changed |= mark_nullable_super_params(c, id, mark_nullable_params_of_call);

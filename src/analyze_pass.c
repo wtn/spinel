@@ -82,6 +82,7 @@ typedef struct AnPassCaches {
   struct { unsigned ver; int n, *cnt; } nuu;
   struct { int *at, cap, last; } fpl;
   struct { FetchBlk *v; int n, cap, cnt; unsigned ver; } fblk;
+  struct { int *mi, n, any, nsig; unsigned sig[32]; } held;   /* held_block_methods, of a round */
   struct { ANameHash h; unsigned ver; int cnt; } rows_spelled;
   struct { int *walk, *depth, cap, cur; } cpn;
   struct { int nscopes, buckets; int *next, *head; } rn;
@@ -104,6 +105,7 @@ static AnPassCaches *an_pass_caches(Compiler *c) {
     p->npn.ns = -1; p->npn.nn = -1;
     p->nuu.n = -1;
     p->fblk.n = -1;
+    p->held.n = -1;
     p->rows_spelled.cnt = -1;
     p->rn.nscopes = -1;
     c->an_pass = p;
@@ -38714,10 +38716,73 @@ static int infer_bp_env_arm(Compiler *c, int block, const char *name, int recv, 
   return 1;
 }
 
-/* `run(s, &method(:m))` into a yielding method: bind m's parameters from the
-   yielding target's yield sites. Returns 1 if handled. */
-static int infer_bp_method_arg_arm(Compiler *c, const NodeTable *nt, int id, int block,
-                                   const char *name, int recv, int *out_changed) {
+/* Is a parameter of method mi left to widen? */
+static int method_params_open(Compiler *c, int mi) {
+  Scope *m = &c->scopes[mi];
+  for (int k = 0; k < m->nparams; k++) {
+    LocalVar *p = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
+    if (!p || p->type != TY_POLY) return 1;
+  }
+  return 0;
+}
+/* Does a yield pass what no yield of the round has passed the methods of ap->held? Up to four plain scalars are told
+   by their types (ap->held.sig); anything else is new each time. */
+static int held_site_new(Compiler *c, int site, const int *argv, int argc, void *ctx) {
+  (void)ctx;
+  AnPassCaches *ap = an_pass_caches(c);
+  unsigned sig = 1;
+  if (argc > 4 || call_in_inactive_scope(c, site)) return 1;
+  for (int k = 0; k < argc; k++) {
+    TyKind t = infer_type(c, argv[k]);
+    int at = t == TY_INT ? 1 : t == TY_FLOAT ? 2 : t == TY_STRING ? 3 : t == TY_SYMBOL ? 4 : t == TY_BOOL ? 5 : t == TY_NIL ? 6 : 0;
+    if (!at || nt_kind(c->nt, argv[k]) == NK_SplatNode) return 1;
+    sig = sig * 8 + (unsigned)at;
+  }
+  for (int k = 0; k < ap->held.nsig; k++) if (ap->held.sig[k] == sig) return 0;
+  if (ap->held.nsig < (int)(sizeof ap->held.sig / sizeof *ap->held.sig)) ap->held.sig[ap->held.nsig++] = sig;
+  return 1;
+}
+/* Bind the methods of ap->held from what ymi passes the block of call id, and drop those with nothing left to widen. */
+static int bind_held_block_methods(Compiler *c, int ymi, int id) {
+  AnPassCaches *ap = an_pass_caches(c);
+  int n = 0, changed = 0;
+  if (!method_obj_block_sites_each(c, ymi, id, 0, held_site_new, NULL)) return 0;
+  for (int j = 0; j < ap->held.n; j++) {
+    int mi = ap->held.mi[j];
+    if (!method_params_open(c, mi)) continue;
+    changed |= bind_method_obj_block_sites(c, ymi, (BlockMethod){ mi, 0 }, id);
+    ap->held.mi[n++] = mi;
+  }
+  ap->held.n = n;
+  return changed;
+}
+/* May the block operand bx, which names no Method, hold one the program captures (`run(&@b)`, @b a Proc or a Method kept
+   there)? The method's own &block is none, whose callers hand it on (block_reach). ap->held has the captured methods,
+   listed on first use in a round. */
+static int held_block_methods(Compiler *c, int bx) {
+  const NodeTable *nt = c->nt;
+  TyKind t = infer_type(c, bx);
+  if ((t != TY_PROC && t != TY_METHOD && !(t == TY_POLY && boxed_recv_may_be_callable(c, bx, "call"))) || reads_own_blk_param(nt, comp_scope_of(c, bx), bx) ||
+      !an_program_builds_methods(c) || (t == TY_PROC && sb_proc_only_literal(c, bx, 0))) return 0;
+  AnPassCaches *ap = an_pass_caches(c);
+  if (ap->held.n < 0) {
+    int ncaps, *caps = method_caps_boxed(c, &ncaps), n = 0;
+    free(ap->held.mi);
+    ap->held.mi = boxed_capture_targets(c, caps, ncaps);
+    ap->held.any = ap->held.mi[0] >= 0;
+    while (ap->held.mi[n] >= 0) n++;
+    ap->held.n = n;
+    ap->held.nsig = 0;
+    free(caps);
+  }
+  return ap->held.any;
+}
+/* The Methods the block operand of call id may be, `run(s, &method(:m))` or `run(s, &@b)`, where the call reaches a
+   method that yields: that method in *ymi, the *n Methods the operand names (freed by the caller), and in *held whether
+   it may be one of ap->held. Returns 0, with nothing to free, for any other call. */
+static int block_arg_methods(Compiler *c, int id, int block, const char *name, int recv, int *ymi, BlockMethod **out, int *n, int *held) {
+  const NodeTable *nt = c->nt;
+  *out = NULL; *n = 0; *held = 0; *ymi = -1;
   if (nt_kind(nt, block) != NK_BlockArgumentNode) return 0;
   int bx = nt_ref(nt, block, "expression");
   if (bx >= 0 && nt_kind(nt, bx) == NK_CallNode && nt_name_is(nt, bx, SYM_TO_PROC) &&
@@ -38731,29 +38796,86 @@ static int infer_bp_method_arg_arm(Compiler *c, const NodeTable *nt, int id, int
     int tmi = method_obj_target_mi(c, bmns[j]);
     if (tmi >= 0) tgt[ntgt++] = (BlockMethod){ tmi, method_call_param_shift(c, bmns[j], tmi) };
   }
-  int ymi = -1, boxed_block = 0;
-  if (ntgt > 0) {
+  free(bmns);
+  *held = bx >= 0 && !nbmn && held_block_methods(c, bx);
+  int boxed_block = 0;
+  if (ntgt > 0 || *held) {
     TyKind rt = recv < 0 ? TY_UNKNOWN : infer_type(c, recv);
-    if (recv < 0) ymi = comp_self_call_mi(c, id, name);
+    if (recv < 0) *ymi = comp_self_call_mi(c, id, name);
     else if (rt == TY_IO) boxed_block = cplan_io_block(c, id, name).takes;
-    else if (cplan_exc_block_arms(c, id, rt, name, &ymi)) boxed_block = 1;
-    else if (rt == TY_STRING) ymi = cplan_user_fresh(c, id).mi;
+    else if (cplan_exc_block_arms(c, id, rt, name, ymi)) boxed_block = 1;
+    else if (rt == TY_STRING) *ymi = cplan_user_fresh(c, id).mi;
     else if (is_new_name(name) && nt_is_const_ref_kind(nt_kind(nt, recv))) {
       int cid = nt_str(nt, recv, "name") ? const_node_class_index(c, recv) : -1;
-      if (cid >= 0) ymi = cplan_hook_target(c, id, cid, "initialize", NULL);
+      if (cid >= 0) *ymi = cplan_hook_target(c, id, cid, "initialize", NULL);
     } else if (ty_is_object(rt)) {
-      ymi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
+      *ymi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
     } else {
-      ymi = const_recv_cmethod_mi(c, id, recv, name);
+      *ymi = const_recv_cmethod_mi(c, id, recv, name);
     }
   }
-  if (boxed_block || (ymi >= 0 && (cplan_forwarded_yield_target(c, ymi) >= 0 || super_reaches_yield(c, ymi, 0)))) {
-    for (int j = 0; j < ntgt; j++) *out_changed |= bind_method_obj_block_sites(c, ymi, tgt[j], id);
-    free(bmns); free(tgt);
+  if (boxed_block || (*ymi >= 0 && (cplan_forwarded_yield_target(c, *ymi) >= 0 || super_reaches_yield(c, *ymi, 0)))) {
+    *out = tgt; *n = ntgt;
     return 1;
   }
-  free(bmns); free(tgt);
+  free(tgt);
   return 0;
+}
+/* `run(s, &method(:m))` into a yielding method: bind m's parameters from the
+   yielding target's yield sites. Returns 1 if handled. */
+static int infer_bp_method_arg_arm(Compiler *c, int id, int block, const char *name, int recv, int *out_changed) {
+  int ymi, n, held;
+  BlockMethod *tgt;
+  if (!block_arg_methods(c, id, block, name, recv, &ymi, &tgt, &n, &held)) return 0;
+  for (int j = 0; j < n; j++) *out_changed |= bind_method_obj_block_sites(c, ymi, tgt[j], id);
+  if (held) *out_changed |= bind_held_block_methods(c, ymi, id);
+  free(tgt);
+  return 1;
+}
+
+static int block_site_nil_arg(Compiler *c, int site, const int *argv, int argc, void *ctx) {
+  (void)site; (void)ctx;
+  return args_have_nil(c, argv, argc);
+}
+static int mark_block_site_nil(Compiler *c, int site, const int *argv, int argc, void *ctx) {
+  (void)site;
+  return mark_nullable_params_of_args(c, argv, argc, *(const int *)ctx);
+}
+/* The nil a yield passes its block, for the parameters of the Methods that block may be: `run(&method(:m))` with
+   `yield(nil)` marks m's Integer as `m(nil)` does (mark_nullable_params_of_call). A builtin's wrapper is left alone. */
+int mark_nullable_block_methods(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  AnPassCaches *ap = an_pass_caches(c);
+  int changed = 0;
+  if (!an_program_builds_methods(c)) return 0;
+  ap->held.n = -1;
+  int *calls, ncalls = an_calls_with_block_arg(c, nt->count, &calls);
+  for (int i = 0; i < ncalls; i++) {
+    int id = calls[i], ymi, n, held;
+    const char *name = nt_str(nt, id, "name");
+    BlockMethod *tgt;
+    if (!name || !block_arg_methods(c, id, nt_ref(nt, id, "block"), name, nt_ref(nt, id, "receiver"), &ymi, &tgt, &n, &held)) continue;
+    if (method_obj_block_sites_each(c, ymi, id, 0, block_site_nil_arg, NULL)) {
+      for (int j = 0; j < n; j++)
+        if (!tgt[j].shift) changed |= method_obj_block_sites_each(c, ymi, id, 0, mark_block_site_nil, &tgt[j].mi);
+      int left = 0;
+      for (int j = 0; held && j < ap->held.n; j++) {
+        int mi = ap->held.mi[j], open = 0;
+        Scope *m = &c->scopes[mi];
+        for (int k = 0; k < m->nparams && !open; k++) {
+          LocalVar *p = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
+          open = p && ((ty_is_int_or_float(p->type) && !p->nullable_int) || (ty_is_object(p->type) && !p->obj_nilable));
+        }
+        if (!open) continue;
+        changed |= method_obj_block_sites_each(c, ymi, id, 0, mark_block_site_nil, &mi);
+        ap->held.mi[left++] = mi;
+      }
+      if (held) ap->held.n = left;
+    }
+    free(tgt);
+  }
+  free(calls);
+  return changed;
 }
 
 /* Builtin/special block forms: proc literals, dynamic k.new, Array.new,
@@ -39050,7 +39172,7 @@ static void infer_bp_bind_behind(Compiler *c, int id, int block, int mi, int *ou
 static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id, int block, const char *name, int recv) {
   int changed = 0;
   if (infer_bp_env_arm(c, block, name, recv, &changed)) return changed | 2;
-  if (infer_bp_method_arg_arm(c, nt, id, block, name, recv, &changed)) return changed | 2;
+  if (infer_bp_method_arg_arm(c, id, block, name, recv, &changed)) return changed | 2;
   if (infer_bp_builtin_special_arm(c, nt, id, block, name, recv, &changed)) return changed | 2;
   int mi = -1;
   TyKind pre_ty = TY_UNKNOWN;
@@ -39952,6 +40074,7 @@ int infer_block_params(Compiler *c) {
   AnPassCaches *ap = an_pass_caches(c);
   ap->bsn.n = 0;
   ap->fblk.n = -1;
+  ap->held.n = -1;
   if (c->n_cext_extensions) changed |= ibp_cext_blocks(c, nt);
   changed |= ibp_seed_proc_and_lambda_params(c, nt);
   changed |= ibp_enum_pull_and_hash_new(c, nt);
@@ -44583,6 +44706,7 @@ void analyze_pass_caches_free(Compiler *c) {
     free(ap->nuu.cnt);
     free(ap->fpl.at);
     free(ap->fblk.v);
+    free(ap->held.mi);
     anh_free(&ap->rows_spelled.h);
     free(ap->cpn.walk); free(ap->cpn.depth);
     free(ap->rn.next); free(ap->rn.head);
