@@ -1,0 +1,50 @@
+tell: Errno::ESPIPE Illegal seek
+pos: Errno::ESPIPE Illegal seek
+rewind: Errno::ESPIPE Illegal seek
+seek: Errno::ESPIPE Illegal seek
+fsync: Errno::EINVAL Invalid argument
+fdatasync: Errno::EINVAL Invalid argument
+tell: Errno::ESPIPE Illegal seek
+pos: Errno::ESPIPE Illegal seek
+rewind: Errno::ESPIPE Illegal seek
+seek: Errno::ESPIPE Illegal seek
+fsync: Errno::EINVAL Invalid argument
+fdatasync: Errno::EINVAL Invalid argument
+"ab\n"
+read: Errno::ESPIPE Illegal seek
+"cd\n"
+2
+mixed tell: Errno::ESPIPE Illegal seek
+mixed rewind: Errno::ESPIPE Illegal seek
+mixed fsync: Errno::EINVAL Invalid argument
+nil-safe pos: Errno::ESPIPE Illegal seek
+pwrite to a pipe: Errno::ESPIPE Illegal seek
+pwrite to its read end: IOError not opened for writing
+""
+closed: IOError closed stream
+tell: Errno::ESPIPE Illegal seek
+pos: Errno::ESPIPE Illegal seek
+rewind: Errno::ESPIPE Illegal seek
+seek: Errno::ESPIPE Illegal seek
+fsync: Errno::EINVAL Invalid argument
+fdatasync: Errno::EINVAL Invalid argument
+"hi\n"
+2
+6
+0
+0
+0
+"l1\n"
+1
+1 l1
+2 l2
+3 l3
+3
+pwrite: IOError not opened for writing
+pwrite of nothing: IOError not opened for writing
+-3
+1
+3
+"l2\n"
+0
+"X1\nl2\nl3\n"

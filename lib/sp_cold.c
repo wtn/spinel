@@ -4657,11 +4657,11 @@ int sp_io_ioctl(sp_File *f, sp_int req, sp_int n, char *buf) {
   return r;
 }
 sp_int sp_File_fsync(sp_File *f) {
-  SP_IO_OPEN(f);
-  FILE *fp = sp_io_enter(f);
-  fflush(fp);
-  fsync(fileno(fp));
-  sp_io_leave(f);
+  sp_File_flush(f);
+  int r = fsync(sp_io_fd_use(f)), e = errno;
+  sp_io_fd_unuse(f);
+  errno = e;
+  if (r != 0) sp_io_raise_path_errno(f, "rb_io_fsync");
   return 0;
 }
 sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v) {
