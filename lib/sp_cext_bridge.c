@@ -668,10 +668,13 @@ struct timeval rb_time_interval(VALUE v) { return as_timeval(time_parts(v, 1)); 
 
 extern double sp_poly_Float(sp_RbVal);
 VALUE rb_Float(VALUE v) {
-    if(RB_TYPE_P(v,T_OBJECT) && rb_obj_respond_to(v,rb_intern("to_f"),1)) {
+    if(RB_TYPE_P(v,T_OBJECT)) {
+        const char *name=rb_obj_classname(v);
+        VALUE converts=rb_funcall(v,rb_intern("__cext_respond_to?"),1,ID2SYM(rb_intern("to_f")));
+        if(NIL_P(converts))return DBL2NUM(sp_poly_Float(sp_cext_rbval(v)));
+        if(!RTEST(converts))rb_raise(rb_eTypeError,"can't convert %s into Float",name);
         VALUE result=rb_funcall(v,rb_intern("to_f"),0);
         if(RB_TYPE_P(result,T_FLOAT))return result;
-        const char *name=rb_obj_classname(v);
         rb_raise(rb_eTypeError,"can't convert %s to Float (%s#to_f gives %s)",name,name,rb_obj_classname(result));
     }
     return DBL2NUM(sp_poly_Float(sp_cext_rbval(v)));
@@ -1112,7 +1115,7 @@ extern sp_RbVal sp_kernel_Integer_val(sp_RbVal,sp_int,int);
 static VALUE try_to_int(VALUE v) { return rb_funcall(v,rb_intern("to_int"),0); }
 VALUE rb_Integer(VALUE v) {
     if(RB_TYPE_P(v,T_OBJECT)) {
-        if(rb_obj_respond_to(v,rb_intern("to_int"),1)) {
+        if(SP_CEXT_CONVERTS(v,"to_int")) {
             int state;
             VALUE saved=rb_errinfo();
             VALUE n=rb_protect(try_to_int,v,&state);
@@ -1121,7 +1124,7 @@ VALUE rb_Integer(VALUE v) {
         }
         VALUE s=rb_check_convert_type(v,T_STRING,"String","to_str");
         if(!NIL_P(s))v=s;
-        else if(rb_obj_respond_to(v,rb_intern("to_i"),1)) {
+        else if(SP_CEXT_CONVERTS(v,"to_i")) {
             VALUE n=rb_funcall(v,rb_intern("to_i"),0);
             if(FIXNUM_P(n) || RB_TYPE_P(n,T_BIGNUM))return n;
             const char *name=rb_obj_classname(v);
@@ -1654,8 +1657,8 @@ int rb_range_values(VALUE range,VALUE *first,VALUE *last,int *excl) {
     sp_RbVal r=sp_cext_rbval(range);
     if(sp_cext_range_values(r,first,last,excl))return 1;
     if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_ENUMERATOR && ((sp_Enumerator *)r.v.p)->is_aseq)return 0;
-    if(!rb_respond_to(range,rb_intern("begin")) || !rb_respond_to(range,rb_intern("end")) ||
-       !rb_respond_to(range,rb_intern("exclude_end?")))return 0;
+    if(!SP_CEXT_CONVERTS(range,"begin") || !SP_CEXT_CONVERTS(range,"end") ||
+       !SP_CEXT_CONVERTS(range,"exclude_end?"))return 0;
     *first=rb_funcall(range,rb_intern("begin"),0);
     *last=rb_funcall(range,rb_intern("end"),0);
     *excl=RTEST(rb_funcall(range,rb_intern("exclude_end?"),0));

@@ -101,10 +101,13 @@ static inline VALUE rb_define_class_id(ID id, VALUE super) {
     return rb_class_new(super ? super : rb_cObject);
 }
 #define rb_class_new_instance(argc, argv, klass) rb_funcallv((klass), rb_intern("new"), (argc), (argv))
+/* Would CRuby's rb_check_funcall call the method, a private one too? */
+#define SP_CEXT_CONVERTS(v, method) \
+  RTEST(rb_funcall((v), rb_intern("__cext_respond_to?"), 1, ID2SYM(rb_intern(method))))
 /* StringValue: a String as it is, anything else through its to_str */
 VALUE sp_cext_to_str(VALUE, VALUE);
 #define StringValue(v) ((v) = (RB_TYPE_P((v), T_STRING) ? (v) : \
-  sp_cext_to_str((v), rb_respond_to((v), rb_intern("to_str")) ? rb_funcall((v), rb_intern("to_str"), 0) : Qundef)))
+  sp_cext_to_str((v), SP_CEXT_CONVERTS((v), "to_str") ? rb_funcall((v), rb_intern("to_str"), 0) : Qundef)))
 #define RB_BLOCK_CALL_FUNC_ARGLIST(yielded, data) VALUE yielded, VALUE data, int argc, const VALUE *argv, VALUE blockarg
 typedef VALUE rb_block_call_func(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg));
 typedef rb_block_call_func *rb_block_call_func_t;
@@ -138,20 +141,20 @@ void rb_iter_break_value(VALUE) SP_CEXT_NORETURN;
 #define rb_eql(a, b) ({ VALUE sp_eql_a_ = (a), sp_eql_b_ = (b); \
   sp_eql_a_ == sp_eql_b_ || RTEST(rb_funcall(sp_eql_a_, rb_intern("eql?"), 1, sp_eql_b_)); })
 #define rb_obj_method(obj, name) rb_funcall((obj), rb_intern("method"), 1, (name))
-#define rb_respond_to(obj, id) RTEST(rb_funcall((obj), rb_intern("respond_to?"), 1, ID2SYM(id)))
+#define rb_respond_to(obj, id) rb_obj_respond_to((obj), (id), 0)
 /* rb_check_convert_type: the value as it is when it is the type, else what the
  * named conversion answers, nil when it does not respond; the method is the
  * call site's literal, so the scanner records it as it does StringValue's */
 VALUE sp_cext_check_convert(VALUE, int, const char *, const char *, VALUE);
 #define rb_check_convert_type(v, t, tname, method) ({ VALUE sp_cc_v_ = (v); int sp_cc_t_ = (t); \
   rb_type(sp_cc_v_) == sp_cc_t_ && sp_cc_t_ != T_DATA ? sp_cc_v_ : sp_cext_check_convert(sp_cc_v_, sp_cc_t_, (tname), (method), \
-    rb_obj_respond_to(sp_cc_v_, rb_intern(method), 1) ? rb_funcall(sp_cc_v_, rb_intern(method), 0) : Qnil); })
+    SP_CEXT_CONVERTS(sp_cc_v_, method) ? rb_funcall(sp_cc_v_, rb_intern(method), 0) : Qnil); })
 #define rb_check_array_type(v) rb_check_convert_type((v), T_ARRAY, "Array", "to_ary")
 #define rb_check_hash_type(v) rb_check_convert_type((v), T_HASH, "Hash", "to_hash")
 VALUE sp_cext_convert_must(VALUE, int, const char *, const char *, VALUE);
 #define rb_convert_type(v, t, tname, method) ({ VALUE sp_cm_v_ = (v); int sp_cm_t_ = (t); \
   rb_type(sp_cm_v_) == sp_cm_t_ && sp_cm_t_ != T_DATA ? sp_cm_v_ : sp_cext_convert_must(sp_cm_v_, sp_cm_t_, (tname), (method), \
-    rb_obj_respond_to(sp_cm_v_, rb_intern(method), 1) ? rb_funcall(sp_cm_v_, rb_intern(method), 0) : Qundef); })
+    SP_CEXT_CONVERTS(sp_cm_v_, method) ? rb_funcall(sp_cm_v_, rb_intern(method), 0) : Qundef); })
 #define rb_check_string_type(v) rb_check_convert_type((v), T_STRING, "String", "to_str")
 /* ex as in CRuby: 1 or 4 leaves out private methods, and 2 with either of
    them protected ones */
@@ -162,8 +165,9 @@ VALUE sp_cext_convert_must(VALUE, int, const char *, const char *, VALUE);
         ? rb_funcall(sp_mb_klass_, rb_intern("public_method_defined?"), 1, sp_mb_name_) \
         : rb_funcall(sp_mb_klass_, rb_intern("method_defined?"), 1, sp_mb_name_)) || \
   (!sp_mb_public_ && RTEST(rb_funcall(sp_mb_klass_, rb_intern("private_method_defined?"), 1, sp_mb_name_))); })
+/* (the stub passes include_all where the object's respond_to? takes it) */
 #define rb_obj_respond_to(obj, id, priv) \
-  RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
+  RTEST(rb_funcall((obj), rb_intern("__cext_respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
 VALUE rb_any_to_s(VALUE);
 /* rb_obj_as_string is a macro, not a bridge function, so the scanner sees its to_s as a literal name */
 VALUE sp_cext_obj_as_string(VALUE, VALUE);

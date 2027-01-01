@@ -253,10 +253,10 @@ module CextRecord
       case t
       when "rb_exc_new_str"
         # StringValue in the bridge can send both calls.
-        names.concat(%w[respond_to? to_str])
+        names.concat(%w[__cext_respond_to? to_str])
         arities.concat([0, 1])
       when "rb_str_append", "rb_str_buf_append"
-        names.concat(%w[respond_to? to_str])
+        names.concat(%w[__cext_respond_to? to_str])
         arities.concat([0, 1])
       when "rb_class_new_instance_kw"
         raise Refusal, "#{t}: expected a literal argument count" unless args.size == 4 && args[0].join.match?(/\A[0-9]+\z/)
@@ -289,20 +289,20 @@ module CextRecord
         raise Refusal, "#{t}: argument count does not match literal arity" unless args.length == expected
         arities << arity
       when "rb_Integer"
-        names.concat(%w[respond_to? to_int to_str to_i])
-        arities.concat([0, 2])
+        names.concat(%w[__cext_respond_to? to_int to_str to_i])
+        arities.concat([0, 1])
       when "rb_to_symbol"
-        names.concat(%w[respond_to? to_str])
-        arities.concat([0, 2])
+        names.concat(%w[__cext_respond_to? to_str])
+        arities.concat([0, 1])
       when "rb_range_values"
-        names.concat(%w[respond_to? begin end exclude_end?])
+        names.concat(%w[__cext_respond_to? begin end exclude_end?])
         arities.concat([0, 1])
       when "rb_ary_each"
         names << "each"
         arities << 0
       when "rb_Float"
-        names.concat(%w[respond_to? to_f])
-        arities.concat([0, 2])
+        names.concat(%w[__cext_respond_to? to_f])
+        arities.concat([0, 1])
       when "rb_apply"
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
         spread = true
