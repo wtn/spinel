@@ -147,6 +147,8 @@ class Enumerator
         pat = @__sp_n
         up.__sp_run(proc { |x, m| (fn ? sink.call(fn.call(x), false) : sink.call(x, m ? :pair : false)) unless pat === x })
       when "chunk"
+        # (without a block nothing is walked: `each` takes the block)
+        return nil unless fn
         part = nil
         key = nil
         up.__sp_run(proc { |x, m|
@@ -435,6 +437,7 @@ class Enumerator
     def each(&b)
       return self unless b
       return @__sp_src.each(&b) unless @__sp_up
+      return @__sp_up.chunk(&b) if @__sp_name == "chunk" && !@__sp_fn
       __sp_run(proc { |x, m| m == true ? b.call(*x) : m.nil? ? b.call : b.call(x) })
       __sp_walked
     end
@@ -466,6 +469,7 @@ class Enumerator
       end
       case @__sp_name
       when "map", "collect", "with_index", "each_with_index", "zip", "each_with_object", "with_object" then up.size
+      when "chunk" then @__sp_fn ? nil : up.size
       when "each_slice"
         s = up.size
         s && (s == Float::INFINITY ? s : (s + @__sp_n - 1) / @__sp_n)
@@ -549,7 +553,7 @@ class Enumerator
     def grep(pattern, &b) = __sp_stage("grep", b, pattern)
     def grep_v(pattern, &b) = __sp_stage("grep_v", b, pattern)
 
-    def chunk(&b) = b ? __sp_stage("chunk", b, nil) : __sp_absent("chunk")
+    def chunk(&b) = __sp_stage("chunk", b, nil)
 
     def slice_before(*a, &b)
       raise ArgumentError, "wrong number of arguments (given #{a.size}, expected #{b ? 0 : 1})" if a.size != (b ? 0 : 1)

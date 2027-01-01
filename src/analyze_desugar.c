@@ -31368,6 +31368,28 @@ static int fwd_cmp_normalize(Compiler *c, int call, int t) {
   return fwd_if(nt, either, ast_stmts(nt, &nil, 1), ast_stmts(nt, &other, 1));
 }
 
+/* `x.chunk.each { }` is `x.chunk { }`: the each of chunk's own Enumerator calls chunk with the block. */
+static int desugar_blockless_chunk_each(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const mids[] = { "chunk", NULL };
+  int *calls = NULL, n = an_calls_named_any(c, mids, nt->count, &calls), changed = 0;
+  for (int q = 0; q < n; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0 ||
+        nt_ref(nt, id, "receiver") < 0 || nt_safe_nav(nt, id)) continue;
+    int p = comp_recv_parent(c, id);
+    if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_paren_single(nt, nt_ref(nt, p, "receiver")) != id || nt_safe_nav(nt, p) ||
+        !nt_name_is(nt, p, SYM_EACH) || nt_ref(nt, p, "block") < 0 || nt_ref(nt, p, "arguments") >= 0) continue;
+    /* (not Enumerator::Lazy's own, of builtins/enumerator_lazy.rb) */
+    if (an_prog_own_touches_method(c, "chunk")) break;
+    nt_node_set_str(nt, p, "name", "chunk");
+    nt_node_set_ref(nt, p, "receiver", nt_ref(nt, id, "receiver"));
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* A blockless map, select, reject (with their aliases) of an Array, a Range or an Enumerator, which answers an
    Enumerator that walks as the receiver does (Spinel has no blockless form of it), read by the call above it:
    - `r.map.map { }`, and the same under any Enumerable method that takes a block and passes the items on
@@ -31382,7 +31404,8 @@ int desugar_blockless_enum_chain(Compiler *c) {
                                        "filter_map", "sort_by", "group_by", "partition", "min_by", "max_by", "find",
                                        "detect", "find_all", "take_while", "drop_while", "each_with_object", NULL };
   static const char *const reads[] = { "class", "size", "to_a", "length", NULL };
-  int *calls = NULL, n = an_calls_named_any(c, mids, nt->count, &calls), changed = 0;
+  int changed = desugar_blockless_chunk_each(c);
+  int *calls = NULL, n = an_calls_named_any(c, mids, nt->count, &calls);
   for (int q = 0; q < n; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0 ||
