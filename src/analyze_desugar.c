@@ -22,6 +22,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <stdlib.h>
+#include "analyze_method_obj.h"
 
 /* ---- per-Compiler desugar caches (owned by Compiler.an_desugar) ---- */
 
@@ -5694,6 +5695,15 @@ static void tpo_mark_class_calls(Compiler *c, const int *par, TpoEntry *ents, in
   if (mm >= 0) ents[mm].class_call = 1;
   anh_free(&of_class); anh_free(&of_main); anh_free(&set_class); anh_free(&set_main);
 }
+/* Does call id, on self, make a Method, or send, by a name the run decides, private ones too? */
+static int tpo_call_by_value(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  int n = 0;
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (!nm || (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) || !(sp_streq(nm, "method") || (is_send_family(nm) && !sp_streq(nm, "public_send")))) return 0;
+  const int *av = nt_call_args(c->nt, id, &n);
+  return n > 0 && !sym_or_str_literal(c->nt, av[0]);
+}
 static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
   const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
@@ -5740,10 +5750,15 @@ static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
   }
   /* (a Method of it on another object runs it, and what it calls, on that one) */
   for (int i = 0; i < nent; i++) if (ents[i].captured && ents[i].self_via) ents[i].foreign_called = 1;
+  int by_value = 0;
   for (int round = 0, more = 1; more && round < 16; round++) {
     more = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       int recv = nt_ref(nt, id, "receiver");
+      if (!by_value && tpo_call_by_value(c, id) && tpo_call_foreign(nt, par, id, ents, nent)) {
+        by_value = 1;
+        for (int i = 0; i < nent; i++) if (ents[i].self_via && !ents[i].foreign_called) ents[i].foreign_called = more = 1;
+      }
       if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) continue;
       int ei = tpo_find(ents, nent, tpo_called_name(c, id));
       if (ei < 0 || ents[ei].foreign_called || !ents[ei].self_via) continue;
@@ -5757,6 +5772,14 @@ static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
     while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
     int ei = d >= 0 && tpo_top_def_of(nt, par, id) != d ? tpo_find(ents, nent, nt_str(nt, d, "name")) : -1;
     if (ei >= 0 && ents[ei].self_via) ents[ei].foreign_called = 1;
+  }
+  /* (one that goes to Object and takes a name from the run finds the others there) */
+  if (by_value) NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int d = tpo_call_by_value(c, id) ? tpo_top_def_of(nt, par, id) : -1;
+    int di = d >= 0 ? tpo_find(ents, nent, nt_str(nt, d, "name")) : -1;
+    if (di < 0 || !tpo_should_promote(&ents[di])) continue;
+    for (int i = 0; i < nent; i++) ents[i].hidden |= ents[i].has_def;
+    break;
   }
   /* (one def that goes to Object calls another on its own self, whose class may have one of the name ahead of
      Object's: the call finds it as a method, not as main's function. What that one calls so reads self too, and is
@@ -6566,9 +6589,34 @@ static int tpo_self_is_class(const NodeTable *nt, const int *par, int id) {
   }
   return -1;
 }
+/* Does call id make, hide or remove a method by the names it is given? */
+static int tpo_changes_names(const NodeTable *nt, int id) {
+  static const char *const words[] = { "public", "private", "protected", "module_function", "private_class_method", "public_class_method",
+                                       "undef_method", "remove_method", "delegate", "instance_delegate", NULL };
+  return tpo_call_makes_names(nt, id) || str_in(nt_str(nt, id, "name"), words);
+}
+/* Does the program do so by a name that is not written there as a Symbol or a String, which may be any name? */
+static int tpo_computed_names(const NodeTable *nt) {
+  static const char *const makers[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "define_method", "define_singleton_method",
+                                        "alias_method", "def_delegator", "def_delegators", "instance_eval", "class_eval", "module_eval",
+                                        "public", "private", "protected", "module_function", "private_class_method", "public_class_method",
+                                        "undef_method", "remove_method", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!tpo_changes_names(nt, id) || ext_def_in_builtins(nt, id)) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    for (int i = 0; i < n; i++)
+      if (!sym_or_str_literal(nt, av[i]) && nt_kind(nt, av[i]) != NK_DefNode && nt_kind(nt, av[i]) != NK_KeywordHashNode) return 1;
+  }
+  static const NodeKind texts[] = { NK_SymbolNode, NK_StringNode };
+  for (int t = 0; t < 2; t++)
+    NT_FOREACH_KIND(nt, texts[t], y) if (str_in(nt_str(nt, y, t ? "content" : "value"), makers) && !ext_def_in_builtins(nt, y)) return 1;
+  return 0;
+}
 /* May the program give a class a method nm by a word that takes its name (`define_singleton_method(:nm)`, an alias)? */
 static int tpo_word_makes(Compiler *c, const char *nm) {
   const NodeTable *nt = c->nt;
+  int computed = -1;
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) if (sp_streq(nt_str(nt, nt_ref(nt, a, "new_name"), "value"), nm)) return 1;
   const int *par = nt_parents((NodeTable *)nt);
   static const NodeKind texts[] = { NK_SymbolNode, NK_StringNode };
@@ -6579,7 +6627,10 @@ static int tpo_word_makes(Compiler *c, const char *nm) {
       if (nt_kind(nt, up) == NK_AssocNode && nt_ref(nt, up, "key") == y) continue;
       const char *cn = nt_kind(nt, up) == NK_ArgumentsNode && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
       int read = cn && nt_ref(nt, call, "receiver") >= 0 && (sp_streq(cn, "[]") || sp_streq(cn, "fetch")) && !an_user_defines_method(c, cn);
-      if (!cn || (!read && !is_respond_to_name(cn) && !is_bound_method_maker(cn))) return 1;
+      if (cn && (read || is_respond_to_name(cn) || is_bound_method_maker(cn))) continue;
+      if (cn && tpo_changes_names(nt, call)) return 1;
+      if (computed < 0) computed = tpo_computed_names(nt);
+      if (computed) return 1;
     }
   return 0;
 }
@@ -6629,6 +6680,78 @@ static int tpo_class_captures(Compiler *c, const TpoEntry *ents, int nent) {
   }
   free(at);
   return n;
+}
+/* `public_method(:m)`, on self, of a private top-level def m: CRuby's NameError. on_class: self is a class */
+static void tpo_private_capture(Compiler *c, int id, const char *name, int on_class) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char head[300];
+  int first = nt->count;
+  snprintf(head, sizeof head, "method '%s' for class '%s", name, on_class ? "#<Class:" : "");
+  int self = nt_new_node(nt, "SelfNode"), of = on_class ? self : fwd_new_call(nt, self, "class", -1);
+  int text = te_call(nt, nt_new_frozen_str_like(nt, id, head), "+", te_args1(nt, fwd_new_call(nt, of, "to_s", -1)), -1);
+  text = te_call(nt, text, "+", te_args1(nt, nt_new_frozen_str_like(nt, id, on_class ? ">' is private" : "' is private")), -1);
+  int sym = nt_new_node(nt, "SymbolNode");
+  nt_node_set_str(nt, sym, "value", name);
+  int av[2] = { text, sym };
+  int exc = te_call(nt, te_const(nt, "NameError"), "new", ast_args(nt, av, 2), -1);
+  nt_node_reset_keep_loc(nt, id, "CallNode");
+  nt_node_set_str(nt, id, "name", "raise");
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "arguments", te_args1(nt, exc));
+  comp_stamp_scope_from(c, first, id);
+}
+/* Is node id in an instance method of a class of the program's, in no block that may run on another self? */
+static int tpo_in_instance_method(const NodeTable *nt, const int *par, int id) {
+  int def = 0;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode || k == NK_ModuleNode) return 0;
+    if (k == NK_DefNode) {
+      if (def || nt_ref(nt, p, "receiver") >= 0) return 0;
+      def = 1;
+    }
+    if (k == NK_ClassNode) return def;
+  }
+  return 0;
+}
+/* Does the program define method_missing, which may answer nm, or nm itself in a block (`K.instance_eval { def nm }`)? */
+static int tpo_block_defines(const NodeTable *nt, const int *par, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (is_method_missing_method(dn) && !ext_def_in_builtins(nt, d)) return 1;
+    if (!sp_streq(dn, nm)) continue;
+    for (int p = par[d]; p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p)); p = par[p])
+      if (nt_kind(nt, p) == NK_BlockNode) return 1;
+  }
+  return 0;
+}
+/* The captures of a top-level def on self: `self.method(:m)` is `method(:m)`, and public_method does not find a private one */
+static int tpo_self_captures(Compiler *c, const TpoEntry *ents, int nent) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  int n0 = nt->count, changed = 0, n = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (id >= n0 || !is_bound_method_maker(nm) || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) continue;
+    int ei = tpo_find(ents, nent, method_sym_arg(c, id));
+    nt_call_args(nt, id, &n);
+    if (ei < 0 || !ents[ei].has_def || n != 1 || nt_ref(nt, id, "block") >= 0) continue;
+    if (sp_streq(nm, "method")) {
+      if (recv >= 0 && !ents[ei].cmethod_named && !ents[ei].inst_named && !tpo_word_makes(c, ents[ei].name) &&
+          !tpo_block_defines(nt, par, ents[ei].name)) { nt_node_set_ref(nt, id, "receiver", -1); changed = 1; }
+      continue;
+    }
+    const TpoEntry *e = &ents[ei];
+    int cls = tpo_self_is_class(nt, par, id);
+    if (e->is_public || e->def_public || e->sub_public || e->late_public || e->cond_def || e->chosen || e->blocked || e->cmethod_named ||
+        e->inst_named || cls > 0 || (cls < 0 && !tpo_in_instance_method(nt, par, id)) ||
+        program_defines_name(nt, n0, nm) || tpo_word_makes(c, nm) || tpo_word_makes(c, e->name)) continue;
+    tpo_private_capture(c, id, e->name, cls == 0);
+    par = nt_parents(nt);
+    changed = 1;
+  }
+  return changed;
 }
 int desugar_top_public_object(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -6681,7 +6804,8 @@ int desugar_top_public_object(Compiler *c) {
       else if (owner >= 0 && (nt_kind(nt, owner) == NK_ClassNode || nt_kind(nt, owner) == NK_ModuleNode)) ents[ei].inst_named = 1;
     }
   }
-  if (tpo_class_captures(c, ents, nent)) par = nt_parents(nt);
+  int held = tpo_self_captures(c, ents, nent) | tpo_class_captures(c, ents, nent);
+  if (held) { comp_grow_node_arrays(c); par = nt_parents(nt); }
   tpo_mark_rebinds(c, ents, nent);
   int need_ie_scan = 0;
   for (int i = 0; i < nent && !need_ie_scan; i++)
@@ -6717,10 +6841,10 @@ int desugar_top_public_object(Compiler *c) {
   tpo_mark_foreign_calls(c, ents, nent);
   int any = 0;
   for (int i = 0; i < nent && !any; i++) any = tpo_should_promote(&ents[i]);
-  if (!any) { free(ents); tpo_names_clear(); return 0; }
+  if (!any) { free(ents); tpo_names_clear(); return held; }
   int n0 = nt->count;
   tpo_copies(c, par, ents, nent);
-  int changed = nt->count != n0;
+  int changed = held || nt->count != n0;
   for (int r = 0; r < nt_nroots(nt); r++) {
     int sect = BVIS_PRIVATE;
     changed |= tpo_rewrite_stmts(c, nt_ref(nt, nt_root(nt, r), "statements"), &sect, 1, ents, nent);

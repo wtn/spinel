@@ -9247,7 +9247,14 @@ int emit_root_reopen_call(Compiler *c, int id, Buf *b, const NodeTable *nt, int 
   return p.mi == mi && p.vis_cell && emit_vis_cell_call(c, id, &p, b, nt, recv) ? 1 : emit_root_reopen_call_plain(c, id, b, nt, recv, ci, mi);
 }
 static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi) {
-  if (emit_reopen_block_call(c, id, recv, mi, NULL, b)) return 1;
+  const int pf = c->scopes[mi].yields ? scope_proc_form_of(c, mi) : -1;
+  if (pf >= 0) {
+    const int bytes = call_reads_ret_bytes(c, id, pf);
+    if (bytes) buf_puts(b, "sp_strbuf_read(");
+    emit_reopen_block_call(c, id, recv, mi, NULL, b);
+    if (bytes) buf_puts(b, ")");
+    return 1;
+  }
   if (g_plan_check) ucall_observe(c, id, mi, ci, 0);
   /* a top-level def takes no self: the receiver runs for its effect, then the call */
   int top = c->scopes[mi].class_id < 0;

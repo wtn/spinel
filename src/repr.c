@@ -1031,7 +1031,7 @@ int repr_native_call_handle(Compiler *c, int v) {
   /* a program's reopening of a builtin class answers that method's String (a block that may break wraps the call: its type alone says the answer is the method's) */
   const CallPlan reopen = cplan_user(c, v);
   if (k == NK_CallNode && (ty_is_string(t) || (nt_ref(nt, v, "block") < 0 && repr_of(c, v).kind != RK_BOXED)) && reopen.via == UC_REOPEN && reopen.dispatch == CP_DIRECT && reopen.mi >= 0 && !cplan_builtin_call(c, v) &&
-      !repr_boxed_call_no_user_arm(c, v))
+      (cplan_root_reopen_call(c, v, &reopen) || !repr_boxed_call_no_user_arm(c, v)))
     return repr_target_answers_handle(c, reopen.mi, t);
   if (!ty_is_string(t)) return 0;
   if (k == NK_CallNode && call_is_cmethod_class_name(c, v)) return 0;
