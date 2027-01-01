@@ -869,7 +869,7 @@ class CSV
         @eof = true
         @scanner = nil
       else
-        buf.force_encoding(file.external_encoding || Encoding::UTF_8)
+        buf.force_encoding(file.external_encoding || CSV.default_external)
         buf = buf.byteslice(3, buf.bytesize - 3) if bom && buf.getbyte(0) == 0xEF && buf.start_with?("\uFEFF")
         @buf = buf
         @eof = file.eof?
@@ -907,7 +907,7 @@ class CSV
           @buf = @buf.byteslice(used, left)
           scanner.reset(@buf, partial: false)
         else
-          part.force_encoding(@file.external_encoding || Encoding::UTF_8)
+          part.force_encoding(@file.external_encoding || CSV.default_external)
           @buf = left == 0 ? part : @buf.byteslice(used, left) + part
           @eof = @file.eof?
           scanner.reset(@buf, partial: !@eof)
@@ -1132,7 +1132,7 @@ class CSV
     if scan_options?(opts)
       raise ArgumentError, "Cannot parse nil as CSV" if src.nil?
       unless src.is_a?(String)
-        encoding = src.external_encoding || Encoding::UTF_8
+        encoding = src.external_encoding || CSV.default_external
         src = (src.read || "").dup.force_encoding(encoding)
         src = src.byteslice(3, src.bytesize - 3) if bom && src.start_with?("\uFEFF")
       end
@@ -1530,18 +1530,29 @@ class CSV
     convert_row(row, conv, nil, scanner.lineno)
   end
 
-  # An explicit file encoding leaves a leading byte order mark in the field.
-  def self.file_encoding(options) # :nodoc:
-    default = !options.key?(:encoding) && !options.key?(:external_encoding)
+  # The encoding to open a file with, and whether a leading byte order mark is skipped. With UTF-8 as the
+  # default external encoding both are UTF-8's, in a "b" mode too, unless an option or the mode names an encoding.
+  def self.file_encoding(options, mode = "r") # :nodoc:
+    given = options.key?(:encoding) || options.key?(:external_encoding)
     external = options.delete(:external_encoding)
     encoding = options.delete(:encoding)
     encoding = external || encoding
+    return ["UTF-8", true] if encoding.nil? && bom_mode?(mode)
     return ["UTF-8", true] if encoding.is_a?(String) && encoding.upcase.split(":").first == "BOM|UTF-8"
-    [encoding, default]
+    return [encoding, false] if given || (mode.is_a?(String) && mode.include?(":"))
+    default_external == Encoding::UTF_8 ? ["UTF-8", true] : [nil, false]
+  end
+
+  # (by find: a program that loads csv and uses none of it has less C so)
+  def self.default_external = Encoding.find("external") # :nodoc:
+
+  def self.bom_mode?(mode) # :nodoc:
+    mode.is_a?(String) && mode.upcase.split(":")[1] == "BOM|UTF-8"
   end
 
   def self.open_file(path, mode, encoding) # :nodoc:
     return File.open(path, mode) unless encoding
+    mode = mode.split(":").first if bom_mode?(mode)
     File.open(path, mode, encoding: encoding)
   end
 
@@ -1578,7 +1589,7 @@ class CSV
                             liberal_parsing: liberal_parsing, **options) { |row| y << row }
       end
     end
-    encoding, bom = file_encoding(options)
+    encoding, bom = file_encoding(options, mode)
     file = open_file(path, mode, encoding)
     begin
       col_sep = normalize_col_sep(col_sep)
@@ -1805,7 +1816,7 @@ class CSV
                 write_headers: nil, skip_blanks: false, converters: nil, header_converters: nil,
                 liberal_parsing: false, write_converters: nil,
                  write_nil_value: nil, write_empty_value: "", **options)
-    encoding, bom = file_encoding(options)
+    encoding, bom = file_encoding(options, mode)
     file = open_file(path, mode, encoding)
     begin
       csv = new(file, col_sep: col_sep, quote_char: quote_char,
@@ -2002,7 +2013,7 @@ class CSV
   end
 
   def encoding
-    (@io.nil? ? @string.encoding : @io.external_encoding) || Encoding::UTF_8
+    (@io.nil? ? @string.encoding : @io.external_encoding) || CSV.default_external
   end
 
   # the readers answer the normalized separators and raise on

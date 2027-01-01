@@ -19,6 +19,16 @@ begin
   p CSV.open(path, encoding: "UTF-8") { |csv| csv.shift.first.bytes }
   CSV.foreach(path, encoding: "BINARY") { |row| p row.first.bytes }
   p CSV.open(path, "rb") { |csv| csv.shift.first.bytes }
+  p CSV.open(path, "rb") { |csv| csv.shift.first.encoding.name }
+  CSV.foreach(path, "rb") { |row| p row.first.encoding.name }
+  p CSV.open(path, "r:binary") { |csv| [csv.encoding.name, csv.shift.first.bytes] }
+  p CSV.open(path, "rb", encoding: nil) { |csv| [csv.encoding.name, csv.shift.first.bytes] }
+  CSV.foreach(path, "r:UTF-8") { |row| p row.first.bytes }
+  p CSV.open(path, "r:bom|utf-8", headers: true) { |csv| [csv.encoding.name, csv.read.headers.first.bytes] }
+  Encoding.default_external = Encoding::BINARY
+  p CSV.read(path).first.first.bytes
+  p CSV.open(path, "rb") { |csv| [csv.encoding.name, csv.shift.first.bytes] }
+  p CSV.open(path, "r+") { |csv| [csv.encoding.name, csv.shift.first.encoding.name] }
 ensure
   File.delete(path)
 end
