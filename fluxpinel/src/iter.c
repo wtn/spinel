@@ -1936,7 +1936,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   }
   sp_sym each = sp_sym_intern("each");
   if ((!bound && !fx_is_a(r, fx_builtin("Enumerable"))) ||
-      (!hash_each && !slice_enum && !fx_data_enum_to_h(r, name) && !(rk ? fx_find_smethod(rk, each) : fx_find_method(fx_lookup_class(r), each))))
+      (!hash_each && !slice_enum && !fx_data_enum_to_h(r, name) && !(blk && fx_record_walks(r, name)) && !(rk ? fx_find_smethod(rk, each) : fx_find_method(fx_lookup_class(r), each))))
     return 0;
   if (!blk && fx_blockless_memo(r, name, argc, argv, out)) return 1;
   /* (an Enumerator of the Array of the values would not be one over r) */
