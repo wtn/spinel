@@ -521,7 +521,8 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   if (FX_IS("lazy") && argc == 0 &&
       (fx_is_array(r) || fx_is_hash(r) || fx_is_range(r) ||
        (r.tag == SP_TAG_OBJ && r.v.p &&
-        (r.cls_id == SP_BUILTIN_ENUMERATOR || r.cls_id == SP_BUILTIN_STR_RANGE || r.cls_id == SP_BUILTIN_FLOAT_RANGE)) ||
+        (r.cls_id == SP_BUILTIN_ENUMERATOR || r.cls_id == SP_BUILTIN_STR_RANGE || r.cls_id == SP_BUILTIN_FLOAT_RANGE ||
+         r.cls_id == SP_BUILTIN_OBJ_RANGE)) ||
        ((fx_is_fx_object(r) || r.tag == SP_TAG_CLASS) && fx_is_a(r, fx_builtin("Enumerable"))))) {
     SP_GC_ROOT_RBVAL(r);
     sp_RbVal lazy;
@@ -1624,6 +1625,7 @@ typedef struct {
   sp_PolyPolyHash *hash;   /* FX_EN_TO_H / FX_EN_GROUP_BY */
   int reject;              /* FX_EN_SELECT: keep values where the block is falsy */
   const FxBlock *self;     /* block of C, which a stop targets */
+  int lead;                /* FX_EN_COLLECT: of several yielded values, the first one */
 } FxEnumWalk;
 
 /* Ends the each that got the block of C, as a break of it does. */
@@ -1669,7 +1671,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
   }
   switch (w->mode) {
   case FX_EN_COLLECT:
-    sp_PolyArray_push(w->acc, v);
+    sp_PolyArray_push(w->acc, w->lead && argc > 1 ? argv[0] : v);
     if (w->limit >= 0 && w->acc->len >= w->limit) return fx_cblock_stop(w->self);
     return sp_box_nil();
   case FX_EN_SELECT: {
@@ -1680,7 +1682,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     return sp_box_nil();
   }
   case FX_EN_TO_H: {
-    sp_RbVal pair = fx_yield(w->user, argc, argv);
+    sp_RbVal pair = w->user ? fx_yield(w->user, argc, argv) : v;
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     pair = fx_to_h_pair(pair, -1);
     sp_PolyPolyHash_set(w->hash, sp_poly_arr_get(pair, 0), sp_poly_arr_get(pair, 1));
@@ -1911,6 +1913,142 @@ static int fx_hash_own_enum(const char *name) {
          FX_IS("member?") || FX_IS("reject") || FX_IS("select") || FX_IS("to_a") || FX_IS("to_h");
 }
 
+static int fx_orange_int(sp_RbVal v);
+static int fx_orange_linear(sp_RbVal v);
+static int fx_orange_real(sp_RbVal v);
+/* Is r a Range of two Integers or of two Strings or Symbols, whose each is the builtin one? */
+static int fx_range_plain(sp_RbVal r) {
+  const sp_Range *g = fx_is_range(r) ? (const sp_Range *)r.v.p : NULL;
+  const sp_StrRange *t = r.cls_id == SP_BUILTIN_STR_RANGE ? (const sp_StrRange *)r.v.p : NULL;
+  return ((g && !g->nobeg && !g->noend && !g->fe) || (t && t->first && t->last && !t->sym)) && !fx_find_hook(r, "each");
+}
+/* Does CRuby's Range answer the call from its ends, or raise for them, where Enumerable would call each? */
+static int fx_range_own_call(sp_RbVal r, const char *name, int argc, const FxBlock *blk) {
+  static const char *const names[] = { "min", "max", "minmax", "first", "last", "count", "sum", "to_a", "entries", "to_set",
+                                       "reverse_each", "include?", "member?", NULL };
+  int i = 0;
+  while (names[i] && !FX_IS(names[i])) i++;
+  if (!names[i]) return 0;
+  const int bare = argc == 0 && !blk;
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal b = fx_send(r, "begin", 0, NULL);
+  SP_GC_ROOT_RBVAL(b);
+  sp_RbVal e = fx_send(r, "end", 0, NULL);
+  const int nobeg = b.tag == SP_TAG_NIL, noend = e.tag == SP_TAG_NIL, ints = fx_orange_int(b) && fx_orange_int(e);
+  if (FX_IS("minmax")) return bare;
+  if (FX_IS("min")) return bare || nobeg || (noend && blk) || (ints && !blk);
+  if (FX_IS("max")) return bare || nobeg || noend || (ints && !blk);
+  if (FX_IS("first")) return argc == 0 || nobeg;
+  if (FX_IS("last")) return argc == 0 || noend;
+  if (FX_IS("count")) return bare && ((fx_orange_int(b) && fx_orange_real(e)) || nobeg || noend);
+  if (FX_IS("sum")) return !blk && ints;
+  if (FX_IS("reverse_each")) return noend || fx_orange_int(e);
+  if (FX_IS("include?") || FX_IS("member?"))
+    return fx_orange_linear(b) || fx_orange_linear(e) || nobeg || noend || (fx_is_string(b) && fx_is_string(e));
+  return noend;
+}
+/* A method of Enumerable that the runtime's Range of two Integers or Strings has no form of. */
+static int fx_range_lacks(sp_RbVal r, const char *name) {
+  return FX_IS("each_entry") || FX_IS("compact") || FX_IS("uniq") || (FX_IS("drop") && r.cls_id == SP_BUILTIN_STR_RANGE);
+}
+/* Is the call on a Range one of Enumerable over its each: the program's each, or the walk of a Range with an end
+   that is no Integer or Float, or of one with no begin? */
+static int fx_range_by_each(sp_RbVal r, const char *name, int argc, const FxBlock *blk) {
+  if (r.tag != SP_TAG_OBJ || !sp_poly_is_range_kind(r.cls_id)) return 0;
+  if (FX_IS("to_h") && argc > 0) return 0;
+  const int str = r.cls_id == SP_BUILTIN_STR_RANGE, lacks = fx_range_lacks(r, name);
+  if (!lacks && fx_range_plain(r)) return 0;
+  if (!lacks && !str && r.cls_id != SP_BUILTIN_OBJ_RANGE && !(fx_is_range(r) && ((const sp_Range *)r.v.p)->nobeg) &&
+      !fx_find_hook(r, "each"))
+    return 0;
+  if (FX_IS("each_entry") && argc > 0 && blk && !fx_find_hook(r, "each"))
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
+  /* (a walk with no end is for the calls that can stop it: the Array of the values has no end either) */
+  const int noend = str ? !((const sp_StrRange *)r.v.p)->last : r.cls_id == SP_BUILTIN_OBJ_RANGE ? ((const sp_ObjRange *)r.v.p)->last.tag == SP_TAG_NIL
+                                                              : fx_is_range(r) && ((const sp_Range *)r.v.p)->noend;
+  if (noend && !blk && !fx_enum_streams(name, argc, NULL) && !fx_enum_blockless_enumerator(name, argc) &&
+      !((FX_IS("first") || FX_IS("take") || FX_IS("include?") || FX_IS("member?") || FX_IS("find_index")) && argc == 1) &&
+      !fx_find_hook(r, "each"))
+    return 0;
+  return !fx_range_own_call(r, name, argc, blk);
+}
+
+/* The calls that CRuby's Range answers, or refuses, by an open end, and last(n), min(n) and max(n) over each. */
+static int fx_range_ends(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  const int first = FX_IS("first"), last = FX_IS("last"), min = FX_IS("min"), max = FX_IS("max"), count = FX_IS("count");
+  if (r.tag != SP_TAG_OBJ || !sp_poly_is_range_kind(r.cls_id) || argc > 1 ||
+      !(first || last || min || max || count || FX_IS("size") || FX_IS("reverse_each")) ||
+      fx_range_plain(r))
+    return 0;
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal b = fx_send(r, "begin", 0, NULL);
+  SP_GC_ROOT_RBVAL(b);
+  sp_RbVal e = fx_send(r, "end", 0, NULL);
+  SP_GC_ROOT_RBVAL(e);
+  const int nobeg = b.tag == SP_TAG_NIL, noend = e.tag == SP_TAG_NIL;
+  if (first && nobeg) sp_raise_cls("RangeError", "cannot get the first element of beginless range");
+  if (last && noend) sp_raise_cls("RangeError", "cannot get the last element of endless range");
+  if (min && nobeg) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
+  if (min && noend && blk) sp_raise_cls("RangeError", "cannot get the minimum of endless range with custom comparison method");
+  if (max && noend) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
+  if (max && nobeg && blk) sp_raise_cls("RangeError", "cannot get the maximum of beginless range with custom comparison method");
+  if (last && argc == 0 && nobeg) { *out = e; return 1; }
+  if (count && argc == 0 && !blk && (nobeg || noend)) { *out = sp_box_float(INFINITY); return 1; }
+  if (FX_IS("size") && argc == 0) {
+    if (nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    if (noend && fx_orange_int(b)) { *out = sp_box_float(INFINITY); return 1; }
+  }
+  if (FX_IS("reverse_each") && argc == 0 && blk && noend) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  const int each = fx_find_hook(r, "each") != NULL, down = fx_orange_int(e) && (nobeg || fx_orange_int(b)) && (max || (last && nobeg && !each));
+  if (argc != 1 || blk || !(last || min || max) || !(each || min || (down && nobeg) || (r.cls_id == SP_BUILTIN_OBJ_RANGE && !down && max)))
+    return 0;
+  /* (min(n) is first(n); max(n) the reverse of last(n), or a walk down from an Integer) */
+  sp_RbVal a = min ? r : sp_box_nil(), one = sp_box_int(1);
+  SP_GC_ROOT_RBVAL(a);
+  if (down) {
+    const sp_int n = sp_poly_arg_int_chk(argv[0]);
+    if (n < 0) sp_raise_cls("ArgumentError", "negative array size (or size too big)");
+    sp_PolyArray *v = sp_PolyArray_new();
+    SP_GC_ROOT(v);
+    if (sp_poly_truthy(fx_send(r, "exclude_end?", 0, NULL))) e = fx_send(e, "-", 1, &one);
+    for (sp_int i = 0; i < n && (nobeg || sp_poly_truthy(fx_send(e, ">=", 1, &b))); i++) {
+      sp_PolyArray_push(v, e);
+      e = fx_send(e, "-", 1, &one);
+    }
+    *out = sp_box_poly_array(v);
+  } else {
+    if (!min) a = fx_send(r, "to_a", 0, NULL);
+    *out = fx_send(a, min ? "first" : "last", 1, argv);
+  }
+  if (max != down) *out = fx_send(*out, "reverse", 0, NULL);
+  return 1;
+}
+
+/* A method of Enumerable with a count of arguments that it does not take, ahead of a walk that may have no end. */
+static void fx_range_argc(const char *name, int argc, const FxBlock *blk) {
+  static const struct { const char *name; int min, max; } counts[] = {
+    { "to_a", 0, 0 }, { "entries", 0, 0 }, { "reverse_each", 0, 0 }, { "minmax", 0, 0 }, { "uniq", 0, 0 }, { "sort", 0, 0 }, { "compact", 0, 0 }, { "map", 0, 0 }, { "collect", 0, 0 },
+    { "flat_map", 0, 0 }, { "collect_concat", 0, 0 }, { "select", 0, 0 }, { "filter", 0, 0 }, { "find_all", 0, 0 },
+    { "filter_map", 0, 0 }, { "reject", 0, 0 }, { "partition", 0, 0 }, { "group_by", 0, 0 }, { "sort_by", 0, 0 },
+    { "minmax_by", 0, 0 }, { "take_while", 0, 0 }, { "drop_while", 0, 0 }, { "chunk_while", 0, 0 }, { "slice_when", 0, 0 },
+    { "take", 1, 1 }, { "drop", 1, 1 }, { "include?", 1, 1 }, { "member?", 1, 1 }, { "grep", 1, 1 }, { "grep_v", 1, 1 },
+    { "each_slice", 1, 1 }, { "each_cons", 1, 1 }, { "each_with_object", 1, 1 },
+    { "any?", 0, 1 }, { "all?", 0, 1 }, { "none?", 0, 1 }, { "one?", 0, 1 }, { "sum", 0, 1 }, { "tally", 0, 1 }, { "find", 0, 1 },
+    { "detect", 0, 1 }, { "cycle", 0, 1 }, { "min_by", 0, 1 }, { "max_by", 0, 1 }, { "last", 0, 1 },
+  };
+  int lo = 0, hi = -1;
+  for (size_t i = 0; i < sizeof counts / sizeof counts[0]; i++)
+    if (FX_IS(counts[i].name)) { lo = counts[i].min; hi = counts[i].max; }
+  if (FX_IS("first") || FX_IS("min") || FX_IS("max") || FX_IS("count") || FX_IS("find_index")) {
+    if (argc <= 1) return;
+    lo = hi = 1;
+  }
+  if ((FX_IS("inject") || FX_IS("reduce")) && !blk) { lo = 1; hi = 2; }
+  if (hi < 0 || (argc >= lo && argc <= hi)) return;
+  if (lo == hi) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected %d)", argc, lo));
+  sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected %d..%d)", argc, lo, hi));
+}
+
 /* fx_enum_core; bound: for a Method of Enumerable (Enumerable.instance_method(:select).bind(x)), which takes any
    object whose class defines each: an instance of a class with no Enumerable among its ancestors, or of one under
    Array, Hash or String. */
@@ -1918,10 +2056,17 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
                            sp_RbVal *out, int bound) {
   /* a class or module of the program that extends Enumerable, too;
      and a Hash whose each is the program's, for an Enumerable method
-     outside fx_hash_own_enum */
+     outside fx_hash_own_enum; and a Range (fx_range_by_each) */
   const FxClass *rk = r.tag == SP_TAG_CLASS ? fx_class_value(r) : NULL;
   if (rk && rk->cls_id < FX_CLS_BASE) return 0;
-  int hash_each = !bound && fx_is_hash(r) && !fx_hash_own_enum(name) && fx_find_hook(r, "each") != NULL;
+  if (!bound && r.tag == SP_TAG_OBJ && sp_poly_is_range_kind(r.cls_id)) {
+    if (!fx_range_lacks(r, name) && fx_range_plain(r)) return 0;
+    if (fx_find_hook(r, "each")) fx_range_argc(name, argc, blk);
+  }
+  if (!bound && fx_range_ends(r, name, argc, argv, blk, out)) return 1;
+  int hash_each = !bound && ((fx_is_hash(r) && !fx_hash_own_enum(name) && fx_find_hook(r, "each") != NULL) ||
+                             fx_range_by_each(r, name, argc, blk));
+  if (hash_each && !fx_is_hash(r)) fx_range_argc(name, argc, blk);
   /* A slice Enumerator runs its predicate in the caller context through
      fx_slice_each so a non-local return returns from the enclosing method,
      while external iteration (next, peek, rewind) runs on its generator fiber.
@@ -2029,7 +2174,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     *out = sp_box_poly_array(w.acc);
     return 1;
   }
-  if (FX_IS("to_h") && argc == 0 && blk) {
+  if (FX_IS("to_h") && argc == 0 && (blk || (hash_each && !fx_is_hash(r)))) {
     /* the block of to_h runs for each pair as the each yields it, so a break of it ends the each */
     w.mode = FX_EN_TO_H;
     w.user = blk;
@@ -2141,7 +2286,12 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   if ((FX_IS("first") || FX_IS("take")) && argc <= 1) {
     if (argc == 1) {
       sp_int n = sp_poly_arg_int_chk(argv[0]);
-      if (n < 0) sp_raise_cls("ArgumentError", "attempt to take negative size");
+      const int range = r.tag == SP_TAG_OBJ && sp_poly_is_range_kind(r.cls_id) && FX_IS("first");
+      const FxMethod *own = range && !bound ? fx_find_method(fx_lookup_class(r), sp_sym_intern("first")) : NULL;
+      w.lead = range && !bound && !(own && own->owner == fx_lookup_class(r));   /* (Enumerable's first packs the values) */
+      if (n < 0) {
+        sp_raise_cls("ArgumentError", range ? "negative array size (or size too big)" : "attempt to take negative size");
+      }
       w.limit = n;
     } else {
       if (FX_IS("take")) return 0;
@@ -2449,8 +2599,7 @@ static int fx_orange_enumerable(const char *name) {
     "each_with_index", "each_with_object", "each_slice", "each_cons", "each_entry", "take_while", "drop",
     "drop_while", "count", "find", "detect", "find_index", "find_all", "any?", "all?", "none?", "one?", "minmax",
     "min_by", "max_by", "minmax_by", "reduce", "inject", "sum", "sort", "sort_by", "zip", "group_by", "partition",
-    "tally", "uniq", "to_h", "to_set", "include?", "member?", "reverse_each", "cycle",
-    "lazy", NULL
+    "tally", "uniq", "to_h", "to_set", "include?", "member?", "reverse_each", "cycle", NULL
   };
   for (int i = 0; names[i]; i++)
     if (FX_IS(names[i])) return 1;
@@ -2751,9 +2900,7 @@ static int fx_str_upto(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 /* The builtin methods that take a block, and inject with a Symbol. */
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   const int range = r.tag == SP_TAG_OBJ && sp_poly_is_range_kind(r.cls_id);
-  if (range && argc <= 1 && (FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?")) && fx_find_hook(r, "each") &&
-      fx_prelude_enum_call(r, name, argc, argv, blk, out))
-    return 1;
+  if (range && fx_range_by_each(r, name, argc, blk) && fx_enum_core(r, name, argc, argv, blk, out)) return 1;
   if (range && (fx_range_to_set(r, name, argc, blk, out) || fx_orange_core(r, name, argc, argv, blk, out))) return 1;
   if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR) {
@@ -3452,7 +3599,9 @@ static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal
   const FxClass *rk = mv->recv.tag == SP_TAG_CLASS ? fx_class_value(mv->recv) : NULL;
   /* a method of Enumerable on a receiver whose class defines each (with no Enumerable among its ancestors, or under
      Array, whose builtin reads the storage): over that each */
-  if (!rk && fx_mv_each_defined(mv->recv) && fx_mv_enum_owner(fx_method_value_owner(mv))) {
+  const int range_first = mv->recv.tag == SP_TAG_OBJ && sp_poly_is_range_kind(mv->recv.cls_id) && !strcmp(mn, "first") &&
+                          fx_find_hook(mv->recv, "each");   /* (Range has a first of its own) */
+  if (!rk && (range_first || fx_mv_each_defined(mv->recv)) && fx_mv_enum_owner(fx_method_value_owner(mv))) {
     sp_RbVal out;
     if (fx_enum_core_of(mv->recv, mn, argc, argv, blk, &out, 1)) return out;
   }
