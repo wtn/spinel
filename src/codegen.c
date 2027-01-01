@@ -33377,6 +33377,27 @@ static void emit_class_statics(Compiler *c, Buf *b, Buf *mk) {
   free(name.p);
 }
 
+/* For each constant the class whose header stands before its one write, which the constant names until the write runs
+   (desugar_header_const_writes), -1 for none; NULL where the program has no such write. */
+static int *const_slot_header_classes(Compiler *c) {
+  int *of = NULL, *by = NULL;
+  NT_FOREACH_KIND(c->nt, NK_ConstantWriteNode, w) {
+    int h = (int)nt_int(c->nt, w, "slot_header", 0) - 1;
+    HolderRef r;
+    if (h < 0 || !holder_of_node_slot(c, w, &r) || r.lv < c->consts || r.lv >= c->consts + c->nconsts) continue;
+    if (!of) {
+      of = sp_xmalloc(sizeof(int) * (size_t)c->nconsts);
+      for (int i = 0; i < c->nconsts; i++) of[i] = -1;
+      by = sp_xcalloc((size_t)c->nt->count, sizeof(int));
+      for (int k = c->nclasses - 1; k >= 0; k--)
+        if (c->classes[k].def_node >= 0 && c->classes[k].def_node < c->nt->count) by[c->classes[k].def_node] = k + 1;
+    }
+    of[r.lv - c->consts] = by[h] - 1;
+  }
+  free(by);
+  return of;
+}
+
 static void emit_top_statics(Compiler *c, Buf *b, Buf *mk) {
   Buf name = {0};
   for (int i = 0; i < c->ngvars; i++) {
@@ -33402,6 +33423,7 @@ static void emit_top_statics(Compiler *c, Buf *b, Buf *mk) {
        reach the same literal first (#4641). */
     buf_puts(b, "static inline sp_Bigint *sp_bigl_get(int i) { return sp_bigl[i]; }\n\n");
   }
+  int *hdr = const_slot_header_classes(c);
   for (int i = 0; i < c->nconsts; i++) {
     if (cg_const_pruned(c, i)) continue;
     LocalVar *lv = &c->consts[i];
@@ -33414,12 +33436,15 @@ static void emit_top_statics(Compiler *c, Buf *b, Buf *mk) {
       buf_puts(b, "static ");
       emit_repr_ctype(c, slot, b);
       buf_setf(&name, "cst_%s", lv->name);
-      buf_printf(b, " %s = %s;\n", name.p, static_slot_init(slot.as_ty, 0));
+      int hc = hdr && slot.as_ty == TY_CLASS ? hdr[i] : -1;
+      if (hc >= 0) buf_printf(b, " %s = {%d};\n", name.p, hc);
+      else buf_printf(b, " %s = %s;\n", name.p, static_slot_init(slot.as_ty, 0));
       emit_static_root(c, slot.as_ty, slot.handle, name.p, 0, mk);
     }
     if (lv->init_guarded) buf_printf(b, "static int sp_init_in_progress_%s;\n", lv->name);
     if (const_has_flag(lv)) buf_printf(b, "static int cst_%s__set;\n", lv->name);
   }
+  free(hdr);
   free(name.p);
   if (c->ngvars || c->nconsts) buf_puts(b, "\n");
 }
