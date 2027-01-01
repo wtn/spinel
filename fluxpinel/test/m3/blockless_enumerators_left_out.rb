@@ -1,5 +1,5 @@
-# A receiver which an Array stands in for, a receiver with an each or a size
-# of the program, and a beginless Range raise. CRuby answers an Enumerator,
+# A receiver which an Array stands in for, and a receiver with an each or a
+# size of the program raise. CRuby answers an Enumerator,
 # so the expected output is kept. E (an Enumerable object with its own each),
 # a Set, a lazy Enumerator and an Array's Enumerator answer one.
 require "set"
@@ -18,7 +18,7 @@ class E
   def each = (yield 1)
 end
 S = Struct.new(:a, :b)
-[A[1, 2], B[1, 2], E.new, S.new(1, 2), Set[1, 2], [1, 2].lazy, [1, 2].each, (..5)].each do |r|
+[A[1, 2], B[1, 2], E.new, S.new(1, 2), Set[1, 2], [1, 2].lazy, [1, 2].each].each do |r|
   t { r.partition }
   t { r.group_by }
 end

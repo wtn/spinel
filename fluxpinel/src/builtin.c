@@ -2676,7 +2676,8 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
     }
     else {
       /* (the runtime asks an object for its to_a, and wraps a class) */
-      sp_RbVal a = v.tag == SP_TAG_CLASS ? fx_hook_to_a_u(v) : sp_box_nil();
+      const int each = v.tag == SP_TAG_OBJ && sp_poly_is_range_kind(v.cls_id) && (v.cls_id == SP_BUILTIN_OBJ_RANGE || fx_find_hook(v, "each"));
+      sp_RbVal a = v.tag == SP_TAG_CLASS || each ? fx_hook_to_a_u(v) : sp_box_nil();
       *out = sp_box_poly_array(sp_kernel_array(a.tag == SP_TAG_NIL ? v : a));
     }
     return 1;
