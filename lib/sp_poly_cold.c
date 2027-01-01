@@ -31160,9 +31160,14 @@ const char *sp_exc_full_message_kw(sp_Exception *e, const sp_raise_site_t *site,
   int h = hl.tag == SP_TAG_NIL ? -1 : (sp_exc_highlight_check(hl) ? 1 : 0);
   int bottom = 0;
   if (order.tag != SP_TAG_NIL) {
-    const char *on = order.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)order.v.i) : NULL;
-    if (on && !strcmp(on, "bottom")) bottom = 1;
-    else if (!on || strcmp(on, "top")) {
+    const char *on = order.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)order.v.i) : sp_rbval_is_string(order) ? sp_poly_to_s(order) : NULL;
+    SP_GC_ROOT_STR(on);
+    if (!on) {
+      const char *text = sp_poly_inspect(order); SP_GC_ROOT_STR(text);
+      sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", text));
+    }
+    if (!strcmp(on, "bottom")) bottom = 1;
+    else if (strcmp(on, "top")) {
       const char *text = sp_poly_inspect(order); SP_GC_ROOT_STR(text);
       sp_raise_cls("ArgumentError", sp_sprintf("expected :top or :bottom as order: %s", text));
     }
