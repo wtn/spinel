@@ -1,0 +1,27 @@
+"\x04\bI\"\aab\x06:\x06EF"
+"\x04\bI\"\x06a\x06:\x06EF"
+"\x04\b[\nI\"\aab\x06:\x06EF@\x06I\"\aab\x06;\x00FI\"\x06u\x06;\x00T\"\x06b"
+"\x04\b{\x06I\"\aab\x06:\x06EFI\"\aab\x06;\x00F"
+"\x04\bIC:\bSub\"\aab\x06:\x06EF"
+"\x04\bIu:\bOwn\aab\x06:\x06EF"
+"\x04\bo:\fFailure\a:\tmesgI\"\aab\x06:\x06EF:\abt0"
+"ab"
+#<Encoding:US-ASCII>
+true
+[#<Encoding:US-ASCII>, #<Encoding:UTF-8>, #<Encoding:BINARY (ASCII-8BIT)>]
+#<Encoding:US-ASCII>
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:US-ASCII>
+"a\xFF"
+#<Encoding:US-ASCII>
+false
+"abé"
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+"\x04\bI\"\aab\a:\x06EF:\n@notei\x06"
+#<Encoding:US-ASCII>
+1
+#<Encoding:US-ASCII>
