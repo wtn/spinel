@@ -37317,6 +37317,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);   /* X = [Foo, 1][0] -> X = Foo, so X names the class to every pass */
   lower_run(c, &lc, LW_SYM_PROC_BLOCK);
   lower_run(c, &lc, LW_FWD_SUPER_TO_REST);
+  AN_STEP_V("desugar_single_forwardable", desugar_single_forwardable(c));   /* extend SingleForwardable; def_delegator .. -> class << self; extend Forwardable; def_delegator ..; end */
   lower_run(c, &lc, LW_FORWARDABLE_DELEGATORS);
   AN_STEP_V("desugar_own_vis_word_defs", desugar_own_vis_word_defs(c));   /* private def x = 1, private a method of the program's -> def x = 1; private :x */
   AN_STEP_V("desugar_core_body_calls", desugar_core_body_calls(c));   /* class Integer; hi 1; end, hi a def of Module's or Object's own -> Integer.hi 1 */
@@ -37521,6 +37522,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_hook_param_defs", desugar_hook_param_defs(c));   /* def base.m in def self.included(base) -> base.extend of a module of them */
   lower_run(c, &lc, LW_BODY_SINGLETON_CLASS_META);   /* Foo.singleton_class.attr_accessor :a -> class << Foo; attr_accessor :a; end */
   AN_STEP_V("desugar_singleton_body_ivars", desugar_singleton_body_ivars(c));   /* class << self; @v = 1 -> a global of the singleton's */
+  AN_STEP_V("desugar_captured_attrs", desugar_captured_attrs(c));   /* attr_reader :m; method(:m) -> def m = @m */
   AN_STEP_V("desugar_singleton_reflect_attrs", desugar_singleton_reflect_attrs(c));   /* class << self; attr_accessor :name -> def name, def name= */
   lower_run(c, &lc, LW_CLASS_BODY_VALUES);         /* x = class A; def k; end -> x = (class A; def k; end; :k) */
   /* Class.new(B) do..end held by no constant -> an anonymous class, a body

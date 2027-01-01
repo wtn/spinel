@@ -649,11 +649,15 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     else for (int i = 0; i < ba; i++) buf_printf(&d, "%s_", i ? ", " : "");
   }
   else
-  for (int i = 0, native = nt_int(c->nt, m->def_node, "bam_native", 0); i < m->nparams; i++) {
+  for (int i = 0, native = nt_int(c->nt, m->def_node, "bam_native", 0), ps = scope_params_node(c, mi), rn = 0; i < m->nparams; i++) {
+    const int *rq = ps >= 0 ? nt_arr(c->nt, ps, "requireds", &rn) : NULL;
     if (!m->pnames[i]) continue;
     if (i) buf_puts(&d, ", ");
     /* a method made of an accessor: its parameter has no name (`x=(_)`) */
-    if (native || scope_of_accessor(m)) { buf_puts(&d, "_"); continue; }
+    if (native || scope_of_accessor(m) || (rq && i < rn && nt_int(c->nt, rq[i], "desugared_param", DPN_OWN) == DPN_NAMELESS)) {
+      buf_puts(&d, "_");
+      continue;
+    }
     /* the name the program wrote, not the slot a rename gave a define_method's block parameter */
     const LocalVar *plv = scope_local(m, m->pnames[i]);
     const char *wn = plv ? lv_wname(c->nt, plv) : m->pnames[i];

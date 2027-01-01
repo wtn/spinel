@@ -13790,6 +13790,242 @@ int attr_words_to_defs(Compiler *c, const ANameHash *h) {
   free(own);
   return changed;
 }
+/* `extend M` with no receiver */
+static int sfw_extends(const NodeTable *nt, int st, const char *m) {
+  int an = 0;
+  const int *av = nt_kind(nt, st) == NK_CallNode && nt_name_is(nt, st, SYM_EXTEND) && nt_ref(nt, st, "receiver") < 0 ? nt_call_args(nt, st, &an) : NULL;
+  for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) == NK_ConstantReadNode && sp_streq(nt_str(nt, av[i], "name"), m)) return 1;
+  return 0;
+}
+/* Does the program ask what `extend SingleForwardable` gives a class besides the delegators: its modules, its singleton
+   methods, or the six words themselves? */
+static int sfw_asked(const NodeTable *nt) {
+  static const char *const asks[] = { "singleton_methods", "methods", "public_methods", NULL };
+  static const char *const words[] = { "def_single_delegator", "def_single_delegators", "single_delegate", "def_delegator",
+                                       "def_delegators", "delegate", "instance_delegate", "SingleForwardable", "Forwardable",
+                                       "const_get", NULL };
+  static const char *const named[] = { "const_get", "method", "public_method", "singleton_method", "instance_method", "method_defined?",
+                                       "public_method_defined?", "respond_to?", NULL };
+  int reads = 0, exts = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, k)   /* (`::Forwardable`) */
+    if (!ext_def_in_builtins(nt, k) && str_in(nt_str(nt, k, "name"), words)) return 1;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, k) {
+    const char *nm = nt_str(nt, k, "name");
+    reads += !ext_def_in_builtins(nt, k) && (sp_streq(nm, "SingleForwardable") || sp_streq(nm, "Forwardable"));
+  }
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {   /* (the header of the library's own) */
+    int cp = nt_ref(nt, m, "constant_path");
+    const char *nm = nt_kind(nt, cp) == NK_ConstantReadNode && !ext_def_in_builtins(nt, cp) ? nt_str(nt, cp, "name") : NULL;
+    reads -= sp_streq(nm, "SingleForwardable") || sp_streq(nm, "Forwardable");
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (ext_def_in_builtins(nt, id)) continue;
+    if (str_in(nt_str(nt, id, "name"), asks)) return 1;
+    int an = 0;
+    const int *av = nt_name_is(nt, id, SYM_EXTEND) ? nt_call_args(nt, id, &an) : NULL;
+    for (int i = 0; i < an; i++)
+      exts += nt_kind(nt, av[i]) == NK_ConstantReadNode &&
+              (sp_streq(nt_str(nt, av[i], "name"), "SingleForwardable") || sp_streq(nt_str(nt, av[i], "name"), "Forwardable"));
+  }
+  if (reads != exts) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (!ext_def_in_builtins(nt, y) && str_in(nt_str(nt, y, "value"), words)) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, y) if (!ext_def_in_builtins(nt, y) && str_in(nt_str(nt, y, "content"), words)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, g) {   /* (a name made at run time may be one of the words) */
+    int n = 0; const int *av = str_in(nt_str(nt, g, "name"), named) && !ext_def_in_builtins(nt, g) ? nt_call_args(nt, g, &n) : NULL;
+    if (av && n > 0 && !nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) return 1;
+  }
+  return 0;
+}
+/* `extend SingleForwardable; def_delegator :a, :b, :c` in a class or module body -> `class << self; extend Forwardable;
+   def_delegator :a, :b, :c; end` */
+int desugar_single_forwardable(Compiler *c) {
+  static const char *const names[][2] = { { "def_single_delegator", "def_delegator" }, { "def_single_delegators", "def_delegators" },
+    { "single_delegate", "delegate" }, { "def_delegator", "def_delegator" }, { "def_delegators", "def_delegators" }, { "delegate", "delegate" } };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, asked = -1;
+  for (int d = 0, n0 = nt->count; d < n0; d++) {
+    NodeKind dk = nt_kind(nt, d);
+    int body = dk == NK_ClassNode || dk == NK_ModuleNode ? class_def_body(nt, d) : -1, bn = 0, single = 0, both = 0;
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode || ext_def_in_builtins(nt, d)) continue;
+    const int *b = nt_arr(nt, body, "body", &bn);
+    for (int i = 0; i < bn; i++) { single |= sfw_extends(nt, b[i], "SingleForwardable"); both |= sfw_extends(nt, b[i], "Forwardable"); }
+    if (single && asked < 0) asked = sfw_asked(nt);
+    if (single && asked) break;
+    for (int i = 0, on = 0; single && i < bn; i++) {
+      int st = nt_arr(nt, body, "body", &bn)[i], k = both ? 3 : 6;
+      on |= sfw_extends(nt, st, "SingleForwardable");
+      const char *nm = on && nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+      while (--k >= 0 && !(nm && sp_streq(nm, names[k][0]))) {}
+      if (k < 0) continue;
+      int self = fwd_new_node_like(nt, st, "SelfNode"), fw = fwd_new_node_like(nt, st, "ConstantReadNode");
+      int ext = fwd_new_node_like(nt, st, "CallNode"), list = fwd_new_node_like(nt, st, "StatementsNode"), sc = fwd_new_node_like(nt, st, "SingletonClassNode");
+      nt_node_set_str(nt, fw, "name", "Forwardable");
+      nt_node_set_str(nt, ext, "name", "extend");
+      nt_node_set_ref(nt, ext, "receiver", -1);
+      nt_node_set_ref(nt, ext, "arguments", ast_args(nt, &fw, 1));
+      nt_node_set_str(nt, st, "name", names[k][1]);
+      int two[2] = { ext, st };
+      nt_node_set_arr(nt, list, "body", two, 2);
+      nt_node_set_ref(nt, sc, "expression", self);
+      nt_node_set_ref(nt, sc, "body", list);
+      nt_arr_replace(nt, body, "body", i, sc);
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+/* Is node id outside each class, module, def and block? */
+static int cap_at_top(const NodeTable *nt, const int *par, int id) {
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode || k == NK_BlockNode || k == NK_LambdaNode) return 0;
+  }
+  return 1;
+}
+/* Does node id stand in a def? `class << self` there opens the object that runs it */
+static int cap_in_def(const NodeTable *nt, const int *par, int id) {
+  for (int p = par[id]; p >= 0; p = par[p]) if (nt_kind(nt, p) == NK_DefNode) return 1;
+  return 0;
+}
+/* attr_* word w over the names av, one of them in h, as a call of Symbols alone; -1 where it is none */
+static int cap_attr_call(NodeTable *nt, int like, const char *w, const int *av, int an, const ANameHash *h) {
+  int hit = 0, *syms = an > 0 ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL, cap = an;
+  char nm[256];
+  if (!is_attr_name(w)) an = 0;
+  for (int i = 0; i < an; i++) {
+    const char *v = sym_or_str_literal(nt, av[i]);
+    if (!v || snprintf(nm, sizeof nm, "%s=", v) > 200) { an = 0; break; }
+    hit |= anh_has(h, v) || anh_has(h, nm);
+    syms[i] = av[i];
+  }
+  int call = -1;
+  if (an && hit) {
+    for (int i = 0; i < cap; i++) {
+      int y = fwd_new_node_like(nt, like, "SymbolNode");
+      nt_node_set_str(nt, y, "value", sym_or_str_literal(nt, syms[i]));
+      syms[i] = y;
+    }
+    call = fwd_new_node_like(nt, like, "CallNode");
+    nt_node_set_str(nt, call, "name", sp_streq(w, "attr") ? "attr_reader" : w);
+    nt_node_set_ref(nt, call, "receiver", -1);
+    nt_node_set_ref(nt, call, "arguments", ast_args(nt, syms, an));
+  }
+  free(syms);
+  return call;
+}
+/* The body statement st, a class's or (sg) a singleton class's, as the defs its attr_* makes, pushed on out; 0 where it is
+   none of a name asked (h, a singleton class's hsg, one under a visibility word cap). last: its value is the body's. */
+static int cap_attr_stmt(NodeTable *nt, int st, int sg, int last, const ANameHash *h, const ANameHash *hsg,
+                         const ANameHash *cap, int **out, int *n) {
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "block") >= 0) return 0;
+  const char *w = nt_str(nt, st, "name");
+  int an = 0, rv = nt_ref(nt, st, "receiver"), from = 0, *defs = NULL, nd = 0;
+  const int *av = nt_call_args(nt, st, &an);
+  int vis = rv < 0 && an == 1 && visibility_of_name(w) && visibility_of_name(w) != BVIS_MODULE_FUNCTION && nt_kind(nt, av[0]) == NK_CallNode && nt_ref(nt, av[0], "receiver") < 0;
+  int of = rv >= 0 && nt_kind(nt, rv) == NK_CallNode && nt_name_is(nt, rv, SYM_SINGLETON_CLASS) &&
+           (nt_ref(nt, rv, "receiver") < 0 || nt_kind(nt, nt_ref(nt, rv, "receiver")) == NK_SelfNode);
+  if ((rv >= 0 && !of) || (of && sg)) return 0;
+  if (vis) { w = nt_str(nt, av[0], "name"); av = nt_call_args(nt, av[0], &an); }
+  else if (of && is_send_family(w) && an > 1) { w = sym_or_str_literal(nt, av[0]); from = 1; }
+  int *names = an > from ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL;
+  for (int i = from; i < an; i++) names[i - from] = av[i];
+  int call = names && w ? cap_attr_call(nt, st, w, names, an - from, !sg && !of ? h : vis ? cap : hsg) : -1;
+  free(names);
+  if (call < 0) return 0;
+  int val = vis || last ? cvb_attr_names_node(nt, call, st) : -1;
+  if (!biv_attr_defs(nt, call, &defs, &nd)) { free(defs); return 0; }
+  for (int i = 0; i < nd; i++) {   /* (a writer's parameter has no name) */
+    int pn = 0, ps = nt_ref(nt, defs[i], "parameters");
+    const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &pn) : NULL;
+    if (pn == 1) nt_node_set_int(nt, rq[0], "desugared_param", DPN_NAMELESS);
+  }
+  if (of) {
+    int sc = fwd_new_node_like(nt, st, "SingletonClassNode"), body = fwd_new_node_like(nt, st, "StatementsNode");
+    nt_node_set_ref(nt, sc, "expression", fwd_new_node_like(nt, st, "SelfNode"));
+    if (last) xc_push(&defs, &nd, val);
+    nt_node_set_arr(nt, body, "body", defs, nd);
+    nt_node_set_ref(nt, sc, "body", body);
+    xc_push(out, n, sc);
+  }
+  else for (int i = 0; i < nd; i++) xc_push(out, n, defs[i]);
+  if (vis) {
+    nt_node_set_ref(nt, st, "arguments", ast_args(nt, &val, 1));
+    xc_push(out, n, st);
+  }
+  else if (last && !of) xc_push(out, n, val);
+  free(defs);
+  return 1;
+}
+/* `attr_reader :m`, or a Struct's member m, whose method `method(:m)` names -> `def m = @m`. Beside a top-level def m the capture bound that
+   def, and an accessor of a class's own (`class << self; attr_reader :m; end`) had no Method. */
+int desugar_captured_attrs(Compiler *c) {
+  static const char *const by_name[] = { "method", "public_method", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  ANameHash top = {0}, h = {0}, sg = {0}, cap = {0}, mem = {0};
+  int n0 = nt->count, changed = 0;
+  for (int w = 0; w < 2; w++) if (an_calls_named_first(c, by_name[w]) >= 0) changed = 1;
+  int *par = an_parent_map(nt);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *nm = nt_str(nt, d, "name");
+    if (is_attr_name(nm) || sp_streq(nm, "singleton_class")) { anh_free(&top); free(par); return 0; }   /* (one of the program's own) */
+    if (nt_ref(nt, d, "receiver") >= 0 || ext_def_in_builtins(nt, d) || !cap_at_top(nt, par, d)) continue;
+    anh_add(&top, nm);
+  }
+  for (int w = 0; changed && by_name[w]; w++)
+    for (int id = an_calls_named_first(c, by_name[w]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      const char *nm = an == 1 ? sym_or_str_literal(nt, av[0]) : NULL;
+      int rv = nt_ref(nt, id, "receiver");
+      if (nm && anh_has(&top, nm)) anh_add(&mem, nm);
+      if (!nm || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode)) continue;
+      anh_add(&sg, nm);
+      anh_add(&cap, nm);
+      if (anh_has(&top, nm)) anh_add(&h, nm);
+    }
+  static const char *const sends[] = { "send", "__send__", "public_send", NULL };
+  for (int w = 0; top.n && sends[w]; w++)
+    for (int id = an_calls_named_first(c, sends[w]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0, rv = nt_ref(nt, id, "receiver");
+      const int *av = nt_call_args(nt, id, &an);
+      const char *nm = an && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) ? sym_or_str_literal(nt, av[0]) : NULL;
+      if (nm && anh_has(&top, nm)) anh_add(&sg, nm);
+    }
+  for (int k = an_calls_named_first(c, "class"); k >= 0 && top.n; k = an_calls_named_next(k)) {
+    int rv = nt_ref(nt, k, "receiver"), up = par[k];
+    if (rv < 0 || nt_kind(nt, rv) != NK_SelfNode || up < 0 || nt_kind(nt, up) != NK_CallNode || nt_ref(nt, up, "receiver") != k) continue;
+    if (anh_has(&top, nt_str(nt, up, "name"))) anh_add(&sg, nt_str(nt, up, "name"));   /* (`self.class.m` ran the top-level one) */
+  }
+  changed = 0;
+  int records = mem.n && an_calls_named_first(c, "source_location") < 0;   /* (a member's accessor stands at no line) */
+  for (int d = 0; (h.n || sg.n || mem.n) && d < n0; d++) {
+    NodeKind dk = nt_kind(nt, d);
+    int sup = dk == NK_ClassNode ? nt_ref(nt, d, "superclass") : -1;
+    int rec = !records ? -1 : dk == NK_ConstantWriteNode ? class_def_record(nt, d) : class_def_is_record_call(nt, sup) ? sup : -1;
+    if (rec >= 0) changed |= record_members_to_defs(c, d, rec, &mem);
+    int on = dk == NK_SingletonClassNode, body = -1, bn = 0, hit = 0, *out = NULL, n = 0;
+    if (dk == NK_ClassNode || dk == NK_ModuleNode || on) body = class_def_body(nt, d);
+    else if (dk == NK_CallNode && is_class_eval_family(nt_str(nt, d, "name")) && nt_kind(nt, nt_ref(nt, d, "block")) == NK_BlockNode) {
+      int r = nt_ref(nt, d, "receiver");
+      on = r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_SINGLETON_CLASS);
+      body = nt_ref(nt, nt_ref(nt, d, "block"), "body");
+    }
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode || ext_def_in_builtins(nt, d) || cap_in_def(nt, par, d)) continue;
+    nt_arr(nt, body, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      int st = nt_arr(nt, body, "body", &bn)[i];
+      if (cap_attr_stmt(nt, st, on, i == bn - 1, &h, &sg, &cap, &out, &n)) hit = 1;
+      else xc_push(&out, &n, st);
+    }
+    if (hit) { nt_node_set_arr(nt, body, "body", out, n); changed = 1; }
+    free(out);
+  }
+  free(par);
+  if (changed) comp_grow_node_arrays(c);
+  anh_free(&top); anh_free(&h); anh_free(&sg); anh_free(&cap); anh_free(&mem);
+  return changed;
+}
 static const char *const cva_words[] = { "public", "private", "protected", NULL };
 /* See analyze_internal.h. */
 int attr_cond_worded_defs(Compiler *c, int call, int **defs, int *nd) {
