@@ -285,10 +285,11 @@ static inline int sp_io_getc(sp_File *f) {
   if (e) sp_io_raise_read_error(f, e, 1);
   return c;
 }
-static inline void sp_io_ungetc(sp_File *f, int c) {
-  if (f->own_buf) { sp_io_rbuf_ungetc(f, c); return; }
-  ungetc(c, sp_io_enter(f));
+static inline int sp_io_ungetc(sp_File *f, int c) {
+  if (f->own_buf) { sp_io_rbuf_ungetc(f, c); return 1; }
+  int r = ungetc(c, sp_io_enter(f));
   sp_io_leave(f);
+  return r != EOF;
 }
 /* sp_io_fread's read with its error in *err, for a caller that holds a use
    of the handle (sp_io_use) and releases it before the raise */
