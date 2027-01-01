@@ -44713,16 +44713,34 @@ static int settled_local_is_a(Compiler *c, const Scope *s, const LocalVar *lv, T
   return ans == ty_matches_class(c, TY_NIL, kn, mod, exact) ? ans : -1;
 }
 
+/* Does an array literal hold an element of no type yet (`[1, e]`)? A
+   block parameter read out of it is not typed for good. */
+static int fold_elem_seen;   /* fold_elem_open's answer in this run of fold_static_is_a; -1 not asked */
+static int fold_elem_open(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (fold_elem_seen >= 0) return fold_elem_seen;
+  NT_FOREACH_KIND(nt, NK_ArrayNode, id) {
+    int n = 0; const int *ev = nt_arr(nt, id, "elements", &n);
+    for (int i = 0; i < n; i++)
+      if (nt_kind(nt, ev[i]) != NK_SplatNode && infer_type(c, ev[i]) == TY_UNKNOWN) return fold_elem_seen = 1;
+  }
+  return fold_elem_seen = 0;
+}
 /* Has argument a of a call no type yet (an empty `[]`, or a local that
    holds one)? */
 static int fold_arg_open(Compiler *c, int a) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, a);
   if (k == NK_SplatNode || k == NK_BlockArgumentNode) return 0;
+  if (k == NK_LocalVariableReadNode) {
+    Scope *s = comp_scope_of(c, a);
+    LocalVar *lv = s ? scope_local(s, nt_str(nt, a, "name")) : NULL;
+    if (lv && lv->is_block_param && fold_elem_open(c)) return 1;
+  }
   if (k != NK_KeywordHashNode) return infer_type(c, a) == TY_UNKNOWN;
   int n = 0; const int *ev = nt_arr(nt, a, "elements", &n);
   for (int i = 0; i < n; i++)
-    if (nt_kind(nt, ev[i]) == NK_AssocNode && infer_type(c, nt_ref(nt, ev[i], "value")) == TY_UNKNOWN) return 1;
+    if (nt_kind(nt, ev[i]) == NK_AssocNode && fold_arg_open(c, nt_ref(nt, ev[i], "value"))) return 1;
   return 0;
 }
 /* ...any argument of call id, one outside the ndrop nodes a class test
@@ -44913,6 +44931,7 @@ int fold_static_is_a(Compiler *c) {
      every round: the answer a copy gives then types its callers in the
      same fixpoint, as the passes that read their types expect. */
   int typed = !g_infer_optimistic && !pivs_arr_stores_pending(c);
+  fold_elem_seen = -1;
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   int changed = 0;
