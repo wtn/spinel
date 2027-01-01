@@ -904,15 +904,11 @@ int is_bivar_keyed_class(const char *n) {
   /* A String's ivars are keyed by its handle, which survives changes to its bytes. */
   return bn_has(n, BN_BIVAR_KEYED_CLASS);
 }
-/* A runtime handle with no ivar slots whose attributes live in a store of
-   its own (the walk's attr form, desugar_handle_ivars): the store's reader
-   (write 0) or writer, a Thread's thread-local table or a Fiber's storage;
-   NULL for any other class */
-const char *handle_attr_store(const char *n, int write) {
-  if (sp_streq(n, "Thread")) return write ? "thread_variable_set" : "thread_variable_get";
-  if (sp_streq(n, "Fiber")) return write ? "__storage_set" : "__storage_get";
-  return NULL;
-}
+/* A class of runtime handles with no ivar slots, whose instances each keep
+   a table of their variables (desugar_handle_ivars, handle_attr_form) */
+int is_handle_attr_class(const char *n) { return n && (sp_streq(n, "Thread") || sp_streq(n, "Fiber")); }
+/* the call on self that reads (write 0) or writes that table */
+const char *handle_attr_store(int write) { return write ? "__storage_set" : "__storage_get"; }
 
 /* BasicSocket#send's arities: to the connected peer (mesg, flags), to a
    packed sockaddr (mesg, flags, dest_sockaddr), and UDPSocket's to a host

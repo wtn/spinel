@@ -411,7 +411,8 @@ int is_format_call_name(const char *n); /* format sprintf printf: formats its op
 static inline int is_ivar_presence_read(const char *n) { return is_ivar_list_name(n) || (n && sp_streq(n, "instance_variable_defined?")) || is_ivar_remove_name(n) || is_inspect_name(n) || is_inspect_print(n); } /* instance_variables instance_variable_defined? remove_instance_variable inspect p pp */
 int is_bivar_keyed_class(const char *n);  /* Array Hash Random */
 static inline int is_string_class_name(const char *n) { return n && sp_streq(n, "String"); }   /* String */
-const char *handle_attr_store(const char *n, int write); /* Thread Fiber: thread_variable_get/_set, __storage_get/_set */
+int is_handle_attr_class(const char *n); /* Thread Fiber */
+const char *handle_attr_store(int write); /* __storage_get __storage_set */
 static inline int is_frozen_value_class(const char *n) { return bn_has(n, BN_FROZEN_VALUE_CLASS); } /* Integer Float Symbol NilClass TrueClass FalseClass Range */
 static inline int is_nonblock_io(const char *n) { return n && (sp_streq(n, "read_nonblock") || sp_streq(n, "write_nonblock")); } /* read_nonblock write_nonblock */
 static inline int is_io_read(const char *n) { return n && sp_streq(n, "read"); } /* read */
