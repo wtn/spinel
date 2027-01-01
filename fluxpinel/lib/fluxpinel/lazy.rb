@@ -114,6 +114,41 @@ class Enumerator
       end
     end
 
+    # The [key, run] pairs of chunk as a source.
+    class Chunks
+      def initialize(lazy, key)
+        @lazy = lazy
+        @key = key
+      end
+
+      def each
+        run = nil
+        last = nil
+        @lazy.each do |*vs|
+          v = vs.size > 1 ? vs : vs[0]
+          k = @key.call(v)
+          if k.nil? || k == :_separator
+            yield [last, run] if run
+            run = nil
+          elsif k == :_alone
+            yield [last, run] if run
+            run = nil
+            yield [k, [v]]
+          elsif k.is_a?(Symbol) && k.start_with?("_")
+            raise "symbols beginning with an underscore are reserved"
+          elsif run && last == k
+            run << v
+          else
+            yield [last, run] if run
+            run = [v]
+            last = k
+          end
+        end
+        yield [last, run] if run
+        self
+      end
+    end
+
     def initialize(source = nil, size = nil, &blk)
       raise ArgumentError, "tried to call lazy new without a block" if !blk && !source.respond_to?(:each)
       @__fx_source = source
@@ -352,11 +387,26 @@ class Enumerator
     end
 
     def chunk_while(&b)
+      raise ArgumentError, "tried to create Proc object without a block" unless b
       __fx_resource(Runs.new(self, ->(x, y) { !b.call(x, y) }), :chunk_while, [])
     end
 
     def slice_when(&b)
+      raise ArgumentError, "tried to create Proc object without a block" unless b
       __fx_resource(Runs.new(self, b), :slice_when, [])
+    end
+
+    def slice_before(*pat, &b)
+      __fx_resource(super, :slice_before, pat)
+    end
+
+    def slice_after(*pat, &b)
+      __fx_resource(super, :slice_after, pat)
+    end
+
+    def chunk(&b)
+      return super unless b
+      __fx_resource(Chunks.new(self, b), :chunk, [])
     end
 
     # ---- the ends of a chain ----
