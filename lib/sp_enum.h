@@ -81,6 +81,8 @@ typedef struct {
                                              Range (a Range of Strings counts no members without
                                              walking them), and what is built on such an
                                              Enumerator inherits it (sp_gc_alloc zero-fills) */
+  sp_bool size_given;                    /* #size is `size`, or what the Proc it is answers: the size
+                                            block of to_enum (sp_enum_sized) */
   unsigned char size_own;                /* #size is made of a program object's own, asked when it is
                                             (sp_enum_own_size): 1 a cycle over the object, `size` its count
                                             or nil; 2 an Enumerator built on one with no walk of its

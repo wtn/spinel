@@ -24199,7 +24199,6 @@ static void lr_window_to_run(const LoadRecord *r, ElabWindow *w) {
 static int lr_is_enum_helper(const char *nm) {
   return nm && (strncmp(nm, "__enum_", 7) == 0 ||
                 strncmp(nm, "__to_enum#", 10) == 0 ||
-                strncmp(nm, "__to_sized_enum#", 16) == 0 ||
                 strncmp(nm, "__to_win_enum#", 14) == 0 ||
                 strncmp(nm, "__to_range_walk#", 16) == 0);
 }

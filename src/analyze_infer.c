@@ -8416,7 +8416,7 @@ static void an_open_range_sites(Compiler *c) {
     }
   }
   free(sub);
-  static const char *const makers[] = { "loop", "cycle", "produce", "to_enum", "enum_for" };
+  static const char *const makers[] = { "loop", "cycle", "produce", "to_enum", "enum_for", "__te_sized" };
   for (size_t i = 0; !orc->inf_enum && i < sizeof makers / sizeof makers[0]; i++)
     orc->inf_enum = an_calls_named_first(c, makers[i]) >= 0;
   orc->nt = nt; orc->count = nt->count; orc->version = nt->version; orc->edits = edits; orc->in_probe = in_probe;
@@ -14856,7 +14856,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* `alias code hash` runs the builtin alone */
   if (recv >= 0 && argc == 0 && sp_streq(name, "hash") && cplan_builtin_call(c, id) && infer_type(c, recv) == TY_POLY)
     return TY_INT;
-  if (sp_streq(name, "__poly_enum_for")) return TY_ENUMERATOR;
+  if (sp_streq(name, "__poly_enum_for") || sp_streq(name, "__te_sized")) return TY_ENUMERATOR;
   /* Range of Times / objects answers from its rows, unless Range reopens include? / === */
   if (recv >= 0) {
     TyKind rrt = infer_type(c, recv);

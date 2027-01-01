@@ -13879,6 +13879,7 @@ static SP_O0_INLINE void sp_poly_walk_feed(sp_RbVal w, sp_RbVal v) {
 }
 /* A Ruby Yielder packs multi-argument steps, including through its Proc. */
 sp_Enumerator *sp_enum_mark_pair(sp_Enumerator *e);
+sp_Enumerator *sp_enum_sized(sp_RbVal e, sp_RbVal size);
 /* A blockless Array#each_with_index enumerator: an [element, index] pair for
    each element (index offset by `off`, as Enumerator#with_index(off) allows). */
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);

@@ -25286,6 +25286,15 @@ static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
       free(rb.p);
       return;
     } }
+  { const char *pn = nt_str(c->nt, id, "name");
+    int pr = nt_ref(c->nt, id, "receiver"), pc = 0;
+    const int *pv = nt_call_args(c->nt, id, &pc);
+    if (pn && pr >= 0 && pc == 1 && sp_streq(pn, "__te_sized")) {
+      buf_puts(b, "({ sp_RbVal _tz = "); emit_boxed(c, pr, b);
+      buf_puts(b, "; SP_GC_ROOT_RBVAL(_tz); sp_enum_sized(_tz, "); emit_boxed(c, pv[0], b);
+      buf_puts(b, "); })");
+      return;
+    } }
   /* Module#name answers a frozen String in CRuby; the many arms below spell
      it as a static name, so the result is wrapped here once. A class method
      of the program's the call reaches answers as it is. */

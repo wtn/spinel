@@ -8869,6 +8869,11 @@ static sp_bool sp_enum_over_nobeg(sp_Enumerator *e) {
 void sp_enum_raise_size_ck(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
 sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!e) return sp_box_nil();
+  if (e->size_given) {
+    if (e->size.tag != SP_TAG_OBJ || e->size.cls_id != SP_BUILTIN_PROC) return e->size;
+    (void)sp_proc_call((sp_Proc *)e->size.v.p, 0, NULL);
+    return _sp_proc_poly_ret;
+  }
   /* the chunk family (chunk, chunk_while, slice_when, slice_before,
      slice_after) answers a Generator-backed Enumerator in CRuby, whose size is
      unknown until it is walked: nil, though the items here are a snapshot */
