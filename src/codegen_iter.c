@@ -1648,6 +1648,8 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
      Array push/append/<</concat/insert/unshift/prepend/clear, Hash store, and
      Array/Hash []= */
   if (recv >= 0) {
+    /* (a String's bang on a variable or constant that holds the handle is a compound statement too: `{ $s.sub!("a", "b") }`) */
+    if (ty_str_typed_bang_flags(nm) && ty_is_string(repr_of(c, recv).as_ty) && strbuf_slot_has(c, recv)) return 1;
     uint8_t mf = block_tail_mutator_flags(nm);
     if (mf) {
       TyKind rt = repr_of(c, recv).as_ty;

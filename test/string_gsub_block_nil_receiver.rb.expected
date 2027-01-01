@@ -1,0 +1,50 @@
+NoMethodError: undefined method 'gsub' for nil
+NoMethodError: undefined method 'gsub' for nil
+NoMethodError: undefined method 'sub' for nil
+NoMethodError: undefined method 'gsub' for nil
+NoMethodError: undefined method 'sub' for nil
+NoMethodError: undefined method 'gsub' for nil
+b NoMethodError: undefined method 'gsub' for nil
+nil
+NoMethodError: undefined method 'gsub' for nil
+NoMethodError: undefined method 'sub' for nil
+NoMethodError: undefined method 'gsub' for nil
+NoMethodError: undefined method 'sub' for nil
+"a-b"
+"a z"
+"a z"
+"a bb"
+"a B"
+"a z"
+b "a z"
+"a z"
+"a q"
+"a q"
+"a q"
+"a q"
+"azc"
+NoMethodError: undefined method 'gsub' for nil
+NoMethodError: undefined method 'gsub' for nil
+"azc"
+nil
+"yyc"
+"xxc"
+"XXC"
+"XXC"
+NoMethodError: undefined method 'sub!' for nil
+"azc"
+nil
+"ac"
+"Ac"
+"azc"
+"azc"
+"AZC"
+b table NoMethodError: undefined method 'gsub' for nil
+b z NoMethodError: undefined method 'sub' for nil
+b NoMethodError: undefined method 'gsub' for nil
+b table NoMethodError: undefined method 'gsub' for an instance of Integer
+b z NoMethodError: undefined method 'sub' for an instance of Integer
+b NoMethodError: undefined method 'gsub' for an instance of Integer
+b table "aqc"
+b z "azc"
+b "azc"
