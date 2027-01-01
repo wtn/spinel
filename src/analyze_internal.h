@@ -1296,6 +1296,7 @@ int an_array_sub_answers(Compiler *c, int ci, const char *name);
 int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name);
 int desugar_builtin_scalar_defs(Compiler *c);
 int desugar_builtin_scalar_calls(Compiler *c);
+int desugar_settled_bignum_calls(Compiler *c);
 int desugar_random_draws_typed(Compiler *c);
 void unrewrite_cloned_scalar_calls(Compiler *c, int base);
 int revert_widened_builtin_scalar_calls(Compiler *c);

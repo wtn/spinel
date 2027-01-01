@@ -53066,6 +53066,7 @@ int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name) {
 
 typedef struct {
   int *gdef[SP_BX_N];
+  int *bidef[SP_BX_N];   /* the builtin's own definition of each name, which a reopen leaves to builtins/ (bx_builtin_def) */
   char **odef_name[SP_BX_N];
   int *odef_def[SP_BX_N];
   int odef_n[SP_BX_N];
@@ -53078,7 +53079,8 @@ static void bx_tables_init(BxTables *T) {
   for (int bx = 0; bx < SP_BX_N; bx++) {
     int n = sp_builtin_extra_names_n(bx);
     T->gdef[bx] = n > 0 ? (int *)sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
-    for (int i = 0; i < n; i++) T->gdef[bx][i] = -1;
+    T->bidef[bx] = n > 0 ? (int *)sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
+    for (int i = 0; i < n; i++) T->gdef[bx][i] = T->bidef[bx][i] = -1;
     T->odef_name[bx] = NULL;
     T->odef_def[bx] = NULL;
     T->odef_n[bx] = 0;
@@ -53093,7 +53095,9 @@ static void bx_tables_free(NodeTable *nt, BxTables *T, int blank) {
     int n = sp_builtin_extra_names_n(bx);
     if (blank && T->gdef[bx])
       for (int i = 0; i < n; i++) if (T->gdef[bx][i] >= 0) bx_blank_versions(nt, T->gdef[bx][i]);
-    free(T->gdef[bx]);
+    if (blank && T->bidef[bx])
+      for (int i = 0; i < n; i++) if (T->bidef[bx][i] >= 0) nt_subtree_blank(nt, T->bidef[bx][i]);
+    free(T->gdef[bx]); free(T->bidef[bx]);
     for (int i = 0; i < T->odef_n[bx]; i++) {
       if (blank && T->odef_def[bx][i] >= 0) bx_blank_versions(nt, T->odef_def[bx][i]);
       free(T->odef_name[bx][i]);
@@ -53110,6 +53114,33 @@ static int bx_tables_find(const BxTables *T, int bx, const char *name) {
   for (int m = 0; m < T->odef_n[bx]; m++)
     if (sp_streq(T->odef_name[bx][m], name) && T->odef_def[bx][m] >= 0) return T->odef_def[bx][m];
   return -1;
+}
+
+/* The builtin's definition of the Integer method `name` that call id, in a
+   body of builtins/, reaches: `lcm` asks its own gcd, CRuby's C function,
+   whatever `gcd` the program defines. -1 for a call of the program's. */
+static int bx_builtin_def(const NodeTable *nt, const BxTables *T, int id, const char *name) {
+  int idx = nt_int(nt, id, "node_bi", 0) > 0 ? sp_builtin_extra_name_index(SP_BX_INTEGER, name) : -1;
+  return idx >= 0 && T->bidef[SP_BX_INTEGER] ? T->bidef[SP_BX_INTEGER][idx] : -1;
+}
+
+/* Call id of a builtin body reaches the builtin's own definition, where the program has a method of the name: made
+   `(call if 0 == 1; call)`, the first the program's and the second the builtin's. The program's method is typed by the
+   call that does not run as by the other calls of it, and one that is not compiled is refused as before. */
+static int bx_split_builtin_call(NodeTable *nt, int id, int *own_call) {
+  int prog = nt_clone_subtree(nt, id), own = nt_clone_subtree(nt, id);
+  *own_call = own;
+  nt_node_set_int(nt, prog, "bx_prog_call", 1);
+  nt_node_set_int(nt, own, "bx_builtin_call", 1);
+  int ifn = nt_new_node(nt, "IfNode");
+  int one = ast_int(nt, 1), never = ast_call(nt, ast_int(nt, 0), "==", ast_args(nt, &one, 1));
+  nt_mark_builtin_call(nt, never);   /* (`0 == 1`: an `if false` is gone before the calls are typed) */
+  nt_node_set_ref(nt, ifn, "predicate", never);
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &prog, 1));
+  int body[2] = { ifn, own };
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));
+  return prog;
 }
 
 static void bx_nb_push(int **nb, int *nbn, int *cap, int node) {
@@ -53295,7 +53326,6 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
     if (bi >= 0 && T->gdef[bx]) {
       int g = T->gdef[bx][bi];
       if (g >= 0 && nt_int(nt, g, "bx_orig_def", 0)) nt_node_set_int(nt, op, "bx_prev", g + 1);
-      else if (g >= 0) nt_subtree_blank(nt, g);
       T->gdef[bx][bi] = op;
     } else {
       for (int m = 0; m < T->odef_n[bx]; m++)
@@ -53322,10 +53352,8 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
   /* An earlier own def of the name stays, as the version a call ahead of this
      def runs (bx_prev); the spliced generic goes. */
   if (bi >= 0) {
-    if (T->gdef[bx][bi] >= 0) {
-      if (nt_int(nt, T->gdef[bx][bi], "bx_orig_def", 0)) nt_node_set_int(nt, clone, "bx_prev", T->gdef[bx][bi] + 1);
-      else nt_subtree_blank(nt, T->gdef[bx][bi]);
-    }
+    if (T->gdef[bx][bi] >= 0 && nt_int(nt, T->gdef[bx][bi], "bx_orig_def", 0))
+      nt_node_set_int(nt, clone, "bx_prev", T->gdef[bx][bi] + 1);
     T->gdef[bx][bi] = clone;
     /* (`module Comparable; def clamp`: a method of the program's, as its `def >` is, for every value Comparable is in) */
     if (bx == SP_BX_COMPARABLE) nt_node_set_int(nt, clone, "bx_own", BX_OWN);
@@ -53417,6 +53445,51 @@ static int bx_name_removed(Compiler *c, const char *name) {
   }
   return 0;
 }
+/* Does a `reduce` or an `inject` of the program fold by a method the program defines? Its accumulator takes the type of
+   the method's value from calls that go to a copy in the end, a Bignum among them, which the fold of an Integer Array
+   has no code for. A builtin's body then keeps the calls of the program's methods it had. */
+static int bx_folds_by_own_method(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const char *const folds[] = { "reduce", "inject", NULL };
+  int nfold, *fold, own = 0;
+  nfold = an_calls_named_any(c, folds, nt->count, &fold);
+  if (!nfold) { free(fold); return 0; }
+  ANameHash made; memset(&made, 0, sizeof made);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str(nt, d, "name")) anh_add(&made, nt_str(nt, d, "name"));
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    const char *nn = nt_str(nt, nt_ref(nt, a, "new_name"), "value");
+    if (nn) anh_add(&made, nn);
+  }
+  static const char *const makers[] = { "alias_method", "define_method", NULL };
+  int *mk, nmk = an_calls_named_any(c, makers, nt->count, &mk);
+  for (int i = 0; i < nmk; i++) {
+    int an = 0; const int *av = nt_call_args(nt, mk[i], &an);
+    const char *v = an > 0 ? vis_arg_name(nt, av[0]) : NULL;
+    if (v) anh_add(&made, v);
+  }
+  free(mk);
+  int *st = NULL, ns, cs = 0;
+  for (int i = 0; i < nfold && !own; i++) {
+    int block = nt_ref(nt, fold[i], "block"), an = 0;
+    const int *av = nt_call_args(nt, fold[i], &an);
+    int by = block >= 0 && nt_kind(nt, block) == NK_BlockArgumentNode ? nt_ref(nt, block, "expression") : block < 0 && an > 0 ? av[an - 1] : -1;
+    if (by >= 0 || block < 0) {
+      const char *v = by >= 0 ? vis_arg_name(nt, by) : NULL;
+      own = by >= 0 && (!v || anh_has(&made, v));
+      continue;
+    }
+    ns = 0;
+    SP_VEC_ENSURE(st, cs, 1, 32);
+    st[ns++] = block;
+    while (ns > 0 && !own) {
+      int n = st[--ns], ch;
+      if (nt_kind(nt, n) == NK_CallNode) own = anh_has(&made, nt_str(nt, n, "name"));
+      for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) { SP_VEC_ENSURE(st, cs, ns + 1, 32); st[ns++] = ch; }
+    }
+  }
+  free(st); free(fold); anh_free(&made);
+  return own;
+}
 static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *T, int n0,
                                       int **nb, int *nbn, int *cap) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -53436,11 +53509,14 @@ static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *
   for (int q = 0; q < nfirst; q++)
     for (int a = par[first[q]]; a >= 0; a = par[a])
       if (nt_is_callable_kind(nt_kind(nt, a))) site_closure[first[q]] = a + 1;
-  for (int q = 0; ; q++) {
-    int id = q < nfirst ? first[q] : site_lo + (q - nfirst);
+  int own_folds = -1;   /* bx_folds_by_own_method, once asked */
+  int next = -1;   /* the builtin's call of a split one (bx_split_builtin_call), taken at once after the program's */
+  for (int q = 0; ; ) {
+    int id = next >= 0 ? next : q < nfirst ? first[q] : site_lo + (q - nfirst);
+    if (next >= 0) next = -1; else q++;
     if (id >= nt->count) break;
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    if (id >= site_lo && (nt_int(nt, id, "bx_copy", -1) >= 0 || nt_int(nt, id, "bx_in_copy", -1) < 0)) continue;
+    if (id >= site_lo && (nt_int(nt, id, "bx_copy", -1) >= 0 || (nt_int(nt, id, "bx_in_copy", -1) < 0 && !nt_int(nt, id, "bx_prog_call", 0) && !nt_int(nt, id, "bx_builtin_call", 0)))) continue;
     /* (a forwarder's call of the builtin's method an alias captured, prim_alias_rewrite_stmt) */
     if (nt_int(nt, id, "prim_alias_call", 0)) continue;
     /* (nor a call marked the builtin's own, a dispatch's test of its version cell among them) */
@@ -53459,12 +53535,23 @@ static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *
       int found = bx_tables_find(T, k, cn0);
       if (found >= 0) { bx = k; gd = found; }
     }
+    int own = nt_int(nt, id, "bx_prog_call", 0) ? -1 : bx_builtin_def(nt, T, id, cn0);
+    if (own >= 0 && gd >= 0 && gd != own && !nt_int(nt, id, "bx_builtin_call", 0)) {
+      if (own_folds < 0) own_folds = bx_folds_by_own_method(c);
+      if (own_folds) own = -1;
+    }
+    if (own >= 0 && gd >= 0 && gd != own && !nt_int(nt, id, "bx_builtin_call", 0)) {
+      /* (both are taken here, as the call was: the bodies cloned later share their copies) */
+      id = bx_split_builtin_call(nt, id, &next);
+      own = -1;
+    }
+    if (own >= 0) { bx = SP_BX_INTEGER; gd = own; }
     if (gd < 0) continue;
     /* (a def a remove_method takes away again: the ordinary call asks the record whether it is there) */
-    if (bx_name_removed(c, cn0)) continue;
+    if (own < 0 && bx_name_removed(c, cn0)) continue;
     /* (a reopening of Integer and a method the program adds to `module Comparable` of the same name) */
     int alt_gd = -1, alt_bx = -1;
-    if (bx == SP_BX_INTEGER && cn0) {
+    if (bx == SP_BX_INTEGER && cn0 && own < 0) {
       alt_gd = bx_tables_find(T, SP_BX_COMPARABLE, cn0);
       if (alt_gd >= 0 && (nt_int(nt, alt_gd, "bx_prev", 0) > 0 || nt_pass_flag(nt, alt_gd, NT_PF_BX_OPAQUE) || nt_int(nt, alt_gd, "bx_closed", 0)))
         alt_gd = -1;
@@ -53630,7 +53717,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
         bi_self_to_local(nt, &br, dbody >= 0 ? dbody : def, mn, 0);
         char gn[256]; snprintf(gn, sizeof gn, "%s%s", sp_bx_prefix[bx], name);
         nt_node_set_str(nt, def, "name", gn);
-        if (bi >= 0) T.gdef[bx][bi] = def;
+        if (bi >= 0) T.gdef[bx][bi] = T.bidef[bx][bi] = def;
       }
       nt_subtree_blank(nt, cp);
       nt_node_set_type(nt, st, "NilNode");
@@ -54307,7 +54394,7 @@ static int bx_cmp_boxed_split(Compiler *c, int id, int copy, int recv, const cha
 static int nil_split_prog_name(Compiler *c, int id, const char *nm);
 static int nil_split_may_nil(Compiler *c, int n, int depth);
 static int nil_split_onum_name(const char *nm);
-int desugar_builtin_scalar_calls(Compiler *c) {
+static int bx_rewrite_calls(Compiler *c, int settled) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any_names = 0;
   for (int bx = 0; bx < SP_BX_N; bx++) if (sp_builtin_extra_names_n(bx) > 0) any_names = 1;
@@ -54335,6 +54422,10 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     int recv = nt_ref(nt, id, "receiver");
     int bx = (int)nt_int(nt, id, "bx_container", -1);
+    if (settled) {
+      if (recv < 0 || (int)nt_int(nt, id, "bx_big_call", -1) < 0 || nt_int(nt, id, "bx_settled", 0) || infer_type(c, recv) != TY_BIGINT) continue;
+      nt_node_set_int(nt, id, "bx_settled", 1);
+    }
     if (recv < 0) {
       int back = bx_revert_widened(c, id);
       changed |= back;
@@ -54553,6 +54644,10 @@ int desugar_builtin_scalar_calls(Compiler *c) {
   mtab_pop(c, mt_pass);
   return changed;
 }
+int desugar_builtin_scalar_calls(Compiler *c) { return bx_rewrite_calls(c, 0); }
+/* A call of a reopened Integer method whose boxed receiver the re-narrow shows to be a Bignum: its Bignum arm
+   (bx_bignum_arm_call) is the whole call. Once for each call, so the phase ends where the receiver widens again. */
+int desugar_settled_bignum_calls(Compiler *c) { return bx_rewrite_calls(c, 1); }
 
 /* ---- a parameter default that calls back into its own method ----
    A default is filled at the call site: the omitted argument's expression is

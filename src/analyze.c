@@ -39135,6 +39135,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
   if (AN_PASS("desugar_var_op_write_user", desugar_var_op_write_user(c))) continue;
     if (AN_PASS("desugar_enumerable_via_to_a", desugar_enumerable_via_to_a_settled(c))) continue;
     if (AN_PASS("desugar_settled_hash_walks", desugar_settled_hash_walks(c))) continue;
+    if (AN_PASS("desugar_settled_bignum_calls", desugar_settled_bignum_calls(c))) continue;
     break;
   }
 }
