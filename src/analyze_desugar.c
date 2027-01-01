@@ -73518,7 +73518,7 @@ int desugar_bare_kernel_split(Compiler *c) {
     int id = ids[i];
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!is_kernel_module_function(nm) && !kernel_private_method(nm))) continue;
+    if (!nm || (!is_kernel_module_function(nm) && !kernel_private_method(nm) && !is_backtick_name(nm))) continue;
     int k = bare_kernel_split_class(c, id, nm);
     if (k < 0) continue;
     if (comp_scope_of(c, id)->is_cmethod && ie_block_self_class_of(c, id) < 0) {

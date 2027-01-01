@@ -1,0 +1,12 @@
+"hi\n"
+"ran echo hi"
+7
+nil
+"hi\n"
+"ran echo hi"
+7
+nil
+["1\n", "2\n"]
+["ran echo 1", "ran echo 2"]
+"mod\n"
+:fake
