@@ -317,7 +317,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     for (int i = 1; i < argc; i++) sp_PolyArray_push(rest, argv[i]);
     const char *sep;
     sp_int limit;
-    sp_io_line_args(rest, &sep, &limit, "readlines");
+    fx_line_args(rest, &sep, &limit, "readlines");
     SP_GC_ROOT_STR(sep);
     const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
@@ -772,7 +772,7 @@ static int fx_file_foreach(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVa
   for (int i = 1; i < argc; i++) sp_PolyArray_push(rest, argv[i]);
   const char *sep;
   sp_int limit;
-  sp_io_line_args(rest, &sep, &limit, "foreach");
+  fx_line_args(rest, &sep, &limit, "foreach");
   SP_GC_ROOT_STR(sep);
   const char *path = fx_path_arg(argv[0]);
   SP_GC_ROOT_STR(path);

@@ -190,12 +190,14 @@ static struct {
   int nlibs;
   const char **dirs;      /* -I */
   int ndirs;
+  char rs[5];             /* -0: its octal digits */
   int verbose;            /* $VERBOSE: -1 as it is, 0 nil, 1 false, 2 true */
   const char *script;     /* the file of the program; "-" or NULL for stdin */
 } fx_opt = { .verbose = -1 };
 
 static const char fx_usage[] =
   "Usage: fluxpinel [options] [--] [filepath] [arguments]\n"
+  "  -0[octal]       Set $/: -0 NUL, -00 paragraphs, -0777 the whole text\n"
   "  -c              Check syntax (no execution)\n"
   "  -e 'code'       Execute given Ruby code; multiple -e allowed\n"
   "  -Idirpath       Prepend specified directory to load paths ($LOAD_PATH)\n"
@@ -346,6 +348,13 @@ static int fx_options(int argc, char **argv) {
       else if (c == 'h') { fputs(fx_usage, stdout); exit(0); }
       else if (c == 'v') { puts(FX_DESCRIPTION); fx_opt_level(2); if (!p[1] && i == argc - 1) exit(0); }
       else if (c == 'w') fx_opt_level(2);
+      else if (c == '0') {
+        size_t n = strspn(p, "01234567");
+        if (n > 4) n = 4;
+        memcpy(fx_opt.rs, p, n);
+        fx_opt.rs[n] = 0;
+        p += n - 1;
+      }
       else if (c == 'W') {
         if (p[1] == ':') { fx_opt_category(p + 2); break; }
         /* -W, -W2 and up: true; -W1: false; -W0: nil */
@@ -509,6 +518,13 @@ static void fx_run_main(void) {
   fx_load_path_add(getenv("RUBYLIB"), fx_opt.ndirs);
 #endif
   fx_gem_load_path();
+  if (fx_opt.rs[0]) {
+    /* -0 is a NUL, -00 the paragraphs, and a number past 0377 the whole text */
+    const long c = strtol(fx_opt.rs, NULL, 8);
+    const char *byte = sp_str_from_bytes((const char[]){ (char)c }, 1);
+    sp_str_mark_binary((char *)byte);
+    sp_rs_store(c > 0377 ? NULL : !c && fx_opt.rs[1] ? sp_str_empty : byte);
+  }
   if (fx_opt.verbose >= 0)
     fx_gvar_set("$VERBOSE", fx_opt.verbose == 0 ? sp_box_nil() : sp_box_bool(fx_opt.verbose == 2));
   char *buf;
