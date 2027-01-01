@@ -1351,6 +1351,7 @@ void desugar_hook_param_defs(Compiler *c);
 int desugar_hook_defs(Compiler *c);
 int desugar_own_class_eval(Compiler *c);
 int desugar_own_allocate_super(Compiler *c);
+int desugar_builtin_sub_cmethods(Compiler *c);
 int desugar_core_body_calls(Compiler *c);
 int desugar_outside_removals(Compiler *c);
 int desugar_outside_defs(Compiler *c);

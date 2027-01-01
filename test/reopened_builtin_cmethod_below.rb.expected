@@ -1,0 +1,30 @@
+File
+IO
+"<File>"
+"<IO>"
+["File", 1, 2, [], 3, false]
+["File", 1, 5, [6], 7, 2]
+true
+File
+File
+[File, IO]
+File
+[Integer, 12]
+[Float, 3]
+[Rational, 4]
+:key
+13
+7
+:exception
+13
+7
+2
+:again
+:again
+["label of String", "label of Hash"]
+"label of Words"
+"label of String"
+:own
+:file
+[:io, IO]
+NoMethodError
