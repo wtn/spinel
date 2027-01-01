@@ -1,0 +1,43 @@
+"second 0"
+"third 1"
+"named 2"
+"named 0"
+"third 1"
+"second 1"
+"third 1"
+"second 1"
+"third 1"
+"named 0"
+3
+"second 2"
+NameError
+"undefined method 'greet' for class 'First'"
+4
+"second 0"
+true
+["second 1", "third 1"]
+"second 0"
+"third 1"
+:greet
+-1
+UnboundMethod
+6
+["third 1", "third 1"]
+"third 0"
+8
+1
+true
+[:recorded, :method, 1]
+[:recorded, :method, 1]
+[:recorded, :method, 1]
+"second 1"
+"named 2"
+9
+9
+7
+nil
+Array
+true
+2
+nil
+nil

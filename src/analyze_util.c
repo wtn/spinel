@@ -9726,7 +9726,11 @@ static int append_written_nodes(Compiler *c, int v, int **out, int *n, int *cap)
   const NodeTable *nt = c->nt;
   int mn = method_recv_node(c, v);
   if (mn >= 0) { mrn_push(out, n, cap, mn); return 1; }
-  int arms = v >= 0 && nt_int(nt, v, "mm_arms", 0) ? nt_paren_single(nt, v) : -1;
+  int arms = -1, ns = 0;
+  if (v >= 0 && nt_int(nt, v, "mm_arms", 0)) {   /* (after the write of a receiver's temp) */
+    const int *st = nt_arr(nt, nt_ref(nt, v, "body"), "body", &ns);
+    if (ns) arms = st[ns - 1];
+  }
   while (arms >= 0 && nt_kind(nt, arms) == NK_IfNode) {
     mn = method_recv_node(c, nt_ref(nt, arms, "statements"));
     if (mn < 0) return 0;
@@ -9943,13 +9947,39 @@ int bam_binop_wrapper(const Compiler *c, int mi) {
   return bam_is_wrapper(c, mi) && c->scopes[mi].rest_idx < 0 && c->scopes[mi].nparams >= 2;
 }
 
-/* The method a local's write w makes a Method of: its target, or -1 */
-static int method_write_target(Compiler *c, int w) {
-  int mn = method_recv_node(c, nt_ref(c->nt, w, "value"));
-  return mn >= 0 ? method_obj_target_mi(c, mn) : -1;
+/* method_recv_stamped of one value: a capture, each arm of a split one (mm_arms), what a local is written, or the
+   unbind or a copy of one of them */
+static int method_value_stamped(Compiler *c, int v, int depth) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || depth > 8) return 0;
+  const char *cn = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  if (cn && (sp_streq(cn, "unbind") || sp_streq(cn, "dup") || sp_streq(cn, "clone")))
+    return method_value_stamped(c, nt_ref(nt, v, "receiver"), depth + 1);
+  if (nt_kind(nt, v) == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, v, "name");
+    Scope *sc = comp_scope_of(c, v);
+    int n = 0;
+    for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (comp_scope_of(c, w) != sc || !wn || !vn || !sp_streq(wn, vn)) continue;
+      if (!method_value_stamped(c, nt_ref(nt, w, "value"), depth + 1)) return 0;
+      n++;
+    }
+    return n > 0;
+  }
+  int *ns = NULL, n = 0, cap = 0, ok = append_written_nodes(c, v, &ns, &n, &cap);
+  for (int i = 0; i < n && ok; i++) {
+    int mi = method_obj_target_mi(c, ns[i]), dn = mi >= 0 ? c->scopes[mi].def_node : -1;
+    /* (the arm of a split capture for a receiver no method of the program's is for stamps none) */
+    if (mi < 0 && nt_int(nt, ns[i], "mm_poly", 0)) continue;
+    ok = dn >= 0 && (bam_poly_wrapper(c, mi) || !nt_str(nt, dn, "bam_sym") || nt_pass_flag(nt, dn, NT_PF_BAM_ACCESSOR) ||
+                     cplan_missing_guard(c, mi) >= 0);
+  }
+  free(ns);
+  return ok && n > 0;
 }
 
-/* Does recv, a local written more than one Method, hold only Methods whose
+/* Does recv, a local written more than one Method or a split capture, hold only Methods whose
    bind site stamped the position a read answers from (emit_method_desc_args)?
    Each of its writes must make one, by a `method(:sym)` node with a
    target: one with none raises NameError at the bind, where CRuby may
@@ -9959,23 +9989,7 @@ static int method_write_target(Compiler *c, int w) {
    wrapper (bam_sym) only an accessor's (bam_accessor) and a method_missing
    Method's (cplan_missing_guard: none) have a known position: whether
    CRuby writes a builtin in C or in Ruby no fact tells. */
-int method_recv_stamped(Compiler *c, int recv) {
-  const NodeTable *nt = c->nt;
-  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
-  const char *vn = nt_str(nt, recv, "name");
-  Scope *sc = comp_scope_of(c, recv);
-  int n = 0;
-  for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
-    const char *wn = nt_str(nt, w, "name");
-    if (comp_scope_of(c, w) != sc || !wn || !vn || !sp_streq(wn, vn)) continue;
-    int mi = method_write_target(c, w);
-    int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-    if (dn < 0 || (!bam_poly_wrapper(c, mi) &&
-         nt_str(nt, dn, "bam_sym") && !nt_pass_flag(nt, dn, NT_PF_BAM_ACCESSOR) && cplan_missing_guard(c, mi) < 0)) return 0;
-    n++;
-  }
-  return n > 0;
-}
+int method_recv_stamped(Compiler *c, int recv) { return method_value_stamped(c, recv, 0); }
 
 /* Is method mi a builtin's wrapper whose bind site stamps no owner: one
    (bam_sym) for which no fact names the class or module that defines the

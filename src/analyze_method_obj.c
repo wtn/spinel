@@ -4313,17 +4313,40 @@ static int mm_capture_wrapper(Compiler *c, int id, int k, const char *sym, int s
   return ws;
 }
 
+/* Is the Method capture id makes unbound and bound again, or asked for its super_method, as written or through
+   locals? Each names one capture (method_recv_node). */
+static int capture_names_one(Compiler *c, int id) {
+  static const char *const names[] = { "bind", "bind_call", "super_method" };
+  for (int i = 0; i < 3; i++)
+    for (int b = an_calls_named_first(c, names[i]); b >= 0; b = an_calls_named_next(b))
+      if (method_recv_node(c, nt_ref(c->nt, b, "receiver")) == id) return 1;
+  return 0;
+}
+/* Is class k below BasicObject, with no Kernel in its chain to give it #method? */
+static int class_below_kernel(Compiler *c, int k) { return class_below_object(c, k) && an_blank_slate_kernel(c, k) != 1; }
+/* May recv be an instance of a class below BasicObject whose method_missing takes `method` itself? Its arm
+   (desugar_missing_method_calls) is made first, by the classes recv is known to be. */
+static int capture_awaits_split(Compiler *c, int id, int recv) {
+  const ClsSet *set = nt_pass_flag(c->nt, id, NT_PF_MM_SPLIT) ? NULL : cls_fact_node(c, recv);
+  if (!set || set->all || cls_fact_unbounded(c, recv)) return 0;
+  for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k)) {
+    int mm = 0;
+    if (!cplan_blank_slate_lacks(c, id, k, "method", &mm) && mm) return 1;
+  }
+  return 0;
+}
 /* A capture on a value known only at run time of a name classes of the program answer through method_missing
    (a delegator beside the object it hands calls to): an instance of such a class takes the class's wrapper,
    anything else the capture as written, `recv.instance_of?(K) ? recv.method(:m) [K's wrapper] : ... :
-   recv.method(:m)`. The receiver is read again, so one without a side effect only. The classes whose wrappers
-   they are, into ks (nh long), of class top and those under it where the receiver is one of them (top >= 0); 0
+   recv.method(:m)`, a receiver with a side effect read from a temp (but left as it is where a
+   call names one capture, capture_names_one). The classes whose wrappers they are, into ks (nh long), of class top and those under it where the receiver is one of them (top >= 0); 0
    where id stays as it is. hooked: the nh classes that may be one (missing_hooked_classes). */
 static int missing_poly_method_classes(Compiler *c, int id, int recv, const char *sym, int top, const int *hooked,
                                        int nh, int *ks) {
   const NodeTable *nt = c->nt;
   int n = 0;
-  if (recv < 0 || nt_int(nt, id, "mm_poly", 0) || nt_ref(nt, id, "block") >= 0 || subtree_has_side_effect(c, recv))
+  if (recv < 0 || nt_int(nt, id, "mm_poly", 0) || nt_ref(nt, id, "block") >= 0 ||
+      (subtree_has_side_effect(c, recv) && capture_names_one(c, id)) || capture_awaits_split(c, id, recv))
     return 0;
   for (int i = 0; i < nh; i++) {
     int k = hooked[i];
@@ -4333,14 +4356,14 @@ static int missing_poly_method_classes(Compiler *c, int id, int recv, const char
   return n;
 }
 /* The classes of the program whose instances answer a name they have no method of (cplan_class_hooked), into *out (the
-   caller frees it), their count. Read once for all the captures: each asked every class. */
+   caller frees it), their count. One below BasicObject without Kernel has no #method: its method_missing takes that call. Read once for all the captures: each asked every class. */
 static int missing_hooked_classes(Compiler *c, int **out) {
   int n = 0;
   *out = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   for (int i = 0; i < c->nclasses; i++) {
     const ClassInfo *ci = &c->classes[i];
     if (!ci->name || ci->is_native_class || ci->core_slot >= 0 || ci->is_singleton_of || comp_class_is_module(c, ci) ||
-        is_builtin_reopen(ci->name) || !cplan_class_hooked(c, i))
+        is_builtin_reopen(ci->name) || class_below_kernel(c, i) || !cplan_class_hooked(c, i))
       continue;
     (*out)[n++] = i;
   }
@@ -4351,7 +4374,14 @@ static void missing_poly_method_obj(Compiler *c, int id, int recv, const int *ks
   NodeTable *nt = (NodeTable *)c->nt;
   int *ws = sp_xmalloc(sizeof *ws * (size_t)nk);
   for (int i = 0; i < nk; i++) ws[i] = mm_capture_wrapper(c, id, ks[i], sym, sc);
-  int base = nt->count;
+  int base = nt->count, hold = -1;
+  if (subtree_has_side_effect(c, recv)) {
+    char t[64];
+    snprintf(t, sizeof t, "__mm_r%s", comp_node_tag(c, id));
+    hold = an_temp_node(nt, comp_scope_of(c, id), t, recv);
+    recv = an_temp_node(nt, comp_scope_of(c, id), t, -1);
+    nt_node_set_ref(nt, id, "receiver", recv);
+  }
   int *caps = sp_xmalloc(sizeof *caps * (size_t)nk), orig = nt_clone_subtree(nt, id);
   for (int i = 0; i < nk; i++) {
     int cap = caps[i] = nt_clone_subtree(nt, id);
@@ -4384,7 +4414,8 @@ static void missing_poly_method_obj(Compiler *c, int id, int recv, const int *ks
   }
   sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
   nt_node_set_int(nt, id, "mm_arms", 1);   /* (append_written_nodes) */
-  nt_node_set_ref(nt, id, "body", te_stmts1(nt, rest));
+  int body[2] = { hold, rest };
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, hold >= 0 ? body : body + 1, hold >= 0 ? 2 : 1));
   comp_stamp_scope_from(c, base, id);
   comp_grow_node_arrays(c);
   free(caps);
