@@ -287,8 +287,11 @@ static int g_cmp_reopen_id = -1;
    operand through sp_poly_eq. Any other operand kind is left to the
    general arm. Answers 1 when it emitted. */
 static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
-  if (recv < 0 || argc != 1 || !is_eq_or_ne(name)) return 0;
+  /* (Integer#=== and Float#=== are ==) */
+  int eqq = is_case_eq(name);
+  if (recv < 0 || argc != 1 || !(is_eq_or_ne(name) || eqq)) return 0;
   if (!oint_kind(rt)) return 0;
+  if (eqq && (nt_safe_nav(c->nt, id) || cplan_user(c, id).mi >= 0)) return 0;
   /* (a `!=` whose receiver's class the program gives an == is that ==, negated: emit_case_eq_call's arm) */
   if (name[0] == '!' && ne_negates_reopened_eq(c, id, recv, rt)) return 0;
   Repr ar = repr_of(c, argv[0]);
@@ -301,7 +304,10 @@ static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv
      `==`, negated, whose nil receiver answers nil's ==) */
   int rci = comp_core_class(c, rt == TY_INT ? CORE_INTEGER : CORE_FLOAT);
   int emi = rci >= 0 ? cplan_method_target(c, id, rci, "==", CT_OWN, NULL) : -1;
-  if (emi >= 0) {
+  if (emi >= 0 && eqq) {   /* (the builtin ===, which asks no == of the program: below; a boxed operand's compare would) */
+    if (a_poly) return 0;
+  }
+  else if (emi >= 0) {
     if (!ne || cplan_has_method(c, id, rci, "!=", CT_OWN)) return 0;
     TyKind mr = c->scopes[emi].ret;
     if ((mr != TY_BOOL && mr != TY_POLY) || repr_method_ret_is_handle(&c->scopes[emi])) return 0;
@@ -370,6 +376,24 @@ static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv
   return 1;
 }
 
+/* ==, !=, === and eql? of a Bignum and an Integer or Float that may be nil: boxed, as the nil has no value to compare.
+   Answers 1 when it emitted. */
+static int emit_nil_aware_big_eq(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, Buf *b) {
+  if (recv < 0 || argc != 1 || nt_safe_nav(c->nt, id)) return 0;
+  int eql = is_eql_or_equal(name) && !is_equal_name(name);
+  if (!is_eq_or_ne(name) && !is_case_eq(name) && !eql) return 0;
+  Repr l = repr_of(c, recv), r = repr_of(c, argv[0]);
+  if (l.kind == RK_BOXED || r.kind == RK_BOXED) return 0;
+  int lbig = l.as_ty == TY_BIGINT || l.big, rbig = r.as_ty == TY_BIGINT || r.big, num = lbig ? argv[0] : recv;
+  TyKind nt0 = lbig ? r.as_ty : l.as_ty;
+  if (lbig == rbig || !oint_kind(nt0) || !repr_has_opt(c, num)) return 0;
+  if (cplan_user(c, id).mi >= 0 || prim_reopened_eq(c, TY_INT, -1) || prim_reopened_eq(c, TY_FLOAT, -1)) return 0;
+  if (is_neq_name(name)) buf_puts(b, "(!");
+  emit_poly_cmp_ordered(c, eql ? "sp_poly_eql" : "sp_poly_eq", recv, argv[0], b);
+  if (is_neq_name(name)) buf_puts(b, ")");
+  return 1;
+}
+
 /* `5 == v` / `5 != v` where v may be nil and the program gives NilClass an ==: a number asks the operand's ==
    (num_equal), as sp_poly_eq_value does of a boxed pair. Answers 1 when it emitted. */
 static int emit_num_eq_nil_reopened(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
@@ -394,6 +418,7 @@ static int emit_compare_lead_arms(Compiler *c, int id, const char *name, int rec
   if (emit_delegate_undef_arm(c, id, recv, argc, argv, b)) return 1;
   if (emit_num_eq_nil_reopened(c, id, name, recv, argc, argv, rt, b)) return 1;
   if (emit_nil_aware_num_eq(c, id, name, recv, argc, argv, rt, b)) return 1;
+  if (emit_nil_aware_big_eq(c, id, name, recv, argc, argv, b)) return 1;
   /* A nullable String's NULL is nil, whether held as text or a handle.
      The ordinary String arms assume a String even against nil or a box. */
   if (recv >= 0 && argc == 1 && is_identity_query(name) && is_equality_name(name) &&
@@ -1213,12 +1238,20 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
      every Float within half an ulp of it. A NaN answers nil. */
   if ((lrt == TY_FLOAT && latr.big) || (lrt == TY_BIGINT && lat == TY_FLOAT)) {
     int tc = ++g_tmp, tl = ++g_tmp, tr = ++g_tmp, tb = lrt == TY_BIGINT ? tl : tr;
+    int fl = lrt == TY_BIGINT ? argv[0] : recv, tf = tb == tl ? tr : tl, fo = repr_has_opt(c, fl);   /* the Float, and whether it may be nil */
     oint_unwrap_open(c, id, TY_INT, b);
-    buf_printf(b, "({ %s_t%d = ", lrt == TY_BIGINT ? "sp_Bigint *" : "sp_float ", tl);
-    emit_expr(c, recv, b);
+    buf_printf(b, "({ %s_t%d = ", lrt == TY_BIGINT ? "sp_Bigint *" : fo ? "sp_ofloat " : "sp_float ", tl);
+    if (fo && fl == recv) emit_oint_expr(c, recv, TY_FLOAT, b); else emit_expr(c, recv, b);
     if (lrt == TY_BIGINT) buf_printf(b, "; SP_GC_ROOT(_t%d)", tl);
-    buf_printf(b, "; %s_t%d = ", lrt == TY_BIGINT ? "sp_float " : "sp_Bigint *", tr);
-    emit_expr(c, argv[0], b);
+    buf_printf(b, "; %s_t%d = ", lrt != TY_BIGINT ? "sp_Bigint *" : fo ? "sp_ofloat " : "sp_float ", tr);
+    if (fo && fl == argv[0]) emit_oint_expr(c, argv[0], TY_FLOAT, b); else emit_expr(c, argv[0], b);
+    if (fo) {
+      buf_printf(b, "; int _t%d = _t%d && !_t%d.nil ? sp_bigint_cmp_f(_t%d, _t%d.v) : 2; "
+                    "!_t%d && _t%d.nil ? sp_oint_of(0) : _t%d == 2 ? sp_oint_nil() : sp_oint_of((sp_int)(%s_t%d)); })",
+                 tc, tb, tf, tb, tf, tb, tf, tc, lrt == TY_BIGINT ? "" : "-", tc);
+      oint_unwrap_close(c, id, b);
+      return 1;
+    }
     /* (a NULL Bignum is nil, which answers nil) */
     buf_printf(b, "; int _t%d = _t%d ? sp_bigint_cmp_f(_t%d, _t%d) : 2; _t%d == 2 ? sp_oint_nil() : sp_oint_of((sp_int)(%s_t%d)); })",
                tc, tb, tb, tb == tl ? tr : tl, tc, lrt == TY_BIGINT ? "" : "-", tc);
@@ -1251,13 +1284,16 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   if ((lrt == TY_BIGINT || latr.big) &&
       (lrt == TY_INT || lrt == TY_BIGINT) && (lat == TY_INT || latr.big)) {
     int tc = ++g_tmp;
-    int nl = bigint_node_may_nil(c, recv) || bigint_node_may_nil(c, argv[0]);
+    int on = lrt != TY_BIGINT && repr_has_opt(c, recv) ? recv : !latr.big && repr_has_opt(c, argv[0]) ? argv[0] : -1;   /* an Integer that may be nil */
+    int nl = on >= 0 || bigint_node_may_nil(c, recv) || bigint_node_may_nil(c, argv[0]);
     if (nl) oint_unwrap_open(c, id, TY_INT, b); else oint_lift_open(c, id, TY_INT, b);
     buf_printf(b, "({ int _t%d = sp_bigint_cmp%s(", tc, nl ? "_nilable" : "");
     if (lrt == TY_BIGINT) emit_expr(c, recv, b);
+    else if (on == recv) emit_bigint_operand(c, recv, b);
     else if (!emit_bigint_lit(c, recv, b)) { buf_puts(b, "sp_bigint_new_int("); emit_expr(c, recv, b); buf_puts(b, ")"); }
     buf_puts(b, ", ");
     if (latr.big) emit_expr(c, argv[0], b);
+    else if (on == argv[0]) emit_bigint_operand(c, argv[0], b);
     else if (!emit_bigint_lit(c, argv[0], b)) { buf_puts(b, "sp_bigint_new_int("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
     if (nl) buf_printf(b, "); _t%d == 2 ? sp_oint_nil() : sp_oint_of((sp_int)_t%d); })", tc, tc);
     else buf_printf(b, "); (sp_int)((_t%d > 0) - (_t%d < 0)); })", tc, tc);
