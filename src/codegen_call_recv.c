@@ -17885,7 +17885,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     { "to_s",               P0_TEXT,         0, 0, NULL,                         0 },
     { "inspect",            P0_TEXT,         0, 0, NULL,                         0 },
     { "to_i",               P0_TO_NUM,       0, 0, NULL,                         0 },
-    { "to_int",             P0_TO_NUM,       0, 0, NULL,                         0 },
+    { "to_int",             P0_TO_NUM,       0, 0, NULL,                         2 },
     { "to_f",               P0_TO_NUM,       0, 0, NULL,                         1 },
     { "real",               P0_COMPLEX_PART, 0, 0, "sp_poly_real",               0 },
     { "imaginary",          P0_COMPLEX_PART, 0, 0, "sp_poly_imaginary",          0 },
@@ -18000,8 +18000,11 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     break;
   case P0_TO_NUM:
     if (!boxed_own_or_cmethod(c, id, name, argc)) {
-      int is_f = arm->flag;
+      int is_f = arm->flag == 1;
       const char *fn = is_f ? "sp_poly_to_f_meth"
+                       : arm->flag == 2
+                       ? (repr_of(c, id).kind != RK_BOXED ? "sp_poly_to_int_meth"
+                          : g_promote_mode ? "sp_poly_to_int_meth_v" : "sp_poly_to_int_keep_big")
                        : (repr_of(c, id).kind == RK_BOXED
                           ? (g_promote_mode ? "sp_poly_to_i_meth_v" : "sp_poly_to_i_keep_big")
                           : "sp_poly_to_i_meth");

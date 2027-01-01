@@ -12801,8 +12801,22 @@ sp_int sp_poly_to_i_meth(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   /* a Complex is its Complex#to_i, as the typed receiver answers */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) return sp_complex_to_int(*(sp_Complex *)v.v.p);
+  /* a Regexp, a Proc, a Method, an Enumerator and the other builtin objects have no #to_i either */
+  if (v.tag == SP_TAG_OBJ && v.v.p && !sp_rbval_is_string(v) && !sp_poly_is_rat_kind(v) &&
+      v.cls_id != SP_BUILTIN_TIME && v.cls_id != SP_BUILTIN_PROCESS_STATUS && v.cls_id != SP_BUILTIN_ARGF &&
+      v.cls_id != SP_BUILTIN_OPENSTRUCT && v.cls_id != SP_BUILTIN_FOREIGN_PTR)
+    sp_raise_nomethod(sp_nomethod_msg("to_i", v));
   return sp_poly_to_i(v);
 }
+/* #to_int is a number's alone: nil, a String, a Time and an IO answer #to_i only */
+static sp_RbVal sp_to_int_recv(sp_RbVal v) {
+  if (!sp_poly_numeric_p(v) && !sp_poly_is_rat_kind(v) && !(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX))
+    sp_raise_nomethod(sp_nomethod_msg("to_int", v));
+  return v;
+}
+sp_int sp_poly_to_int_meth(sp_RbVal v) { return sp_poly_to_i_meth(sp_to_int_recv(v)); }
+sp_RbVal sp_poly_to_int_keep_big(sp_RbVal v) { return sp_poly_to_i_keep_big(sp_to_int_recv(v)); }
+sp_RbVal sp_poly_to_int_meth_v(sp_RbVal v) { return sp_poly_to_i_meth_v(sp_to_int_recv(v)); }
 
 sp_RbVal sp_poly_prec_n(sp_RbVal v, sp_int n, int op) {
   const char *nm = op == SP_PREC_FLOOR ? "floor" : op == SP_PREC_CEIL ? "ceil" : "truncate";

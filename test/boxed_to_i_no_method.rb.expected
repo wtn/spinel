@@ -1,0 +1,51 @@
+undefined method 'to_i' for an instance of Regexp
+undefined method 'to_int' for an instance of Regexp
+undefined method 'to_i' for an instance of Proc
+undefined method 'to_int' for an instance of Proc
+undefined method 'to_i' for an instance of Enumerator
+undefined method 'to_int' for an instance of Enumerator
+undefined method 'to_i' for an instance of Method
+undefined method 'to_int' for an instance of Method
+undefined method 'to_i' for an instance of UnboundMethod
+undefined method 'to_int' for an instance of UnboundMethod
+undefined method 'to_i' for an instance of MatchData
+undefined method 'to_int' for an instance of MatchData
+undefined method 'to_i' for an instance of Random
+undefined method 'to_int' for an instance of Random
+undefined method 'to_i' for an instance of Thread
+undefined method 'to_int' for an instance of Thread
+undefined method 'to_i' for an instance of StandardError
+undefined method 'to_int' for an instance of StandardError
+undefined method 'to_i' for an instance of Thread::Mutex
+undefined method 'to_int' for an instance of Thread::Mutex
+undefined method 'to_i' for an instance of Thread::Queue
+undefined method 'to_int' for an instance of Thread::Queue
+undefined method 'to_i' for an instance of Array
+undefined method 'to_int' for an instance of Array
+undefined method 'to_i' for an instance of Range
+undefined method 'to_int' for an instance of Range
+undefined method 'to_i' for an instance of Hash
+undefined method 'to_int' for an instance of Hash
+undefined method 'to_i' for an instance of Symbol
+undefined method 'to_int' for an instance of Symbol
+undefined method 'to_i' for true
+undefined method 'to_int' for true
+undefined method 'to_i' for an instance of Object
+undefined method 'to_int' for an instance of Object
+undefined method 'to_i' for class Float
+undefined method 'to_int' for class Float
+12
+undefined method 'to_int' for an instance of String
+0
+undefined method 'to_int' for nil
+7
+undefined method 'to_int' for an instance of Time
+0
+undefined method 'to_int' for an instance of IO
+[5, 5]
+[2, 2]
+[-2, -2]
+[3, 3]
+[3, 3]
+41
+42
