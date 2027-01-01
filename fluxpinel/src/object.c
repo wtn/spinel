@@ -307,10 +307,24 @@ static int fx_builtin_smethod(const FxClass *k, const char *name) {
   return fx_row_singleton(k ? k->name : "Object", name);
 }
 
+static FxMethod *fx_find_hook(sp_RbVal r, const char *hook);
+
+/* The hook for a method that left k: of the object or the class that k is
+   the singleton class of, else of k itself. */
+static void fx_gone_hook(FxClass *k, int singleton, sp_sym name, const char *hook, const char *single_hook) {
+  sp_RbVal owner = fx_class_box(k);
+  const int single = singleton || fx_singleton_owner(k, &owner);
+  SP_GC_ROOT_RBVAL(owner);
+  FxMethod *m = fx_find_hook(owner, single ? single_hook : hook);
+  if (!m) return;
+  sp_RbVal arg = sp_box_sym(name);
+  fx_invoke(m, owner, 1, &arg);
+}
+
 /* undef and undef_method: an entry that stops the lookup of name at k, so
    the method of a superclass or a builtin method is no longer there.
    NameError when k has no such method to undefine. */
-static void fx_undef(FxClass *k, int singleton, sp_sym name) {
+static void fx_undef_entry(FxClass *k, int singleton, sp_sym name) {
   FxMethod *m = singleton ? fx_find_smethod(k, name) : fx_find_method(k, name);
   const char *n = sp_sym_to_s(name);
   /* (every class and module has Module#const_added as a singleton method,
@@ -329,22 +343,16 @@ static void fx_undef(FxClass *k, int singleton, sp_sym name) {
   fx_table_put(singleton ? &k->smethods : &k->methods, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
   L.nundefs++;
   if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;
-  if (!singleton) {
-    sp_RbVal owner;
-    if (fx_singleton_owner(k, &owner)) {
-      SP_GC_ROOT_RBVAL(owner);
-      FxMethod *hook = fx_find_method(fx_lookup_class(owner), sp_sym_intern("singleton_method_undefined"));
-      if (hook) {
-        sp_RbVal arg = sp_box_sym(name);
-        fx_invoke(hook, owner, 1, &arg);
-      }
-    }
-  }
+}
+
+static void fx_undef(FxClass *k, int singleton, sp_sym name) {
+  fx_undef_entry(k, singleton, name);
+  fx_gone_hook(k, singleton, name, "method_undefined", "singleton_method_undefined");
 }
 
 /* remove_method: the entry of name leaves the table of k itself, and the
    lookup goes on to the superclasses. NameError when k has no entry. */
-static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
+static void fx_remove_entry(FxClass *k, int singleton, sp_sym name) {
   fx_redefines_compiled(k, singleton, name, fx_const_here(), FX_OVER_OWN);
   FxMethodTable *t = singleton ? &k->smethods : &k->methods;
   int i = 0;
@@ -354,7 +362,7 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
      The module function remains available. */
   if (!singleton && k == fx_builtin("Kernel") && fx_kernel_private(sp_sym_to_s(name)) &&
       (i < t->n || !fx_undef_in(k, name, 0))) {
-    fx_undef(k, 0, name);
+    fx_undef_entry(k, 0, name);
     return;
   }
   if (i == t->n)
@@ -363,6 +371,11 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
   t->n--;
   fx_methods_gen++;
   if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;
+}
+
+static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
+  fx_remove_entry(k, singleton, name);
+  fx_gone_hook(k, singleton, name, "method_removed", "singleton_method_removed");
 }
 
 /* Whether an undef hides name from recv: the lookup found no method of
@@ -1684,6 +1697,15 @@ static int fx_object_no_block(const char *name) {
     "object_id", "private_methods", "protected_methods", "public_method", "public_methods",
     "remove_instance_variable", "respond_to?", "singleton_class", "singleton_method", "singleton_methods", "to_s", NULL
   };
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
+/* The hooks whose default takes no notice of a block. */
+static int fx_hook_no_block(const char *name) {
+  static const char *const names[] = { "initialize_copy", "initialize_dup", "initialize_clone", "singleton_method_added",
+                                       "singleton_method_removed", "singleton_method_undefined", "respond_to_missing?", NULL };
   for (int i = 0; names[i]; i++)
     if (!strcmp(name, names[i])) return 1;
   return 0;
