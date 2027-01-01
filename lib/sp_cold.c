@@ -539,66 +539,83 @@ const char *sp_file_readlink(const char *path) {SP_GC_ROOT_STR(path); sp_file_pa
    raising while it is on; the caller reads it back and answers nil (#3893). */
 SP_TLS sp_bool sp_convert_soft = 0;
 SP_TLS sp_bool sp_convert_failed = 0;
-/* A rational-syntax denominator written as digits that reads zero raises
-   ZeroDivisionError, as CRuby's does, with `exception: false` too. The raise
-   leaves the parse before its caller clears sp_convert_soft, so it is
-   cleared here first. */
-static void sp_str_to_c_zero_den(const char *dp, double d) {
-  if (d == 0.0 && *dp >= '0' && *dp <= '9') {
-    sp_convert_soft = 0;
-    sp_raise_cls("ZeroDivisionError", "divided by 0");
-  }
-}
 /* A run of digits, a single '_' allowed between two of them ("1_000"). */
 static const char *sp_c_digits(const char *q) {
   while (*q >= '0' && *q <= '9') { q++; if (*q == '_' && q[1] >= '0' && q[1] <= '9') q++; }
   return q;
 }
 /* One number of a Complex string, by Ruby's syntax: digits, a fraction
-   (".5" too) and an exponent. strtod also reads "nan", "inf", "infinity",
-   hex ("0x10") and a trailing "." ("1."), none of which Ruby's Complex()
-   takes: the number ends where Ruby's would. */
-static double sp_c_num(const char *p, char **end) {
+   (".5" too) and an exponent, then "/" and a denominator of digits alone.
+   strtod also reads "nan", "inf", "infinity", hex ("0x10") and a trailing
+   "." ("1."), none of which Ruby's Complex() takes: the number ends where
+   Ruby's would. fl is SP_CPLX_RE_F for a Float ("1.0", "2e3"), SP_CPLX_RE_R
+   for a fraction ("1/2", and "1.5/2" too), which is exact, and 0 for an
+   Integer. The number is its text until sp_c_part or sp_c_dbl reads it: one
+   past sp_int is no error in a string that is invalid, or does not take it. */
+typedef struct { const char *p, *q; unsigned fl; } sp_c_numb;
+static sp_c_numb sp_c_num(const char *p, char **end) {
+  sp_c_numb r = { p, p, 0 };
   const char *q = p;
   if (*q == '+' || *q == '-') q++;
   const char *d = q;
   q = sp_c_digits(q);
-  if (*q == '.' && q[1] >= '0' && q[1] <= '9') q = sp_c_digits(q + 1);
-  else if (q == d) { *end = (char *)p; return 0.0; }
+  if (*q == '.' && q[1] >= '0' && q[1] <= '9') { q = sp_c_digits(q + 1); r.fl = SP_CPLX_RE_F; }
+  else if (q == d) { *end = (char *)p; return r; }
   if (*q == 'e' || *q == 'E') {
     const char *e = q + 1;
     if (*e == '+' || *e == '-') e++;
-    if (*e >= '0' && *e <= '9') q = sp_c_digits(e);
+    if (*e >= '0' && *e <= '9') { q = sp_c_digits(e); r.fl = SP_CPLX_RE_F; }
   }
-  size_t n = (size_t)(q - p), k = 0;
-  char sb[64], *buf = n < sizeof sb ? sb : (char *)malloc(n + 1);
-  if (!buf) { sp_convert_soft = 0; sp_raise_cls("NoMemoryError", "failed to allocate memory"); }
-  for (const char *c = p; c < q; c++) if (*c != '_') buf[k++] = *c;
+  if (*q == '/' && q[1] >= '0' && q[1] <= '9') {
+    const char *z = ++q;
+    q = sp_c_digits(q); r.fl = SP_CPLX_RE_R;
+    while (z < q && (*z == '0' || *z == '_')) z++;
+    if (z == q) { sp_convert_soft = 0; sp_raise_cls("ZeroDivisionError", "divided by 0"); }
+  }
+  *end = (char *)(r.q = q);
+  return r;
+}
+/* the number's text with no `_`, and a 0 ahead of a leading point */
+static char *sp_c_text(sp_c_numb v) {
+  char *buf = sp_str_alloc((size_t)(v.q - v.p) + 2);
+  size_t k = 0;
+  for (const char *c = v.p; c < v.q; c++) {
+    if (*c == '.' && (c == v.p || c[-1] == '+' || c[-1] == '-')) buf[k++] = '0';
+    if (*c != '_') buf[k++] = *c;
+  }
   buf[k] = '\0';
-  double v = strtod(buf, NULL);
-  if (buf != sb) free(buf);
-  *end = (char *)q;
-  return v;
+  sp_str_set_len(buf, k);
+  return buf;
 }
-/* A part the parse read as a Float ("1.0", "2e3") or as a Rational ("1/2",
-   which a Complex keeps in its Float slot, as Complex(Rational(1, 2), 0)
-   does): the part-kind flag the Complex carries, so "1.0+2i".to_c is
-   (1.0+2i) and eql? to Complex(1.0, 2). */
-static int sp_c_num_is_f(const char *p, const char *end) {
-  for (; p < end; p++) if (*p == '.' || *p == 'e' || *p == 'E') return 1;
-  return 0;
-}
-/* A parsed part as a Complex part: a Float, an Integer, or ("n/d" of two
-   Integers) a Rational; bits are the part's F and R flags */
-static sp_Complex sp_c_part(sp_Complex c, int im, double v, double den, int is_f) {
-  sp_Complex z;
-  if (is_f) z = sp_complex_new(im ? 0.0 : (den ? v / den : v), im ? (den ? v / den : v) : 0.0, im ? SP_CPLX_IM_F : SP_CPLX_RE_F);
-  else if (den) {
-    if (!(fabs(v) < 9223372036854775808.0 && fabs(den) < 9223372036854775808.0)) sp_raise_cls("RangeError", "Rational out of sp_int range");
-    sp_Rational q = sp_rational_new((sp_int)v, (sp_int)den), z0 = { 0, 1 };
-    z = im ? sp_complex_q(z0, q, SP_CPLX_IM_R) : sp_complex_q(q, z0, SP_CPLX_RE_R);
+/* the number as a double */
+static double sp_c_dbl(sp_c_numb v) {
+  char *t = sp_c_text(v), *big = NULL;
+  SP_GC_ROOT_STR(t);
+  if (v.fl == SP_CPLX_RE_R) {
+    sp_Rational q = sp_str_to_r_ex(t, &big);
+    if (!big) return (double)q.num / (double)q.den;
   }
-  else z = sp_complex_new(im ? 0.0 : v, im ? v : 0.0, 0);
+  const char *slash = strchr(t, '/');
+  double d = strtod(t, NULL);
+  return slash ? d / strtod(slash + 1, NULL) : d;
+}
+/* c with the number as its real or its imaginary part */
+static sp_Complex sp_c_part(sp_Complex c, int im, sp_c_numb v) {
+  sp_Complex z;
+  sp_Rational z0 = { 0, 1 }, q = { 0, 1 };
+  if (v.fl == SP_CPLX_RE_F) { double d = sp_c_dbl(v); z = sp_complex_new(im ? 0.0 : d, im ? d : 0.0, im ? SP_CPLX_IM_F : SP_CPLX_RE_F); }
+  else {
+    char *t = sp_c_text(v);
+    SP_GC_ROOT_STR(t);
+    if (v.fl) q = sp_str_to_r(t);
+    else {
+      errno = 0;
+      long long i = strtoll(t, NULL, 10);
+      if (errno == ERANGE || (sp_int)i != i) sp_raise_cls("RangeError", "Complex part out of sp_int range");
+      q.num = (sp_int)i;
+    }
+    z = im ? sp_complex_q(z0, q, v.fl ? SP_CPLX_IM_R : 0) : sp_complex_q(q, z0, v.fl);
+  }
   if (im) { c.im = z.im; c.im_den = z.im_den; c.fl = (unsigned char)((c.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R)) | (z.fl & (SP_CPLX_IM_F | SP_CPLX_IM_R))); }
   else { c.re = z.re; c.re_den = z.re_den; c.fl = (unsigned char)((c.fl & (SP_CPLX_IM_F | SP_CPLX_IM_R)) | (z.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R))); }
   return c;
@@ -606,13 +623,16 @@ static sp_Complex sp_c_part(sp_Complex c, int im, double v, double den, int is_f
 /* An imaginary unit: i or j, in either case */
 static int sp_c_unit(char ch) { return ch == 'i' || ch == 'I' || ch == 'j' || ch == 'J'; }
 static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
+  SP_GC_ROOT_STR(s);
   /* (Kernel#Complex names an embedded NUL, as CRuby does) */
   if (s && strict && strlen(s) != sp_str_byte_len(s)) {
     if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
     sp_raise_cls("ArgumentError", "string contains null byte");
   }
   sp_Complex c = sp_complex_ii(0, 0);
-  int parsed = 0;
+  int parsed = 0, polar = 0;
+  sp_c_numb re = { "0", NULL, 0 }, im;   /* the parts (or a magnitude and an angle) */
+  re.q = re.p + 1; im = re;
   const char *fin = s;   /* first byte NOT consumed by the parse */
   if (s) {
     const char *p = s;
@@ -620,42 +640,33 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
        the parts ("1 2i" is invalid) */
     while (*p == ' ' || (*p >= '\t' && *p <= '\r')) p++;
     char *end = NULL;
-    double a = sp_c_num(p, &end);
+    sp_c_numb a = sp_c_num(p, &end);
     if (end != p) {
       parsed = 1;
-      /* rational-syntax component "n/d" */
-      double ad = 0;
-      if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); ad = d; end = de; } }
-      int af = sp_c_num_is_f(p, end);
-      if (sp_c_unit(*end)) { c = sp_c_part(c, 1, a, ad, af); fin = end + 1; }
+      if (sp_c_unit(*end)) { im = a; fin = end + 1; }
       /* "79@4": a magnitude and an angle */
       else if (*end == '@') {
         const char *q = end + 1;
-        double g = sp_c_num(q, &end);
-        if (end == q) { c = sp_c_part(c, 0, a, ad, af); fin = q - 1; }
-        else {
-          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); g /= d; end = de; } }
-          if (g == 0.0 || a == 0.0) c = sp_c_part(sp_c_part(c, 0, a, ad, af), 1, 0.0, 0, 1);
-          else c = sp_complex_polar(ad ? a / ad : a, g, af || ad);
-          fin = end;
-        }
+        sp_c_numb g = sp_c_num(q, &end);
+        re = a;
+        if (end == q) fin = q - 1;
+        else { im = g; polar = 1; fin = end; }
       }
       else {
-        c = sp_c_part(c, 0, a, ad, af);
+        re = a;
         const char *q = end;
-        double b2 = (*q == '+' || *q == '-') ? sp_c_num(q, &end) : 0.0;
+        sp_c_numb b = a;
+        if (*q == '+' || *q == '-') b = sp_c_num(q, &end);
         if (end != q) {
-          double bd = 0;
-          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); bd = d; end = de; } }
-          if (sp_c_unit(*end)) { c = sp_c_part(c, 1, b2, bd, sp_c_num_is_f(q, end)); fin = end + 1; }
+          if (sp_c_unit(*end)) { im = b; fin = end + 1; }
           else fin = q;   /* an imaginary number without the 'i' suffix ("1+2") is invalid */
         }
-        else if ((*q == '+' || *q == '-') && sp_c_unit(q[1])) { c = sp_c_part(c, 1, (*q == '-') ? -1.0 : 1.0, 0, 0); fin = q + 2; }
+        else if ((*q == '+' || *q == '-') && sp_c_unit(q[1])) { im.p = *q == '-' ? "-1" : "+1"; im.q = im.p + 2; fin = q + 2; }
         else fin = q;        /* "1+" and other incomplete forms leave the operator unconsumed */
       }
     }
-    else if (sp_c_unit(*p)) { c = sp_complex_ii(0, 1); parsed = 1; fin = p + 1; }
-    else if ((*p == '+' || *p == '-') && sp_c_unit(p[1])) { c = sp_complex_ii(0, (*p == '-') ? -1 : 1); parsed = 1; fin = p + 2; }
+    else if (sp_c_unit(*p)) { im.p = "1"; im.q = im.p + 1; parsed = 1; fin = p + 1; }
+    else if ((*p == '+' || *p == '-') && sp_c_unit(p[1])) { im.p = *p == '-' ? "-1" : "+1"; im.q = im.p + 2; parsed = 1; fin = p + 2; }
   }
   /* Kernel#Complex(str) must consume the whole string (only trailing
      whitespace allowed): an incomplete form like "1+" is invalid, not silently
@@ -674,6 +685,18 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
     if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
     sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): %s", sp_str_inspect(s ? s : "")));
   }
+  /* a raise here is for a part past sp_int, and leaves before the caller clears sp_convert_soft */
+  sp_bool soft = sp_convert_soft;
+  sp_convert_soft = 0;
+  double mag = polar ? sp_c_dbl(re) : 0.0, ang = polar ? sp_c_dbl(im) : 0.0;
+  if (mag != 0.0 && ang != 0.0) c = sp_complex_polar(mag, ang, re.fl != 0);
+  else {
+    if (polar) { im.p = "0.0"; im.q = im.p + 3; im.fl = SP_CPLX_RE_F; }
+    c = sp_c_part(sp_c_part(c, 0, re), 1, im);
+    /* (Kernel#Complex gives the real part alone for an exact zero, as 0/5) */
+    if (strict && (c.fl & SP_CPLX_IM_R) && c.im.i == 0) c.fl &= (unsigned char)~SP_CPLX_IM_R;
+  }
+  sp_convert_soft = soft;
   return c;
 }
 /* String#to_c: a leading complex, the rest ignored, (0+0i) when none. */
