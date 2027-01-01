@@ -38593,6 +38593,11 @@ int elab_history_open(Compiler *c, int cls, int sg, const char *name) {
   return h->open;
 }
 
+int elab_history_count(Compiler *c, int cls, const char *name) {
+  const LrHist *h = c->lrec && c->lrec->recorded ? lr_hist(c->lrec, cls, 0, name, 0) : NULL;
+  return h ? h->n : 0;
+}
+
 int elab_history_absent(Compiler *c, int cls, int sg, const char *name) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded ? lr_hist(r, cls, sg != 0, name, 0) : NULL;

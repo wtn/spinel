@@ -734,6 +734,8 @@ int elab_basic_mm_vis(Compiler *c, int cls, int sg, int *own_decl);
 /* ...and open with no version applied for sure (all may not have run, or
    are partial): the method may be absent wherever it is asked */
 int elab_history_absent(Compiler *c, int cls, int sg, const char *name);
+/* the number of entries the load record has of instance method name of class cls */
+int elab_history_count(Compiler *c, int cls, const char *name);
 /* fn(arg, cls, sg, name) for each open history, in the order the record
    made them; fn does not change the record */
 void elab_open_histories(Compiler *c, void (*fn)(void *arg, int cls, int sg, const char *name), void *arg);
