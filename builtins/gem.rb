@@ -121,16 +121,18 @@ module Gem
     attr_reader :segments
 
     def initialize(v)
+      raise ArgumentError, "Malformed version number string #{v}" unless Version.correct?(v)
       s = v.to_s.strip
-      @version = Version.correct?(s) ? s.gsub("-", ".pre.") : s.gsub(/-(?=[0-9A-Za-z])/, ".pre.")
+      @version = s.empty? ? "0" : s.gsub("-", ".pre.")
       @segments = @version.scan(/[0-9]+|[a-z]+/i).map { |s| s.match?(/\A\d+\z/) ? s.to_i : s }
     end
 
-    def self.create(v) = new(v)
-    def self.correct?(v) = v.to_s.strip.match?(/\A[0-9]+(?:\.[0-9a-zA-Z]+)*(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z/)
+    def self.create(v) = v.is_a?(Version) ? v : new(v)
+    def self.correct?(v) = v.to_s.match?(/\A\s*(?:[0-9]+(?:\.[0-9a-zA-Z]+)*(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?\s*\z/)
 
     def to_s = @version
     def version = @version
+    def inspect = "#<#{self.class} #{@version.inspect}>"
     def prerelease? = @segments.any? { |s| s.is_a?(String) }
     def eql?(other) = other.is_a?(Version) && @version == other.version
     def hash = canonical_segments.hash
@@ -178,7 +180,10 @@ module Gem
     end
 
     def <=>(other)
-      o = other.is_a?(Version) ? other : Version.new(other.to_s)
+      if other.is_a?(Version) then o = other
+      elsif other.is_a?(String) && Version.correct?(other) then o = Version.new(other)
+      else return nil
+      end
       a = canonical_segments
       b = o.canonical_segments
       n = a.size > b.size ? a.size : b.size

@@ -1,0 +1,39 @@
+[nil, "0", [0], #<Gem::Version "0">]
+["", "0", [0], #<Gem::Version "0">]
+[" ", "0", [0], #<Gem::Version "0">]
+["1.2 ", "1.2", [1, 2], #<Gem::Version "1.2">]
+[" 1", "1", [1], #<Gem::Version "1">]
+["1-a", "1.pre.a", [1, "pre", "a"], #<Gem::Version "1.pre.a">]
+["1.a-b.c", "1.a.pre.b.c", [1, "a", "pre", "b", "c"], #<Gem::Version "1.a.pre.b.c">]
+[5, "5", [5], #<Gem::Version "5">]
+[1.5, "1.5", [1, 5], #<Gem::Version "1.5">]
+["1\n", "1", [1], #<Gem::Version "1">]
+["01.2", "01.2", [1, 2], #<Gem::Version "01.2">]
+["abc!", "Malformed version number string abc!"]
+["1..2", "Malformed version number string 1..2"]
+["junk", "Malformed version number string junk"]
+["1.", "Malformed version number string 1."]
+[".1", "Malformed version number string .1"]
+["1\n2", "Malformed version number string 1\n2"]
+["1_0", "Malformed version number string 1_0"]
+["1.2.b!", "Malformed version number string 1.2.b!"]
+["x y", "Malformed version number string x y"]
+[:x, "Malformed version number string x"]
+[[1], "Malformed version number string [1]"]
+[true, true, true, true, false, false, false]
+true
+#<Gem::Version "2.0">
+#<Gem::Version "0">
+"Malformed version number string x y"
+nil
+nil
+nil
+nil
+0
+-1
+true
+false
+false
+false
+"comparison of Gem::Version with String failed"
+true
