@@ -1,0 +1,46 @@
+times(1): ArgumentError wrong number of arguments (given 1, expected 0)
+times(*one): ArgumentError wrong number of arguments (given 1, expected 0)
+times(1, *one): ArgumentError wrong number of arguments (given 2, expected 0)
+upcase(*one): [:object, [1]]
+succ(*one): ArgumentError wrong number of arguments (given 1, expected 0)
+succ(*none): 4
+rotate(1, *one): [:object, [1, 1]]
+rotate(*one): [:object, [1]]
+times(1): [:object, [1]]
+times(*one): [:object, [1]]
+times(1, *one): [:object, [1, 1]]
+succ(*one): ArgumentError wrong number of arguments (given 1, expected 0)
+succ(*none): "ac"
+rotate(1, *one): [:object, [1, 1]]
+rotate(*one): [:object, [1]]
+times(1): [:object, [1]]
+times(*one): [:object, [1]]
+times(1, *one): [:object, [1, 1]]
+succ(*one): ArgumentError wrong number of arguments (given 1, expected 0)
+succ(*none): :ac
+rotate(1, *one): [:object, [1, 1]]
+rotate(*one): [:object, [1]]
+times(1): [:object, [1]]
+times(*one): [:object, [1]]
+times(1, *one): [:object, [1, 1]]
+upcase(*one): [:object, [1]]
+succ(*one): [:object, [1]]
+succ(*none): [:object, []]
+rotate(1, *one): ArgumentError wrong number of arguments (given 2, expected 0..1)
+rotate(*one): [1, 2, 3]
+times(1): [:object, [1]]
+times(*one): [:object, [1]]
+times(1, *one): [:object, [1, 1]]
+upcase(*one): [:object, [1]]
+succ(*one): [:object, [1]]
+succ(*none): [:object, []]
+rotate(1, *one): [:object, [1, 1]]
+rotate(*one): [:object, [1]]
+times(1): [:object, [1]]
+times(*one): [:object, [1]]
+times(1, *one): [:object, [1, 1]]
+upcase(*one): [:object, [1]]
+succ(*one): [:object, [1]]
+succ(*none): [:object, []]
+rotate(1, *one): [:object, [1, 1]]
+rotate(*one): [:object, [1]]
