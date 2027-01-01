@@ -1,0 +1,27 @@
+"exit"
+1
+one (RuntimeError)
+"exit"
+1
+ArgumentError (ArgumentError)
+"exit"
+1
+two (RuntimeError)
+lines
+"exit"
+1
+ensure (RuntimeError)
+"exit"
+1
+"given"
+1
+given
+"exit"
+1
+"exit"
+1
+effect (KeyError)
+cause (RuntimeError)
+"exit"
+1
+own message (Own)

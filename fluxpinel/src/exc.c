@@ -296,6 +296,16 @@ static int fx_writes_one(sp_RbVal v) {
   return fx_method_value_arity((const FxMethodValue *)m.v.p) == 1;
 }
 
+/* What an abort with no message writes: the report of $!, NULL with none. */
+static const char *fx_abort_errinfo_text(void) {
+  sp_Exception *x = (sp_Exception *)sp_errinfo();
+  if (!x) return NULL;
+  sp_RbVal e = fx_exc_box(x);
+  SP_GC_ROOT_RBVAL(e);
+  const FxMethod *dm = fx_find_method(fx_lookup_class(e), sp_sym_intern("detailed_message"));
+  return dm && dm->kind != FX_M_BUILTIN ? sp_poly_to_s(fx_send(e, "full_message", 0, NULL)) : sp_abort_errinfo_text();
+}
+
 /* Kernel#exit and #abort raise a SystemExit, which ends the program when
    no rescue takes it, as the runtime does for AOT code. exit! ends it at
    once, with no at_exit. */
@@ -308,9 +318,9 @@ static int fx_exit_kernel(const char *name, int argc, sp_RbVal *argv) {
   }
   if (FX_IS("abort")) {
     if (argc > 1) fx_arity_error(argc, 0, 1, 0);
-    if (!argc) sp_abort_raise((const char *)0);
-    /* the message goes to the $stderr of the program, by its write */
-    const char *msg = sp_poly_arg_str_chk(argv[0]);
+    /* the message, or the report of $!, goes to the $stderr of the program, by its write */
+    const char *msg = argc ? sp_poly_arg_str_chk(argv[0]) : fx_abort_errinfo_text();
+    if (!msg) sp_abort_raise_written(NULL);
     SP_GC_ROOT_STR(msg);
     size_t n = sp_str_byte_len(msg);
     /* (the converted message: an object with to_str writes that String) */
@@ -328,7 +338,7 @@ static int fx_exit_kernel(const char *name, int argc, sp_RbVal *argv) {
     } else {
       fx_send(to, "write", count, parts);
     }
-    sp_abort_raise_written(msg);
+    sp_abort_raise_written(argc ? msg : NULL);
   }
   return 0;
 }

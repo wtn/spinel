@@ -12300,6 +12300,7 @@ SP_NORETURN void sp_raise_exc(volatile sp_Exception *ve);   /* lib/sp_exc.c */
    SystemExit with status 1 carrying that message (#3077). */
 /* abort whose message the caller has written, to a $stderr of the program */
 SP_NORETURN SP_COLD void sp_abort_raise_written(const char *msg);   /* lib/sp_exc.c */
+SP_COLD const char *sp_abort_errinfo_text(void);   /* lib/sp_exc.c */
 SP_NORETURN SP_COLD void sp_abort_raise(const char *msg);           /* lib/sp_exc.c */
 /* The TypeError a raise makes when its operands are not an exception
    (sp_raise_operand_type), and the raise of an exception object

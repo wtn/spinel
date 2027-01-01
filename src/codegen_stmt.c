@@ -1178,9 +1178,10 @@ int emit_io_frozen(Compiler *c) {
    writes: into the StringIO or onto the IO that $stderr holds. An object with
    a write of its own keeps the standard stderr. */
 void emit_abort_call(Compiler *c, int msg, Buf *b) {
-  if (msg < 0) { buf_puts(b, "sp_abort_raise((const char *)0)"); return; }
   Buf m = {0, 0, 0};
-  if (repr_of(c, msg).as_ty == TY_STRING) emit_expr(c, msg, &m);
+  const char *given = msg < 0 ? "(const char *)0" : "_am";   /* (with none, the report of `$!` is written) */
+  if (msg < 0) buf_puts(&m, "sp_abort_errinfo_text()");
+  else if (repr_of(c, msg).as_ty == TY_STRING) emit_expr(c, msg, &m);
   else emit_str_expr(c, msg, &m);
   HolderRef serr_h;
   int serr_io = holder_gvar(c, "stderr", &serr_h) && serr_h.r.as_ty == TY_IO;
@@ -1190,11 +1191,11 @@ void emit_abort_call(Compiler *c, int msg, Buf *b) {
     buf_printf(b, "sp_abort_raise_written(({ const char *_am = %s; SP_GC_ROOT_STR(_am); sp_RbVal _ge = gv_stderr;"
                   " if (_am) { if (_ge.tag == SP_TAG_OBJ && _ge.cls_id == %d)"
                   " sp_StringIO_write((sp_StringIO *)_ge.v.p, sp_poly_warn_text(sp_box_str_new(_am)));"
-                  " else { sp_File *_f = sp_poly_warn_fp(_ge); sp_File_write_bin(_f ? _f : sp_io_stderr(), sp_poly_warn_text(sp_box_str_new(_am))); } } _am; }))", m.p, sio);
+                  " else { sp_File *_f = sp_poly_warn_fp(_ge); sp_File_write_bin(_f ? _f : sp_io_stderr(), sp_poly_warn_text(sp_box_str_new(_am))); } } %s; }))", m.p, sio, given);
   else if (serr_io)
     buf_printf(b, "sp_abort_raise_written(({ const char *_am = %s; SP_GC_ROOT_STR(_am);"
-                  " if (_am) sp_File_write_bin(gv_stderr ? gv_stderr : sp_io_stderr(), sp_poly_warn_text(sp_box_str_new(_am))); _am; }))", m.p);
-  else buf_printf(b, "sp_abort_raise(%s)", m.p);
+                  " if (_am) sp_File_write_bin(gv_stderr ? gv_stderr : sp_io_stderr(), sp_poly_warn_text(sp_box_str_new(_am))); %s; }))", m.p, given);
+  else buf_printf(b, "sp_abort_raise(%s)", msg < 0 ? given : m.p);
   free(m.p);
 }
 
