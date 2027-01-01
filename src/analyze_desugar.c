@@ -70930,6 +70930,269 @@ int desugar_core_body_calls(Compiler *c) {
   return changed;
 }
 
+/* ---- a class method of a reopened builtin, on the builtin classes below it ----
+ *
+ *   class IO; def self.rd = self; end
+ *   p File.rd                            -> class IO; ...; end; class File; def self.rd = self; end
+ *
+ * The lookup of a class method ends at the builtin class it starts from. Each builtin below the reopened one that the
+ * program names gets the def, where no class between has one of the name. Object's answers on a builtin's constant as it
+ * is: the builtins that are a superclass or a kept value get it (bsc_kept_value). */
+/* The name or two-part path of constant node n, written into buf; NULL for another node */
+static const char *bsc_const(const NodeTable *nt, int n, char *buf, size_t cap) {
+  const char *nm = nt_is_const_ref_kind(nt_kind(nt, n)) ? nt_str(nt, n, "name") : NULL;
+  int p = nm && nt_kind(nt, n) == NK_ConstantPathNode ? nt_ref(nt, n, "parent") : -1;
+  const char *pn = p >= 0 && nt_kind(nt, p) == NK_ConstantReadNode ? nt_str(nt, p, "name") : NULL;
+  if (!nm || (p >= 0 && !pn) || snprintf(buf, cap, "%s%s%s", pn ? pn : "", pn ? "::" : "", nm) >= (int)cap) return NULL;
+  return buf;
+}
+static int bsc_class_name(const char *n) { return n && (is_builtin_class_name(n) || is_builtin_exception_name(n)) && !is_builtin_module_name(n); }
+/* The class statement h, one of the program's at the top level (in a branch there too): its list of statements; else -1 */
+static int bsc_list(const NodeTable *nt, const int *par, int n0, int h) {
+  int l = par[h];
+  if (l < 0 || nt_kind(nt, l) != NK_StatementsNode || ext_def_in_builtins(nt, h)) return -1;
+  for (int p = par[l]; p >= 0 && p < n0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode || k == NK_BlockNode || k == NK_LambdaNode) return -1;
+  }
+  return l;
+}
+/* Does a body of class cn, as the program writes it (a node below n0), define class method nm, or extend a module, which
+   may hold one? */
+static int bsc_holds(const NodeTable *nt, int n0, const char *cn, const char *nm) {
+  char q[256];
+  for (int m = 0; m < 2; m++)
+    NT_FOREACH_KIND(nt, m ? NK_ModuleNode : NK_ClassNode, h) {
+      const char *hn = h < n0 ? bsc_const(nt, nt_ref(nt, h, "constant_path"), q, sizeof q) : NULL;
+      int body = hn && sp_streq(hn, cn) ? class_def_body(nt, h) : -1;
+      if (body >= 0 && (cb_body_defs(nt, body, nm) || cbc_defines(nt, body, nm, 1) || cbc_extends(nt, body))) return 1;
+    }
+  return 0;
+}
+/* Does constant node id, whose parent is p, give its class as a superclass or as a value that is kept? A class method of
+   Object's answers on a builtin's constant already. */
+static int bsc_kept_value(const NodeTable *nt, int p, int id) {
+  NodeKind k = p >= 0 ? nt_kind(nt, p) : NK_NilNode;
+  if (k == NK_ClassNode) return nt_ref(nt, p, "superclass") == id;
+  return k == NK_ArrayNode || ((k == NK_AssocNode || (nt_kind_traits(k) & NTK_ANY_WRITE)) && nt_ref(nt, p, "value") == id);
+}
+/* What def d is to the class methods of its name: 1 one written in a plain body of a class at the top level (`def self.m`, or
+   in a `class << self` of defs alone), 0 none of them (a method of instances, main's own), -1 one made another way, which may
+   give, replace or hide any class's */
+static int bsc_def_place(const NodeTable *nt, const int *par, int n0, int d) {
+  int r = nt_ref(nt, d, "receiver"), l = par[d], h = l >= 0 && nt_kind(nt, l) == NK_StatementsNode ? par[l] : -1, n = 0;
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return -1;
+  if (h >= 0 && nt_kind(nt, h) == NK_ClassNode) return r < 0 ? 0 : bsc_list(nt, par, n0, h) >= 0 ? 1 : -1;
+  if (r < 0 && h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode) {
+    const int *st = nt_arr(nt, l, "body", &n);
+    for (int i = 0; i < n; i++) if (nt_kind(nt, st[i]) != NK_DefNode) return -1;
+    int cl = par[h], k = cl >= 0 ? par[cl] : -1;
+    return nt_kind(nt, nt_ref(nt, h, "expression")) == NK_SelfNode && k >= 0 && nt_kind(nt, k) == NK_ClassNode && bsc_list(nt, par, n0, k) >= 0 ? 1 : -1;
+  }
+  for (int p = l; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode) return r < 0 ? 0 : -1;
+    if (k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return -1;
+  }
+  return 0;
+}
+/* Are the class methods named nm all written in plain bodies, with no undef or alias of the name? *some: is there one */
+static int bsc_plain_name(const NodeTable *nt, const int *par, int n0, const SpStrSet *taken, const char *nm, int *some) {
+  *some = 0;
+  if (sp_strset_has(taken, nm)) { *some = 1; return 0; }
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (d >= n0 || !sp_streq(nt_str(nt, d, "name"), nm) || ext_def_in_builtins(nt, d)) continue;
+    int at = bsc_def_place(nt, par, n0, d);
+    if (at) *some = 1;
+    if (at < 0) return 0;
+  }
+  return 1;
+}
+/* May node n of a def's body run the same in a class below: no super, class variable or definition, no constant that a
+   class or module body binds or that is looked up by name, and no call of a class method that stays above? */
+static int bsc_body_ok(const NodeTable *nt, const int *par, int n0, int n, const SpStrSet *bound, const SpStrSet *taken, int depth) {
+  static const char *const by_name[] = { "const_get", "const_defined?", "constants", "const_source_location", "instance_eval", "class_eval",
+                                         "instance_exec", "class_exec", "module_eval", "binding", "eval", NULL };
+  if (n < 0) return 1;
+  NodeKind k = nt_kind(nt, n);
+  const char *v = nt_str(nt, n, "name");
+  if (nt_is_super_kind(k) || nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode || nt_const_write_name(nt, n) ||
+      (v && nt_is_const_ref_kind(k) && sp_strset_has(bound, v)) || (v && v[0] == '@' && v[1] == '@')) return 0;
+  if (k == NK_CallNode && v) {
+    int r = nt_ref(nt, n, "receiver"), some = 0;
+    if (str_in(v, by_name)) return 0;
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+      int plain = bsc_plain_name(nt, par, n0, taken, v, &some);
+      if (some && (!plain || depth > 3)) return 0;
+      if (some) NT_FOREACH_KIND(nt, NK_DefNode, d)
+        if (d < n0 && sp_streq(nt_str(nt, d, "name"), v) && !ext_def_in_builtins(nt, d) &&
+            !(bsc_body_ok(nt, par, n0, nt_ref(nt, d, "body"), bound, taken, depth + 1) &&
+              bsc_body_ok(nt, par, n0, nt_ref(nt, d, "parameters"), bound, taken, depth + 1))) return 0;
+    }
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);)
+    if (!bsc_body_ok(nt, par, n0, ch, bound, taken, depth)) return 0;
+  return 1;
+}
+static int bsc_names(const NodeTable *nt, int n, const char *nm) {
+  const char *w = nt_str(nt, n, "name"), *t = sym_or_str_literal(nt, n);
+  if ((w && sp_streq(w, nm)) || (t && sp_streq(t, nm))) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) if (bsc_names(nt, ch, nm)) return 1;
+  return 0;
+}
+/* Does a statement of the program ahead of class statement h, in its list, name nm: one that is no reopening of h's class? */
+static int bsc_named_ahead(const NodeTable *nt, int n0, int list, int h, const char *nm) {
+  int n = 0; const int *st = nt_arr(nt, list, "body", &n);
+  for (int i = 0; i < n && st[i] != h; i++)
+    if (st[i] < n0 && !(nt_kind(nt, st[i]) == NK_ClassNode && sp_streq(class_def_name(nt, st[i]), class_def_name(nt, h))) && bsc_names(nt, st[i], nm)) return 1;
+  return 0;
+}
+/* Is nm a name that a class below answers itself, or that CRuby calls: kept to the class that defines it */
+static int bsc_kept_name(const char *sub, const char *nm) {
+  static const char *const hooks[] = { "inherited", "method_missing", "respond_to_missing?", "const_missing", "method_added",
+                                       "singleton_method_added", "included", "extended", "initialize", NULL };
+  return str_in(nm, hooks) || builtin_cmethod_known(sub, nm) || builtin_method_known("Class", nm) || builtin_method_known("Module", nm) ||
+         object_public_method_name(nm);
+}
+int desugar_builtin_sub_cmethods(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, *par = NULL, changed = 0, nsub = 0, scap = 0, vcap = 0, asks = 0;
+  unsigned char *kept = NULL;
+  char **subs = NULL, q[256], r[256];
+  SpStrSet bound = {0}, taken = {0};
+  for (int h = 0; h < n0; h++) {
+    if (nt_kind(nt, h) != NK_ClassNode || ext_def_in_builtins(nt, h)) continue;
+    const char *bn = bsc_const(nt, nt_ref(nt, h, "constant_path"), q, sizeof q);
+    int obj = bn && sp_streq(bn, "Object"), body = bsc_class_name(bn) && !sp_streq(bn, "BasicObject") && !sp_streq(bn, "Module") ? class_def_body(nt, h) : -1, cnt = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &cnt) : NULL;
+    int any = 0;
+    for (int i = 0; i < cnt; i++)
+      any |= nt_kind(nt, st[i]) == NK_SingletonClassNode || (nt_kind(nt, st[i]) == NK_DefNode && nt_kind(nt, nt_ref(nt, st[i], "receiver")) == NK_SelfNode);
+    if (!any) continue;
+    if (!par) {
+      static const char *const takes[] = { "private_class_method", "public_class_method", "remove_method", "undef_method", "alias_method",
+                                           "define_singleton_method", "define_method", "private", "protected", "public", "attr",
+                                           "attr_reader", "attr_writer", "attr_accessor", "def_delegator", "def_delegators", NULL };
+      static const NodeKind words[] = { NK_SymbolNode, NK_StringNode };
+      static const char *const owners[] = { "owner", "singleton_methods", "singleton_method", NULL };
+      par = an_parent_map(nt);
+      if (!par) break;
+      /* (`send(:remove_method, ...)`) */
+      for (int t = 0; t < 2; t++)
+        NT_FOREACH_KIND(nt, words[t], y) asks |= str_in(nt_str(nt, y, t ? "content" : "value"), takes) && !ext_def_in_builtins(nt, y);
+      for (int id = 0; id < n0; id++) {
+        NodeKind k = nt_kind(nt, id);
+        const char *cn = bsc_const(nt, id, r, sizeof r);
+        if (cn && bsc_class_name(cn) && !ext_def_in_builtins(nt, id) && !(par[id] >= 0 && nt_kind(nt, par[id]) == NK_ConstantPathNode)) {
+          int i = 0;
+          while (i < nsub && !sp_streq(subs[i], cn)) i++;
+          if (i == nsub) {
+            SP_VEC_ENSURE(subs, scap, nsub + 1, 8);
+            SP_VEC_ENSURE(kept, vcap, nsub + 1, 8);
+            kept[nsub] = 0;
+            subs[nsub++] = sp_xstrdup(cn);
+          }
+          kept[i] |= bsc_kept_value(nt, par[id], id);
+        }
+        const char *w = nt_const_write_name(nt, id);
+        int inner = 0;
+        if (!w && nt_is_class_or_mod_kind(k)) {
+          for (int p = par[id]; p >= 0 && !inner; p = par[p]) inner = nt_is_class_or_mod_kind(nt_kind(nt, p));
+          w = inner ? class_def_name(nt, id) : NULL;
+        }
+        if (w) sp_strset_add_copy(&bound, w, 16);
+        /* (a copy is the class's own) */
+        asks |= k == NK_CallNode && str_in(nt_str(nt, id, "name"), owners);
+        int an = 0; const int *av = k == NK_CallNode && str_in(nt_str(nt, id, "name"), takes) ? nt_call_args(nt, id, &an) : NULL;
+        for (int i = 0; i < an && !ext_def_in_builtins(nt, id); i++) {
+          const char *tn = sym_or_str_literal(nt, av[i]);
+          if (tn) sp_strset_add_copy(&taken, tn, 16);
+          else asks |= nt_kind(nt, av[i]) != NK_DefNode;   /* (a name the run decides) */
+        }
+        if (k == NK_AliasMethodNode && nt_str(nt, nt_ref(nt, id, "new_name"), "value")) sp_strset_add_copy(&taken, nt_str(nt, nt_ref(nt, id, "new_name"), "value"), 16);
+        if (k == NK_UndefNode) {
+          int un = 0; const int *uv = nt_arr(nt, id, "names", &un);
+          for (int i = 0; i < un; i++) {
+            if (sym_or_str_literal(nt, uv[i])) sp_strset_add_copy(&taken, sym_or_str_literal(nt, uv[i]), 16);
+            else asks = 1;
+          }
+        }
+        /* (`File.extend(M)`: M's methods come ahead) */
+        int rv = k == NK_CallNode && nt_name_is(nt, id, SYM_EXTEND) ? nt_ref(nt, id, "receiver") : -1;
+        if (rv >= 0 && bsc_const(nt, rv, r, sizeof r)) sp_strset_add_copy(&bound, r, 16);
+      }
+    }
+    if (asks) break;
+    int list = bsc_list(nt, par, n0, h);
+    if (obj && list >= 0 && nt_kind(nt, par[list]) != NK_ProgramNode) continue;
+    if (list < 0 || sp_strset_has(&bound, bn)) continue;
+    for (int s = 0; s < nsub; s++) {
+      if (sp_streq(subs[s], bn) || (obj && !kept[s]) || sp_strset_has(&bound, subs[s])) continue;
+      const char *a;
+      int below = 0, some = 0, nm = 0, mcap = 0, *made = NULL;
+      for (int i = 0; !below && (a = builtin_ancestor_at(subs[s], i)); i++) below = sp_streq(a, bn);
+      if (!below) continue;
+      for (int i = 0; i < cnt; i++) {
+        st = nt_arr(nt, body, "body", &cnt);
+        int sc = nt_kind(nt, st[i]) == NK_SingletonClassNode, one = st[i], dn = 1;
+        int sb = sc && nt_kind(nt, nt_ref(nt, one, "expression")) == NK_SelfNode ? nt_ref(nt, one, "body") : -1;
+        if (sc && (sb < 0 || nt_kind(nt, sb) != NK_StatementsNode)) continue;
+        if (sc) nt_arr(nt, sb, "body", &dn);
+        int plain = 1;
+        for (int j = 0; sc && j < dn; j++) plain &= nt_kind(nt, nt_arr(nt, sb, "body", &dn)[j]) == NK_DefNode;
+        for (int j = 0; plain && j < dn; j++) {
+          int d = sc ? nt_arr(nt, sb, "body", &dn)[j] : one;
+          const char *name = nt_kind(nt, d) == NK_DefNode ? nt_str(nt, d, "name") : NULL;
+          int dr = name ? nt_ref(nt, d, "receiver") : -1;
+          if (!name || (sc ? dr >= 0 : nt_kind(nt, dr) != NK_SelfNode) || sp_strset_has(&taken, name) || bsc_kept_name(subs[s], name) ||
+              !bsc_plain_name(nt, par, n0, &taken, name, &some) || (obj && bsc_named_ahead(nt, n0, list, h, name)) ||
+              !bsc_body_ok(nt, par, n0, nt_ref(nt, d, "body"), &bound, &taken, 0) ||
+              !bsc_body_ok(nt, par, n0, nt_ref(nt, d, "parameters"), &bound, &taken, 0)) continue;
+          int hidden = bsc_holds(nt, n0, subs[s], name);
+          for (int k = 0; !hidden && (a = builtin_ancestor_at(subs[s], k)) && !sp_streq(a, bn); k++) hidden = bsc_holds(nt, n0, a, name);
+          if (hidden) continue;
+          int copy = nt_clone_subtree(nt, d);
+          if (sc) nt_node_set_ref(nt, copy, "receiver", fwd_new_node_like(nt, d, "SelfNode"));
+          SP_VEC_ENSURE(made, mcap, nm + 1, 4);
+          made[nm++] = copy;
+        }
+      }
+      if (nm) {
+        int cls = fwd_new_node_like(nt, h, "ClassNode"), cb = fwd_new_node_like(nt, h, "StatementsNode");
+        const char *sep = strstr(subs[s], "::");
+        int cp = fwd_new_node_like(nt, h, sep ? "ConstantPathNode" : "ConstantReadNode");
+        if (sep) {
+          int head = fwd_new_node_like(nt, h, "ConstantReadNode");
+          snprintf(r, sizeof r, "%.*s", (int)(sep - subs[s]), subs[s]);
+          nt_node_set_str(nt, head, "name", r);
+          nt_node_set_ref(nt, cp, "parent", head);
+        }
+        nt_node_set_str(nt, cp, "name", sep ? sep + 2 : subs[s]);
+        nt_node_set_ref(nt, cls, "constant_path", cp);
+        nt_node_set_arr(nt, cb, "body", made, nm);
+        nt_node_set_ref(nt, cls, "body", cb);
+        int ln = 0, pos = 0;
+        const int *l = nt_arr(nt, list, "body", &ln);
+        while (pos < ln && l[pos] != h) pos++;
+        nt_arr_insert(nt, list, "body", pos + 1, cls);
+        changed = 1;
+      }
+      free(made);
+      st = nt_arr(nt, body, "body", &cnt);
+    }
+  }
+  for (int i = 0; i < nsub; i++) free(subs[i]);
+  free(subs);
+  free(kept);
+  free(par);
+  sp_strset_free_owned(&bound);
+  sp_strset_free_owned(&taken);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* ---- a block of definitions a class method hands to class_eval ----
  *
  *   class Base; def self.helpers(&block); class_eval(&block) if block; self; end; end

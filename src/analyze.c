@@ -37311,6 +37311,7 @@ static void an_phase_desugar_register(Compiler *c) {
      so both initial and spliced bodies lower uniformly */
   if (!g_lazy_values) note_lazy_indexed_chains(c);
   if (g_lazy_values) AN_STEP_V("desugar_lazy_values", desugar_lazy_values(c));   /* def l = a.lazy.map { } -> def l = Enumerator::Lazy.__sp_of(a).map { } */
+  AN_STEP_V("desugar_builtin_sub_cmethods", desugar_builtin_sub_cmethods(c));   /* class IO; def self.rd = 1; end, File named -> class File; def self.rd = 1; end too */
   AN_STEP_V("desugar_path_exception_reopens", desugar_path_exception_reopens(c));   /* class Errno::ENOENT -> one word, as class KeyError */
   lower_run(c, &lc, LW_DEFINE_METHOD_ZSUPER);   /* define_method(:m) { super } -> define_method(:m) { raise RuntimeError, ... } */
   lower_run(c, &lc, LW_SEQ_OPERAND);   /* (f; x).m -> (f; x.m), v = (f; x) -> f; v = x */
