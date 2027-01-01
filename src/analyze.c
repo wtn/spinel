@@ -35942,6 +35942,7 @@ static int prepended_super_hands_block(const char *rname, const char *mname, int
   static const char *const stored[] = { "chunk_while", "cycle", "slice_when", NULL };
   if (!rname) return 0;
   if (sp_streq(rname, "Array") || sp_streq(rname, "Hash")) return 1;
+  if (sp_streq(rname, "Enumerator")) return !sp_streq(mname, "with_index") && !sp_streq(mname, "with_object");
   if (sp_streq(rname, "String")) return !blocks_read_match;
   return (sp_streq(rname, "Range") || sp_streq(rname, "Integer") || sp_streq(rname, "Float")) &&
          !str_in(mname, containers) && (tail || !str_in(mname, stored));

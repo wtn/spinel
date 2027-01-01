@@ -27830,6 +27830,15 @@ int reopen_yields_known_container(Compiler *c, Scope *m) {
   if (!m->yields && !m->blk_param) return 0;
   return hands_block_container(c, m, m->body, 1);
 }
+/* Does the program write a block with a `*rest` in method m, as `super { |*x| yield(*x) }`? (A walk made for a
+   builtin's call names its own `__...`.) */
+static int method_block_gathers(Compiler *c, const Scope *m) {
+  NT_FOREACH_KIND(c->nt, NK_BlockNode, b) {
+    const char *rest = comp_scope_of(c, b) == m ? block_rest_name(c, b) : NULL;
+    if (rest && strncmp(rest, "__", 2)) return 1;
+  }
+  return 0;
+}
 /* Random, Integer, Float, Symbol, Fiber, Thread, NilClass, Range and Time
    proc forms take their receiver as the raw value (a NilClass method's
    `int self`). */
@@ -27941,9 +27950,10 @@ static int emit_reopen_block_call_have(Compiler *c, int id, int recv, int mi, co
   int pci = c->scopes[mi].class_id;
   if (reopen_pf_raw_self(c, pci) && pci != comp_core_class(c, CORE_FIBER) && pci != comp_core_class(c, CORE_THREAD) &&
       pci != comp_core_class(c, CORE_MATCHDATA) && pci != comp_core_class(c, CORE_REGEXP) &&
+      (pci != comp_core_class(c, CORE_ENUMERATOR) || method_block_gathers(c, &c->scopes[mi])) &&
       reopen_yields_known_container(c, &c->scopes[mi]))
     unsupported_feature(c, id, pci == comp_core_class(c, CORE_ENUMERATOR)
-                        ? "a yielding method of a reopened Enumerator that hands its block an Array or Hash is not supported by AOT compilation"
+                        ? "a yielding method of a reopened Enumerator that hands its block an Array or Hash out of a `*rest` is not supported by AOT compilation"
                         : "a yielding method of a reopened Integer, Float, Symbol, Random, Range, Time or NilClass that hands its block an Array or Hash is not supported by AOT compilation");
   if (reopen_self_defaults(c, mi) || reopen_call_leaves_self_default(c, id, mi)) {
     emit_reopen_pf_call(c, id, recv, pf, NULL, box_fn, have, b);
