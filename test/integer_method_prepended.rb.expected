@@ -1,0 +1,10 @@
+:own
+[5, :own]
+:front
+:front
+[[5, :own], :front]
+"front"
+[1, 2]
+[9, 9]
+1
+[3]

@@ -27777,12 +27777,23 @@ void emit_unbox_or_keep(Compiler *c, TyKind want, int t, Buf *b) {
   else emit_unbox_text(c, want, tn, b);
 }
 
+/* Is method `name` of class k (Integer or Comparable, whose methods are copied to their calls) defined twice by one
+   class or module? A copy's call of it runs the last def, also where the program makes the call before that def. */
+static int copied_method_defined_again(Compiler *c, int k, const char *name) {
+  if (k != comp_core_class(c, CORE_INTEGER) && k != comp_core_class(c, CORE_COMPARABLE)) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  int n = elab_chain_versions(c, k, 0, name, vs, VER_MAX_ARMS);
+  for (int i = 1; i < n; i++) if (vs[i].hist == vs[i - 1].hist) return 1;
+  return n < 0;
+}
+
 /* Does the call or yield under `id` hand its block, or the method's block
    parameter, a container or a value that may be one (an Array, a Hash, a
    splat, an Array or Hash literal, a boxed or untyped value)? A call that
    passes the method's block parameter on (`g(x, &blk)`, `g(x, &)`) is taken
-   to do so. A parameter with a default is read as its default's type where
-   the parameter itself is boxed. */
+   to do so, but for a call on self of another method of the class, which is
+   asked. A parameter with a default is read as its default's type where the
+   parameter itself is boxed. */
 static int hands_block_container(Compiler *c, const Scope *m, int id, int strict) {
   const char *blk = m->blk_param && m->blk_param[0] ? m->blk_param : NULL;
   const NodeTable *nt = c->nt;
@@ -27794,7 +27805,18 @@ static int hands_block_container(Compiler *c, const Scope *m, int id, int strict
     if (ba >= 0) {
       int e = nt_ref(nt, ba, "expression");
       if (e < 0 || (blk && nt_kind(nt, e) == NK_LocalVariableReadNode &&
-                    sp_streq(nt_str(nt, e, "name"), blk))) return 1;
+                    sp_streq(nt_str(nt, e, "name"), blk))) {
+        int r = nt_ref(nt, id, "receiver");
+        int to = m->class_id >= 0 && (r < 0 || nt_kind(nt, r) == NK_SelfNode) ? call_target(c, id, m->class_id, nt_str(nt, id, "name"), 0, NULL) : -1;
+        static int depth;
+        if (to < 0 || depth > 7 || !(c->scopes[to].yields || c->scopes[to].blk_param)) return 1;
+        if (copied_method_defined_again(c, m->class_id, nt_str(nt, id, "name")) ||
+            copied_method_defined_again(c, m->class_id, comp_scope_user_name(m))) return 1;
+        depth++;
+        int hands = hands_block_container(c, &c->scopes[to], c->scopes[to].body, strict);
+        depth--;
+        if (hands) return 1;
+      }
     }
   }
   if (nt_kind(nt, id) == NK_YieldNode ||
