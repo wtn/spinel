@@ -125,8 +125,9 @@ void mark_empty_array_operands(Compiler *c) {
       }
     }
     if (!recv_empty) continue;
-    /* `[] + a` takes a's kind ... */
-    if (an == 1 && nm && empty_arr_same_kind_method(nm) && c->arr_want[recv_n] == TY_UNKNOWN) {
+    /* `[] + a` takes a's kind ... (`[].concat(a)` is the receiver, and its slots may have the general Array by now) */
+    int general = nm && (is_concat_name(nm) || sp_streq(nm, "replace")) && infer_type(c, id) == TY_POLY_ARRAY;
+    if (an == 1 && nm && !general && empty_arr_same_kind_method(nm) && c->arr_want[recv_n] == TY_UNKNOWN) {
       TyKind at = infer_type(c, av[0]);
       if (ty_is_array(at) && at != TY_POLY_ARRAY) { comp_set_arr_want(c, recv_n, at); continue; }
     }
