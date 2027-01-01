@@ -1405,6 +1405,7 @@ int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);
 int prim_reopened_eq(Compiler *c, TyKind rt, int id);
 int const_eqq_reopened(Compiler *c, int node);
+int prim_eqq_def_bit(Compiler *c, int ci, int def);
 int next_value_emitted_boxed(Compiler *c, int id);
 int poly_binop_answers_boxed(const char *op);
 int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, int arg, Buf *b);

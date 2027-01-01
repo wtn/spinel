@@ -1630,6 +1630,8 @@ int elab_send_names_nothing(const NodeTable *nt, int n);
    the method by a Symbol or a String, name or make methods by computed
    names, or run code the record has not seen? */
 int elab_version_captured(Compiler *c, const char *name);
+/* Does a builtin method of nil named name have defs in the program's NilClass that each run at a point the load orders? */
+int elab_nil_timed(Compiler *c, const char *name);
 /* Is call id one the program wrote: not a call a rewrite made, such as a version entry's of its versions, but for
    the calls a rewrite makes in a written call's place (a super's switch on its count, super_spread_by_length)? */
 int an_written_call(const Compiler *c, int id);

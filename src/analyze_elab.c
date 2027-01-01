@@ -14808,12 +14808,42 @@ int elab_core_name_followed(Compiler *c, const char *name) {
   return !is_object_method_name(name) || is_to_s_name(name) || is_inspect_name(name) || lr_object_name_followed(c, name) ||
          (lr_kernel_name_followed(name) && (bop_kernel_fn_passed_on(name) || bop_kernel_answers(name, -1, 0) || sp_streq(name, "test")));
 }
+/* Object's methods whose own answer for nil a version entry's else arm gives: they take no block, and nil has a value of each */
+static int lr_nil_object_name(const char *name) {
+  static const char *const names[] = { "!", "!=", "===", "clone", "dup", "eql?", "equal?", "frozen?", "hash", "instance_of?", "is_a?", "itself",
+                                       "kind_of?", "respond_to?", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(name, names[i])) return 1;
+  return 0;
+}
+/* Is h the history of a builtin method of nil (NilClass's own, or Object's) whose versions are each made by a def, a
+   define_method or an alias that surely runs at one point of the load? Such a one is late as a core class's own is. Not
+   one a visibility word closes, nor one that yields, whose block the entry does not hand on */
+static int lr_nil_timed(Compiler *c, const LrHist *h) {
+  int lo, hi, n = 0, own;
+  if (h->b || h->a < 0 || h->a != comp_core_class(c, CORE_NILCLASS) || !(own = nil_builtin_arity(h->name, &lo, &hi)) ||
+      (own == 2 && (!lr_nil_object_name(h->name) || !lr_object_name_followed(c, h->name)))) return 0;
+  for (int j = 0; j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->vis != (v->kind == LR_VIS ? BVIS_PUBLIC : SP_VIS_PUBLIC)) return 0;
+    if (v->kind == LR_VIS) continue;
+    if ((v->kind != LR_DEF && v->kind != LR_DEFINE_METHOD && v->kind != LR_ALIAS) || v->may || v->body || v->unplaced) return 0;
+    if (v->kind == LR_DEF && nt_subtree_yields(c->nt, nt_ref(c->nt, v->node, "body"), 1)) return 0;
+    n++;
+  }
+  return n > 0;
+}
+/* See analyze.h. */
+int elab_nil_timed(Compiler *c, const char *name) {
+  int k = comp_core_class(c, CORE_NILCLASS);
+  const LrHist *h = k >= 0 ? lr_hist(elab_fresh(c), k, 0, name, 0) : NULL;
+  return h && lr_nil_timed(c, h);
+}
 enum { LR_ASK_SUPER = 2 };   /* (*maker: asked of a super alone, no call or reader of the name) */
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
   int str_reader = !cside && h->a >= 0 && ((h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name)) || lr_core_own_known(c, h->a, x->name) ||
-                                         lr_core_object_known(c, h->a, x->name) || lr_core_sub_known(c, h->a, x->name));
+                                         lr_core_object_known(c, h->a, x->name) || lr_core_sub_known(c, h->a, x->name) || lr_nil_timed(c, h));
   /* (a method of a reopened Module or Class, which a class has on its own side: as that side's) */
   /* (nor Module's def of a method Class has, superclass, which no class reaches) */
   int of_class = !cside && h->a >= 0 && ((h->a == lr_core(r, CORE_MODULE) && !class_only_method(x->name)) || h->a == comp_core_class(c, CORE_CLASS_REOPEN));
