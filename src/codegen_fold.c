@@ -10622,6 +10622,8 @@ static int value_rebound(Compiler *c, const int *vals, const char *ds, int nv, i
   int spl = nt_kind(nt, vals[i]) == NK_SplatNode;
   int x = spl ? nt_ref(nt, vals[i], "expression") : vals[i];
   for (int j = i + 1; j < nv; j++) if (read_rebound_by(c, x, vals[j])) return 1;
+  /* ($1 and the like, ahead of a value that may match) */
+  for (int j = i + 1; j < nv; j++) if (operand_may_set_match(c, vals[j]) && subtree_reads_match_regs(c, x)) return 1;
   /* In a call with keywords and two splats or more, a splat's elements
      are taken where it stands, so a later value that runs code may change
      the Array it spreads without assigning the variable: `m(*a, a.pop, *a,

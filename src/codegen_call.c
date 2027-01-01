@@ -21706,8 +21706,12 @@ static int emit_operands_before_unbound(Compiler *c, int id, const int *operand,
   /* a user method or a boxed receiver's dispatch binds its arguments in
      order already (emit_args_before_binding); only a builtin's arm of plain
      values passes them to C as they stand */
-  if (!literal && (first_arg == 0 || !ty_runs_no_code(repr_as_ty(c, operand[0])))) return 0;
   int last = -1;
+  /* (`f($1, *[s[/re/]])`: the match is read ahead of an operand that may set another) */
+  for (int i = 0; i < u; i++)
+    for (int j = i + 1; j < nop && last < i && subtree_reads_match_regs(c, operand[i]); j++)
+      if (operand_may_set_match(c, operand[j])) last = i;
+  if (last < 0 && !literal && (first_arg == 0 || !ty_runs_no_code(repr_as_ty(c, operand[0])))) return 0;
   for (int i = literal ? 0 : first_arg; i < u; i++) {
     if (nt_kind_is_constant(nt_kind(nt, operand[i])) && subtree_has_side_effect(c, operand[i])) { last = i; continue; }
     if (!literal && nt_kind(nt, operand[i]) != NK_LocalVariableReadNode) continue;
