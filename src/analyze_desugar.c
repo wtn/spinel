@@ -51871,6 +51871,65 @@ static int bx_name_removed(Compiler *c, const char *name) {
   }
   return 0;
 }
+/* Which containers' classes the program prepends a module to, and the methods its modules define: one of them may
+   answer ahead of the class's own. (Asked of the tree, as above: a prepend to a class the run decides counts for
+   Integer, Float and Monitor.) */
+typedef struct { char to[SP_BX_N]; ANameHash names; int *calls, n, cap; } BxPrepends;
+static int bx_in_module(const NodeTable *nt, const int *par, int at) {
+  while (at >= 0 && !class_def_opens_frame(nt, at) && nt_kind(nt, at) != NK_BlockNode) at = par[at];
+  if (at < 0 || nt_kind(nt, at) != NK_BlockNode) return at >= 0 && nt_kind(nt, at) == NK_ModuleNode;
+  int r = nt_ref(nt, par[at], "receiver");
+  return sp_streq(nt_str(nt, par[at], "name"), "new") && r >= 0 && sp_streq(nt_str(nt, r, "name"), "Module");
+}
+static void bx_name_add(ANameHash *h, const char *nm) { if (nm && !anh_has(h, nm)) anh_add(h, nm); }
+static void bx_find_prepends(Compiler *c, BxPrepends *P) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  static const char *const by[] = { "prepend", "send", "__send__", "public_send" };
+  for (int b = 0; b < 4; b++)
+    for (int call = an_calls_named_first(c, by[b]); call >= 0; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode || !sp_streq(nt_str(nt, call, "name"), by[b])) continue;
+      int ac = 0; const int *av = nt_call_args(nt, call, &ac);
+      const char *sent = b > 0 && ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
+      if (b > 0 && !(sent && sp_streq(sent, "prepend"))) continue;
+      int r = nt_ref(nt, call, "receiver"), at = par[call];
+      const char *on = NULL;
+      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) on = nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
+      else {
+        while (at >= 0 && !class_def_opens_frame(nt, at) && !nt_is_callable_kind(nt_kind(nt, at))) at = par[at];
+        int cp = at >= 0 && class_def_opens_frame(nt, at) ? nt_ref(nt, at, "constant_path") : -1;
+        on = cp >= 0 ? key_name(c, cp) : NULL;
+      }
+      int bx = bx_of_name(on);
+      if (on && bx < 0) continue;
+      for (int k = 0; k < SP_BX_N; k++) if (on ? k == bx : k != SP_BX_COMPARABLE) P->to[k] = 1;
+      SP_VEC_ENSURE(P->calls, P->cap, P->n + 1, 8);
+      P->calls[P->n++] = call;
+    }
+  if (!P->n) return;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) {
+      if (nt_ref(nt, id, "receiver") < 0 && bx_in_module(nt, par, par[id])) bx_name_add(&P->names, nt_str(nt, id, "name"));
+      continue;
+    }
+    if (k == NK_AliasMethodNode) {
+      const char *to = vis_arg_name(nt, nt_ref(nt, id, "new_name"));
+      if (to && bx_in_module(nt, par, par[id])) bx_name_add(&P->names, to);
+      continue;
+    }
+    const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!nm || !(sp_streq(nm, "define_method") || sp_streq(nm, "alias_method") || sp_streq(nm, "attr_reader") ||
+                 sp_streq(nm, "attr_accessor")) || !bx_in_module(nt, par, par[id])) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    for (int a = 0; a < ac; a++) if (vis_arg_name(nt, av[a])) bx_name_add(&P->names, vis_arg_name(nt, av[a]));
+  }
+}
+/* Do the prepends run after call `id`? */
+static int bx_prepends_later(Compiler *c, BxAnchor *A, const BxPrepends *P, int id) {
+  for (int i = 0; i < P->n; i++) if (bx_order(c, A, P->calls[i], id) != PROG_AFTER) return 0;
+  return 1;
+}
 static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *T, int n0,
                                       int **nb, int *nbn, int *cap) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -51879,6 +51938,8 @@ static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *
      (a shared definition would carry the union of every call site's argument
      types onto every site). The program's own sites come in prog_sort order;
      sites inside cloned copies follow after site_lo. */
+  BxPrepends pre = {0};
+  bx_find_prepends(c, &pre);
   int site_lo = nt->count, nfirst = 0;
   int *first = (int *)sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
   for (int id = 0; id < n0; id++) if (nt_kind(nt, id) == NK_CallNode) first[nfirst++] = id;
@@ -51916,6 +51977,13 @@ static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *
     if (gd < 0) continue;
     /* (a def a remove_method takes away again: the ordinary call asks the record whether it is there) */
     if (bx_name_removed(c, cn0)) continue;
+    /* (and one a prepended module may answer ahead of the class: the ordinary call asks the record which. A call in the
+       body of a builtin written in Ruby, lcm's of gcd, is the builtin's own) */
+    if (pre.to[bx] && anh_has(&pre.names, cn0)) {
+      int of = (int)nt_int(nt, id, "bx_in_copy", -1);
+      if (of < 0 ? id >= n0 || site_closure[id] || !bx_prepends_later(c, A, &pre, id)
+                 : nt_int(nt, (int)nt_int(nt, of, "bx_def", of), "bx_orig_def", 0) != 0) continue;
+    }
     /* (a reopening of Integer and a method the program adds to `module Comparable` of the same name) */
     int alt_gd = -1, alt_bx = -1;
     if (bx == SP_BX_INTEGER && cn0) {
@@ -52015,6 +52083,8 @@ static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *
   }
   free(first);
   free(site_closure);
+  anh_free(&pre.names);
+  free(pre.calls);
 }
 
 int desugar_builtin_scalar_defs(Compiler *c) {
