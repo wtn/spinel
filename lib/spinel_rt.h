@@ -3437,6 +3437,11 @@ static SP_INLINE const char *sp_str_arg_not_nil(const char *s) {
   if (SP_UNLIKELY(!s)) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   return s;
 }
+/* The same for an argument of a writer of recv, which is frozen first */
+static SP_INLINE const char *sp_str_writer_arg(const char *recv, const char *s) {
+  if (SP_UNLIKELY(!s)) sp_str_check_mutable(recv);
+  return sp_str_arg_not_nil(s);
+}
 void sp_strbuf_append_as_bytes(sp_String *s, sp_int argc, const sp_RbVal *args);
 void sp_strbuf_append_byteslice(sp_String *s, const char *src, sp_int start, sp_int len);
 /* String#concat and #prepend over a spread operand list (lib/sp_poly_cold.c) */

@@ -5704,15 +5704,22 @@ void emit_frozen_literal_bytes(Buf *b, int id) {
 void emit_frozen_literal_object(Buf *b, int id) {
   buf_printf(b, "(&_fzl_%s_o.s)", fzl_reference(id));
 }
-/* `sp_String_append_bin(sref, t)`, with a frozen literal's length and 7-bit
-   bit written in as constants (sp_String_append_lit) */
-void emit_str_append_text(Compiler *c, int source, Buf *b, const char *sref, const char *t) {
+static void str_append_text(Compiler *c, int source, Buf *b, const char *sref, const char *t, const char *fn) {
   /* A converted block result or a substitution need not have the
      literal's length. Always keep the operand's actual evaluation. */
   int id = source < 0 || arg_ran_first(source, 0) || arg_ran_first(nt_paren_single(c->nt, source), 0)
            ? -1 : frozen_literal_id(c, source);
   if (id >= 0) buf_printf(b, "sp_String_append_lit(%s, %s, %zu, %d)", sref, t, g_fzl[id].raw_len, g_fzl[id].ascii7);
-  else buf_printf(b, "sp_String_append_bin(%s, %s)", sref, t);
+  else buf_printf(b, "%s(%s, %s)", fn, sref, t);
+}
+/* `sp_String_append_bin(sref, t)`, with a frozen literal's length and 7-bit
+   bit written in as constants (sp_String_append_lit) */
+void emit_str_append_text(Compiler *c, int source, Buf *b, const char *sref, const char *t) {
+  str_append_text(c, source, b, sref, t, "sp_String_append_bin");
+}
+/* The same for the operand of `<<` and concat, whose nil raises TypeError */
+void emit_str_append_operand(Compiler *c, int source, Buf *b, const char *sref, const char *t) {
+  str_append_text(c, source, b, sref, t, "sp_String_append_arg");
 }
 /* --repr-check, with handles: a frozen literal built into a handle by a
    constructor that copies it. sp_String_new_shared answers the literal's own

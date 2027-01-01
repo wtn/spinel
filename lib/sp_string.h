@@ -346,6 +346,8 @@ static inline void sp_fd_append_known(sp_String*s,const char*t,size_t tl,int t_a
   }
   if(keep_a7)sp_fd_mark_ascii7(s);
 }
+/* A writer's argument is nil: FrozenError for a frozen s, else TypeError */
+void sp_String_nil_arg(sp_String *s);
 static inline void sp_String_append_bin(sp_String*s,const char*t){
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
@@ -353,6 +355,11 @@ static inline void sp_String_append_bin(sp_String*s,const char*t){
   if(tl==0){sp_fd_sync_binary(s);return;}
   int t_a7=sp_str_is_ascii7(t);
   sp_fd_append_known(s,t,tl,t_a7);
+}
+/* sp_String_append_bin for the operand of `<<`, which raises for a nil */
+static inline void sp_String_append_arg(sp_String*s,const char*t){
+  if(SP_UNLIKELY(!t)){if(s)sp_String_nil_arg(s);else sp_nil_recv("<<");return;}
+  sp_String_append_bin(s,t);
 }
 /* sp_String_append_bin of a frozen literal (fzl_emit_defs): its byte length
    and 7-bit bit, which its const header holds, are the compiler's constants */
@@ -384,7 +391,7 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
   size_t total_len = 0;
   for (int i = 0; i < n; i++) {
     sp_String *ai = a[i];
-    if (!ai) continue;
+    if (SP_UNLIKELY(!ai)) { sp_String_nil_arg(s); return; }
     int64_t al = ai->len;
     if (al > 0) {
       if ((size_t)al > SIZE_MAX - total_len) sp_oom_die();

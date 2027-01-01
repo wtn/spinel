@@ -53,6 +53,10 @@ static void sp_String_splice_in(sp_String *s, size_t b, size_t e, const char *v,
   sp_fd_publish(s);
   if (ascii7) sp_str_mark_ascii7(d);
 }
+void sp_String_nil_arg(sp_String *s) {
+  if (sp_String_is_immutable(s)) { sp_raise_frozen_str(s->data); return; }
+  sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+}
 /* s[from, n] = val by characters, in place: String#[]= of an index, a start
    and a length, a Range or a substring, and String#insert. It checks the
    length and start before splicing. A String store can use byte indexing

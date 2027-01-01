@@ -5483,7 +5483,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           { char rt[48], rf[24]; Buf ab; memset(&ab, 0, sizeof ab);
             snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tb9); snprintf(rf, sizeof rf, "_t%d", tb9);
             emit_str_append_arg_immediate(c, arg, rt, &ab);
-            buf_puts(b, " "); emit_str_append_text(c, arg, b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p); }
+            buf_puts(b, " "); emit_str_append_operand(c, arg, b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p); }
           buf_puts(b, ";");
         }
         buf_printf(b, " sp_strbuf_read(_t%d); })", tb9);
@@ -5497,7 +5497,9 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           emit_recv_lvalue(c, cur, b); buf_puts(b, " = sp_str_concat(");
           emit_expr(c, cur, b); buf_puts(b, ", ");
           { Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, cur, &rb);
-            emit_str_append_arg(c, arg, rb.p, b); free(rb.p); }
+            buf_printf(b, "sp_str_writer_arg(%s, ", rb.p);
+            emit_str_append_arg(c, arg, rb.p, b); free(rb.p);
+            buf_puts(b, ")"); }
           buf_puts(b, "); ");
         }
         emit_expr(c, cur, b);
@@ -5518,15 +5520,22 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
       if (is_prepend_name(name)) {
         /* args first (in order), then the receiver */
         for (int j = 0; j < argc; j++) buf_puts(b, j ? "sp_str_concat(" : "sp_str_prepend_concat(");
-        emit_str_expr(c, argv[0], b);
-        for (int j = 1; j < argc; j++) { buf_puts(b, ", "); emit_str_expr(c, argv[j], b); buf_puts(b, ")"); }
+        for (int j = 0; j < argc; j++) {
+          buf_printf(b, "%ssp_str_writer_arg(_t%d, ", j ? ", " : "", trc);
+          emit_str_expr(c, argv[j], b);
+          buf_puts(b, j ? "))" : ")");
+        }
         buf_printf(b, ", _t%d)", trc);
       }
       else {
         for (int j = 0; j < argc; j++) buf_puts(b, "sp_str_concat(");
         buf_printf(b, "_t%d", trc);
         { char rt[24]; snprintf(rt, sizeof rt, "_t%d", trc);
-          for (int j = 0; j < argc; j++) { buf_puts(b, ", "); emit_str_append_arg(c, argv[j], rt, b); buf_puts(b, ")"); } }
+          for (int j = 0; j < argc; j++) {
+            buf_printf(b, ", sp_str_writer_arg(%s, ", rt);
+            emit_str_append_arg(c, argv[j], rt, b);
+            buf_puts(b, "))");
+          } }
       }
       buf_puts(b, "; ");
       /* Ruby evaluates the argument(s) before invoking the mutator, so the

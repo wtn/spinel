@@ -2540,6 +2540,7 @@ void emit_frozen_literal_object(Buf *b, int id);
 int fzl_intern(const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
 uint64_t fzl_raw_hash(const char *raw, size_t n, int *ascii7);
 void emit_str_append_text(Compiler *c, int source, Buf *b, const char *sref, const char *t);
+void emit_str_append_operand(Compiler *c, int source, Buf *b, const char *sref, const char *t);
 /* Save literal uses with a speculative emission. Unwind discarded output,
    or publish the uses of an independently retained file-scope body. */
 int fzl_mark(void);

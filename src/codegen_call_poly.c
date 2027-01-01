@@ -1136,7 +1136,7 @@ static int emit_poly_strbuf_mutator(Compiler *c, const char *name, int recv, int
     for (int j = 0; j < argc; j++) {
       Buf ab = {0};
       emit_str_expr(c, argv[j], &ab);
-      emit_str_append_text(c, argv[j], b, rf, ab.p ? ab.p : "sp_str_empty");
+      emit_str_append_operand(c, argv[j], b, rf, ab.p ? ab.p : "sp_str_empty");
       free(ab.p);
       buf_puts(b, "; ");
     }
