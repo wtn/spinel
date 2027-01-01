@@ -101,6 +101,7 @@ src/codegen_call.c poly_name_cmethod_claimed a name's presence as a class method
 src/codegen_call.c reopened_owns a name's presence in a reopened builtin
 src/codegen_call.c string_reopen_defines a name's presence in a reopened String
 src/codegen_call.c toplevel_def a name's presence at the top level
+src/call_plan.c ct_alias_copy =alias an alias's name, for the copy a class holds under it
 src/codegen_call_operator.c kind_query_overridden a name's presence
 src/codegen_call_recv.c poly_class_defines a name's presence
 src/call_plan.c recv_user_cdefines a name's presence as a class method
@@ -178,6 +179,8 @@ src/analyze_scope.c mixin_presence_unguarded =m->name a scope's own name
 src/analyze_scope.c mixin_rebrought_behind =m->name a scope's own name
 src/analyze_scope.c mixin_meets_plain_late =m->name a scope's own name
 src/analyze_scope.c mixin_layers_call_super =m->name a scope's own name
+src/analyze_scope.c specialize_alias_class_values an alias's name and its method's own, for each class below (no call to ask for)
+src/analyze_scope.c cmethod_name_hidden the method's own name, which a call by an alias does not spell
 src/analyze_scope.c specialize_cmethod_for =as the copy's own name (its scope's, or the hidden name of a module's hidden copy)
 src/analyze_scope.c specialize_inherited_cls_new =mname a scope's own name
 src/analyze_scope.c specialize_super_cmethod super, by its def's name

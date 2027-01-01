@@ -19451,6 +19451,11 @@ static CmethodEqqSite *cm_collect_eqq_sites(Compiler *c, int node_count, int *ou
   return arr;
 }
 
+/* Does the name of class method mi reach another def than mi's from class k (k, or a class between, defines it)? */
+static int cmethod_name_hidden(Compiler *c, int mi, int k) {
+  int o = comp_cmethod_in_chain(c, k, c->scopes[mi].name, NULL);
+  return o >= 0 && c->scopes[o].def_node != c->scopes[mi].def_node;
+}
 static void specialize_cmethod_at(Compiler *c, int id, int ci, const char *mname, int snap) {
   if (sp_streq(mname, "new")) return;
   if (call_target(c, id, ci, mname, CT_OWN | CT_CMETHOD, NULL) >= 0) return;  /* defined on ci */
@@ -19482,7 +19487,31 @@ static void specialize_cmethod_at(Compiler *c, int id, int ci, const char *mname
   /* Clone mi for ci and, transitively, the inherited intermediates it reaches
      (#1451). nscopes growth below stands in for the old did_clone flag. */
   if (ext >= 0) cmethod_copy_behind_extend(c, mi, def_cls, ci, c->scopes[ext].name);
-  else specialize_cmethod_for(c, mi, NULL, def_cls, ci, 0, -1);
+  /* (reached by an alias where ci's own name for it is another method's: the copy is ci's under the alias) */
+  else specialize_cmethod_for(c, mi, cmethod_name_hidden(c, mi, ci) ? mname : NULL, def_cls, ci, 0, -1);
+}
+
+/* `class << self; alias make build; end` and a class value held in a variable: a class below with a `build` of its
+   own runs the aliased method by `make`, which calls that `build`. Its copy is the class's under the alias (the copies
+   of the methods by their own names leave out a class that defines the name). `esc`, n_esc: class_value_escapes */
+static void specialize_alias_class_values(Compiler *c, const SgAliasNames *an, const char *esc, int n_esc, int node_count, int has_ie) {
+  for (int k = 0, nk = an->n > 0 ? c->nclasses : 0; k < nk; k++)
+    for (int i = 0; c->classes[k].alias_sg && i < c->classes[k].naliases; i++) {
+      const char *as = c->classes[k].alias_sg[i] ? c->classes[k].alias_new[i] : NULL;
+      int def_cls = -1, mi = as ? comp_cmethod_in_chain(c, k, as, &def_cls) : -1;
+      if (mi < 0 || !c->scopes[mi].name || sp_streq(c->scopes[mi].name, as)) continue;
+      int nds = 0, ntgt = 0;
+      const int *ds = comp_descendants(c, k, &nds);
+      int *tgt = nds > 0 ? sp_xmalloc(sizeof(int) * (size_t)nds) : NULL;
+      for (int di = 0; di < nds; di++) {
+        int d = ds[di], hn = 0;
+        if (d != k && d < n_esc && esc[d] && cmethod_name_hidden(c, mi, d) &&
+            comp_cmethod_in_chain(c, d, as, NULL) == mi && cmethod_needs_specialization(c, mi, d, def_cls, &hn)) tgt[ntgt++] = d;
+      }
+      if (ntgt > 0 && name_called_on_dynamic_recv(c, mi, tgt, ntgt, node_count, an, has_ie))
+        for (int t = 0; t < ntgt; t++) specialize_cmethod_for(c, mi, as, def_cls, tgt[t], 0, -1);
+      free(tgt);
+    }
 }
 
 void specialize_inherited_cls_new(Compiler *c) {
@@ -19698,6 +19727,7 @@ void specialize_inherited_cls_new(Compiler *c) {
     }
     free(tgt);
   }
+  specialize_alias_class_values(c, &an, cve_snap, cve_n, node_count, has_ie);
   free(cve_snap);
   /* A host calls an inherited class method on the class value of a class
      --ext-class exports with no call node in the program (sp_ext_send by

@@ -6957,8 +6957,17 @@ static int ct_def_by_node(const LrDef *d) {
   return d->kind == LR_DEF || (d->kind == LR_DEFINE_METHOD && d->scope > 0);
 }
 
+/* The copy class rcls holds under an alias's own name of the class method whose def is `def`
+   (specialize_cmethod_for, where rcls has a method of the aliased name), -1 for none */
+static int ct_alias_copy(Compiler *c, int rcls, const char *alias, int sg, int def, int *dc) {
+  int own = -1, mi = sg && rcls >= 0 ? comp_cmethod_in_chain(c, rcls, alias, &own) : -1;
+  if (mi < 0 || !c->scopes[mi].is_cmethod_copy || c->scopes[mi].def_node != def || !sp_streq(c->scopes[mi].name, alias)) return -1;
+  *dc = own;
+  return mi;
+}
 static int ct_def_version(Compiler *c, int rcls, const char *name, int sg, const LrDef *d, int *dc) {
   int cls = rcls;
+  const char *asked = name;
   while (d) {
     if (ct_def_by_node(d)) return comp_method_version(c, rcls, name, sg, d->node, dc);
     if ((d->kind == LR_READER || d->kind == LR_WRITER || d->kind == LR_ALIAS) && d->scope > 0)
@@ -6985,6 +6994,8 @@ static int ct_def_version(Compiler *c, int rcls, const char *name, int sg, const
     int bi = d->kind == LR_DEF && (mi < 0 || c->scopes[mi].def_node != d->node) && cls >= 0
                ? comp_shadowed_body(c, cls, sg, d->node, dc) : -1;
     if (bi >= 0) return bi;
+    int ac = mi >= 0 ? ct_alias_copy(c, rcls, asked, sg, c->scopes[mi].def_node, dc) : -1;
+    if (ac >= 0) return ac;
     /* A module's captured body runs as the receiving class's copy. */
     return mi >= 0 ? comp_method_version(c, rcls, c->scopes[mi].name, sg, c->scopes[mi].def_node, dc) : -1;
   }
@@ -20748,7 +20759,16 @@ static int ver_else_runs_builtin(Compiler *c, int e);
    the builtin's class or module by name in *bname), else the module a
    copy came from or mi's class; *sg 1 for that class's singleton */
 static int scope_is_kernel_standin(Compiler *c, int mi);
+/* See call_plan.h. */
+int cplan_alias_copy_source(Compiler *c, int mi) {
+  const Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
+  if (!m || !m->is_cmethod_copy || m->is_extend_copy || m->origin_module_ci || m->def_node < 0 || nt_kind(c->nt, m->def_node) != NK_DefNode ||
+      !m->name || sp_streq(m->name, nt_str(c->nt, m->def_node, "name"))) return mi;
+  int os = comp_def_oldest(c, m->def_node);
+  return os >= 0 && c->scopes[os].is_cmethod ? os : mi;
+}
 int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const char **bname) {
+  mi = cplan_alias_copy_source(c, mi);
   int h = mn >= 0 ? method_obj_alias_owner(c, mn, sg) : -1;
   *bname = NULL;
   if (h >= 0) { *sg = *sg && !unbound; return h; }
