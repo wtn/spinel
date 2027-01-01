@@ -1,0 +1,12 @@
+1
+[[:req, :a]]
+UnboundMethod
+:build
+-3
+#<Class:Maker>
+[[:req, :a], [:opt, :b], [:rest, :rest], [:keyreq, :key]]
+true
+[[:block, :block]]
+:hidden
+method 'hidden' for class '#<Class:Maker>' is private
+3

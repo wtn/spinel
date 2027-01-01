@@ -63291,6 +63291,111 @@ static int sc_protected_anywhere(const NodeTable *nt, const char *m) {
   return 0;
 }
 
+/* Does the program define a method of this name, or may it: a def, an alias, or a maker whose name is this one or not
+   written out? */
+static int sc_program_defines(const NodeTable *nt, const char *m) {
+  static const char *const W[] = { "alias_method", "define_method", "define_singleton_method", "attr_reader", "attr_accessor", "attr", NULL };
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = nt_str(nt, id, "name");
+    if (k == NK_DefNode && sp_streq(nm, m)) return 1;
+    if (k == NK_AliasMethodNode) {
+      const char *v = vis_arg_name(nt, nt_ref(nt, id, "new_name"));
+      if (!v || sp_streq(v, m)) return 1;
+    }
+    if (k != NK_CallNode || !nm) continue;
+    int ac; const int *av = nt_call_args(nt, id, &ac);
+    int first = is_send_family(nm) && ac > 0;
+    if (first && !(nm = vis_arg_name(nt, av[0]))) continue;
+    if (!str_in(nm, W)) continue;
+    for (int i = first; i < ac && (i == first || !strncmp(nm, "attr", 4)); i++) {
+      const char *v = vis_arg_name(nt, av[i]);
+      if (!v || sp_streq(v, m)) return 1;
+    }
+  }
+  return 0;
+}
+
+/* Does a top-level body of class or module `cls` define the class method `m`, by `def self.m` or in `class << self`?
+   0 too where another class of that name stands in a module, or the method may be taken away. */
+static int sc_own_class_method(const NodeTable *nt, const char *cls, const char *m) {
+  int all = 0, top = 0, has = 0;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ClassNode || k == NK_ModuleNode) all += sp_streq(class_def_bare_name(nt, id), cls);
+    else if (k == NK_UndefNode) return 0;
+    else if (k == NK_CallNode && (sp_streq(nt_str(nt, id, "name"), "undef_method") || sp_streq(nt_str(nt, id, "name"), "remove_method"))) return 0;
+  }
+  for (int i = 0; i < nt_nroots(nt); i++) {
+    int n = 0, root = nt_root(nt, i), st = nt_kind(nt, root) == NK_ProgramNode ? nt_ref(nt, root, "statements") : root;
+    const int *v = nt_arr(nt, st, "body", &n);
+    for (int j = 0; j < n; j++) {
+      NodeKind k = nt_kind(nt, v[j]);
+      if ((k != NK_ClassNode && k != NK_ModuleNode) || !sp_streq(class_def_bare_name(nt, v[j]), cls)) continue;
+      top++;
+      int bn = 0; const int *b = nt_arr(nt, nt_ref(nt, v[j], "body"), "body", &bn);
+      for (int q = 0; q < bn; q++) {
+        int d = fwd_body_def(nt, b[q]), sn = 0;
+        if (d >= 0) has |= nt_kind(nt, nt_ref(nt, d, "receiver")) == NK_SelfNode && sp_streq(nt_str(nt, d, "name"), m);
+        if (nt_kind(nt, b[q]) != NK_SingletonClassNode || nt_kind(nt, nt_ref(nt, b[q], "expression")) != NK_SelfNode) continue;
+        const int *s = nt_arr(nt, nt_ref(nt, b[q], "body"), "body", &sn);
+        for (int w = 0; w < sn; w++) {
+          d = fwd_body_def(nt, s[w]);
+          has |= d >= 0 && nt_ref(nt, d, "receiver") < 0 && sp_streq(nt_str(nt, d, "name"), m);
+        }
+      }
+    }
+  }
+  return has && all == top;
+}
+
+/* May the program change the visibility of class method `m` after its def: a visibility word that names it or a name
+   the run decides, a bare one in `class << self`, or a second def of it? */
+static int sc_visibility_moves(const NodeTable *nt, const char *m) {
+  static const char *const W[] = { "private_class_method", "public_class_method", "private", "protected", "public", NULL };
+  int defs = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, id) defs += sp_streq(nt_str(nt, id, "name"), m);
+  if (defs > 1) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int ac; const int *av = nt_call_args(nt, id, &ac);
+    int first = 0;
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && is_send_family(nm) && ac > 0) { nm = vis_arg_name(nt, av[0]); first = 1; }
+    if (!nm || !str_in(nm, W)) continue;
+    /* (a bare `private` in `class << self` closes the defs under it) */
+    if (ac == first) {
+      int at = nt_parents((NodeTable *)nt)[id];
+      while (at >= 0 && !class_def_opens_frame(nt, at) && nt_kind(nt, at) != NK_SingletonClassNode) at = nt_parents((NodeTable *)nt)[at];
+      if (at >= 0 && nt_kind(nt, at) == NK_SingletonClassNode) return 1;
+    }
+    for (int i = first; i < ac; i++) {
+      const char *v = vis_arg_name(nt, av[i]);
+      if (nt_kind(nt, av[i]) != NK_DefNode && (!v || sp_streq(v, m))) return 1;
+    }
+  }
+  return 0;
+}
+
+/* `instance_method(:m)` and `public_instance_method(:m)` of class `cls`'s singleton class are `cls.method(:m).unbind`
+   and `cls.public_method(:m).unbind`: for a class method of its own, where the lookup is Ruby's own. */
+static int sc_method_of_class(NodeTable *nt, int call, const char *cls) {
+  const char *nm = nt_str(nt, call, "name");
+  int ac; const int *av = nt_call_args(nt, call, &ac);
+  const char *m = ac == 1 ? vis_arg_name(nt, av[0]) : NULL;
+  if (!m || !sc_own_class_method(nt, cls, m) || sc_program_defines(nt, "method") || sc_program_defines(nt, "public_method") ||
+      sc_program_defines(nt, "respond_to_missing?") || sc_program_defines(nt, "singleton_class") || sc_program_defines(nt, nm) ||
+      (sp_streq(nm, "public_instance_method") && sc_visibility_moves(nt, m))) return 0;
+  int recv = fwd_new_node_like(nt, call, "ConstantReadNode"), of = fwd_new_node_like(nt, call, "CallNode");
+  nt_node_set_str(nt, recv, "name", cls);
+  nt_node_set_str(nt, of, "name", sp_streq(nm, "instance_method") ? "method" : "public_method");
+  nt_node_set_ref(nt, of, "receiver", recv);
+  nt_node_set_ref(nt, of, "arguments", nt_ref(nt, call, "arguments"));
+  nt_node_set_str(nt, call, "name", "unbind");
+  nt_node_set_ref(nt, call, "receiver", of);
+  nt_node_set_ref(nt, call, "arguments", -1);
+  return 1;
+}
+
 /* `instance_methods(false)` and `method_defined?(:m)` asked of class
    `cls`'s singleton class are its `singleton_methods(false)` and its
    `respond_to?(:m)` (public_method_defined? likewise; method_defined? only
@@ -63300,6 +63405,7 @@ static int sc_reflect_on_class(NodeTable *nt, int call, const char *cls) {
   const char *nm = nt_str(nt, call, "name");
   int ac; const int *av = nt_call_args(nt, call, &ac);
   if (!nm || !cls || nt_ref(nt, call, "block") >= 0) return 0;
+  if (sp_streq(nm, "instance_method") || sp_streq(nm, "public_instance_method")) return sc_method_of_class(nt, call, cls);
   const char *to = NULL;
   if (sp_streq(nm, "instance_methods") && ac == 1 && nt_kind(nt, av[0]) == NK_FalseNode) to = "singleton_methods";
   else if ((sp_streq(nm, "method_defined?") || sp_streq(nm, "public_method_defined?")) && ac == 1) {
