@@ -599,7 +599,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     SP_GC_ROOT_STR(path);
     const char *dir = argc == 2 && argv[1].tag != SP_TAG_NIL ? fx_path_arg(argv[1]) : NULL;
     SP_GC_ROOT_STR(dir);
-    *out = sp_box_str_new(sp_file_expand_path(path, dir));
+    *out = sp_box_str_new(FX_IS("absolute_path") ? sp_file_absolute_path(path, dir) : sp_file_expand_path(path, dir));
     return 1;
   }
   if (FX_IS("absolute_path?") && argc == 1) {
