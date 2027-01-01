@@ -77910,7 +77910,8 @@ static int mm_collect_recv_misses(Compiler *c, MmPass *mp, MmSite *s) {
       if (k < c->nclasses && c->classes[k].core_slot < 0) { rt = TY_POLY; break; }
   }
   if (rt != TY_STRING && rt != TY_POLY && !ty_is_object(rt) && rt != TY_NIL && rt != TY_BOOL &&
-      builtin_class_of_type(rt) && core_of_type(rt) >= 0 && comp_core_class(c, core_of_type(rt)) >= 0) {
+      (builtin_class_of_type(rt) || rt == TY_RATIONAL || rt == TY_COMPLEX) && core_of_type(rt) >= 0 &&
+      comp_core_class(c, core_of_type(rt)) >= 0) {
     s->ucore = core_of_type(rt);
     s->str_class = comp_core_class(c, s->ucore);
   }

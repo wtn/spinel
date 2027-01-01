@@ -9258,7 +9258,10 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
     if (wrap_b) buf_puts(b, "sp_strbuf_read(");
     buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
     buf_printf(b, "), %s(0", mc_method(c, &c->scopes[mi]));
+    /* (a left-out default's self is that 0) */
+    ArmDflt sv_arm = arm_dflt_enter("0", &c->scopes[mi]);
     emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), ", ", b);
+    arm_dflt_leave(sv_arm);
     emit_trailing_blk_arg(c, &c->scopes[mi], id, -1, b);
     buf_puts(b, "))");
     if (wrap_b) buf_puts(b, ")");
@@ -9269,7 +9272,7 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
     if (wrap_b) buf_puts(b, "sp_strbuf_read(");
     size_t at = b->len;
     buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-    int open = emit_reopen_recv_in_order(c, id, mi, recv, 1, NULL, at, b);
+    int open = emit_reopen_recv_args(c, id, mi, recv, 1, NULL, at, b);
     /* (a method whose yield is lowered to a block parameter takes the call's block, or NULL, as the other roots'
        calls pass it) */
     emit_trailing_blk_arg(c, &c->scopes[mi], id, -1, b);
