@@ -8469,7 +8469,8 @@ static int bare_gets_self_clear(Compiler *c, int id, int facts, int depth) {
     if (m && &c->scopes[i] != s && sp_streq(n, m)) return 0;   /* (a super may reach the def) */
     if (!sp_streq(n, "gets") || c->scopes[i].is_cmethod) continue;
     if (class_is_builtin_reopen(c, r)) return 0;
-    for (int x = r; x >= 0 && k >= 0; x = c->classes[x].parent) if (x == k) return 0;
+    /* (a subclass no reached code names has no instance, as is_descendant says) */
+    for (int x = r; x >= 0 && k >= 0 && (r == k || !c->classes[r].unreferenced); x = c->classes[x].parent) if (x == k) return 0;
     for (int x = k; x >= 0; x = c->classes[x].parent) if (x == r) return 0;
   }
   if (!m) return 1;
