@@ -402,7 +402,7 @@ enum {
 };
 static int fx_step_kind(sp_RbVal r);
 static int fx_over_lazy(sp_RbVal r);
-static int fx_lazy_of_pairs(sp_RbVal r);
+static int fx_block_splats(const FxBlock *b);
 
 /* The pairs of the step of an endless Range of objects (with_index,
    each_with_index, each_with_object) have no size in CRuby, though the step
@@ -807,7 +807,8 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   if (FX_IS("combination") && fx_is_array(r)) return fx_array_combination(r, argc, argv, blk, out);
   if (!fx_seq_open(r, &s)) return 0;
   FxBlock lb;
-  if (blk && SP_UNLIKELY(blk->lambda) && !blk->pairs && s.walk && sp_poly_yields_pair(s.src) != SP_PAIR_EACH) {
+  if (blk && !blk->pairs && s.walk && SP_UNLIKELY(blk->lambda || fx_block_splats(blk)) &&
+      sp_poly_yields_pair(s.src) != SP_PAIR_EACH) {
     lb = *blk;
     const int kind = fx_step_kind(r);
     s.several = kind == FX_STEP_ANY || kind == FX_STEP_ANY_ITEM ? fx_pairs_several(name, kind == FX_STEP_ANY_ITEM) : 0;
@@ -963,6 +964,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       if (FX_IS("any?") && n) break;
       if (FX_IS("all?") && n < total) break;
       if (FX_IS("none?") && n) break;
+      if (FX_IS("one?") && n > 1) break;
     }
     if (name[0] == 'c') *out = sp_box_int(n);
     else if (FX_IS("any?")) *out = sp_box_bool(n > 0);
@@ -1992,15 +1994,26 @@ static int fx_hash_own_enum(const char *name) {
          FX_IS("member?") || FX_IS("reject") || FX_IS("select") || FX_IS("to_a") || FX_IS("to_h");
 }
 
+/* The Enumerator over the source of the Lazy r where r has no stage, else nil: an end of r with a lambda is the
+   same call on it, which knows how the source yields. */
+static sp_RbVal fx_lazy_source_enum(sp_RbVal r) {
+  if (!fx_is_fx_object(r) || !fx_over_lazy(r)) return sp_box_nil();
+  const sp_RbVal makers = fx_ivar_get(r, sp_sym_intern("@__fx_makers"));
+  if (!fx_is_array(makers) || sp_poly_length(makers)) return sp_box_nil();
+  const sp_RbVal src = fx_ivar_get(r, sp_sym_intern("@__fx_source"));
+  return src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_ENUMERATOR ? src : fx_to_enum(src, 0, NULL);
+}
+
 /* fx_enum_core; bound: for a Method of Enumerable (Enumerable.instance_method(:select).bind(x)), which takes any
    object whose class defines each: an instance of a class with no Enumerable among its ancestors, or of one under
    Array, Hash or String. */
 static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out, int bound) {
   FxBlock lb;
-  if (blk && SP_UNLIKELY(blk->lambda) && !blk->pairs && (fx_lazy_of_pairs(r) || fx_pairs_loose_name(name))) {
+  const FxBlock *const given = blk;
+  if (blk && SP_UNLIKELY(blk->lambda) && !blk->pairs && fx_pairs_loose_name(name)) {
     lb = *blk;
-    lb.pairs = fx_lazy_of_pairs(r) ? FX_PAIRS_LAZY : FX_PAIRS_GROUP;
+    lb.pairs = FX_PAIRS_GROUP;
     blk = &lb;
   }
   /* a class or module of the program that extends Enumerable, too;
@@ -2028,6 +2041,16 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
      receiver. That is the method of Enumerable, which the Array of the values stands for, only where Enumerable is
      the first ancestor with the name (Array#map reads the storage; a NoMethodError in CRuby for a class with no
      Enumerable). */
+  if (!bound && blk && SP_UNLIKELY(blk->lambda || fx_block_splats(blk))) {
+    const sp_RbVal over = fx_lazy_source_enum(r);
+    SP_GC_ROOT_RBVAL(r);
+    SP_GC_ROOT_RBVAL(over);
+    if (over.tag == SP_TAG_OBJ) {
+      if (!fx_builtin_call(over, name, argc, argv, given, out)) return 0;
+      if (FX_IS("each_entry") && out->tag == SP_TAG_OBJ && out->v.p == over.v.p) *out = r;
+      return 1;
+    }
+  }
   if (bound && !blk && fx_enum_blockless_enumerator(name, argc)) {
     FxMethodValue byname = { .recv = r, .name = sp_sym_intern(name) };
     if (fx_find_method(fx_lookup_class(r), byname.name) || !fx_mv_enum_owner(fx_method_value_owner(&byname))) return 0;
@@ -3001,17 +3024,6 @@ static int fx_step_kind(sp_RbVal r) {
   return from == FX_STEP_PAIR || (!strcmp(m, "each_entry") && (!fx_is_fx_object(src) || fx_over_lazy(src))) ? FX_STEP_ITEM : FX_STEP_ANY_ITEM;
 }
 
-static int fx_lazy_of_pairs(sp_RbVal r) {
-  if (!fx_is_fx_object(r)) return 0;
-  for (const FxClass *k = fx_lookup_class(r); k; k = k->super)
-    if (!strcmp(k->name, "Enumerator::Lazy")) {
-      sp_RbVal src = fx_ivar_get(r, sp_sym_intern("@__fx_source"));
-      const int kind = fx_step_kind(src);
-      return kind == FX_STEP_HASH || kind == FX_STEP_PAIR;
-    }
-  return 0;
-}
-
 /* The count of the required parameters of the lambda b, or 0 where it has an optional one. */
 static int fx_lambda_required_only(const FxBlock *b) {
   if (!b->node) return fx_proc_arity(b);
@@ -3036,6 +3048,16 @@ static int fx_pairs_several(const char *name, int item) {
   if (item) return !strcmp(name, "each") ? FX_PAIRS_LOOSE : 0;
   if (fx_name_in(name, whole)) return 0;
   return fx_pairs_loose_name(name) ? FX_PAIRS_LOOSE : FX_PAIRS_SPREAD;
+}
+
+/* Is b a block whose positional parameters are a splat alone? It gets two yielded values as two, as a lambda does;
+   a block with another parameter takes the Array of them apart. */
+static int fx_block_splats(const FxBlock *b) {
+  if (b->lambda || !b->node || !PM_NODE_TYPE_P(b->node, PM_BLOCK_NODE)) return 0;
+  const pm_node_t *params = ((const pm_block_node_t *)b->node)->parameters;
+  if (!params || !PM_NODE_TYPE_P(params, PM_BLOCK_PARAMETERS_NODE)) return 0;
+  const pm_parameters_node_t *ps = ((const pm_block_parameters_node_t *)params)->parameters;
+  return ps && ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE) && !ps->requireds.size && !ps->optionals.size && !ps->posts.size;
 }
 
 /* What the lambda b gets of a pair that the builtin method name of r yields (FX_PAIRS_*), as CRuby: an Enumerator of

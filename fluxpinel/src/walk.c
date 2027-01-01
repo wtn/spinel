@@ -1108,9 +1108,9 @@ static int fx_block_slots(const FxFrame *f, const pm_parameters_node_t *ps, int 
 
 /* Binds the arguments of a block call. A block spreads one Array argument
    over two or more parameters. A lambda does not: the methods that yield
-   two values to one spread them (fx_yield), but for those of Lazy (lazy). */
+   two values to one spread them (fx_yield). */
 static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVal *argv, int lambda,
-                            int lazy, int r2k, const FxBlock *call_blk) {
+                            int r2k, const FxBlock *call_blk) {
   SP_GC_SAVE();
   if (!params) {
     if (lambda && argc != 0) fx_arity_error(argc, 0, 0, 0);
@@ -1147,10 +1147,10 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
     if (L.ctl != FX_CTL_NONE) return;
     if (fx_is_array_value(one)) argv = &one;
   }
-  int spread = (!lambda || lazy) && argc == 1 && many >= 2 && fx_is_array_value(argv[0]);
+  int spread = !lambda && argc == 1 && many >= 2 && fx_is_array_value(argv[0]);
   sp_int length = spread ? sp_poly_length(argv[0]) : 0;
   /* A loose block with only required parameters drops the tail. */
-  if (spread && !lambda && ps && !ps->optionals.size && !ps->rest && !ps->posts.size &&
+  if (spread && ps && !ps->optionals.size && !ps->rest && !ps->posts.size &&
       !ps->keywords.size && !ps->keyword_rest && length > (sp_int)ps->requireds.size)
     length = (sp_int)ps->requireds.size;
   int len = (int)length;
@@ -1186,7 +1186,6 @@ static int fx_alias_data_enum_to_h(const FxMethod *m, sp_RbVal self, const char 
   return fx_data_enum_to_h(self, name);
 }
 
-static int fx_lazy_of_pairs(sp_RbVal r);
 static sp_RbVal fx_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv) {
   return fx_invoke_at(m, NULL, self, argc, argv, NULL);
 }
@@ -1219,12 +1218,6 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxBlock *blk) {
   self = fx_bsub_unview(self);
-  FxBlock lb;
-  if (blk && SP_UNLIKELY(blk->lambda) && !blk->pairs && fx_lazy_of_pairs(self)) {
-    lb = *blk;
-    lb.pairs = FX_PAIRS_LAZY;
-    blk = &lb;
-  }
   /* an accessor keeps the slot of its ivar in the method, which is heap
      memory that the callers see as const */
   if (m->kind == FX_M_READER) {
@@ -1431,7 +1424,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   bf.lambda = b->lambda;
   fx_frame_tag_block(&bf, h, b->node);
   const int loose = b->pairs == FX_PAIRS_BLOCK || (b->pairs == FX_PAIRS_LOOSE && (argc != 1 || fx_is_array_value(argv[0])));
-  fx_bind_block(&bf, params, argc, argv, b->lambda && !loose, b->pairs == FX_PAIRS_LAZY && !strict, fx_r2k_used && b->node && fx_side(b->node)->r2k, mblk);
+  fx_bind_block(&bf, params, argc, argv, b->lambda && !loose, fx_r2k_used && b->node && fx_side(b->node)->r2k, mblk);
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {

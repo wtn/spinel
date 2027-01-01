@@ -1801,10 +1801,11 @@ static SP_COLD SP_NOINLINE int fx_load_path_call(sp_RbVal recv, const char *name
   return r;
 }
 static int fx_pairs_mode(sp_RbVal r, const char *name, int argc, const FxBlock *b);
+static int fx_block_splats(const FxBlock *b);
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
   FxBlock lb;
-  if (blk && SP_UNLIKELY(blk->lambda) && !blk->pairs) {
+  if (blk && !blk->pairs && SP_UNLIKELY(blk->lambda || fx_block_splats(blk))) {
     const int mode = fx_pairs_mode(recv, name, argc, blk);
     if (mode) {
       lb = *blk;
