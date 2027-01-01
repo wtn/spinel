@@ -929,16 +929,52 @@ static sp_RbVal fx_loop_enum(sp_RbVal recv) {
   return e;
 }
 
+/* Does the walk of Enumerator r differ from the one CRuby's makes? An enum_for of a method other than each, or an
+   Enumerator of such a method, passes by an each of the program on an Array or a Range (the methods an Array has of its
+   own read no each). The methods of fed do not read what the block answers over another Enumerator or a String Range,
+   nor do a String Range's find and cycle, a Range's bsearch and chunk of an object of the program. */
+static int fx_enum_walk_differs(sp_RbVal r) {
+  static const char *const own[] = { "map", "collect", "select", "filter", "reject", "each_index", "reverse_each",
+                                     "cycle", "take_while", "drop_while", "map!", "collect!", "select!", "filter!",
+                                     "reject!", "keep_if", "delete_if", "sort_by!", "find_index", "index", "rindex", NULL };
+  static const char *const fed[] = { "find_index", "take_while", "drop_while", "min_by", "max_by", "minmax_by", NULL };
+  while (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p) {
+    const FxFiberData *d = fx_toenum_data(r);
+    const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+    const char *meth = d ? d->meth : e->meth;
+    /* (one made from another names that one for its inspect, and keeps the other's own receiver) */
+    const int from = !d && e->insp_src.tag == SP_TAG_OBJ && e->insp_src.cls_id == SP_BUILTIN_ENUMERATOR;
+    const sp_RbVal src = d ? d->recv : from ? e->insp_src : e->source;
+    const int of_enum = src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_ENUMERATOR;
+    const int of_str = src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_STR_RANGE;
+    if (!d && meth && (of_enum || of_str))
+      for (int i = 0; fed[i]; i++) if (!strcmp(fed[i], meth)) return 1;
+    if (of_enum) { r = src; continue; }
+    if (!meth || !strcmp(meth, "each")) return 0;
+    if (!d && of_str && (!strcmp(meth, "find") || !strcmp(meth, "detect") || !strcmp(meth, "cycle"))) return 1;
+    if (!strcmp(meth, "bsearch") && fx_is_range(src)) return 1;
+    if (d && !strcmp(meth, "chunk") && fx_is_fx_object(src)) return 1;
+    int range = src.tag == SP_TAG_OBJ && (src.cls_id == SP_BUILTIN_RANGE || src.cls_id == SP_BUILTIN_STR_RANGE ||
+                                          src.cls_id == SP_BUILTIN_FLOAT_RANGE || src.cls_id == SP_BUILTIN_OBJ_RANGE);
+    if (!(fx_is_array(src) || range) || !fx_find_hook(src, "each")) return 0;
+    if (!d && fx_is_array(src))
+      for (int i = 0; own[i]; i++) if (!strcmp(own[i], meth)) return 0;
+    return 1;
+  }
+  return 0;
+}
+
 /* recv.enum_for(:each_with_object, memo), which inspects memo when it is inspected and not before */
-static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized) {
+static sp_RbVal fx_to_enum_memo(sp_RbVal recv, const char *name, sp_RbVal memo, int sized) {
   SP_GC_ROOT_RBVAL(recv);
   SP_GC_ROOT_RBVAL(memo);
-  sp_RbVal meth = sp_box_sym(sp_sym_intern("each_with_object"));
+  const sp_sym sym = sp_sym_intern(name);
+  sp_RbVal meth = sp_box_sym(sym);
   sp_RbVal e = fx_to_enum(recv, 1, &meth);
   SP_GC_ROOT_RBVAL(e);
   sp_Enumerator *en = (sp_Enumerator *)e.v.p;
   sp_PolyArray_push(((FxFiberData *)en->gen_cap)->args, memo);
-  sp_enum_set_insp(en, recv, SPL("each_with_object"), 1, memo);
+  sp_enum_set_insp(en, recv, sp_sym_to_s(sym), 1, memo);
   if (sized) fx_recv_size_attach(en);
   return e;
 }

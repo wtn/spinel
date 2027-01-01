@@ -373,21 +373,22 @@ static sp_RbVal fx_indexed_enum(const sp_Enumerator *src, sp_Enumerator *e) {
   return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
 }
 
-/* each_with_object with no block: the Enumerator of enum_for, which calls the method when a block reaches
-   it. Not taken: a lazy Enumerator, whose own is lazy, and an Array or Range with an each of the
-   program */
+/* each_with_object, and with_object of an Enumerator, with no block: the Enumerator of enum_for, which calls
+   the method when a block reaches it. Not taken: a lazy Enumerator, whose own is lazy, and an Array or Range
+   with an each of the program, or with_object over such a one (fx_enum_walk_differs) */
 static int fx_blockless_memo(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (!FX_IS("each_with_object")) return 0;
+  if (!FX_IS("each_with_object") && !(FX_IS("with_object") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR)) return 0;
   int own = fx_is_fx_object(r);
   /* (CRuby's Lazy answers a lazy one) */
   if (own)
     for (const FxClass *k = fx_lookup_class(r); k; k = k->super)
       if (!strcmp(k->name, "Enumerator::Lazy")) return 0;
   if ((fx_is_array(r) || fx_is_range(r)) && fx_find_hook(r, "each")) return 0;
+  if (FX_IS("with_object") && fx_enum_walk_differs(r)) return 0;
   if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
   int sized = !own || fx_is_hash(r) || fx_record_of(fx_class_of(r)) || fx_find_hook(r, "size");
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && fx_endless_step((const sp_Enumerator *)r.v.p)) sized = 0;
-  *out = fx_to_enum_memo(r, argv[0], sized);
+  *out = fx_to_enum_memo(r, name, argv[0], sized);
   return 1;
 }
 
@@ -568,18 +569,14 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   /* each, each_pair and each_with_index with no block on a Hash or a
      Range, and each_key and each_value on a Hash: an Enumerator over the
      elements (the keys, the values) that remembers the method
-     (#<Enumerator: {a: 1}:each>); a Range with no end, or with an infinite
-     Float end, gives the endless generator of the runtime, read only as
-     far as first(n) or next pulls it. The Array arms are in array.c. */
+     (#<Enumerator: {a: 1}:each>). The Array arms are in array.c. */
   int hash_each = fx_is_hash(r) && (FX_IS("each_pair") || FX_IS("each_key") || FX_IS("each_value"));
   if (argc == 0 && (FX_IS("each") || FX_IS("each_with_index") || hash_each) && (fx_is_hash(r) || fx_is_range(r))) {
     SP_GC_ROOT_RBVAL(r);
-    const sp_Range *g = fx_is_range(r) ? (const sp_Range *)r.v.p : NULL;
-    if (g && g->nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
     const char *m = sp_sprintf("%s", name);
     SP_GC_ROOT_STR(m);
     sp_Enumerator *e;
-    if (g && (g->noend || (g->fe && g->fend == HUGE_VAL))) e = sp_range_endless_step(sp_box_int(g->first), sp_box_int(1));
+    if (fx_is_range(r)) e = sp_Enumerator_new_from(r);
     else if (hash_each && !FX_IS("each_pair")) {
       sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(r);
       sp_PolyArray *a = sp_PolyArray_new();
@@ -639,7 +636,20 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   }
   /* reverse_each with no block on a Hash or a Range; the Array arm is in
      array.c */
-  if ((fx_is_hash(r) || fx_is_range(r)) && argc == 0 && FX_IS("reverse_each")) {
+  if (fx_is_range(r) && argc == 0 && FX_IS("reverse_each")) {
+    *out = sp_box_obj(sp_poly_each_enum(r, "reverse_each"), SP_BUILTIN_ENUMERATOR);
+    return 1;
+  }
+  /* each_entry with no block: the runtime's */
+  if (argc == 0 && FX_IS("each_entry") && (fx_is_array(r) || fx_is_hash(r) || fx_is_range(r)) && !fx_find_hook(r, "each")) {
+    SP_GC_ROOT_RBVAL(r);
+    sp_Enumerator *e = fx_is_range(r) ? sp_Enumerator_new_from(r) : sp_poly_each_enum(r, "each_entry");
+    SP_GC_ROOT(e);
+    sp_enum_with_src(e, r, SPL("each_entry"));
+    *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+    return 1;
+  }
+  if (fx_is_hash(r) && argc == 0 && FX_IS("reverse_each")) {
     SP_GC_ROOT_RBVAL(r);
     sp_PolyArray *a = fx_seq_array(r);
     SP_GC_ROOT(a);
@@ -668,11 +678,11 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   if (argc == 0 && fx_blockless(r, name, out)) return 1;
   if (argc != 0 || !fx_collector_kind(name) || (!fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r))) return 0;
   SP_GC_ROOT_RBVAL(r);
-  sp_PolyArray *a = fx_seq_array(r);
+  sp_PolyArray *a = fx_is_range(r) ? NULL : fx_seq_array(r);
   SP_GC_ROOT(a);
   const char *m = sp_sprintf("%s", name);
   SP_GC_ROOT_STR(m);
-  sp_Enumerator *e = sp_Enumerator_new_from_items(a);
+  sp_Enumerator *e = a ? sp_Enumerator_new_from_items(a) : sp_Enumerator_new_from(r);
   SP_GC_ROOT(e);
   sp_enum_with_src(e, r, m);
   *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
@@ -741,13 +751,15 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = sp_box_nil();
     return 1;
   }
-  /* a beginless Range counts down from its end */
-  if (argc == 0 && FX_IS("reverse_each") && fx_is_range(r) && ((const sp_Range *)r.v.p)->nobeg) {
+  /* a Range counts down from its end */
+  if (argc == 0 && FX_IS("reverse_each") && fx_is_range(r)) {
     const sp_Range *g = (const sp_Range *)r.v.p;
-    if (g->noend) sp_raise_cls("TypeError", "can't iterate from NilClass");
-    for (sp_int i = g->excl ? g->last - 1 : g->last;; i--) {
-      fx_y1(blk, sp_box_int(i));
-      FX_STOP();
+    if (g->noend && !g->fe) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    if (g->noend) sp_raise_cls("RangeError", "cannot convert endless range to an array");   /* as the runtime's */
+    const sp_int lo = g->nobeg ? INT64_MIN : g->first;
+    for (sp_int i = g->last, skip = g->excl != 0; i >= lo; i--) {
+      if (!skip) { fx_y1(blk, sp_box_int(i)); FX_STOP(); }
+      skip = 0;
       if (i == INT64_MIN) break;
     }
     *out = r;
