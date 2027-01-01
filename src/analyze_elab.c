@@ -3479,7 +3479,12 @@ static int lr_raise_ends_load(Compiler *c, int node) {
 }
 static int lr_anchor(Compiler *c, int node);
 static int elab_unplaced_header_reopened(Compiler *c, int owner, const char *leaf, int node);
-int lr_class_of(Compiler *c, const LrDef *d, int *core) {
+/* `X ||= v` or `X &&= v` */
+static int lr_cond_const_write(NodeKind k) {
+  return k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode;
+}
+/* The class definition d makes or names. ran: d is a `X ||= v` or `X &&= v` known to write (lr_cond_write_settled) */
+static int lr_class_of_def(Compiler *c, const LrDef *d, int *core, int ran) {
   if (core) *core = -1;
   NodeKind k = d ? nt_kind(c->nt, d->node) : NK_NilNode;
   if (nt_is_class_or_mod_kind(k) || (d && class_def_builder(c->nt, d->node) >= 0))
@@ -3492,9 +3497,15 @@ int lr_class_of(Compiler *c, const LrDef *d, int *core) {
     int ci = elab_header_class(c, d->node, NULL, NULL);   /* (`Geo::Line = Struct.new(:a)`) */
     return ci >= 0 ? ci : LR_UNKNOWN_CLASS;
   }
-  if (k != NK_ConstantWriteNode) return LR_UNKNOWN_CLASS;
-  int v = nt_ref(c->nt, d->node, "value");
-  if (class_def_is_record_call(c->nt, v)) {   /* `S = Struct.new(:a)`, its block or none: the class made at the write */
+  int v = -1;
+  if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode || (ran && lr_cond_const_write(k))) v = nt_ref(c->nt, d->node, "value");
+  else if (k == NK_CallNode && is_const_set_name(nt_str(c->nt, d->node, "name"))) {   /* `Object.const_set(:CC, M)` */
+    int an = 0;
+    const int *av = nt_call_args(c->nt, d->node, &an);
+    v = an == 2 ? av[1] : -1;
+  }
+  if (v < 0) return LR_UNKNOWN_CLASS;
+  if (k == NK_ConstantWriteNode && class_def_is_record_call(c->nt, v)) {   /* `S = Struct.new(:a)`, its block or none: the class made at the write */
     int ci = elab_header_class(c, d->node, NULL, NULL);
     return ci >= 0 ? ci : LR_UNKNOWN_CLASS;
   }
@@ -3520,6 +3531,7 @@ int lr_class_of(Compiler *c, const LrDef *d, int *core) {
   r->follow--;
   return ci == LR_LATER ? LR_UNKNOWN_CLASS : ci;   /* a later reference keeps the name it is written with, not the alias's */
 }
+int lr_class_of(Compiler *c, const LrDef *d, int *core) { return lr_class_of_def(c, d, core, 0); }
 
 /* Is name a builtin class or module that a header of the program reopens
    (lr_reopens_take)? Boot knows it before any statement runs; the program's
@@ -3826,6 +3838,38 @@ static int lr_one_alias_class(Compiler *c, const char *name, const LrDef *d, int
   return 1;
 }
 static int elab_unplaced_header_read(Compiler *c, int at, const char *nm);
+static int lr_const_set_again(Compiler *c, const char *nm);
+static const char *lr_value_class(Compiler *c, int v, int depth);
+/* The write that gives top-level constant nm its value where the lookup ends at d, `X ||= v` or `X &&= v` that surely
+   runs: d itself, or the one before it, as that one's value is nil or false or not; NULL where the record does not tell */
+static const LrDef *lr_cond_write_settled(Compiler *c, const char *nm, const LrDef *d, int depth) {
+  const NodeTable *nt = c->nt;
+  if (!nm || !d || d->node < 0 || d->owner != LR_MAIN || depth > 8) return NULL;
+  NodeKind k = nt_kind(nt, d->node);
+  if (!lr_cond_const_write(k)) return d->may || elab_point_may(c, d->node) ? NULL : d;
+  if (elab_point_may(c, d->node) || elab_point_partial(c, d->node) || lr_const_set_again(c, nm)) return NULL;
+  int is_or = k == NK_ConstantOrWriteNode || k == NK_ConstantPathOrWriteNode, i = 0;
+  const LrHist *h = lr_hist(c->lrec, LR_KEY_CONST, lr_const_owner(LR_MAIN), nm, 0);
+  while (h && i < h->n && h->v[i].node != d->node) i++;
+  if (!h || i == h->n) return NULL;
+  if (i == 0) return is_or && !is_toplevel_const_name(nm) ? d : NULL;
+  const LrDef *b = lr_cond_write_settled(c, nm, &h->v[i - 1], depth + 1);
+  if (!b || b->kind == LR_REMOVE) return NULL;
+  NodeKind bk = nt_kind(nt, b->node);
+  int truth = nt_is_class_or_mod_kind(bk) || class_def_builder(nt, b->node) >= 0 || lr_class_of_def(c, b, NULL, 1) >= 0 ? 1 : -1;
+  if (truth < 0 && bk != NK_CallNode) {
+    const char *vc = lr_value_class(c, nt_ref(nt, b->node, "value"), 0);
+    if (vc) truth = !sp_streq(vc, "nil") && !sp_streq(vc, "false");
+  }
+  return truth < 0 ? NULL : truth == is_or ? b : d;
+}
+/* ...as the lookup's answer o and version d, where d is such a write */
+static void lr_cond_write_answer(Compiler *c, const char *nm, int *o, const LrDef **d) {
+  if (*o == ELAB_NO || !*d || (*d)->node < 0 || !lr_cond_const_write(nt_kind(c->nt, (*d)->node))) return;
+  const LrDef *w = lr_cond_write_settled(c, nm, *d, 0);
+  *o = w ? ELAB_YES : ELAB_UNKNOWN;
+  if (w) *d = w;
+}
 /* Queue's or SizedQueue's core slot, for nm read through core class par (`Thread::Queue`); -1 for another path */
 static int lr_thread_queue_slot(int par, const char *nm) {
   return par >= 0 && is_thread_const_name(core_class_name(par)) && is_queue_class_name(nm) ? builtin_core_class_slot(nm) : -1;
@@ -3886,6 +3930,7 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
     if (pc < LR_MAIN) return LR_UNKNOWN_CLASS;
     o = lr_const_in(c, pc, nm, p, p.region < 0, pc == LR_MAIN, &d, 0, LR_KEY_CONST);
   }
+  lr_cond_write_answer(c, nm, &o, &d);
   /* (a bare read in a class or module body where a lambda's body there opened the
      name, `module Retry; -> { class Options; end }.call; X = Options`: the lexical
      scope's own class, which no point of the walk holds, comes before an outer one) */
@@ -3894,7 +3939,7 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
     int u = cr >= 0 ? elab_unplaced_header_class(c, cr, nm) : -1;
     if (u >= 0 && (o != ELAB_YES || !d || d->owner != cr)) return u;
   }
-  if (o == ELAB_YES) return lr_class_of(c, d, core);
+  if (o == ELAB_YES) return lr_class_of_def(c, d, core, 1);   /* (past lr_cond_write_answer) */
   /* (a header the lookup finds that may not have run, of the one class or module every write of the name makes: the
      read raises NameError where none ran, and is that class where one did, `if c then class Leaf; end end; Leaf`; or
      one that ran, reached through a mixin that may not have, `include Lib if c` ahead of `class C < Base`: where the
@@ -10454,7 +10499,7 @@ static const char *lr_value_class(Compiler *c, int v, int depth) {
   v = nt_paren_single(c->nt, v);
   if (v < 0) return NULL;
   if (nt_is_const_ref_kind(nt_kind(c->nt, v))) return lr_const_value_class(c, v, depth + 1);
-  return elab_literal_class(c->nt, v, nt_kind(c->nt, v) == NK_CallNode && an_user_defines_method(c, "freeze"));
+  return elab_literal_class(c->nt, v, nt_kind(c->nt, v) == NK_CallNode && lr_defines(c->lrec, "freeze"));
 }
 /* Does a const_set or remove_const give constant nm another value, for what the text tells? */
 static int lr_const_set_again(Compiler *c, const char *nm) {
@@ -10485,9 +10530,10 @@ static int lr_const_value_node(Compiler *c, int node) {
     if (pc < LR_MAIN || core >= 0) return -1;
     o = lr_const_in(c, pc, nm, p, p.region < 0, pc == LR_MAIN, &d, 0, LR_KEY_CONST);
   }
+  lr_cond_write_answer(c, nm, &o, &d);
   if (o != ELAB_YES || !d || d->node < 0) return -1;
   NodeKind dk = nt_kind(nt, d->node);
-  return (dk == NK_ConstantWriteNode || dk == NK_ConstantPathWriteNode) && !lr_const_set_again(c, nm) ? nt_ref(nt, d->node, "value") : -1;
+  return (dk == NK_ConstantWriteNode || dk == NK_ConstantPathWriteNode || lr_cond_const_write(dk)) && !lr_const_set_again(c, nm) ? nt_ref(nt, d->node, "value") : -1;
 }
 static const char *lr_const_value_class(Compiler *c, int node, int depth) {
   return lr_value_class(c, lr_const_value_node(c, node), depth);

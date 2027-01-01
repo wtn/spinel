@@ -1,0 +1,36 @@
+A true false M true
+B true false M true
+C true false M true
+D false true N false
+E true false M true
+F true false M true
+G true false M true
+H false true N false
+I false true N false
+J true false M true
+K true false M true
+true
+[A, M]
+true
+"M"
+true
+"M"
+"base"
+Base
+"other"
+Other
+"wrong argument type Integer (expected Module)"
+"wrong argument type Integer (expected Module)"
+"M"
+:nosm
+3
+:nosm
+NoMethodError
+:nosm
+nil
+1
+:sm
+:sm
+Cw
+:own
+RunBase
