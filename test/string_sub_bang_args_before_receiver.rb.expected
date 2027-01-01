@@ -1,0 +1,33 @@
+pat text NoMethodError: undefined method 'sub!' for nil
+pat hash NoMethodError: undefined method 'sub!' for nil
+pat text NoMethodError: undefined method 'gsub!' for nil
+pat hash NoMethodError: undefined method 'gsub!' for nil
+boom RuntimeError: boom
+pat NoMethodError: undefined method 'sub!' for nil
+pat text FrozenError: can't modify frozen String: "abc"
+pat hash FrozenError: can't modify frozen String: "abc"
+pat text FrozenError: can't modify frozen String: "abc"
+pat hash FrozenError: can't modify frozen String: "abc"
+boom RuntimeError: boom
+pat FrozenError: can't modify frozen String: "abc"
+pat text NoMethodError: undefined method 'sub!' for an instance of Symbol
+pat hash NoMethodError: undefined method 'sub!' for an instance of Symbol
+pat text NoMethodError: undefined method 'gsub!' for an instance of Symbol
+pat hash NoMethodError: undefined method 'gsub!' for an instance of Symbol
+boom RuntimeError: boom
+pat NoMethodError: undefined method 'sub!' for an instance of Symbol
+pat text NoMethodError: undefined method 'gsub!' for nil
+pat NoMethodError: undefined method 'sub!' for nil
+pat NoMethodError: undefined method 'gsub!' for nil
+pat NoMethodError: undefined method 'gsub!' for nil
+pat NoMethodError: undefined method 'sub!' for nil
+pat text NoMethodError: undefined method 'sub!' for nil
+pat "ababcc"
+pat "aqaqcc"
+"aqaqcc"
+pat NoMethodError: undefined method 'gsub!' for nil
+pat "aqc"
+pat text "azc"
+"azczz"
+"ayczz"
+["other", nil, 1]

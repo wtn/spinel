@@ -5267,7 +5267,10 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
          the current contents, then replace the buffer (#3227). */
       { Buf srefB; memset(&srefB, 0, sizeof srefB);
         int nil_due = 0, staged = nt_ref(nt, id, "block") < 0 && str_bang_args_staged(c, id);
-        int hrB = strbuf_recv_handle_due(c, id, recv, staged ? &nil_due : NULL, &srefB);
+        int sub_blk = subm && nt_ref(nt, id, "block") >= 0, sub_arg_code = 0;
+        for (int a = 0; a < argc && sub_blk && !sub_arg_code; a++)
+          sub_arg_code = order_runs_code(c, argv[a]) || sub_operand_may_raise(c, argv[a]);
+        int hrB = strbuf_recv_handle_due(c, id, recv, staged || sub_arg_code ? &nil_due : NULL, &srefB);
         if (hrB) {
           /* a reader call answering the handle (`obj.name.strip!`, `name.strip!`
              inside the class) emits as the sp_String *, which the plain form
@@ -5279,20 +5282,17 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           /* gsub!/sub!'s block form runs its loop ahead of the statement
              (g_pre), where it reads the handle and its pre-loop snapshot:
              keep them in g_pre too so they precede the loop. */
-          int sub_blk = subm && nt_ref(nt, id, "block") >= 0;
           Buf *hb = sb_block_hoists(c, id) ? g_pre : b;
           /* an argument that runs code may change the receiver in place
              (and move its payload): the arguments are bound ahead of the
              plain form, which reads the receiver's bytes from the handle
              after them (the String group, string_group_at), and the bytes
              the change is told by are the receiver's once it ran */
-          int late = 0, sub_arg_code = 0;
+          int late = 0;
           for (int a = 0; a < argc && hb == b && !late && !sub_blk; a++) {
             TyKind at = repr_as_ty(c, argv[a]);
             late = order_runs_code(c, argv[a]) || ty_is_object(at) || at == TY_POLY || ty_is_hash(at);
           }
-          for (int a = 0; a < argc && sub_blk && !sub_arg_code; a++)
-            sub_arg_code = order_runs_code(c, argv[a]) || sub_operand_may_raise(c, argv[a]);
           int tsm_l = sub_blk ? ++g_tmp : 0;
           buf_puts(b, "({ ");
           if (hb != b) emit_indent(hb, g_indent);
@@ -5305,6 +5305,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
             buf_puts(hb, hb != b ? "\n" : " ");
             arg_mark = sb_shim_args_first(c, id, hb, hb != b ? g_indent : 0);
             if (hb != b) emit_indent(hb, g_indent);
+            if (nil_due) buf_printf(hb, "if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\");", tsb, name);
           }
           if (sub_blk) {
             /* (sub! and gsub! test for frozen before the block runs: a `break` from it skipped the test) */
@@ -5382,14 +5383,20 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
          option check's computed receiver) reads its temp, which is declared
          in the statement, not ahead of it. */
       int held = arg_ran_first(recv, 0);
-      int hbind = -1;
+      int hbind = -1, held_args = -1;
       if (!lvw && !held && sb_block_hoists(c, id)) {
         int th = ++g_tmp;
         Buf hb; memset(&hb, 0, sizeof hb); emit_expr(c, recv, &hb);
         emit_indent(g_pre, g_indent);
         emit_root_cstr(g_pre, th, hb.p, "\n");
+        int code = 0;
+        for (int a = 0; a < argc && !code; a++) code = order_runs_code(c, argv[a]);
+        if (code) held_args = sb_shim_args_first(c, id, g_pre, g_indent);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "if (!_t%d) sp_nil_recv(\"%s\");\n", th, name);
+        buf_printf(g_pre, "if (!_t%d) sp_nil_recv(\"%s\");", th, name);
+        if (held_args >= 0 && str_bang_frozen_first(name))
+          buf_printf(g_pre, " if (sp_str_is_frozen_val(_t%d)) sp_raise_frozen_str(_t%d);", th, th);
+        buf_puts(g_pre, "\n");
         free(hb.p);
         hbind = view_bind_temp(recv, th);
       }
@@ -5409,6 +5416,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
       str_bang_match(&transform, 0, match, sizeof match);
       if (nbind >= 0) view_unbind(nbind);
       if (hbind >= 0) view_unbind(hbind);
+      if (held_args >= 0) view_unbind(held_args);
       buf_printf(b, "const char *_t%d = %s; ", tn2, nb.p ? nb.p : "");
       free(nb.p);
       /* (an unchanged String stays the receiver's own, which the write-back
@@ -17195,10 +17203,10 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
     const int *argv = call_args(nt, id, &argc);
     /* a block form's loop runs ahead of the statement and reads the box's bytes: the receiver is judged before it,
        once the arguments have run (a box that is no String has none) */
+    int code = 0;
+    for (int a = 0; a < argc && !code; a++) code = order_runs_code(c, argv[a]);
+    if (code) arg_mark = sb_shim_args_first(c, id, g_pre, g_indent);
     if (sb_block_hoists(c, id)) {
-      int code = 0;
-      for (int a = 0; a < argc && !code; a++) code = order_runs_code(c, argv[a]);
-      if (code) arg_mark = sb_shim_args_first(c, id, g_pre, g_indent);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "(void)sp_poly_recv_s(_t%d, \"%s\");", tvb, bang);
       if (str_bang_frozen_first(bang)) buf_printf(g_pre, " sp_poly_str_modify_chk(_t%d);", tvb);
