@@ -13923,10 +13923,11 @@ int desugar_enumerable_chain(Compiler *c) {
         typed = lv && lv->type == TY_ENUMERATOR;
       }
       if (!typed && !cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR)) continue;
+      const int builtin = cplan_marked_builtin(c, id);   /* (the super of the program's own +) */
       is_plus = infer_type(c, recv) == TY_ENUMERATOR && !chain_end_untyped(c, recv, 1) &&
-                /* (an empty literal has no type, nor has the parameter of a capture no call is seen of) */
-                (ak == NK_ArrayNode || infer_type(c, argv[0]) != TY_UNKNOWN || (typed && sp_streq(nt_str(nt, recv, "name"), "__bam_r"))) &&
-                cplan_builtin_reopen_def(c, id, "Enumerator", "+", NULL) < 0;
+                /* (an empty literal has no type, nor has the parameter of a super or of a capture no call is seen of) */
+                (ak == NK_ArrayNode || builtin || infer_type(c, argv[0]) != TY_UNKNOWN || (typed && sp_streq(nt_str(nt, recv, "name"), "__bam_r"))) &&
+                (builtin || cplan_builtin_reopen_def(c, id, "Enumerator", "+", NULL) < 0);
       /* (an object with an `each` and no Enumerable has nothing the chain walks it by) */
       if (is_plus && ty_is_object(infer_type(c, argv[0]))) {
         int oc = ty_object_class(infer_type(c, argv[0]));
