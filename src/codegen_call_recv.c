@@ -14926,6 +14926,17 @@ static void emit_range_endless_step_enum(Compiler *c, int recv, int is_float, in
 
 static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                  int recv, int argc, const int *argv, TyKind rt, Buf *b) {
+  /* (a number that may be nil, which a Range of Floats does not cover) */
+  if (argc == 1 && is_range_membership(name)) {
+    Repr ar = repr_of(c, argv[0]);
+    if (ar.kind != RK_BOXED && !ar.big && oint_kind(ar.as_ty) && repr_has_opt(c, argv[0])) {
+      int tr = ++g_tmp, tn = ++g_tmp;
+      buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
+      buf_printf(b, "; %s _t%d = ", oint_ctype(ar.as_ty), tn); emit_oint_expr(c, argv[0], ar.as_ty, b);
+      buf_printf(b, "; (sp_bool)(!_t%d.nil && sp_frange_cover%s(_t%d, _t%d.v)); })", tn, ar.as_ty == TY_INT ? "_i" : "", tr, tn);
+      return 1;
+    }
+  }
   enum { FR_STEP = 1, FR_OVERLAP, FR_END, FR_MAX, FR_SIZE, FR_KIND, FR_EQUAL_P, FR_TO_A };
   static const CallArmRow frange_arms[] = {
     { "step",         FR_STEP,    0, 1, NULL, 0 },
@@ -15410,7 +15421,13 @@ static void emit_range_known_op(Compiler *c, int id, const NodeTable *nt, int re
       /* include? and member? of (nil..nil) raise for a value that is not
          linear, where cover? and === answer true (sp_range_include_poly) */
       int incl = (arm->flag == 1);
-      if (at0 == TY_RATIONAL || at0r.big || (!incl && ty_is_object(at0))) {
+      if (!arg_is_poly && !at0r.big && oint_kind(at0) && repr_has_opt(c, argv[0])) {
+        /* a number that may be nil, which a Range of numbers does not cover */
+        int tn = ++g_tmp;
+        buf_printf(b, "({ %s _t%d = ", oint_ctype(at0), tn); emit_oint_expr(c, argv[0], at0, b);
+        buf_printf(b, "; SP_LIKELY(!_t%d.nil) ? (sp_bool)sp_range_%s(&_t%d, _t%d.v) : sp_range_%s_poly(&_t%d, sp_box_nil()); })",
+                   tn, arg_is_float ? "cover_f" : "include", t, tn, incl ? "include" : "cover", t);
+      } else if (at0 == TY_RATIONAL || at0r.big || (!incl && ty_is_object(at0))) {
         buf_printf(b, "sp_range_cover_poly(&_t%d, ", t); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       } else if (incl && !arg_is_float && !arg_is_poly && at0 != TY_INT) {
         buf_printf(b, "sp_range_include_poly(&_t%d, ", t); emit_boxed(c, argv[0], b); buf_puts(b, ")");

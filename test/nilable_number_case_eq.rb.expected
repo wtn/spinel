@@ -1,0 +1,19 @@
+[false, false, false, false, false, false, true, false, true, true, true]
+[false, false, false, false, true, true]
+[2, 2, 2, 1, 1, 2, 2]
+[2, 2, 2, 1, 2]
+[false, false, true, true, nil, nil, nil, nil, false, false, false]
+[false, false, false, false, false, false]
+[true, true]
+no
+[false, true, false, true, true, true, false, false, true, true, true]
+[true, true, true, true, false, true]
+[2, 1, 1, 1, 1, 2, 2]
+[2, 1, 1, 1, 2]
+[false, false, true, true, -1, 1, -1, 1, false, false, false]
+[true, true, true, true, true, true]
+[true, true]
+four
+false
+2
+false

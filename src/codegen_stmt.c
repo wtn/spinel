@@ -4945,10 +4945,39 @@ static int pm_c_eq(TyKind pt, TyKind vt) {
   if (ty_is_int_or_float(pt) && ty_is_int_or_float(vt)) return 1;
   return pt == vt && (pt == TY_SYMBOL || pt == TY_BOOL || pt == TY_NIL || pt == TY_UNKNOWN);
 }
+static int case_subject_oint(int t, TyKind pt, char *oref, size_t cap);
+/* `<v> === _t<t>` where v is an Integer or Float that may be nil and the subject a number: nil matches a nil subject
+   alone, where the plain compare unwrapped it and raised. Answers 1 when it emitted. */
+static int emit_nilable_num_label(Compiler *c, int v, int t, TyKind pt, Buf *b) {
+  Repr r = repr_of(c, v);
+  TyKind vt = r.as_ty;
+  if (r.kind == RK_BOXED || r.big || !oint_kind(vt) || !repr_has_opt(c, v) || !(oint_kind(pt) || pt == TY_BIGINT)) return 0;
+  int tv = ++g_tmp;
+  char oref[24], sn[24];
+  int os = case_subject_oint(t, pt, oref, sizeof oref);
+  snprintf(sn, sizeof sn, "_t%d", t);
+  buf_printf(b, "({ %s _t%d = ", oint_ctype(vt), tv); emit_oint_expr(c, v, vt, b); buf_puts(b, "; ");
+  if (prim_reopened_eq(c, vt, -1)) {   /* (the program's == is asked boxed) */
+    buf_printf(b, "sp_poly_case_eq(%s(_t%d), ", oint_box(vt), tv);
+    if (os) buf_printf(b, "%s(%s)", oint_box(pt), oref); else emit_boxed_text(c, pt, sn, b);
+    buf_puts(b, "); })");
+    return 1;
+  }
+  if (os) buf_printf(b, "%s.nil ? (sp_bool)_t%d.nil : ", oref, tv);
+  else if (pt == TY_BIGINT) buf_printf(b, "!_t%d ? (sp_bool)_t%d.nil : ", t, tv);
+  buf_printf(b, "(sp_bool)(!_t%d.nil && ", tv);
+  if (pt == TY_BIGINT) buf_printf(b, vt == TY_FLOAT ? "sp_bigint_eq_f(_t%d, _t%d.v)" : "sp_bigint_cmp(_t%d, sp_bigint_new_int(_t%d.v)) == 0", t, tv);
+  else if (pt == vt) buf_printf(b, "_t%d == _t%d.v", t, tv);
+  else if (pt == TY_INT) buf_printf(b, "sp_int_flt_cmp(_t%d, _t%d.v) == 0", t, tv);
+  else buf_printf(b, "sp_int_flt_cmp(_t%d.v, _t%d) == 0", tv, t);
+  buf_puts(b, "); })");
+  return 1;
+}
 /* Emit `<value-node> === _t<scrut>`, for a value whose === is ==, as a C
    boolean, dispatching on the scrutinee's static type (poly: rb_equal with
    the value boxed). The value is the receiver, so it is the left operand. */
 static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
+  if (emit_nilable_num_label(c, valnode, t, pt, b)) return;
   /* Object#=== is rb_equal: a pin holding the very object the subject holds
      matches before its == runs. A Float's === is its ==, so a NaN pin still
      matches no NaN (the _nan_apart form) */
@@ -10149,6 +10178,7 @@ static int emit_when_both_nil(Compiler *c, int cond, int t, Buf *b) {
 }
 
 static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
+  if (emit_nilable_num_label(c, cond, t, pt, b)) return 1;
   int reidx = re_lit_index(c, cond);
   /* A when expression known to return nil still runs for its effects.
      Compare the subject's nil flag or sentinel, never its value with 0. */
