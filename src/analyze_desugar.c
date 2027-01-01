@@ -40977,8 +40977,9 @@ static int chk_destructure_first(Compiler *c, const int *tv, int tn) {
   if (tn < 2 || comp_ntype(c, tv[1]) != TY_NIL) return -1;
   return chk_class_of(comp_ntype(c, tv[0])) ? tv[0] : -1;
 }
-static int md_conversion_name(const char *n) {
-  return n && (sp_streq(n, "to_a") || sp_streq(n, "to_ary") || sp_streq(n, "method_missing"));
+static int md_conversion_name(const char *n, int respond) {
+  return n && (sp_streq(n, "to_a") || sp_streq(n, "to_ary") || sp_streq(n, "method_missing") ||
+               (respond && (sp_streq(n, "respond_to?") || sp_streq(n, "respond_to_missing?"))));
 }
 /* Is node `id` a statement of the body of a class that is not MatchData nor
    one above it, so that what it does there cannot reach a MatchData? */
@@ -41031,12 +41032,24 @@ static int md_module_elsewhere(Compiler *c, const int *par, int ci, MdUsed *u) {
   if (u->const_get) return 0;
   return !mn || !u->n || !bsearch(&mn, u->names, (size_t)u->n, sizeof *u->names, sp_str_ptr_cmp);
 }
+/* Has Object, Kernel, MatchData or a module a reader named to_a or to_ary? (an attr_reader's call is out of the
+   tree once its class has the reader) */
+static int md_reader_above(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!is_object_base_name(ci->name) && !sp_streq(ci->name, "Kernel") && !sp_streq(ci->name, "MatchData") &&
+        !comp_class_is_module(c, ci)) continue;
+    for (int r = 0; r < ci->nreaders; r++) if (md_conversion_name(ci->readers[r], 0)) return 1;
+  }
+  return 0;
+}
 /* May a MatchData's to_ary or to_a be other than the builtin's? A def of one
    of the names (or method_missing) in a module, a singleton, MatchData, or
    (but to_a, which MatchData's own precedes) Object; or a literal of one,
-   as define_method, alias and undef name it, outside `&:to_a` and
-   respond_to?. */
-static int md_conversion_touched(Compiler *c) {
+   as define_method, alias and undef name it, outside `&:to_a`,
+   respond_to? and the body of another class. With `respond`, a respond_to?
+   or a respond_to_missing? counts as well. */
+static int md_conversion_touched(Compiler *c, int respond) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   MdUsed used = { NULL, 0, 0, 0 };
@@ -41045,7 +41058,7 @@ static int md_conversion_touched(Compiler *c) {
     int def = c->scopes[s].def_node;
     if (def < 0 || nt_kind(nt, def) != NK_DefNode || ext_def_in_builtins(nt, def)) continue;
     const char *n = nt_str(nt, def, "name");
-    if (!md_conversion_name(n)) continue;
+    if (!md_conversion_name(n, respond)) continue;
     int r = nt_ref(nt, def, "receiver"), k = c->scopes[s].class_id;
     if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) hit = 1;
     if (r >= 0 || c->scopes[s].is_cmethod) continue;
@@ -41078,6 +41091,14 @@ static int md_conversion_touched(Compiler *c) {
     int an = 0; const int *av = nt_call_args(nt, ids[i], &an);
     /* (asked or called by name, unless the program's own method takes it) */
     if (n && an > 0 && (sp_streq(n, "respond_to?") || (sp_streq(n, "method") && !an_user_defines_method(c, n)))) asked[av[0]] = 1;
+    /* (compared with a name, as a method_missing does) */
+    if (n && an == 1 && (sp_streq(n, "==") || sp_streq(n, "!=") || sp_streq(n, "equal?"))) asked[av[0]] = 1;
+    /* (a reader, an alias or a visibility in another class's body is that class's) */
+    if (n && nt_ref(nt, ids[i], "receiver") < 0 &&
+        (md_in_other_class(c, par, ids[i]) || (is_attr_name(n) && par[ids[i]] < 0 && !md_reader_above(c))) && !an_user_defines_method(c, n) &&
+        (is_attr_name(n) || is_define_method_name(n) || is_alias_method_name(n) || is_method_removal_name(n) ||
+         visibility_of_name(n)))
+      for (int a = 0; a < an; a++) asked[av[a]] = 1;
   }
   if (!an_user_defines_method(c, "send") && !an_user_defines_method(c, "public_send") &&
       !an_user_defines_method(c, "__send__")) {
@@ -41096,14 +41117,24 @@ static int md_conversion_touched(Compiler *c) {
     if (nn >= 0) asked[nn] = 1;
     if (on >= 0) asked[on] = 1;
   }
+  ids = nt_nodes_of_kind(nt, NK_WhenNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int wn = 0; const int *wv = nt_arr(nt, ids[i], "conditions", &wn);
+    for (int w = 0; w < wn; w++) asked[wv[w]] = 1;
+  }
+  ids = nt_nodes_of_kind(nt, NK_UndefNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int un = 0; const int *uv = nt_arr(nt, ids[i], "names", &un);
+    for (int u = 0; u < un && md_in_other_class(c, par, ids[i]); u++) asked[uv[u]] = 1;
+  }
   int touched = 0;
   ids = nt_nodes_of_kind(nt, NK_SymbolNode, &cnt);
-  /* (a builtins/ file's are the compiler's own) */
+  /* (a builtins/ file's are the compiler's own, and so are those a desugar made) */
   for (int i = 0; i < cnt && !touched; i++)
-    touched = !asked[ids[i]] && md_conversion_name(nt_str(nt, ids[i], "value")) && !ext_def_in_builtins(nt, ids[i]);
+    touched = ids[i] < c->ntag.ord_parsed && !asked[ids[i]] && md_conversion_name(nt_str(nt, ids[i], "value"), respond) && !ext_def_in_builtins(nt, ids[i]);
   ids = nt_nodes_of_kind(nt, NK_StringNode, &cnt);
   for (int i = 0; i < cnt && !touched; i++)
-    touched = !asked[ids[i]] && md_conversion_name(nt_str(nt, ids[i], "content")) && !ext_def_in_builtins(nt, ids[i]);
+    touched = !asked[ids[i]] && md_conversion_name(nt_str(nt, ids[i], "content"), respond) && !ext_def_in_builtins(nt, ids[i]);
   free(asked);
   return touched;
 }
@@ -41126,17 +41157,13 @@ void refuse_conv_hook_sites(Compiler *c) {
      wrapped as any value without them. */
   const char *own = conv_hook_owner("MatchData", "to_a");
   c->md_array_own = conv_hook_owner("MatchData", "to_ary") || (own && sp_streq(own, "MatchData")) ? 1
-                    : md_conversion_touched(c) ? 2 : 0;
+                    : md_conversion_touched(c, 0) ? 2 : 0;
   /* ...nor does that of a File, an IO or a Dir, which reads it */
   c->io_array_own = (array_conv_owned("File") ? 1 : 0) | (array_conv_owned("IO") ? 2 : 0) | (array_conv_owned("Dir") ? 4 : 0);
-  /* Array() of an Enumerator walks it, as its to_a (Enumerable's) does. Where the program may give any class a to_a,
-     a to_ary, a respond_to? or a method_missing of its own (which CRuby asks for to_ary), or changes Enumerator's or
-     Enumerable's methods (an include, an undef, a define_method), it may change that answer: there the Enumerator is
-     wrapped, as before (8). */
-  if (an_prog_own_touches_method(c, "to_a") || an_prog_own_touches_method(c, "to_ary") ||
-      an_prog_own_touches_method(c, "respond_to?") || an_prog_own_touches_method(c, "respond_to_missing?") ||
-      an_prog_own_touches_method(c, "method_missing") || cplan_enum_subs_edited(c))
-    c->io_array_own |= 8;
+  /* Array() of an Enumerator walks it, as its to_a (Enumerable's) does. Where the program may give an Enumerator
+     another to_a or to_ary, or a respond_to? or method_missing that answers for them (a def in Object, a module or a
+     singleton), or changes Enumerator's or Enumerable's methods, the Enumerator is wrapped, as before (8). */
+  if (md_conversion_touched(c, 1) || cplan_enum_subs_edited(c)) c->io_array_own |= 8;
   refuse_num_eq_operands(c);
   if (!chk_n) { refuse_to_str_takers(c); return; }   /* (an exception class's own to_str) */
   const NodeTable *nt = c->nt;
