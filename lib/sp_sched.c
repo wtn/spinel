@@ -2675,6 +2675,7 @@ static void sp_sched_globals_mark(void) {
      and the next Thread#[]= wrote into freed memory. */
   if (g_main_thread.tls) sp_gc_mark(g_main_thread.tls);
   if (g_main_thread.tvars) sp_gc_mark(g_main_thread.tvars);
+  if (g_main_thread.attrs) sp_gc_mark(g_main_thread.attrs);
   /* a fork child's main thread is the thread that forked: its body runs
      on that thread's fiber (sp_sched_fork_heir), which nothing else holds */
   if (g_fork_heir) sp_gc_mark(g_fork_heir);
@@ -3894,6 +3895,7 @@ static void sp_thread_scan(void *p) {
   if (t->exc_msg) sp_mark_string(t->exc_msg);
   if (t->tls) sp_gc_mark(t->tls);
   if (t->tvars) sp_gc_mark(t->tvars);
+  if (t->attrs) sp_gc_mark(t->attrs);
   for (int i = 0; i < t->nheld; i++) sp_gc_mark(t->held[i]);
 }
 
@@ -4272,6 +4274,14 @@ static sp_RbVal sp_tls_map_get(sp_tls_map *m, sp_sym k) {
   sp_int i = sp_tls_map_find(m, k);
   return i < 0 ? sp_box_nil() : m->vals[i];
 }
+/* A store over a value another thread may read at once: what v points to is
+   written before v, and a reader, which goes through v to it, sees it whole.
+   A value that is no pointer needs no order. */
+static void sp_tls_store(sp_RbVal *at, sp_RbVal v) {
+  if (v.tag != SP_TAG_INT && v.tag != SP_TAG_NIL && v.tag != SP_TAG_BOOL && v.tag != SP_TAG_SYM && v.tag != SP_TAG_FLT)
+    SP_ATOMIC_FENCE(__ATOMIC_RELEASE);
+  *at = v;
+}
 static sp_bool sp_tls_map_key(sp_tls_map *m, sp_sym k, int non_nil_only) {
   sp_int i = sp_tls_map_find(m, k);
   return i >= 0 && !(non_nil_only && m->vals[i].tag == SP_TAG_NIL);
@@ -4321,7 +4331,7 @@ static SP_NOINLINE sp_RbVal sp_tls_map_change(void *holder, void **slot, sp_sym 
       }
       else done = 0;
     }
-    else if (!drop && i >= 0) { m->vals[i] = v; sp_gc_wb((void *)m); }
+    else if (!drop && i >= 0) { sp_tls_store(&m->vals[i], v); sp_gc_wb((void *)m); }
     else if (!drop) sp_tls_map_put(m, k, v);
     wl_unlock(&wl);
     if (done) return v;
@@ -4336,7 +4346,7 @@ static sp_RbVal sp_tls_map_set(sp_thread *t, void *holder, void **slot, sp_sym k
     return i < 0 ? v : sp_tls_map_change(holder, slot, k, v, 1);
   }
   if (i < 0) return sp_tls_map_change(holder, slot, k, v, 0);
-  m->vals[i] = v; sp_gc_wb((void *)m); return v;
+  sp_tls_store(&m->vals[i], v); sp_gc_wb((void *)m); return v;
 }
 static sp_PolyArray *sp_tls_map_keys(sp_tls_map *m) {
   SP_GC_ROOT(m);
@@ -4377,6 +4387,44 @@ sp_RbVal sp_Thread_tvar_get(sp_thread *t, sp_sym k) { return sp_tls_map_get(sp_t
 sp_bool sp_Thread_tvar_key(sp_thread *t, sp_sym k) { return sp_tls_map_key(sp_tls_map_of(&t->tvars), k, 1); }
 sp_RbVal sp_Thread_tvar_set(sp_thread *t, sp_sym k, sp_RbVal v) { return sp_tls_map_set(t, t, &t->tvars, k, v, 0); }
 sp_PolyArray *sp_Thread_tvar_keys(sp_thread *t) { return sp_tls_map_keys(sp_tls_map_of(&t->tvars)); }
+
+/* The instance variables of a Thread or a Fiber o (sp_bivar_handle): a table
+   of its own, which an accessor, `@x` in a reopening and the reflection
+   calls share. Any thread may write one, so the table has a cell for each,
+   which the copies of a table that changes share: a write goes to the cell
+   and is not lost to a copy. The caller of a write has looked at the frozen
+   state. */
+static void sp_ivar_cell_scan(void *p) { sp_mark_rbval(*(sp_RbVal *)p); }
+static void **sp_handle_ivars(sp_RbVal o) {
+  return o.cls_id == SP_BUILTIN_THREAD ? &((sp_thread *)o.v.p)->attrs : &((sp_Fiber *)o.v.p)->attrs;
+}
+static sp_RbVal *sp_ivar_cell(void **slot, sp_sym k) {
+  sp_tls_map *m = sp_tls_map_of(slot);
+  sp_int i = sp_tls_map_find(m, k);
+  return i < 0 ? NULL : (sp_RbVal *)m->vals[i].v.p;
+}
+static sp_RbVal sp_ivar_cell_get(void **slot, sp_sym k) {
+  sp_RbVal *c = sp_ivar_cell(slot, k);
+  return c ? *c : sp_box_nil();
+}
+sp_RbVal sp_Thread_attr_get(sp_thread *t, sp_sym k) { return t ? sp_ivar_cell_get(&t->attrs, k) : sp_box_nil(); }
+sp_RbVal sp_Fiber_attr_get(sp_Fiber *f, sp_sym k) { return f ? sp_ivar_cell_get(&f->attrs, k) : sp_box_nil(); }
+sp_bool sp_handle_ivar_find(sp_RbVal o, sp_sym k, sp_RbVal *out) {
+  sp_RbVal *c = sp_ivar_cell(sp_handle_ivars(o), k);
+  *out = c ? *c : sp_box_nil();
+  return c != NULL;
+}
+void sp_handle_ivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
+  void **slot = sp_handle_ivars(o);
+  sp_RbVal *c = sp_ivar_cell(slot, k);
+  if (c) { sp_tls_store(c, v); sp_gc_wb((void *)c); return; }
+  SP_GC_ROOT_RBVAL(o); SP_GC_ROOT_RBVAL(v);
+  c = (sp_RbVal *)sp_gc_alloc(sizeof *c, NULL, sp_ivar_cell_scan);
+  *c = v;
+  sp_tls_map_change(o.v.p, slot, k, sp_box_obj(c, SP_BUILTIN_OBJECT), 0);
+}
+void sp_handle_ivar_drop(sp_RbVal o, sp_sym k) { sp_tls_map_change(o.v.p, sp_handle_ivars(o), k, sp_box_nil(), 1); }
+sp_PolyArray *sp_handle_ivar_names(sp_RbVal o) { return sp_tls_map_keys(sp_tls_map_of(sp_handle_ivars(o))); }
 
 #ifdef SP_THREADS
 /* ---- helper OS workers (design 3.2, Appendix B) ---- */
@@ -7006,6 +7054,7 @@ static void sp_sched_fork_heir(sp_thread *self) {
   m->tls = self->tls;
   SP_ATOMIC_STORE(&m->slot_fiber, self->slot_fiber, __ATOMIC_RELAXED);   /* the Fiber that forked */
   m->tvars = self->tvars;
+  m->attrs = self->attrs;
   m->name = self->name;
   m->has_exc = 0; m->woken = 0; m->timer_expired = 0; m->in_trap = self->in_trap;
   SP_ATOMIC_STORE(&m->preempt_request, 0, __ATOMIC_RELAXED);

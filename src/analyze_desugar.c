@@ -6599,8 +6599,8 @@ int desugar_top_public_object(Compiler *c) {
    (fiber-annotation's Fiber::Annotation), emitted a member sp_Fiber does
    not have. Such an ivar lives where `Fiber.attr_accessor :x` keeps x
    (handle_attr_form), under the same key, so the two agree:
-     @x       ->  __storage_get(:__attr_x)        (Thread: thread_variable_get)
-     @x = v   ->  __storage_set(:__attr_x, v)     (Thread: thread_variable_set)
+     @x       ->  __storage_get(:@x)
+     @x = v   ->  __storage_set(:@x, v)
    and a receiverless `attr_accessor :x` in the body becomes that pair of
    defs. Only instance-method bodies are rewritten; `@x op= v` is lowered
    first. A module also mixed in elsewhere, or into both Fiber and Thread,
@@ -6608,12 +6608,10 @@ int desugar_top_public_object(Compiler *c) {
 static int ma_def(NodeTable *nt, const char *name, int self_recv, int with_val, int body_stmt, long long line);
 static int ha_call(NodeTable *nt, const char *m, const char *key, int with_val, long long line);
 static void hiv_call_into(NodeTable *nt, int id, const char *m, const char *iv, int val) {
-  char key[300];
-  snprintf(key, sizeof key, "__attr_%s", iv[0] == '@' ? iv + 1 : iv);
   int sym = nt_new_node(nt, "SymbolNode");
   int args = nt_new_node(nt, "ArgumentsNode");
   if (sym < 0 || args < 0) return;
-  nt_node_set_str(nt, sym, "value", key);
+  nt_node_set_str(nt, sym, "value", iv);
   int av[2] = { sym, val };
   nt_node_set_arr(nt, args, "arguments", av, val >= 0 ? 2 : 1);
   nt_node_reset_keep_loc(nt, id, "CallNode");
@@ -6622,35 +6620,43 @@ static void hiv_call_into(NodeTable *nt, int id, const char *m, const char *iv, 
   nt_node_set_ref(nt, id, "block", -1);
   nt_node_set_ref(nt, id, "arguments", args);
 }
-static void hiv_rewrite(NodeTable *nt, int node, int is_thread) {
+static void biv_self_call(NodeTable *nt, int id, const char *name, const char *iv, int v);
+static void hiv_rewrite(NodeTable *nt, int node) {
   if (node < 0) return;
   NodeKind k = nt_kind(nt, node);
   if (class_def_opens_frame(nt, node) || k == NK_DefNode || k == NK_SingletonClassNode) return;
+  int dv = k == NK_DefinedNode ? nt_ref(nt, node, "value") : -1;
+  if (dv >= 0 && nt_kind(nt, dv) == NK_InstanceVariableWriteNode) return;   /* ("assignment", the write not run) */
+  if (dv >= 0 && nt_kind(nt, dv) == NK_InstanceVariableReadNode && nt_str(nt, dv, "name")) {
+    char iv[256]; snprintf(iv, sizeof iv, "%s", nt_str(nt, dv, "name"));
+    biv_self_call(nt, dv, "__bivar_defined", iv, -1);
+    cbi_ivar_presence_result(nt, node, dv);
+    return;
+  }
   if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode) {
     const char *nm = nt_str(nt, node, "name");
     if (!nm) return;
     char iv[256]; snprintf(iv, sizeof iv, "%s", nm);
     int val = k == NK_InstanceVariableWriteNode ? nt_ref(nt, node, "value") : -1;
     if (k == NK_InstanceVariableWriteNode && val < 0) return;
-    hiv_rewrite(nt, val, is_thread);
-    hiv_call_into(nt, node, val >= 0 ? (is_thread ? "thread_variable_set" : "__storage_set")
-                                     : (is_thread ? "thread_variable_get" : "__storage_get"), iv, val);
+    hiv_rewrite(nt, val);
+    hiv_call_into(nt, node, handle_attr_store(val >= 0), iv, val);
     return;
   }
   int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) hiv_rewrite(nt, nt_ref_at(nt, node, i), is_thread);
+  for (int i = 0; i < nr; i++) hiv_rewrite(nt, nt_ref_at(nt, node, i));
   int na = nt_num_arrs(nt, node);
   for (int i = 0; i < na; i++) {
     int cnt = 0; const int *ids = nt_arr_at(nt, node, i, &cnt);
     int *cp = cnt > 0 ? sp_xmalloc(sizeof(int) * (size_t)cnt) : NULL;
     if (cnt > 0 && !cp) continue;
     if (cnt > 0) memcpy(cp, ids, sizeof(int) * (size_t)cnt);
-    for (int j = 0; j < cnt; j++) hiv_rewrite(nt, cp[j], is_thread);
+    for (int j = 0; j < cnt; j++) hiv_rewrite(nt, cp[j]);
     free(cp);
   }
 }
 /* the body's defs and attr_* statements, rewritten onto the store */
-static int hiv_rewrite_body(NodeTable *nt, int owner, int is_thread) {
+static int hiv_rewrite_body(NodeTable *nt, int owner) {
   int body = class_def_body(nt, owner);
   if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
   int bn = 0; const int *bb0 = nt_arr(nt, body, "body", &bn);
@@ -6664,7 +6670,7 @@ static int hiv_rewrite_body(NodeTable *nt, int owner, int is_thread) {
     NodeKind k = nt_kind(nt, st);
     if (k == NK_DefNode && nt_ref(nt, st, "receiver") < 0) {
       cbi_lower_op_writes(nt, nt_ref(nt, st, "body"));
-      hiv_rewrite(nt, nt_ref(nt, st, "body"), is_thread);
+      hiv_rewrite(nt, nt_ref(nt, st, "body"));
     }
     const char *nm = k == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0
                      ? nt_str(nt, st, "name") : NULL;
@@ -6681,15 +6687,15 @@ static int hiv_rewrite_body(NodeTable *nt, int owner, int is_thread) {
     for (int a = 0; a < an; a++) {
       char base[256], key[300], wn[300];
       snprintf(base, sizeof base, "%s", nt_str(nt, syms[a], "value"));
-      snprintf(key, sizeof key, "__attr_%s", base);
+      snprintf(key, sizeof key, "@%s", base);
       snprintf(wn, sizeof wn, "%s=", base);
       if (reader) {
-        int cl = ha_call(nt, is_thread ? "thread_variable_get" : "__storage_get", key, 0, line);
+        int cl = ha_call(nt, handle_attr_store(0), key, 0, line);
         int d = cl >= 0 ? ma_def(nt, base, 0, 0, cl, line) : -1;
         if (d >= 0) xc_push(&nb, &nnb, d);
       }
       if (writer) {
-        int cl = ha_call(nt, is_thread ? "thread_variable_set" : "__storage_set", key, 1, line);
+        int cl = ha_call(nt, handle_attr_store(1), key, 1, line);
         int d = cl >= 0 ? ma_def(nt, wn, 0, 1, cl, line) : -1;
         if (d >= 0) xc_push(&nb, &nnb, d);
       }
@@ -6711,6 +6717,18 @@ static int hiv_handle_class(const Compiler *c, const NodeTable *nt, int id) {
 static const char *hiv_const_leaf(const NodeTable *nt, int r) {
   NodeKind k = r >= 0 ? nt_kind(nt, r) : NK_NilNode;
   return nt_is_const_ref_kind(k) ? nt_str(nt, r, "name") : NULL;
+}
+/* An attribute is a variable that a call by name can write too, so a program
+   which has both keeps ivars of builtin values (Compiler.bivar_table). */
+static void handle_attrs_by_name(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count && !c->bivar_table; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *n = k == NK_CallNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value") : NULL;
+    if (n && (is_ivar_list_name(n) || is_ivar_remove_name(n) || sp_streq(n, "instance_variable_get") ||
+              sp_streq(n, "instance_variable_set") || sp_streq(n, "instance_variable_defined?")))
+      c->bivar_table = 1;
+  }
 }
 int desugar_handle_ivars(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -6779,9 +6797,9 @@ int desugar_handle_ivars(Compiler *c) {
       for (int j = 0; leaf && j < nm; j++)
         if (sp_streq(mods[j], leaf) && mkind[j] && mcount[j] == 0) h = mkind[j];
     }
-    if (h) changed |= hiv_rewrite_body(nt, id, h == 2);
+    if (h) changed |= hiv_rewrite_body(nt, id);
   }
-  if (changed) comp_grow_node_arrays(c);
+  if (changed) { handle_attrs_by_name(c); comp_grow_node_arrays(c); }
   return changed;
 }
 
@@ -8747,16 +8765,14 @@ int desugar_handle_reopen_self_recv(Compiler *c) {
    An attribute on every thread and fiber object -- activesupport's
    IsolatedExecutionState gives both an active_support_execution_state. A
    thread and a fiber are runtime handles with no ivar slots, but each has a
-   store of its own (handle_attr_store): the thread's thread-local table,
-   the fiber's storage. The registration's walk runs the declaration as the
-   reopening it means:
+   table of its own for them (sp_handle_ivar_*). The registration's walk
+   runs the declaration as the reopening it means:
      class ::Thread
-       def x = thread_variable_get(:__attr_x)
-       def x=(val) = thread_variable_set(:__attr_x, val)
+       def x = __storage_get(:@x)
+       def x=(val) = __storage_set(:@x, val)
      end
-   (a fiber's through __storage_get / __storage_set on self), keyed apart
-   from the program's own thread variables; desugar_handle_ivars reads `@x`
-   in a reopening under the same key. attr_reader / attr_writer give one
+   desugar_handle_ivars reads `@x` in a reopening under the same key, and the
+   reflection calls read it too. attr_reader / attr_writer give one
    half. The reopening goes through the host in the declaration's place,
    so the load record holds its versions there, under the declaration's
    frame and conditions. A declaration the load phase does not run where it
@@ -8784,8 +8800,8 @@ static int ha_call(NodeTable *nt, const char *m, const char *key, int with_val, 
   nt_node_set_ref(nt, cl, "arguments", args);
   return cl;
 }
-/* The class whose store declaration `call` keeps its attributes in
-   (handle_attr_store), when it is one: `Thread.attr_*` / `Fiber.attr_*`
+/* The class whose instances declaration `call` gives attributes
+   (is_handle_attr_class), when it is one: `Thread.attr_*` / `Fiber.attr_*`
    of Symbol names, no block, the receiver's name as written (a read the
    qualify passes renamed keeps it as qc_orig_name); NULL for any other
    node */
@@ -8794,7 +8810,7 @@ const char *handle_attr_decl(const NodeTable *nt, int call) {
   int recv = nm && (is_attr_reader_family(nm) || is_attr_writer_family(nm)) ? nt_ref(nt, call, "receiver") : -1;
   int read = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode;
   const char *rn = read ? nt_str(nt, recv, "name") : NULL;
-  int args = rn && handle_attr_store(rn, 0) ? nt_ref(nt, call, "arguments") : -1;
+  int args = rn && is_handle_attr_class(rn) ? nt_ref(nt, call, "arguments") : -1;
   int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
   for (int a = 0; a < an; a++) if (nt_kind(nt, av[a]) != NK_SymbolNode || !nt_str(nt, av[a], "value")) return NULL;
   return av && an > 0 ? rn : NULL;
@@ -8815,15 +8831,15 @@ static int ha_reopening(NodeTable *nt, int call, const char *rn, int rooted) {
   for (int a = 0; a < an; a++) {
     char base[256], key[300], wn[300];
     snprintf(base, sizeof base, "%s", nt_str(nt, av[a], "value"));
-    snprintf(key, sizeof key, "__attr_%s", base);
+    snprintf(key, sizeof key, "@%s", base);
     snprintf(wn, sizeof wn, "%s=", base);
     if (reader) {
-      int body = ha_call(nt, handle_attr_store(cn, 0), key, 0, line);
+      int body = ha_call(nt, handle_attr_store(0), key, 0, line);
       int d = body >= 0 ? ma_def(nt, base, 0, 0, body, line) : -1;
       if (d >= 0) xc_push(&defs, &nd, d);
     }
     if (writer) {
-      int body = ha_call(nt, handle_attr_store(cn, 1), key, 1, line);
+      int body = ha_call(nt, handle_attr_store(1), key, 1, line);
       int d = body >= 0 ? ma_def(nt, wn, 0, 1, body, line) : -1;
       if (d >= 0) xc_push(&defs, &nd, d);
     }
@@ -8868,6 +8884,7 @@ int handle_attr_form(Compiler *c, int call, int list, int j, int now, int file) 
     if (nt_is_block_kind(nt_kind(nt, a))) here = 0;
   int cls = ha_reopening(nt, call, rn, here && frame >= 0);
   if (cls < 0) return -1;
+  handle_attrs_by_name(c);
   comp_grow_node_arrays(c);
   int at = j, owner = frame, top = list;
   if (!here) {

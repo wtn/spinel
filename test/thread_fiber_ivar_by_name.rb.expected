@@ -1,0 +1,23 @@
+nil
+false
+[]
+[6, "bb"]
+[6, "bb"]
+true
+[:@ctx, :@own]
+[]
+1
+"aaa"
+"aaa"
+[:@ctx]
+[]
+3
+2
+"yyy"
+[]
+["t0", "t1", "t2"]
+["t0", "t1", "t2"]
+:m
+:m
+FrozenError
+[6, "bb"]

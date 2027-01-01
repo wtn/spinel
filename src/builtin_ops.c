@@ -1982,7 +1982,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_FIBER, "__storage_get", 1, 1, BF_ANY, TY_POLY, BOPE_TEMPLATE, "sp_Fiber_attr_get($r, $e0)", BOP_K(TY_SYMBOL) },
   { TY_FIBER, "__storage_get", 0, BOP_ARGC_ANY, BF_ANY, TY_POLY,    BOPE_NONE },
   { TY_FIBER, "__storage_set", 2, 2, BF_ANY, TY_POLY, BOPE_TEMPLATE,
-    "({ sp_RbVal _t$t = $b1; SP_GC_ROOT_RBVAL(_t$t); sp_Fiber_attr_set($r, $e0, _t$t); _t$t; })", BOP_K(TY_SYMBOL) },
+    "sp_handle_attr_set(sp_box_obj($r, SP_BUILTIN_FIBER), $e0, $b1)", BOP_K(TY_SYMBOL) },
   { TY_FIBER, "__storage_set", 0, BOP_ARGC_ANY, BF_ANY, TY_POLY,    BOPE_NONE },
   /* a prepended initialize's super(**opts) (desugar_fiber_prepended_init) */
   { TY_FIBER, "__fiber_init_opts", 1, 1, BF_ANY, TY_POLY, BOPE_TEMPLATE, "(sp_Fiber_init_opts($r, $b0), sp_box_nil())" },
@@ -2072,6 +2072,12 @@ static const BuiltinOp bop_rows[] = {
   { TY_THREAD, "thread_variable_get", 0, BOP_ARGC_ANY, BF_ANY, TY_POLY, BOPE_NONE },
   { TY_THREAD, "thread_variable_set", 2, 2,            BF_ANY, TY_POLY, BOPE_THREAD_TLS },
   { TY_THREAD, "thread_variable_set", 0, BOP_ARGC_ANY, BF_ANY, TY_POLY, BOPE_NONE },
+  /* an accessor's and `@x`'s of a reopened Thread, as a Fiber's above */
+  { TY_THREAD, "__storage_get", 1, 1, BF_ANY, TY_POLY, BOPE_TEMPLATE, "sp_Thread_attr_get($r, $e0)", BOP_K(TY_SYMBOL) },
+  { TY_THREAD, "__storage_get", 0, BOP_ARGC_ANY, BF_ANY, TY_POLY, BOPE_NONE },
+  { TY_THREAD, "__storage_set", 2, 2, BF_ANY, TY_POLY, BOPE_TEMPLATE,
+    "sp_handle_attr_set(sp_box_obj($r, SP_BUILTIN_THREAD), $e0, $b1)", BOP_K(TY_SYMBOL) },
+  { TY_THREAD, "__storage_set", 0, BOP_ARGC_ANY, BF_ANY, TY_POLY, BOPE_NONE },
   { TY_THREAD, "thread_variable?",    1, 1,            BF_ANY, TY_BOOL, BOPE_THREAD_TLS },
   { TY_THREAD, "thread_variable?",    0, BOP_ARGC_ANY, BF_ANY, TY_BOOL, BOPE_NONE },
   { TY_THREAD, "keys", 0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_Thread_tls_keys($r)" },

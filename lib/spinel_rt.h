@@ -10040,6 +10040,15 @@ static SP_O0_INLINE const void *sp_bivar_key(sp_RbVal o) { o = sp_arr_res(o);
     return (const void *)(((uintptr_t)sp_sym_intern(o.v.s) << 4) | 10);
   return NULL;
 }
+/* A Thread or a Fiber: its instance variables are in a table of its own
+   (lib/sp_sched.c), which takes no lock to read, and not in the map. */
+sp_bool sp_handle_ivar_find(sp_RbVal o, sp_sym k, sp_RbVal *out);
+void sp_handle_ivar_set(sp_RbVal o, sp_sym k, sp_RbVal v);
+void sp_handle_ivar_drop(sp_RbVal o, sp_sym k);
+sp_PolyArray *sp_handle_ivar_names(sp_RbVal o);
+static inline int sp_bivar_handle(sp_RbVal o) {
+  return o.tag == SP_TAG_OBJ && o.v.p && (o.cls_id == SP_BUILTIN_THREAD || o.cls_id == SP_BUILTIN_FIBER);
+}
 int sp_bivar_marker_p(sp_sym k);
 sp_sym sp_bivar_marker_of(sp_sym k);
 static SP_O0_INLINE int sp_bivar_keyed(sp_RbVal o) { return sp_bivar_key(o) != NULL; }
@@ -10049,6 +10058,7 @@ static SP_O0_INLINE sp_RbVal sp_bivar_get(sp_RbVal o, sp_sym k) {
     sp_RbVal a = sp_box_sym(k), x = sp_ext_object_fn(o, "instance_variable_get", 1, &a, &ok);
     if (ok) return x;
   }
+  if (sp_bivar_handle(o)) { sp_RbVal x; sp_handle_ivar_find(o, k, &x); return x; }
   const void *key = sp_bivar_key(o);
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = key ? (sp_SymPolyHash *)sp_ivtbl_get(key) : NULL;
@@ -10063,6 +10073,7 @@ static SP_O0_INLINE sp_bool sp_bivar_defined(sp_RbVal o, sp_sym k) {
     sp_RbVal a = sp_box_sym(k), x = sp_ext_object_fn(o, "instance_variable_defined?", 1, &a, &ok);
     if (ok) return sp_poly_truthy(x);
   }
+  if (sp_bivar_handle(o)) { sp_RbVal x; return sp_handle_ivar_find(o, k, &x); }
   const void *key = sp_bivar_key(o);
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = key ? (sp_SymPolyHash *)sp_ivtbl_get(key) : NULL;
@@ -10076,6 +10087,7 @@ static SP_O0_INLINE sp_PolyArray *sp_bivar_list(sp_RbVal o) {
     sp_RbVal x = sp_ext_object_fn(o, "instance_variables", 0, NULL, &ok);
     if (ok) return sp_poly_as_poly_array(x);
   }
+  if (sp_bivar_handle(o)) return sp_handle_ivar_names(o);
   const void *key = sp_bivar_key(o);
   sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
   sp_ivtbl_tables_lock();
@@ -10142,6 +10154,7 @@ SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
 /* The map's part of sp_bivar_set. Marshal.load restores through it, onto an
    object which `freeze: true` may already have frozen. */
 static SP_O0_INLINE sp_RbVal sp_bivar_store(sp_RbVal o, sp_sym k, sp_RbVal v) {
+  if (sp_bivar_handle(o)) { sp_handle_ivar_set(o, k, v); return v; }
   const void *key = sp_bivar_key(o);
   if (!key)
     sp_raise_cls("NotImplementedError",
@@ -10179,6 +10192,13 @@ static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
   }
   sp_bivar_frozen_check(o);
   return sp_bivar_store(o, k, v);
+}
+/* `@k = v` of a reopened Thread or Fiber, and an accessor's write */
+SP_UNUSED static SP_O0_INLINE sp_RbVal sp_handle_attr_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  sp_ivar_frozen_check(o);
+  sp_handle_ivar_set(o, k, v);
+  return v;
 }
 /* Object#dup / #clone: the copy takes the original's ivars */
 static SP_O0_INLINE void sp_bivar_copy(sp_RbVal from, sp_RbVal to) {
@@ -10243,6 +10263,13 @@ SP_UNUSED static SP_O0_INLINE sp_RbVal sp_bivar_remove_obj(const void *obj, sp_s
    then the removed value or NameError (sp_bivar_remove_obj) */
 SP_UNUSED static SP_O0_INLINE sp_RbVal sp_bivar_remove(sp_RbVal o, sp_sym k) {
   sp_bivar_frozen_check(o);
+  if (sp_bivar_handle(o)) {
+    sp_RbVal v;
+    if (!sp_handle_ivar_find(o, k, &v)) sp_ivar_not_defined(k, o);
+    SP_GC_ROOT_RBVAL(v);
+    sp_handle_ivar_drop(o, k);
+    return v;
+  }
   return sp_bivar_remove_obj(sp_bivar_key(o), k, o);
 }
 /* Exception#exception(msg)'s copy (sp_exc_exception), through
