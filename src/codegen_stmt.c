@@ -24451,7 +24451,7 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
     /* `class << obj` on a statically-traceable instance: the inner defs were
        reattached to a synthesized singleton subclass (register_singleton_defs)
        and are emitted from the method list, so the block is compile-time. */
-    if ((exk == NK_ConstantReadNode || exk == NK_LocalVariableReadNode ||
+    if ((nt_is_const_ref_kind(exk) || exk == NK_LocalVariableReadNode ||
                  exk == NK_InstanceVariableReadNode || exk == NK_ClassVariableReadNode ||
                  exk == NK_GlobalVariableReadNode)) {
       TyKind et = repr_of(c, sexpr).as_ty;

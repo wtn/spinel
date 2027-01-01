@@ -1,0 +1,26 @@
+NoMethodError
+[:a, 1, 1, 1]
+[:a, 2, 1, 1]
+[:b, 3]
+[:t, 2]
+NoMethodError
+NoMethodError
+:u
+[:u, 4]
+[4, 5, 2]
+NoMethodError
+false
+[:again, 1]
+[:s]
+[:d, :t]
+Box
+Object
+true
+[:again, 1]
+[:b, 3]
+NoMethodError
+9
+4
+5
+NameError
+false
