@@ -934,6 +934,29 @@ static sp_RbVal fx_re_aref(const char *s, int argc, sp_RbVal *argv) {
   return sp_poly_md_group(m, argc == 2 ? argv[1] : sp_box_int(0));
 }
 
+/* split with a Regexp and a block: $~ is the match that ended the field in
+   the block, and nil after the last one. */
+static int fx_re_split_each(sp_RbVal r, mrb_regexp_pattern *pat, sp_int limit, const FxBlock *blk, sp_RbVal *out) {
+  SP_GC_ROOT_RBVAL(r);
+  const char *s = fx_re_subject(r, "split");
+  SP_GC_ROOT_STR(s);
+  const size_t len = sp_str_byte_len(s);
+  sp_IntArray *marks = sp_IntArray_new();
+  SP_GC_ROOT(marks);
+  sp_RbVal parts = fx_box_poly_arr(sp_box_nullable_obj((void *)sp_re_split_marked(pat, s, limit, marks),
+                                                       SP_BUILTIN_STR_ARRAY));
+  SP_GC_ROOT_RBVAL(parts);
+  for (sp_int i = 0; i < sp_poly_length(parts); i++) {
+    sp_re_split_turn(pat, s, marks, i);
+    fx_y1(blk, sp_poly_arr_get(parts, i));
+    FX_STOP();
+    if (sp_str_byte_len(sp_poly_recv_s(r, "split")) != len) sp_raise_cls("RuntimeError", "string modified");
+  }
+  sp_re_split_end(pat, s, marks);
+  *out = r;
+  return 1;
+}
+
 /* The methods of a String with a Regexp, a block or a Hash. */
 static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                           sp_RbVal *out) {
@@ -953,6 +976,8 @@ static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (argc < 1 || !fx_is_regexp(argv[0])) return 0;
   mrb_regexp_pattern *pat = (mrb_regexp_pattern *)argv[0].v.p;
   if (FX_IS("scan") && argc == 1 && blk) return fx_re_scan_each(r, argv[0], blk, out);
+  if (blk && FX_IS("split") && (argc == 1 || (argc == 2 && argv[1].tag == SP_TAG_INT)) && !fx_re_in_callers())
+    return fx_re_split_each(r, pat, argc == 2 ? argv[1].v.i : 0, blk, out);
   if (blk) return 0;
   const char *s = fx_re_subject(r, name);
   SP_GC_ROOT_STR(s);
@@ -1097,8 +1122,17 @@ static int fx_re_md_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 
 /* ---- Enumerable ---- */
 
+/* Whether the Regexp re matches v, a String, a Symbol or an object with
+   to_str; $~ stays as it is. */
+static int fx_re_grep_test(sp_RbVal re, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(re);
+  if (v.tag != SP_TAG_SYM) v = fx_try_convert_by(v, "to_str", "String", fx_is_string);
+  return v.tag != SP_TAG_NIL && sp_poly_match_p(re, v);
+}
+
 /* grep and grep_v: the elements that pattern === takes, or does not take.
-   A block maps them. */
+   A block maps them. With no block, a Regexp leaves $~ as it is, as in
+   CRuby. */
 static int fx_re_grep(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out) {
   if (!(FX_IS("grep") || FX_IS("grep_v")) || argc != 1) return 0;
@@ -1107,13 +1141,14 @@ static int fx_re_grep(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, co
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
   int keep = name[4] == 0;
+  int quiet = !blk && fx_is_regexp(argv[0]) && !fx_find_hook(argv[0], "===");
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   sp_RbVal v = sp_box_nil(), w = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   SP_GC_ROOT_RBVAL(w);
   while (fx_seq_next(&s, &v)) {
-    if (sp_poly_truthy(fx_send(argv[0], "===", 1, &v)) != keep) continue;
+    if ((quiet ? fx_re_grep_test(argv[0], v) : sp_poly_truthy(fx_send(argv[0], "===", 1, &v))) != keep) continue;
     w = blk ? fx_y1(blk, v) : v;
     FX_STOP();
     sp_PolyArray_push(a, w);
