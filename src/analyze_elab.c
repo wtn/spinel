@@ -4082,6 +4082,8 @@ static int lr_path_names_none(Compiler *c, int node, int *scope) {
   if (!nm) return 0;
   LoadPoint p = elab_point_of(c, lr_anchor(c, node));
   if (lr_const_in(c, pc, nm, p, 1, 0, &d, 0, LR_KEY_CONST) != ELAB_NO) return 0;
+  /* (the load's end is before a file that only a method, an at_exit or a proc loads: ask at the read too) */
+  if (p.region > 0 && lr_const_in(c, pc, nm, p, 0, 0, &d, 0, LR_KEY_CONST) != ELAB_NO) return 0;
   /* a class's ancestors go on past Object to the modules Object includes
      (Kernel, a top-level include), whose constants a scoped read finds:
      settled only where Object's whole lookup, Kernel's among it, lacks
