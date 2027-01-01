@@ -17911,7 +17911,9 @@ void emit_setter_vis_precheck(Compiler *c, int id, int tv, TyKind at, int at_h, 
 }
 /* (stage: statements that list the call's evaluated arguments for NoMethodError#args, run only where a raise is,
    once the receiver is staged: the staged slot holds a temporary while they allocate) */
+static int g_boxed_op_open_id = -1;   /* (the operator call being emitted past its visibility check) */
 void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf *b) {
+  if (id == g_boxed_op_open_id) return;
   const NodeTable *nt = c->nt;
   int vrecv = nt_ref(nt, id, "receiver");
   int stamped = nt_vis_enforce(nt, id);
@@ -24118,6 +24120,45 @@ static int emit_boxed_word_refusal(Compiler *c, int id, Buf *b) {
   free(val.p);
   return 1;
 }
+/* An operator on a boxed receiver, which the runtime's own entry answers with no dispatch: the check the dispatch
+   makes of a private or protected method (emit_poly_vis_precheck) runs once the operands have, ahead of the call. */
+static int emit_boxed_op_refusal(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  if (id == g_boxed_op_open_id || recv < 0 || g_arm.builtin_arm || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = view_swap_name(c, id);
+  const int *argv = call_args(nt, id, &argc);
+  if (!name || !is_binary_operator(name) || isalpha((unsigned char)name[0]) || argc != 1 || comp_safe_nav(c, id) ||
+      nt_kind(nt, recv) == NK_SelfNode || repr_as_ty(c, recv) != TY_POLY || !vis_name_may_refuse(c, name) ||
+      nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
+      (ty_is_nil_void_or_unknown(repr_as_ty(c, argv[0])) && nt_kind(nt, argv[0]) != NK_NilNode)) return 0;
+  /* (asked before the operands are emitted: most names have no class that refuses) */
+  Buf pre = {0}, vc = {0}, vs = {0}, val = {0};
+  int tmp0 = g_tmp;
+  emit_poly_vis_precheck(c, id, ++g_tmp, VIS_STAGE_HERE, &vc);
+  g_tmp = tmp0;
+  if (!vc.len) { free(vc.p); return 0; }
+  vc.len = 0;
+  ViewMark vm = view_mark();
+  CgPre pp = cg_pre_enter(&pre, 0);
+  int t = hold_and_bind_pre(c, recv, 1);
+  if (nt_kind(nt, argv[0]) != NK_NilNode) hold_and_bind_pre(c, argv[0], 1);
+  emit_poly_vis_precheck(c, id, t, VIS_STAGE_HERE, &vc);
+  int ta = ++g_tmp;
+  buf_printf(&vs, "sp_RbVal _t%d = ", ta);
+  emit_boxed(c, argv[0], &vs);
+  buf_printf(&vs, "; (void)sp_stage_args_msg(NULL, 1, &_t%d); ", ta);
+  emit_vis_staged(&vc, vs.p, &pre);
+  int sv = g_boxed_op_open_id;
+  g_boxed_op_open_id = id;
+  emit_call(c, id, &val);
+  g_boxed_op_open_id = sv;
+  cg_pre_leave(pp);
+  view_unwind(vm);
+  buf_printf(b, "({ %s %s; })", pre.p ? pre.p : "", val.p ? val.p : "0");
+  free(pre.p); free(vc.p); free(vs.p); free(val.p);
+  return 1;
+}
 /* A receiver chain of calls (`a << 1 << 2 ...`, `x + 1 + 2 ...`,
    `o.f.f ...`) is emitted link by link, each link's emission recursing into
    its receiver's through about eleven C frames, 4 KiB a link: 2000 links
@@ -24770,6 +24811,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_text_eval_hole(c, id, b)) return;
   if (emit_root_word_refusal(c, id, b)) return;
   if (emit_boxed_word_refusal(c, id, b)) return;
+  if (emit_boxed_op_refusal(c, id, b)) return;
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {
       Repr r = repr_of(c, id);
