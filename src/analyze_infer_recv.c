@@ -1295,6 +1295,20 @@ static TyKind splice_value_type(Compiler *c, int v) {
   return t;
 }
 
+/* The element kind a store on an Array literal puts into it: argument a's own, a splat's elements'
+   (TY_POLY for those of a boxed value), TY_UNKNOWN for no evidence */
+static TyKind literal_store_elem(Compiler *c, int a) {
+  if (nt_kind(c->nt, a) != NK_SplatNode) return infer_type(c, a);
+  TyKind t = infer_type(c, nt_ref(c->nt, a, "expression"));
+  return t == TY_UNKNOWN || t == TY_NIL ? TY_UNKNOWN : ty_is_prim_array(t) ? ty_array_elem(t) : TY_POLY;
+}
+/* ...and the elements of an Array given to concat or replace; an object's #to_ary is asked elsewhere */
+static TyKind literal_cat_elem(Compiler *c, int a) {
+  if (nt_kind(c->nt, a) == NK_SplatNode) return TY_UNKNOWN;
+  TyKind t = infer_type(c, a);
+  return ty_is_prim_array(t) ? ty_array_elem(t) : t == TY_POLY || t == TY_POLY_ARRAY ? TY_POLY : TY_UNKNOWN;
+}
+
 int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   const NodeTable *nt = c->nt;
   const char *name = view_swap_name(c, id);
@@ -1322,14 +1336,14 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        guard an argument's kind (an index, a count, slice!'s Range) */
     {
       const BuiltinOp *op = array_call_row(c, id, name, argc, argv, block >= 0);
-      /* insert, unshift, prepend and fill on a literal given a value its typed
-         slots cannot hold: the literal is built as the general Array */
-      if ((is_prepend_alias(name) || sp_streq(name, "insert") || sp_streq(name, "fill")) && argc && block < 0 &&
-          nt_kind(nt, recv) == NK_ArrayNode && recv < c->node_cap && c->arr_want && ty_is_prim_array(rt) &&
-          !nt_argv_has_splat(nt, argv, argc)) {
-        int from = sp_streq(name, "insert") ? 1 : 0, to = sp_streq(name, "fill") ? 1 : argc;
+      /* insert, unshift, prepend, fill, concat and replace on a literal given a value its
+         typed slots cannot hold: the literal is built as the general Array */
+      int cat = is_concat_name(name) || sp_streq(name, "replace");
+      if ((cat || is_prepend_alias(name) || sp_streq(name, "insert") || sp_streq(name, "fill")) && argc && block < 0 &&
+          nt_kind(nt, recv) == NK_ArrayNode && recv < c->node_cap && c->arr_want && ty_is_prim_array(rt)) {
+        int from = sp_streq(name, "insert") && nt_kind(nt, argv[0]) != NK_SplatNode, to = sp_streq(name, "fill") ? 1 : argc;
         for (int i = from; i < to; i++) {
-          TyKind at = infer_type(c, argv[i]);
+          TyKind at = cat ? literal_cat_elem(c, argv[i]) : literal_store_elem(c, argv[i]);
           if (at == TY_UNKNOWN || (at == TY_NIL && rt != TY_STR_ARRAY) || at == ty_array_elem(rt)) continue;
           if (!an_read_only_inference()) comp_set_arr_want(c, recv, TY_POLY_ARRAY);
           *out = TY_POLY_ARRAY;
