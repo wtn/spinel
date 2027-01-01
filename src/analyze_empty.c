@@ -9,12 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int is_empty_hash_literal(const NodeTable *nt, int id, int cap) {
-  if (id < 0 || id >= cap || !nt_is_hash_kind(nt_kind(nt, id))) return 0;
-  int en = 0; nt_arr(nt, id, "elements", &en);
-  return en == 0;
-}
-
 static int is_empty_plain_hash(const NodeTable *nt, int id, int cap) {
   if (id < 0 || id >= cap || nt_kind(nt, id) != NK_HashNode) return 0;
   int en = 0; nt_arr(nt, id, "elements", &en);
