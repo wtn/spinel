@@ -485,10 +485,17 @@ static int fx_str_strip_sets(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   return 1;
 }
 
+static int fx_fs_set;   /* the program assigned $; (fx_gvar_set) */
 static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) return blk ? 0 : fx_string_class(r, name, argc, argv, out);
   if (!fx_is_string(r)) return 0;
+  /* split with no separator, or nil, splits at $; */
+  if (SP_UNLIKELY(fx_fs_set) && FX_IS("split") && argc < 3 && (!argc || argv[0].tag == SP_TAG_NIL)) {
+    sp_RbVal args[2] = { fx_gvar_get("$;"), argc == 2 ? argv[1] : sp_box_nil() };
+    SP_GC_ROOT_RBVAL(args[0]);
+    if (args[0].tag != SP_TAG_NIL) { *out = fx_send_b(r, name, argc ? argc : 1, args, blk); return 1; }
+  }
   if ((FX_IS("index") || FX_IS("rindex") || FX_IS("byteindex") || FX_IS("byterindex")) && (argc < 1 || argc > 2))
     fx_arity_error(argc, 1, 1, 0);
   if (fx_str_unicode_normalize(r, name, argc, argv, out)) return 1;
@@ -548,7 +555,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     return 1;
   }
   /* each_line(sep, chomp:) with no block: an Enumerator over the lines */
-  if (FX_IS("each_line") && argc >= 1 && argc <= 2) {
+  if (FX_IS("each_line") && (argc >= 1 || sp_rs_set) && argc <= 2) {
     int chomp = 0, n = argc;
     if (fx_is_hash(argv[n - 1]) && argv[n - 1].v.p == L.kwhash) {
       sp_RbVal k = sp_box_sym(sp_sym_intern("chomp"));
@@ -575,7 +582,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       if (i == argc - 1 && n < argc) x = sp_str_from_bytes(x + 1, sp_str_byte_len(x) - 2);   /* the braces off a keyword Hash */
       m = sp_sprintf("%s%s%s", m, i ? ", " : "", x);
     }
-    m = sp_sprintf("each_line(%s)", m);
+    m = argc ? sp_sprintf("each_line(%s)", m) : SPL("each_line");
     sp_Enumerator *e = sp_Enumerator_new_from(sp_box_str_array(lines));
     SP_GC_ROOT(e);
     sp_enum_with_src(e, r, m);

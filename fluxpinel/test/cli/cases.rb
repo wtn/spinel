@@ -43,6 +43,7 @@ CLI_CASES = [
   { args: ["-W0", "-e", "p $VERBOSE"] },
   { args: ["-W1", "-e", "p $VERBOSE"] },
   { args: ["-W", "-e", "p $VERBOSE"] },
+  *%w[-0 -00 -0777 -072 -012 -0w].map { |o| { args: [o, "-e", "p $/, $stdin.gets, $stdin.readlines"], stdin: "a:b\0c\n\n\nd" } },
   { args: ["-w", "-e", "p $VERBOSE"] },
   { args: ["-we", "p $VERBOSE"] },
   # the categories of warnings: -W:category, and what -w and -W set; a later option wins

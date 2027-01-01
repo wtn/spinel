@@ -1618,7 +1618,8 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (!blk && argc == 0 && fx_is_array(recv) && !strcmp(name, "to_a")) { *out = recv; return 1; }
   /* Array#join: to_s of each element, and a nested Array joined in turn */
   if (!blk && argc <= 1 && fx_is_array(recv) && !strcmp(name, "join")) {
-    const char *sep = argc && argv[0].tag != SP_TAG_NIL ? sp_poly_arg_str_chk(argv[0]) : "";
+    sp_RbVal by = argc && argv[0].tag != SP_TAG_NIL ? argv[0] : fx_gvar_get("$,");
+    const char *sep = by.tag != SP_TAG_NIL ? sp_poly_arg_str_chk(by) : "";
     SP_GC_ROOT_STR(sep);
     *out = sp_box_str_new(sp_poly_join(recv, sep));
     return 1;
@@ -2754,7 +2755,17 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
     return 1;
   }
   if (!strcmp(name, "print")) {
-    for (int i = 0; i < argc; i++) FX_UNLOCKED(sp_poly_print(argv[i]));
+    /* $, between the arguments and $\ after them; no argument is $_ */
+    sp_RbVal sep = fx_gvar_get("$,"), end = fx_gvar_get("$\\"), last = argc ? sp_box_nil() : fx_gvar_get("$_");
+    SP_GC_ROOT_RBVAL(sep);
+    SP_GC_ROOT_RBVAL(end);
+    SP_GC_ROOT_RBVAL(last);
+    if (!argc) FX_UNLOCKED(sp_poly_print(last));
+    for (int i = 0; i < argc; i++) {
+      if (i && sep.tag != SP_TAG_NIL) FX_UNLOCKED(sp_poly_print(sep));
+      FX_UNLOCKED(sp_poly_print(argv[i]));
+    }
+    if (end.tag != SP_TAG_NIL) FX_UNLOCKED(sp_poly_print(end));
     *out = sp_box_nil();
     return 1;
   }

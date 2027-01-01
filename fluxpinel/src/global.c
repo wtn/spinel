@@ -393,6 +393,20 @@ static void fx_load_path_put(const char *dir, int at) {
   else fx_strs_insert(lp, at, dir);
 }
 
+/* The separator of a line reader whose arguments a give none is $/ (sp_io_line_args reads "\n"). */
+static void fx_line_sep(const sp_PolyArray *a, const char **sep) {
+  if (sp_rs_set && (!a->len || (a->len == 1 && fx_is_integer(a->data[0])))) *sep = sp_rs;
+}
+static void fx_line_args(sp_PolyArray *a, const char **sep, sp_int *limit, const char *who) {
+  sp_io_line_args(a, sep, limit, who);
+  fx_line_sep(a, sep);
+}
+static sp_oint fx_gets_args(sp_PolyArray *a, const char **sep) {
+  const sp_oint limit = sp_io_gets_args(a, sep);
+  fx_line_sep(a, sep);
+  return limit;
+}
+
 static sp_RbVal fx_gvar_get(const char *name) {
   name = fx_gvar_canon(name);
   sp_RbVal ts;
@@ -411,7 +425,10 @@ static sp_RbVal fx_gvar_get(const char *name) {
   if (FX_IS("$stdout")) return fx_io_box(sp_io_stdout());
   if (FX_IS("$stderr")) return fx_io_box(sp_io_stderr());
   if (FX_IS("$stdin")) return fx_io_box(sp_io_stdin());
-  if (FX_IS("$/")) return fx_new_string((const uint8_t *)"\n", 1);
+  if (FX_IS("$/")) {
+    if (!sp_rs_set && !sp_rs) sp_rs = sp_str_frozen_copy(SPL("\n"));
+    return sp_rs ? sp_box_str_new(sp_rs) : sp_box_nil();
+  }
   if (FX_IS("$?")) return sp_box_nullable_obj((void *)sp_last_process_status(), SP_BUILTIN_PROCESS_STATUS);
   if (FX_IS("$~")) return fx_re_last();
   if (FX_IS("$$")) return sp_box_int((sp_int)getpid());
@@ -452,6 +469,18 @@ static int fx_gvar_writable(sp_RbVal v) {
   return sp_poly_truthy(fx_respond_to(v, write, sp_box_bool(0)));
 }
 
+/* $;, $/, $, and $\ take nil or a String, and $; a Regexp too. */
+static sp_RbVal fx_gvar_check_sep(const char *name, const char *given, sp_RbVal v) {
+  const int fs = FX_IS("$;");
+  if (!(fs || FX_IS("$/") || FX_IS("$,") || FX_IS("$\\")) || v.tag == SP_TAG_NIL || fx_is_string(v)) return v;
+  if (fs && fx_is_regexp(v)) return v;
+  if (fs) {
+    const char *text = sp_poly_check_str(v);   /* (to_str, which $; alone calls) */
+    if (text) return sp_box_str_new(text);
+  }
+  sp_raise_cls("TypeError", sp_sprintf("value of %s must be String%s", given, fs ? " or Regexp" : ""));
+}
+
 static void fx_gvar_set(const char *name, sp_RbVal v) {
   const char *given = name;   /* the error names the variable as written */
   name = fx_gvar_canon(name);
@@ -461,6 +490,10 @@ static void fx_gvar_set(const char *name, sp_RbVal v) {
     sp_raise_cls("TypeError", sp_sprintf("%s must have write method, %s given", given,
                                          v.tag == SP_TAG_NIL ? "NilClass" : sp_poly_class_name(v)));
   if (FX_IS("$~")) { fx_re_set_last(v); return; }
+  v = fx_gvar_check_sep(name, given, v);
+  SP_GC_ROOT_RBVAL(v);
+  if (FX_IS("$/")) { sp_rs_store(v.tag == SP_TAG_NIL ? NULL : sp_poly_arg_str_chk(v)); return; }
+  if (FX_IS("$;")) fx_fs_set = 1;
   if (FX_IS("$.")) { sp_last_lineno = sp_poly_arg_int_chk(v); return; }
   fx_gvar_put(sp_sym_intern(name), v);
 }
@@ -1216,7 +1249,16 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
     return 1;
   }
   if (FX_IS("print")) {
-    for (int i = 0; i < argc; i++) FX_UNLOCKED(sp_File_write_poly(io, argv[i]));
+    sp_RbVal sep = fx_gvar_get("$,"), end = fx_gvar_get("$\\"), last = argc ? sp_box_nil() : fx_gvar_get("$_");
+    SP_GC_ROOT_RBVAL(sep);
+    SP_GC_ROOT_RBVAL(end);
+    SP_GC_ROOT_RBVAL(last);
+    if (!argc) FX_UNLOCKED(sp_File_write_poly(io, last));
+    for (int i = 0; i < argc; i++) {
+      if (i && sep.tag != SP_TAG_NIL) FX_UNLOCKED(sp_File_write_poly(io, sep));
+      FX_UNLOCKED(sp_File_write_poly(io, argv[i]));
+    }
+    if (end.tag != SP_TAG_NIL) FX_UNLOCKED(sp_File_write_poly(io, end));
     *out = sp_box_nil();
     return 1;
   }
@@ -1462,7 +1504,7 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
     for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
     const char *sep;
     if (FX_IS("gets")) {
-      sp_oint lim = sp_io_gets_args(a, &sep);
+      sp_oint lim = fx_gets_args(a, &sep);
       const char *s;
       FX_UNLOCKED_ROOT(s = sp_File_gets_limit(io, sep, lim, chomp), SP_GC_ROOT_STR(s));
       *out = s ? sp_box_str_new(s) : sp_box_nil();
@@ -1470,14 +1512,14 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
     }
     /* readline: gets, with EOFError at the end */
     if (FX_IS("readline")) {
-      sp_oint lim = sp_io_gets_args(a, &sep);
+      sp_oint lim = fx_gets_args(a, &sep);
       const char *s;
       FX_UNLOCKED_ROOT(s = sp_File_readline_limit(io, sep, lim, chomp), SP_GC_ROOT_STR(s));
       *out = sp_box_str_new(s);
       return 1;
     }
     sp_int lim;
-    sp_io_line_args(a, &sep, &lim, "readlines");
+    fx_line_args(a, &sep, &lim, "readlines");
     SP_GC_ROOT_STR(sep);
     sp_StrArray *lines = sp_StrArray_new();
     SP_GC_ROOT(lines);
@@ -1564,7 +1606,7 @@ static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     for (int i = 0; i < argc; i++) sp_PolyArray_push(rest, argv[i]);
     const char *sep;
     sp_int limit;
-    sp_io_line_args(rest, &sep, &limit, name);
+    fx_line_args(rest, &sep, &limit, name);
     SP_GC_ROOT_STR(sep);
     if (FX_IS("gets") || FX_IS("readline")) {
       const char *s = fx_argf_gets(sep, limit, chomp);
@@ -1589,7 +1631,7 @@ static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     SP_GC_ROOT(none);
     const char *sep;
     sp_int limit;
-    sp_io_line_args(none, &sep, &limit, name);
+    fx_line_args(none, &sep, &limit, name);
     SP_GC_ROOT_STR(sep);
     const char *s = NULL;
     SP_GC_ROOT_STR(s);
