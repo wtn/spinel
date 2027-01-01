@@ -631,6 +631,42 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   return 0;
 }
 
+static sp_RbVal fx_kw_value(sp_RbVal kw, const char *key) {
+  sp_bool found = 0;
+  sp_RbVal v = kw.tag == SP_TAG_NIL ? kw : sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern(key)), &found);
+  return found ? v : sp_box_nil();
+}
+
+/* The mode given as an argument or by mode:; nil for none. */
+static sp_RbVal fx_open_mode(sp_RbVal mode, sp_RbVal kw) {
+  sp_RbVal named = fx_kw_value(kw, "mode");
+  if (mode.tag != SP_TAG_NIL && named.tag != SP_TAG_NIL) sp_raise_cls("ArgumentError", "mode specified twice");
+  return mode.tag == SP_TAG_NIL ? named : mode;
+}
+
+/* The mode given to IO.new, a flag word as its letters; NULL for none. */
+static const char *fx_fd_mode_arg(sp_RbVal mode, sp_RbVal kw) {
+  mode = fx_open_mode(mode, kw);
+  if (mode.tag == SP_TAG_NIL) return NULL;
+  if (mode.tag != SP_TAG_INT) return sp_poly_arg_str_chk(mode);
+  const char *m = sp_io_fdopen_mode((int)mode.v.i);
+  return sp_str_from_bytes(m, strlen(m));
+}
+
+/* The ArgumentError of a mode and keywords that set the same thing; answers whether a keyword sets the encoding. */
+static int fx_fd_mode_check(const char *mode, const char *enc, int bin, sp_RbVal kw) {
+  const size_t letters = strcspn(mode, ":");
+  const int text = memchr(mode, 't', letters) != NULL;
+  const int kb = sp_poly_truthy(fx_kw_value(kw, "binmode")), kt = sp_poly_truthy(fx_kw_value(kw, "textmode"));
+  const int ke = fx_kw_value(kw, "encoding").tag != SP_TAG_NIL || fx_kw_value(kw, "external_encoding").tag != SP_TAG_NIL;
+  if ((kb || bin) && (kt || text)) sp_raise_cls("ArgumentError", "both textmode and binmode specified");
+  if (kb && bin) sp_raise_cls("ArgumentError", "binmode specified twice");
+  if (kt && text) sp_raise_cls("ArgumentError", "textmode specified twice");
+  if (ke && enc) sp_raise_cls("ArgumentError", "encoding specified twice");
+  return ke;
+}
+
+static const char *fx_io_mode(const char *mode, int popen, int *write, int *bin, int *plus);
 /* File.open(path[, mode[, perm]]) and File.new: mode is a String, an
    Integer of flags or nil, and the keywords mode: and perm: can give
    them. The keywords of the encoding go to the handle as set_encoding
@@ -639,7 +675,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
    this does not take. */
 static void fx_io_encoding_kw(sp_File *f, sp_RbVal kw);
 static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
-  static const char *const keys[] = { "mode", "perm", "encoding", "external_encoding", "internal_encoding",
+  static const char *const keys[] = { "mode", "perm", "flags", "encoding", "external_encoding", "internal_encoding",
                                        "binmode", "textmode", NULL };
   sp_RbVal kw = sp_box_nil();
   SP_GC_ROOT_RBVAL(kw);
@@ -647,15 +683,34 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
     kw = argv[--argc];
     if (!fx_kwargs_only(kw, keys)) return NULL;
   }
+  if (argc < 1 || argc > 3) fx_arity_error(argc, 1, 2, 0);
+  sp_RbVal mode = fx_open_mode(argc >= 2 ? argv[1] : sp_box_nil(), kw), perm = argc >= 3 ? argv[2] : sp_box_nil();
+  SP_GC_ROOT_RBVAL(mode);
+  if (perm.tag == SP_TAG_NIL) perm = fx_kw_value(kw, "perm");
+  else if (fx_kw_value(kw, "perm").tag != SP_TAG_NIL) sp_raise_cls("ArgumentError", "perm specified twice");
+  if (mode.tag != SP_TAG_NIL && !fx_is_string(mode) && !fx_is_integer(mode)) {
+    sp_RbVal word = fx_try_convert_by(mode, "to_int", "Integer", fx_is_integer);
+    if (word.tag != SP_TAG_NIL) mode = word;
+  }
+  const int word = mode.tag == SP_TAG_NIL || fx_is_integer(mode);
+  if (!word) {
+    const char *m = sp_poly_arg_str_chk(mode);
+    if (strlen(m) != sp_str_byte_len(m)) sp_raise_cls("ArgumentError", "string contains null byte");
+    mode = sp_box_str_new(sp_str_dup(m));
+  }
+  const char *letters = word ? "r" : sp_poly_arg_str_chk(mode);
+  int wr, bin, plus, flags = 0;
+  const char *enc = fx_io_mode(letters, 0, &wr, &bin, &plus);
+  fx_fd_mode_check(letters, enc, bin, kw);
+  if (fx_kw_value(kw, "flags").tag != SP_TAG_NIL) {
+    const sp_int i = sp_poly_arg_int_chk(fx_kw_value(kw, "flags"));
+    if (i < INT32_MIN || i > INT32_MAX)
+      sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", (long long)i, i < 0 ? "small" : "big"));
+    flags = (int)i;
+  }
+  bin |= sp_poly_truthy(fx_kw_value(kw, "binmode"));
   const char *path = fx_path_arg(argv[0]);
   SP_GC_ROOT_STR(path);
-  sp_RbVal mode = argc >= 2 ? argv[1] : sp_box_nil(), perm = argc >= 3 ? argv[2] : sp_box_nil();
-  if (kw.tag != SP_TAG_NIL) {
-    sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
-    sp_RbVal km = sp_box_sym(sp_sym_intern("mode")), kp = sp_box_sym(sp_sym_intern("perm"));
-    if (sp_PolyPolyHash_has_key(h, km)) mode = sp_PolyPolyHash_get(h, km);
-    if (sp_PolyPolyHash_has_key(h, kp)) perm = sp_PolyPolyHash_get(h, kp);
-  }
   sp_oint p = sp_poly_arg_perm(perm);
   /* the File has a root to the end: what follows the open allocates */
   sp_File *f = NULL;
@@ -673,6 +728,7 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
   const char *bytes = fx_path_embedded(path) ? fx_embed_bytes(path, &elen) : NULL;
   const char *m = mode.tag == SP_TAG_NIL ? "r" : sp_rbval_is_string(mode) ? sp_poly_arg_str_chk(mode) : NULL;
   int fl = !bytes ? -1 : mode.tag == SP_TAG_INT ? (int)sp_poly_to_i(mode) : m ? sp_io_mode_open_flags(m) : -1;
+  if (fl >= 0) fl |= flags;
   if (fl >= 0 && (fl & O_ACCMODE) == O_RDONLY && !(fl & (O_CREAT | O_TRUNC | O_APPEND))) {
     /* On Linux the copy is a file of the memory (memfd_create), which
        the runtime opens by its path under /proc: no file system takes a
@@ -717,15 +773,19 @@ static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
     }
     const char *copy = sp_str_dup_external(tmp);
     SP_GC_ROOT_STR(copy);
-    FX_UNLOCKED_ROOT(f = sp_File_open_val(copy, mode, p), SP_GC_ROOT(f));
+    FX_UNLOCKED_ROOT(f = sp_File_open_val_flags(copy, mode, p, sp_oint_of(flags)), SP_GC_ROOT(f));
     if (mem) close(fd);
     else unlink(tmp);
     if (f) f->path = sp_str_keep(path);
-    if (f && kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
+    if (f && bin && enc) f->bin_flag = 1;
+    else if (f && bin) sp_File_set_binmode(f);
+    if (f && !enc && kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
     return f;
   }
-  FX_UNLOCKED_ROOT(f = sp_File_open_val(path, mode, p), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
-  if (f && kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
+  FX_UNLOCKED_ROOT(f = sp_File_open_val_flags(path, mode, p, sp_oint_of(flags)), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
+  if (f && bin && enc) f->bin_flag = 1;
+  else if (f && bin) sp_File_set_binmode(f);
+  if (f && !enc && kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
   return f;
 }
 
@@ -1615,36 +1675,6 @@ static sp_RbVal fx_kernel_open(int argc, sp_RbVal *argv, const FxBlock *blk) {
   return fx_send_b(fx_class_box(fx_builtin("File")), "open", argc, argv, blk);
 }
 
-static sp_RbVal fx_kw_value(sp_RbVal kw, const char *key) {
-  sp_bool found = 0;
-  sp_RbVal v = kw.tag == SP_TAG_NIL ? kw : sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern(key)), &found);
-  return found ? v : sp_box_nil();
-}
-
-/* The mode given to IO.new, as an argument or by mode:, a flag word as its letters; NULL for none. */
-static const char *fx_fd_mode_arg(sp_RbVal mode, sp_RbVal kw) {
-  sp_RbVal named = fx_kw_value(kw, "mode");
-  if (mode.tag != SP_TAG_NIL && named.tag != SP_TAG_NIL) sp_raise_cls("ArgumentError", "mode specified twice");
-  if (mode.tag == SP_TAG_NIL) mode = named;
-  if (mode.tag == SP_TAG_NIL) return NULL;
-  if (mode.tag != SP_TAG_INT) return sp_poly_arg_str_chk(mode);
-  const char *m = sp_io_fdopen_mode((int)mode.v.i);
-  return sp_str_from_bytes(m, strlen(m));
-}
-
-/* The ArgumentError of a mode and keywords that set the same thing; answers whether a keyword sets the encoding. */
-static int fx_fd_mode_check(const char *mode, const char *enc, int bin, sp_RbVal kw) {
-  const size_t letters = strcspn(mode, ":");
-  const int text = memchr(mode, 't', letters) != NULL;
-  const int kb = sp_poly_truthy(fx_kw_value(kw, "binmode")), kt = sp_poly_truthy(fx_kw_value(kw, "textmode"));
-  const int ke = fx_kw_value(kw, "encoding").tag != SP_TAG_NIL || fx_kw_value(kw, "external_encoding").tag != SP_TAG_NIL;
-  if ((kb || bin) && (kt || text)) sp_raise_cls("ArgumentError", "both textmode and binmode specified");
-  if (kb && bin) sp_raise_cls("ArgumentError", "binmode specified twice");
-  if (kt && text) sp_raise_cls("ArgumentError", "textmode specified twice");
-  if (ke && enc) sp_raise_cls("ArgumentError", "encoding specified twice");
-  return ke;
-}
-
 /* IO.open(fd[, mode], **opts), IO.new and IO.for_fd, and those of File: an IO
    on the descriptor. The path of a File is that of path:, or nil; an IO with
    a path would be a File for the runtime, so it has none. The standard
@@ -1784,7 +1814,7 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   }
   if ((FX_IS("open") || FX_IS("new")) && argc == 0) fx_arity_error(0, 1, k->name[0] == 'I' ? 1 : 2, 0);
   if (k->name[0] == 'I') return 0;
-  if ((FX_IS("open") || FX_IS("new")) && argc >= 1 && argc <= 4) {
+  if ((FX_IS("open") || FX_IS("new")) && argc >= 1) {
     sp_File *f = fx_file_open(argc, argv);
     if (!f) return 0;
     /* File.new takes no block, as CRuby only warns about one */
