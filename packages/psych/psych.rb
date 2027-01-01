@@ -545,6 +545,7 @@ module Psych
       skip_to_content
       doc_start(@line, col)
       @tag_handles = {}
+      @plain_end = -1
       directives = false
       while byte == 37 && col == 0  # %YAML / %TAG directives
         start = @i
@@ -562,16 +563,57 @@ module Psych
         skip_space
         if eol?
           skip_to_content
-          value = (eof? || doc_marker?) ? nil : parse_block_node(-1)
+          value = (eof? || doc_marker?) ? nil : parse_root
         else
           value = parse_inline_value(-1)
+          check_after_root(-1)
         end
         return [true, finish_document(value, true)]
       end
       error("did not find expected <document start>", nil, 0, 0) if directives
       return [false, nil] if eof?
       error("did not find expected node content", "while parsing a block node") if doc_marker?
-      [true, finish_document(parse_block_node(-1), false)]
+      [true, finish_document(parse_root, false)]
+    end
+
+    def parse_root
+      first = @i
+      line = @line
+      value = parse_block_node(-1)
+      check_after_root(@line == line ? first : -1)
+      value
+    end
+
+    # The errors of what follows the document's root. libyaml reads the next
+    # token before it ends the document. A root that began at `first`, on the
+    # cursor's line, could be a key (-1: it could not), and libyaml reads on
+    # as scan_key_line does, also from a first token on a later line.
+    def check_after_root(first)
+      start = @i
+      line = @line
+      ls = @ls
+      skip_space
+      if @plain_end == start
+        # (a plain scalar takes the blank lines after it, tabs too)
+        while ws_byte?(byte)
+          eol? ? newline : @i += 1
+        end
+      end
+      if eol? || byte == 35 || slice_at(@ls, @i - @ls).strip.empty?
+        skip_to_content
+        if byte == 37 && col == 0
+          scan_token(0)
+        elsif !eof? && !doc_marker? && !((byte == 45 || byte == 63 || byte == 58) && blank_at?(1))
+          scan_key_line(@i, -1, 0, true)
+        end
+      elsif first >= 0
+        scan_key_line(first)
+      else
+        scan_token(0)
+      end
+      @i = start
+      @line = line
+      @ls = ls
     end
 
     def check_directive(text)
@@ -676,6 +718,7 @@ module Psych
         return v
       end
       text = parse_plain(parent, inline)
+      @plain_end = @i
       resolve_plain(text)
     end
 
@@ -778,8 +821,8 @@ module Psych
     # The errors of what follows a second anchor or tag. The first property,
     # at `first`, can begin an implicit key, so libyaml reads the tokens of
     # its line, up to a `:` that makes it one, or up to the first token after
-    # the line.
-    def scan_key_line(first, mapping_line = -1, mapping_col = 0)
+    # the line. With `key_ends`, that `:` ends the reading and is no error.
+    def scan_key_line(first, mapping_line = -1, mapping_col = 0, key_ends = false)
       start = @i
       line = @line
       ls = @ls
@@ -804,6 +847,7 @@ module Psych
         if byte == 32 || byte == 9
           skip_space
         elsif byte == 58 && depth == 0 && blank_at?(1)
+          break if key_ends
           if mapping_line >= 0
             error("did not find expected key", "while parsing a block mapping", mapping_line, mapping_col)
           end
@@ -1057,7 +1101,9 @@ module Psych
         return v
       end
       return parse_scalar_or_flow(parent, inline) if b == 91 || b == 123 || b == 124 || b == 62
-      tagged_scalar(tag, parse_plain(parent, inline), false)
+      text = parse_plain(parent, inline)
+      @plain_end = @i
+      tagged_scalar(tag, text, false)
     end
 
     # libyaml's tag handles: `!<x>` is x verbatim, a handle a %TAG declares
