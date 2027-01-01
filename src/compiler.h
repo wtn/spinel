@@ -4087,6 +4087,7 @@ int        comp_const_path_on_math(Compiler *c, int par_id);   /* a path's paren
 TyKind     builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, const char *nm);   /* analyze_infer.c: Float::INFINITY, Process::WNOHANG; TY_UNKNOWN for none */
 const char *bca_binds(const NodeTable *nt, int id);   /* analyze_const.c: the constant a node binds, or NULL */
 int bca_hides_binding(const NodeTable *nt, int id);   /* ...and may a call bind one the text does not show? */
+int        file_constants_index(const char *n);   /* analyze_desugar.c: the index of a name of File::Constants, -1 for another */
 const char *builtin_const_owner_at(int i);   /* analyze_infer.c: the builtins builtin_owners_of_const asks; NULL past the last */
 int        builtin_owner_named(const char *n);   /* is n one of builtin_const_owner_at's */
 int        builtin_io_const_own_name(Compiler *c, const char *rn, const char *nm);   /* builtin_io_const_own by the receiver's name */

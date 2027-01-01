@@ -16166,7 +16166,7 @@ static TyKind super_target_ret(Compiler *c, Scope *s, int mi, int id) {
    Errno): their names into owners and the constant's type into tys, at
    most max; the count. *rt: their one type, or TY_POLY where they differ. */
 static const char *const BUILTIN_CONST_OWNERS[] = { "Errno", "Float", "Math", "Regexp", "Complex", "Encoding", "File",
-                                                     "IO", "Process", "Marshal", NULL };
+                                                     "IO", "File::Constants", "Process", "Marshal", NULL };
 /* See compiler.h. */
 const char *builtin_const_owner_at(int i) {
   return i >= 0 && i < (int)(sizeof BUILTIN_CONST_OWNERS / sizeof *BUILTIN_CONST_OWNERS) ? BUILTIN_CONST_OWNERS[i] : NULL;
@@ -16245,13 +16245,21 @@ int io_const_path_kept(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name"), *rn = io_const_mixed_bit(nm) ? io_const_recv_name(c, nt_ref(c->nt, id, "parent")) : NULL;
   return rn && io_const_kept(c, rn, nm);
 }
-/* Does the literal `RECV.const_get(:NM)` read the builtin IO's or File's own SEEK_DATA, SEEK_HOLE or Separator, ahead of
-   a top-level constant of the name: its class name, NULL for another call. Not where the program writes the constant
+/* Is RECV the builtin module File::Constants, which the program does not open? */
+static int recv_is_file_constants(Compiler *c, int recv) {
+  const char *pn = const_path_builtin_name(c, recv);
+  if (!pn) pn = const_node_builtin_name(c, recv);
+  return pn && sp_streq(pn, "File::Constants") && const_node_class_index(c, recv) < 0;
+}
+/* Does the literal `RECV.const_get(:NM)` read the builtin IO's or File's own SEEK_DATA, SEEK_HOLE or Separator, or a
+   constant of File::Constants, ahead of a top-level constant of the name: its class name, NULL for another call. Not where the program writes the constant
    into the class or mixes it in ahead. */
 const char *const_get_io_const(Compiler *c, int recv, const int *argv, int argc, const char *nm) {
-  if (!io_const_mixed_bit(nm) || argc < 1 || argc > 2) return NULL;
-  const char *rn = io_const_recv_name(c, recv);
+  int fc = file_constants_index(nm) >= 0 && recv_is_file_constants(c, recv);
+  if ((!fc && !io_const_mixed_bit(nm)) || argc < 1 || argc > 2) return NULL;
+  const char *rn = fc ? "File::Constants" : io_const_recv_name(c, recv);
   NodeKind k = argc == 2 ? nt_kind(c->nt, argv[1]) : NK_TrueNode;
+  if (fc) return k == NK_TrueNode || k == NK_FalseNode || k == NK_NilNode ? rn : NULL;
   if (!rn || !(k == NK_TrueNode || k == NK_FalseNode || k == NK_NilNode)) return NULL;
   if (!builtin_io_const_own_name(c, rn, nm) && !(k == NK_TrueNode && !sp_streq(nm, "Separator"))) return NULL;
   return io_const_kept(c, rn, nm) ? rn : NULL;
@@ -16334,6 +16342,10 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
     if (sp_streq(nm, "UNICODE_VERSION")) return TY_STRING;
     if (encoding_const_name(nm) || sp_streq(nm, "UTF8")) return TY_POLY;
     return TY_UNKNOWN;
+  }
+  else if (par_nm && sp_streq(par_nm, "File::Constants")) {
+    if (file_constants_index(nm) < 0) return TY_UNKNOWN;
+    return sp_streq(nm, "NULL") ? TY_STRING : TY_INT;
   }
   else if (par_nm && is_io_class_name(par_nm) && builtin_io_par(c, par_id))
     grp = sp_streq(par_nm, "File") ? SC_FILE : SC_IO;

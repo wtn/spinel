@@ -3541,7 +3541,7 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
   }
   /* File::Constants' names (which IO includes and File inherits) and IO's
      own seek/wait/NULL constants. */
-  if (io_par) {
+  if (io_par || (par_nm && sp_streq(par_nm, "File::Constants") && file_constants_index(nm) >= 0)) {
     static const BuiltinScopedConstRow rows[] = {
       /* the open(2) flag constants, via the C macros (#2788) */
       {"RDONLY",        "((sp_int)O_RDONLY)",         SC_RAW},

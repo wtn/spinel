@@ -1,0 +1,14 @@
+true
+true
+true
+"/dev/null"
+true
+true
+true
+false
+false
+String
+uninitialized constant File::Constants::SEEK_SET
+uninitialized constant File::Constants::String
+uninitialized constant File::Constants::NOPE
+uninitialized constant Process::Status::NOPE

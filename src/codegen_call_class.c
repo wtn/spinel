@@ -1423,7 +1423,8 @@ static void emit_const_get_own_miss(Compiler *c, int recv, int arg, const char *
     buf_printf(&msg, "wrong constant name %s", qm);
   }
   else {
-    const char *rnm = nt_str(c->nt, recv, "name");
+    const char *rnm = const_path_builtin_name(c, recv);
+    if (!rnm) rnm = nt_str(c->nt, recv, "name");
     buf_printf(&msg, "uninitialized constant %s::%s", rnm ? rnm : "", qm);
   }
   buf_puts(b, "sp_raise_cls(\"NameError\", ");
@@ -2976,6 +2977,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
            as well; Object does not */
         if (rcid < 0 && rcv_nm && builtin_core_class_slot(rcv_nm) != CORE_OBJECT &&
             (is_builtin_class_name(rcv_nm) || is_builtin_module_name(rcv_nm))) qn = rcv_nm;
+        if (rcid < 0 && const_path_builtin_name(c, recv)) qn = const_path_builtin_name(c, recv);
         /* a reopened Object is a class of the program, but its constants are
            the top-level ones, named unqualified (#9468) */
         if (g_cg.arm.cget_cls >= 0)

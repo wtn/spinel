@@ -3464,7 +3464,7 @@ int desugar_socket_constants(Compiler *c) {
 
 /* `File::Constants::RDONLY` and `IO::RDONLY`: CRuby's File::Constants module, which IO includes, holds File's
    open, flock and fnmatch constants, so the read is `File::RDONLY`, which the constant arms resolve. */
-static int file_constants_index(const char *n) {
+int file_constants_index(const char *n) {
   static const char *const names[] = {
     "RDONLY", "WRONLY", "RDWR", "APPEND", "CREAT", "EXCL", "NONBLOCK", "TRUNC", "NOCTTY", "BINARY",
     "SYNC", "DSYNC", "NOFOLLOW", "SHARE_DELETE", "LOCK_SH", "LOCK_EX", "LOCK_UN", "LOCK_NB", "NULL",
