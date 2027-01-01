@@ -180,10 +180,11 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
       if (!core || ic_builtin_callbacks(s, row[i].name, core, row[i].operand, BCR_ELEM | BCR_SELF, 1) < 0)
         ic_builtin_callbacks(s, row[i].name, NULL, row[i].operand, BCR_ELEM | BCR_SELF, 1);
     }
-    /* String's += also hands its argument to the builtin, just as a
-       call of String#+ does. Other classes' + callbacks do not apply. */
-    if (row[i].operand == id && nt_is_op_write_kind(nt_kind(nt, id)) && sp_streq(row[i].name, "+"))
-      ic_builtin_callbacks(s, "+", "String", id, BCR_ARG, 1);
+    /* String's += and <<= also hand their argument to the builtin, just as
+       a call of String#+ does. Other classes' callbacks do not apply. */
+    const char *bop = nt_is_op_write_kind(nt_kind(nt, id)) ? nt_str(nt, id, "binary_operator") : NULL;
+    if (bop && sp_streq(row[i].name, bop) && (sp_streq(bop, "+") || sp_streq(bop, "<<")))
+      ic_builtin_callbacks(s, bop, "String", id, BCR_ARG, 1);
   }
   free(big);
   if (mode != IC_ROWS && ic_tests_regexp(c, id)) ic_builtin_callbacks(s, "===", "Regexp", id, BCR_ARG, 0);

@@ -23298,10 +23298,10 @@ static int emit_call_op_ivar_store(Compiler *c, int id, int rdcls, const char *r
                                    Buf *b, int indent) {
   const char *ic = iv_c(rn);
   if (ivt == TY_STRING) {
-    buf_printf(b, "%s%siv_%s = sp_strface_h_bytes(sp_str_concat(sp_strbuf_read(%s%siv_%s), ",
-               obj, acc, ic, obj, acc, ic);
-    emit_poly_unboxed(c, val, rhst, "sp_poly_to_s(", b);
-    buf_puts(b, in_switch ? ")); break; }\n" : "));\n");
+    char sref[400]; snprintf(sref, sizeof sref, "%s%siv_%s", obj, acc, ic);
+    buf_printf(b, "%s = ", sref);
+    emit_strbuf_slot_plus(c, val, sref, b);
+    buf_puts(b, in_switch ? "; break; }\n" : ";\n");
     return 1;
   }
   if (ivt == TY_POLY && cpf) {

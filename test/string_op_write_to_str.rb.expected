@@ -1,0 +1,13 @@
+"aq"
+["aq", true]
+"aqqq"
+TypeError: no implicit conversion of Plain into String
+"aq"
+{k: "aq"}
+["aq"]
+"aq"
+"aq"
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of nil into String
+NoMethodError: undefined method '+' for nil
+"ar"
