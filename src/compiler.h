@@ -2275,6 +2275,7 @@ typedef struct {
   int *lazy_hoist;
   int lazy_hoist_n;
   int has_capture_definitions;   /* captured definitions identified across installations */
+  int has_nil_names;      /* a call renamed in place keeps the name nil's own method has (`nil_name`) */
   int has_cm_builtin_alias;   /* check singleton aliases of builtin methods and record constructors */
   /* the scope + 1 whose block a yield under emit_proc_yield hands its
      arguments to (a proc form, or a method with a `&blk` it calls), or 0 */

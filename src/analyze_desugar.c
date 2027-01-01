@@ -60428,6 +60428,7 @@ int desugar_builtin_alias_calls(Compiler *c) {
       nt_node_set_str(nt, id, "alias_call_from", nm);
       nt_node_set_int(nt, id, "alias_call_cls", k);
       nt_node_set_int(nt, id, "alias_call_recv", recv);
+      if (cplan_core_method(c, id, CORE_NILCLASS, nm) >= 0) { nt_node_set_str(nt, id, "nil_name", nm); c->has_nil_names = 1; }
     }
     nt_node_set_str(nt, id, "name", sp_xstrdup(od));
     /* a receiverless one is self's (the subclass rewrite gave the bare
@@ -78828,6 +78829,30 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
         ad->ns.items[ad->ns.n++] = (NilSplitCand){ id, ms->name, 2 };
       }
     }
+    /* (and its aliases, which are no methods of their own: `alias deux two`, where another class's `deux` is one) */
+    int nsurf = 0;
+    const ElabSurface *surf = nk >= 0 ? elab_class_surface(c, nk, 0, &nsurf) : NULL;
+    for (int q = 0; q < nsurf; q++) {
+      const char *an = surf[q].alias ? surf[q].name : NULL;
+      if (!an || str_in(an, nil_split_always_names) || str_in(an, nil_split_own_names) ||
+          call_target(c, -1, nk, an, CT_METHODS, NULL) < 0) continue;
+      for (int id = an_calls_named_first(c, an); id >= 0; id = an_calls_named_next(id)) {
+        if (id >= n0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || !sp_streq(nt_str(nt, id, "name"), an)) continue;
+        int recv = nt_ref(nt, id, "receiver");
+        if (recv < 0 || nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT) || nil_split_non_object_lit(nt_kind(nt, recv))) continue;
+        SP_VEC_ENSURE(ad->ns.items, ad->ns.cap, ad->ns.n + 1, 32);
+        ad->ns.items[ad->ns.n++] = (NilSplitCand){ id, an, 2 };
+      }
+    }
+    /* (and the calls an alias of the receiver's class renamed, where nil has a method of the name written) */
+    if (c->has_nil_names) NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *nn = nt_str(nt, id, "nil_name"), *nm = nt_str(nt, id, "name");
+      if (id >= n0 || !nn || !nm || sp_streq(nn, nm) || nt_safe_nav(nt, id) || str_in(nm, nil_split_always_names) ||
+          str_in(nm, nil_split_own_names) || nil_split_prog_name(c, id, nm) || nt_ref(nt, id, "receiver") < 0 ||
+          nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT)) continue;
+      SP_VEC_ENSURE(ad->ns.items, ad->ns.cap, ad->ns.n + 1, 32);
+      ad->ns.items[ad->ns.n++] = (NilSplitCand){ id, nm, 2 };
+    }
     if (ad->ns.n > 1) qsort(ad->ns.items, (size_t)ad->ns.n, sizeof ad->ns.items[0], cmp_nil_split_cand);
     ad_nt_set(&ad->ns.stamp, nt);
   }
@@ -78849,7 +78874,14 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
       always = str_in(nm, nil_split_always_names);
       if (!always && !nilnm && !str_in(nm, nil_split_own_names)) continue;
     }
-    if (always == 2 && !nil_split_prog_name(c, id, nm)) continue;
+    if (always == 2 && !nilnm && !nil_split_prog_name(c, id, nm)) continue;
+    /* (an alias beside a NilClass method that yields an Array or Hash: the split's nil arm would be refused, as it is
+       where nil has a method of the aliased name) */
+    if (always == 2 && nt_ref(nt, id, "block") >= 0 && !(nilnm && nil_split_prog_name(c, id, nm))) {
+      const char *nn = nilnm ? nilnm : nm;
+      int nk = comp_core_class(c, CORE_NILCLASS), nm_mi = nk >= 0 ? call_target(c, id, nk, nn, CT_METHODS, NULL) : -1;
+      if (nm_mi > 0 && (nilnm || !sp_streq(c->scopes[nm_mi].name, nn)) && reopen_yields_known_container(c, &c->scopes[nm_mi])) continue;
+    }
     if (nil_split_non_object_lit(nt_kind(nt, recv))) continue;
     /* (the call defined? asks of is not run: it stays a call, whose method
        desugar_defined_method_call looks up) */
@@ -78863,11 +78895,11 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     /* (and a String's call of a method a reopening of String defines: its answer for a String, nil's for nil) */
     int sk = rt == TY_STRING ? comp_core_class(c, CORE_STRING) : -1;
     int differs = nil_split_prog_name(c, id, nm) && nil_split_builtin_differs(c, id, rt, nm, &given);
-    if (sk >= 0 && call_target(c, id, sk, nm, 0, NULL) < 0 && !differs) continue;
+    if (sk >= 0 && call_target(c, id, sk, nm, 0, NULL) < 0 && !differs && !nilnm) continue;
     /* (a Bignum is held by its pointer too, whose NULL is the nil: the call of Integer's method would take it;
        an Integer or a Float that may be nil takes the split for a NilClass method of the program's, whose
        answer need not fit the number's method's slot) */
-    int onum = (rt == TY_INT || rt == TY_FLOAT) && always == 2;
+    int onum = (rt == TY_INT || rt == TY_FLOAT) && (always == 2 || nilnm);
     if (!ty_is_object(rt) && rt != TY_BIGINT && !onum && sk < 0 && !differs) continue;
     int k = sk >= 0 ? sk : rt == TY_BIGINT || rt == TY_INT ? comp_core_class(c, CORE_INTEGER)
           : rt == TY_FLOAT ? comp_core_class(c, CORE_FLOAT) : ty_object_class(rt);
@@ -78923,6 +78955,12 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     int nilc = nt_clone_subtree(nt, id);
     int keep = nt_clone_subtree(nt, id);
     if (nilc < 0 || keep < 0) { nt_node_set_ref(nt, id, "receiver", recv); continue; }
+    /* (nil's method may hand the block a value of another kind than the class's: the arms' blocks are typed apart) */
+    int nblk = nt_ref(nt, nilc, "block");
+    if (nblk >= 0 && nt_kind(nt, nblk) == NK_BlockNode) {
+      int own = dsend_arm_block(c, nt, nblk, es);
+      if (own != nblk) { nt_node_set_ref(nt, nilc, "block", own); nt_subtree_blank(nt, nblk); }
+    }
     int wr = ast_lvar_write(nt, rn, recv);
     const char *nilnm = nt_str(nt, nilc, "nil_name");
     if (nilnm && !sp_streq(nilnm, nt_str(nt, nilc, "name")) && nil_split_prog_name(c, id, nilnm)) {

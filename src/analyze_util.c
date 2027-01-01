@@ -5647,6 +5647,12 @@ static int yvt_name_is_alias(Compiler *c, const char *cn) {
       if (c->classes[k].alias_new[i] && sp_streq(c->classes[k].alias_new[i], cn)) return 1;
   return 0;
 }
+/* The name a version that only an alias keeps was defined by, which the entry of that name calls it by; else NULL */
+static const char *yvt_kept_name(const Compiler *c, int mi) {
+  const Scope *m = &c->scopes[mi];
+  const char *dn = m->entry_yields && m->def_node >= 0 ? nt_str(c->nt, m->def_node, "name") : NULL;
+  return dn && m->name && !sp_streq(dn, m->name) ? dn : NULL;
+}
 static int yvt_may_reach(Compiler *c, int ii, int mi) {
   const YvtIndex *y = c->yvt;
   const char *mn = c->scopes[mi].name;
@@ -5655,6 +5661,8 @@ static int yvt_may_reach(Compiler *c, int ii, int mi) {
   if (sp_streq(cn, mn)) return 1;
   if (sp_streq(cn, "new") && sp_streq(mn, "initialize")) return 1;
   if (c->scopes[mi].shadow == SHADOW_PREP) return 1;
+  const char *kept = yvt_kept_name(c, mi);
+  if (kept && sp_streq(cn, kept)) return 1;
   return y->alias_name && y->alias_name[ii];
 }
 /* A method name's key in YvtIndex.sup_key: its hash, a proc-form clone's
@@ -5875,7 +5883,7 @@ void yvt_free(Compiler *c) {
   free(y);
   c->yvt = NULL;
 }
-enum { YVT_IT_NAMES = 4 };   /* the scope's name, m, m less its "#pf", and `new` */
+enum { YVT_IT_NAMES = 5 };   /* the scope's name, m, m less its "#pf", `new`, and the def's name */
 typedef struct { const YvtIndex *y; int s[YVT_IT_NAMES], tp[YVT_IT_NAMES], te[YVT_IT_NAMES]; int nn; int ai; int all; int next_all; int last; } YvtIt;
 /* Add the entries named `name`, and with `aliases` those whose alias may stand for it */
 static void yvt_it_name(YvtIt *it, const char *name, int aliases) {
@@ -5906,6 +5914,8 @@ static void yvt_it_init(Compiler *c, YvtIt *it, int mi) {
     }
   }
   if (is_initialize_name(user ? user : mn)) yvt_it_name(it, "new", 0);
+  const char *kept = yvt_kept_name(c, mi);
+  if (kept) yvt_it_name(it, kept, 0);
 }
 static int yvt_it_next(YvtIt *it) {
   const YvtIndex *y = it->y;
@@ -6509,9 +6519,11 @@ TyKind yield_value_type(Compiler *c, int mi) {
       /* (and a bound Method's wrapper, desugar_builtin_method_obj, whose
          `&__bam_b` is the block the Method's call is given: no site of its
          own types it either; and an override's that takes it as a proc may
-         be the block of a call that names the method it overrides) */
+         be the block of a call that names the method it overrides; and the
+         entry's that runs a version an alias keeps, whose own sites type it) */
       int pf_here = ft == TY_UNKNOWN && emi >= 0 &&
           (c->scopes[emi].is_proc_form || (!c->scopes[emi].yields && an_scope_overrides(c, emi)) ||
+           (c->scopes[emi].entry && yvt_kept_name(c, mi)) ||
            (c->scopes[emi].def_node >= 0 && nt_str(nt, c->scopes[emi].def_node, "bam_sym")));
       if (pf_here) pf_fwd = 1;
       if (first) {

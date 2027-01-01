@@ -24869,7 +24869,8 @@ static void pf_read_call(Compiler *c, PfName *p, const char *name, int id) {
                     : rt == TY_NIL ? "NilClass"
                     : ty_is_numeric(rt) || rt == TY_RATIONAL || rt == TY_COMPLEX ? "Numeric" : NULL;
     int rci = rcn ? comp_builtin_class_named(c, rcn) : -1;
-    if (rci >= 0 && comp_method_in_class(c, rci, name) >= 0) { p->any = 1; return; }
+    /* (by an alias of NilClass too: pf_alias_wanted) */
+    if (rci >= 0 && (comp_method_in_class(c, rci, name) >= 0 || (rt == TY_NIL && call_target(c, id, rci, name, CT_METHODS, NULL) >= 0))) { p->any = 1; return; }
     /* ...and on an instance of the program's subclass of one, which
        calls the reopening's method the same way (emit_arysub_call):
        `class Inq < Array` with Array#extract! named a function that

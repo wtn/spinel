@@ -26011,6 +26011,8 @@ static int ct_below_arms(Compiler *c, int id, const CallPlan *p, const char *nam
   int *v = *arms = (int *)sp_xmalloc((size_t)(nd + 1) * sizeof *v);
   for (int i = -1; i < nd; i++) {
     int mi = i < 0 ? p->send_fallback : call_target(c, id, ds[i], name, flags, NULL), at = n;
+    /* (an alias of its own, which is no method of the name: the method it stands for) */
+    if (mi < 0 && i >= 0 && pr_alias(c, ds[i], flags, name)) mi = call_target(c, id, ds[i], name, flags & ~CT_OWN, NULL);
     if (mi < 0) continue;
     while (at > 0 && v[at - 1] > mi) at--;
     if (at > 0 && v[at - 1] == mi) continue;

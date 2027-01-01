@@ -14818,8 +14818,10 @@ static void infer_call_alias_resolve(Compiler *c, const NodeTable *nt, int id, i
           if (!bn) { fprintf(stderr, "out of memory\n"); exit(1); }
           if (!an_pure_reads) {
             /* (nil's method keeps the name written: desugar_nilable_object_nil_methods) */
-            if (cplan_core_method(c, id, CORE_NILCLASS, name) >= 0)
+            if (cplan_core_method(c, id, CORE_NILCLASS, name) >= 0) {
               nt_node_set_str((NodeTable *)nt, id, "nil_name", name);
+              c->has_nil_names = 1;
+            }
             nt_node_set_str((NodeTable *)nt, id, "name", bn);
             nt_mark_builtin_call((NodeTable *)nt, id);
           }
@@ -14838,7 +14840,13 @@ static void infer_call_alias_resolve(Compiler *c, const NodeTable *nt, int id, i
     ElabVersion avs[2];
     if (rn && !bi && !sp_streq(rn, name) && elab_chain_versions(c, aci, 0, name, avs, 2) >= 2) rn = NULL;
     if (rn && !sp_streq(rn, name)) {
-      if (!an_pure_reads) nt_node_set_str((NodeTable *)nt, id, "name", rn);
+      if (!an_pure_reads) {
+        if (recv >= 0 && cplan_core_method(c, id, CORE_NILCLASS, name) >= 0) {   /* (nil's keeps the name written, as above) */
+          nt_node_set_str((NodeTable *)nt, id, "nil_name", name);
+          c->has_nil_names = 1;
+        }
+        nt_node_set_str((NodeTable *)nt, id, "name", rn);
+      }
       *name_io = an_pure_reads ? rn : nt_str(nt, id, "name");
       if (bi) { *bonly_io = 1; if (!an_pure_reads) nt_mark_builtin_call((NodeTable *)nt, id); }
     }
