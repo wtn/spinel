@@ -666,3 +666,219 @@ int desugar_rescue_eqq(Compiler *c) {
   free(own);
   return changed;
 }
+
+/* ---- `case x when 1` with the program's own Integer#=== ----
+ * The case lowering tests a builtin value by its kind, so a case with a
+ * condition whose class the program gives a `===` is written as the calls:
+ * `if 1 === x ... elsif`. */
+static const struct { NodeKind k; const char *cls[4]; } ce_literals[] = {
+  { NK_IntegerNode, { "Integer" } }, { NK_FloatNode, { "Float" } },
+  { NK_StringNode, { "String" } }, { NK_InterpolatedStringNode, { "String" } },
+  { NK_SymbolNode, { "Symbol" } }, { NK_InterpolatedSymbolNode, { "Symbol" } },
+  { NK_RangeNode, { "Range" } }, { NK_NilNode, { "NilClass" } },
+  { NK_TrueNode, { "TrueClass" } }, { NK_FalseNode, { "FalseClass" } },
+  { NK_RegularExpressionNode, { "Regexp" } }, { NK_InterpolatedRegularExpressionNode, { "Regexp" } },
+  { NK_LambdaNode, { "Proc" } },
+  { NK_ArrayNode, { "Array", "Enumerable", "Object", "Kernel" } },
+  { NK_HashNode, { "Hash", "Enumerable", "Object", "Kernel" } },
+  { NK_RationalNode, { "Rational", "Numeric", "Object", "Kernel" } },
+  { NK_ImaginaryNode, { "Complex", "Numeric", "Object", "Kernel" } },
+};
+enum { CE_KINDS = sizeof ce_literals / sizeof *ce_literals };
+/* `def ===`, `alias === x`, alias_method or define_method, in a class body */
+static int ce_binds_eqq(const NodeTable *nt, int s) {
+  if (nt_kind(nt, s) == NK_DefNode && nt_ref(nt, s, "receiver") >= 0) return 0;
+  if (rq_defines_eqq(nt, s)) return 1;
+  int nn = -1, ac = 0;
+  if (nt_kind(nt, s) == NK_AliasMethodNode) nn = nt_ref(nt, s, "new_name");
+  else if (nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 && sp_streq(nt_str(nt, s, "name"), "alias_method")) {
+    const int *av = nt_call_args(nt, s, &ac);
+    if (ac == 2) nn = av[0];
+  }
+  return nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode && sp_streq(nt_str(nt, nn, "value"), "===");
+}
+static int ce_row(NodeKind k) {
+  for (int i = 0; i < CE_KINDS; i++) if (ce_literals[i].k == k) return i;
+  return -1;
+}
+/* Which rows of ce_literals have a class with a `===` of the program's?
+   last[row] is the place of the last such header. */
+static int ce_reopened(const NodeTable *nt, char *hit, const int *pos, int *last) {
+  int any = 0;
+  static const NodeKind mods[] = { NK_ClassNode, NK_ModuleNode };
+  for (int m = 0; m < 2; m++)
+    NT_FOREACH_KIND(nt, mods[m], h) {
+      const char *name = rq_const_leaf(nt, nt_ref(nt, h, "constant_path"));
+      int body = class_def_body(nt, h), bn = 0;
+      const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+      int own = 0;
+      for (int i = 0; i < bn && !own; i++) own = ce_binds_eqq(nt, bb[i]);
+      for (int k = 0; own && name && k < CE_KINDS; k++)
+        for (int j = 0; j < 4 && ce_literals[k].cls[j]; j++)
+          if (sp_streq(ce_literals[k].cls[j], name)) {
+            any = hit[k] = 1;
+            if (pos[h] > last[k]) last[k] = pos[h];
+          }
+    }
+  return any;
+}
+/* Does the program only define things ahead of place `last`? */
+static int ce_quiet(const NodeTable *nt, int n, const int *pos, int last) {
+  if (n < 0 || pos[n] >= last) return 1;
+  switch (nt_kind(nt, n)) {
+    case NK_ClassNode: case NK_ModuleNode: case NK_DefNode: return 1;
+    case NK_ConstantWriteNode: return ce_row(nt_kind(nt, nt_ref(nt, n, "value"))) >= 0;
+    case NK_CallNode: {
+      const char *m = nt_str(nt, n, "name");
+      return nt_ref(nt, n, "receiver") < 0 && m && (sp_streq(m, "require") || sp_streq(m, "require_relative"));
+    }
+    case NK_ProgramNode: case NK_StatementsNode: {
+      int ch;
+      for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+        if (!ce_quiet(nt, ch, pos, last)) return 0;
+      return 1;
+    }
+    default: return 0;
+  }
+}
+
+/* May the condition's value have such a `===`? A constant is read through
+   its write; one with none is a class. */
+static int ce_cond_hit(const NodeTable *nt, int n, const char *hit, int depth) {
+  while (n >= 0 && nt_kind(nt, n) == NK_ParenthesesNode) {
+    int bn = 0, body = nt_ref(nt, n, "body");
+    const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (bn != 1) return 1;
+    n = bb[0];
+  }
+  int row = ce_row(nt_kind(nt, n));
+  if (row >= 0) return hit[row];
+  const char *cn = rq_const_leaf(nt, n);
+  if (!cn) return 1;
+  if (depth > 8) return 0;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w)
+    if (sp_streq(nt_str(nt, w, "name"), cn) && ce_cond_hit(nt, nt_ref(nt, w, "value"), hit, depth + 1)) return 1;
+  return 0;
+}
+static int ce_writes_local(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode || k == NK_LocalVariableOperatorWriteNode ||
+      k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (ce_writes_local(nt, ch)) return 1;
+  return 0;
+}
+/* `[*list].any? { |k| k === subject }` */
+static int ce_splat_any(Compiler *c, NodeTable *nt, int splat, const char *subject) {
+  char name[160];
+  snprintf(name, sizeof name, "__when_k_%s", comp_node_tag(c, splat));
+  int param = rq_at(nt, nt_new_node(nt, "RequiredParameterNode"), splat);
+  nt_node_set_str(nt, param, "name", name);
+  int params = rq_at(nt, nt_new_node(nt, "ParametersNode"), splat);
+  nt_node_set_arr(nt, params, "requireds", &param, 1);
+  int bp = rq_at(nt, nt_new_node(nt, "BlockParametersNode"), splat);
+  nt_node_set_ref(nt, bp, "parameters", params);
+  int k = rq_at(nt, ast_lvar_read(nt, name), splat), x = rq_at(nt, ast_lvar_read(nt, subject), splat);
+  nt_node_set_int(nt, k, "depth", 0);
+  nt_node_set_int(nt, x, "depth", 1);
+  int call = rq_at(nt, ast_call_args(nt, k, "===", &x, 1), splat);
+  int block = rq_at(nt, nt_new_node(nt, "BlockNode"), splat);
+  nt_node_set_ref(nt, block, "parameters", bp);
+  nt_node_set_ref(nt, block, "body", rq_at(nt, ast_stmts(nt, &call, 1), splat));
+  int any = rq_at(nt, ast_call(nt, rq_at(nt, ast_array(nt, &splat, 1), splat), "any?", -1), splat);
+  nt_node_set_ref(nt, any, "block", block);
+  return any;
+}
+int desugar_case_eqq(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char hit[CE_KINDS] = {0};
+  int n0 = nt->count, changed = 0, next_pos = 0, last[CE_KINDS];
+  for (int k = 0; k < CE_KINDS; k++) last[k] = -1;
+  int *pos = sp_xmalloc(sizeof *pos * (size_t)(n0 ? n0 : 1));
+  for (int i = 0; i < n0; i++) pos[i] = -1;
+  rq_number(nt, nt_root(nt, 0), pos, &next_pos);
+  if (!ce_reopened(nt, hit, pos, last)) { free(pos); return 0; }
+  /* (a case ahead of the reopening may run ahead of it too: it stays) */
+  char quiet[CE_KINDS] = {0};
+  for (int k = 0; k < CE_KINDS; k++) quiet[k] = hit[k] && ce_quiet(nt, nt_root(nt, 0), pos, last[k]);
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CaseNode || nt_int(nt, id, "node_bi", 0) > 0 ||
+        nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_BUILTIN) continue;
+    /* (a class reopened after the case: its `===` may not run yet) */
+    char here[CE_KINDS], later[CE_KINDS];
+    int any = 0, more = 0;
+    for (int k = 0; k < CE_KINDS; k++) {
+      any |= here[k] = hit[k] && (quiet[k] || pos[id] > last[k]);
+      more |= later[k] = hit[k] && !here[k];
+    }
+    if (!any) continue;
+    int pred = nt_ref(nt, id, "predicate"), wn = 0;
+    const int *wv0 = nt_arr(nt, id, "conditions", &wn);
+    if (pred < 0 || !wn) continue;
+    int take = 0, splat = 0, writes = 0, wait = 0;
+    for (int i = 0; i < wn; i++) {
+      int cn = 0;
+      const int *cv = nt_arr(nt, wv0[i], "conditions", &cn);
+      for (int j = 0; j < cn; j++) {
+        if (nt_kind(nt, cv[j]) == NK_SplatNode) splat = take = 1;
+        else if (ce_cond_hit(nt, cv[j], here, 0)) take = 1;
+        if (more && ce_cond_hit(nt, cv[j], later, 0)) wait = 1;
+        if (ce_writes_local(nt, cv[j])) writes = 1;
+      }
+    }
+    if (!take || wait) continue;
+    int *wv = sp_xmalloc(sizeof *wv * (size_t)wn);
+    memcpy(wv, wv0, sizeof *wv * (size_t)wn);
+    char tname[160];
+    snprintf(tname, sizeof tname, "__case_%s", comp_node_tag(c, id));
+    int held = nt_kind(nt, pred) != NK_LocalVariableReadNode || writes || splat;
+    int next = nt_ref(nt, id, "else_clause");
+    for (int i = wn - 1; i >= 0; i--) {
+      int cn = 0, test = -1;
+      const int *cv0 = nt_arr(nt, wv[i], "conditions", &cn);
+      int *cv = sp_xmalloc(sizeof *cv * (size_t)(cn ? cn : 1));
+      memcpy(cv, cv0, sizeof *cv * (size_t)cn);
+      for (int j = 0; j < cn; j++) {
+        int call;
+        if (nt_kind(nt, cv[j]) == NK_SplatNode) call = ce_splat_any(c, nt, cv[j], tname);
+        else {
+          int x = held ? rq_at(nt, ast_lvar_read(nt, tname), cv[j]) : nt_clone_subtree(nt, pred);
+          if (held) nt_node_set_int(nt, x, "depth", 0);
+          call = rq_at(nt, ast_call_args(nt, cv[j], "===", &x, 1), cv[j]);
+        }
+        if (test < 0) { test = call; continue; }
+        int o = rq_at(nt, nt_new_node(nt, "OrNode"), cv[j]);
+        nt_node_set_ref(nt, o, "left", test);
+        nt_node_set_ref(nt, o, "right", call);
+        test = o;
+      }
+      free(cv);
+      int body = nt_ref(nt, wv[i], "statements");
+      int f = i || held ? rq_at(nt, nt_new_node(nt, "IfNode"), wv[i]) : id;
+      if (f == id) {
+        nt_node_set_arr(nt, id, "conditions", NULL, 0);
+        nt_node_set_ref(nt, id, "else_clause", -1);
+        nt_node_set_type(nt, id, "IfNode");
+      }
+      nt_node_set_ref(nt, f, "predicate", test);
+      nt_node_set_ref(nt, f, "statements", body);
+      nt_node_set_ref(nt, f, "subsequent", next);
+      next = f;
+    }
+    if (held) {
+      int st[2] = { rq_at(nt, ast_lvar_write(nt, tname, pred), id), next };
+      nt_node_set_int(nt, st[0], "depth", 0);
+      nt_node_set_arr(nt, id, "conditions", NULL, 0);
+      nt_node_set_ref(nt, id, "else_clause", -1);
+      nt_node_set_ref(nt, id, "predicate", -1);
+      nt_node_set_type(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", ast_stmts(nt, st, 2));
+    }
+    free(wv);
+    changed = 1;
+  }
+  free(pos);
+  return changed;
+}
