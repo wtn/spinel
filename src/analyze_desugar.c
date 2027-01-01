@@ -73245,8 +73245,9 @@ int desugar_self_kernel_call(Compiler *c) {
     /* (a Kernel function, or a top-level def of the program: Object's private methods, which a bare call and a
        `self.` call reach alike; not a setter or an operator, whose form is its own; only the written `self.`, which the parser marks to
        ignore visibility: `(self).m` is a call on another receiver) */
-    int kfn = is_kernel_module_function(nm);
-    int top = is_identifier_method_name(nm) && nt_ignore_visibility(nt, id) && !nt_send_blind(nt, id) &&
+    int tick = is_backtick_name(nm) && nt_ignore_visibility(nt, id);
+    int kfn = is_kernel_module_function(nm) || tick;
+    int top = (is_identifier_method_name(nm) || tick) && nt_ignore_visibility(nt, id) && !nt_send_blind(nt, id) &&
               call_target(c, id, -1, nm, CT_TOP, NULL) >= 0;
     if (!kfn && !top) continue;
     int sel[64], ns = cplan_bare_selves(c, id, sel, 64), keep = 0;

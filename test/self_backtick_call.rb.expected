@@ -1,0 +1,13 @@
+"quoted:z"
+"run\n"
+"below:echo run"
+"safe\n"
+"splat\n"
+"cls\n"
+"given\n"
+"boxed\n"
+"to_str\n"
+no implicit conversion of Integer into String
+"main\n"
+"top\n"
+["block 1\n"]
