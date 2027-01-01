@@ -101,8 +101,6 @@ VALUE rb_exc_new_str(VALUE klass, VALUE message) {
     sp_exc_attach_msg(sp_cext_rbval(error).v.p, owner);
     return error;
 }
-const char *sp_poly_to_s(sp_RbVal);
-const char *sp_poly_inspect(sp_RbVal);
 /* printf's conversions, plus CRuby's "%"PRIsVALUE: an integer conversion
  * followed by \v takes a VALUE and prints its to_s, or its inspect with the
  * + flag. Each conversion is formatted on its own, so the argument list is
@@ -161,7 +159,7 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
             if (bytes && strcmp(spec + (modifier - start), PRIiPTR))
                 sp_raise_cls("ArgumentError", "unsupported VALUE format");
             VALUE value = va_arg(args, VALUE);
-            const char *text = plus ? sp_poly_inspect(sp_cext_rbval(value)) : sp_poly_to_s(sp_cext_rbval(value));
+            const char *text = sp_cext_value_text(sp_cext_rbval(value), plus);
             const char *dot = memchr(width, '.', (size_t)(modifier - width));
             long field = *width == '*' ? widths[0] : strtol(width, NULL, 10);
             long limit = !dot ? -1 : dot[1] == '*' ? widths[star - 1] : strtol(dot + 1, NULL, 10);

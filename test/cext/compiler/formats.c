@@ -28,8 +28,16 @@ static VALUE sizes(VALUE self) {
     return rb_sprintf("%" PRIuSIZE " %" PRIdSIZE " %" PRIxSIZE " %" PRIdPTRDIFF " %" PRIXPTRDIFF,
                       size, (ssize_t)-2, size, distance, size);
 }
+static VALUE to_text(VALUE self, VALUE value) { (void)self; return rb_sprintf("<%"PRIsVALUE">", value); }
+static VALUE inspected(VALUE self, VALUE value) { (void)self; return rb_sprintf("<%+"PRIsVALUE">", value); }
+static VALUE raised(VALUE self, VALUE value) { (void)self; rb_raise(rb_eArgError, "bad %"PRIsVALUE"", value); return Qnil; }
+static VALUE symbol(VALUE self, VALUE value) { (void)self; return rb_to_symbol(value); }
 void Init_formats(void) {
     VALUE mod = rb_define_module("CextFormats");
+    rb_define_module_function(mod, "to_text", to_text, 1);
+    rb_define_module_function(mod, "inspected", inspected, 1);
+    rb_define_module_function(mod, "raised", raised, 1);
+    rb_define_module_function(mod, "symbol", symbol, 1);
     rb_define_module_function(mod, "sizes", sizes, 0);
     rb_define_module_function(mod, "fail_with", fail_with, 1);
     rb_define_module_function(mod, "items", items, 1);
