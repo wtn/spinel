@@ -2787,6 +2787,9 @@ s << "\xFF".b            # CRuby and Spinel: Encoding::CompatibilityError
 "é" + "\xFF".b           # CRuby and Spinel: Encoding::CompatibilityError
 ```
 
+`split`, `partition` and `rpartition` raise it for a separator too, as a byte
+match could cut a character in two.
+
 The search and replace methods (`include?`, `index`, `start_with?`, `sub`,
 ...) return a byte result:
 
