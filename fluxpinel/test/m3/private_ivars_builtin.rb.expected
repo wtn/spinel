@@ -1,0 +1,53 @@
+4
+5
+2
+[:@w]
+#<Err: m>
+2
+[:@w]
+TypeError: no marshal_dump is defined for this object
+2
+2
+1
+2
+[:@open]
+nil
+3
+1
+[]
+[1, 2]
+[:@k]
+7
+7
+7
+[:@k]
+{}
+[]
+8
+8
+8
+[]
+"a"
+[]
+9
+9
+9
+[]
+TypeError: no marshal_dump is defined for this object
+TypeError: no marshal_dump is defined for this object
+TypeError: no marshal_dump is defined for this object
+#<struct P a=1>
+[]
+2
+2
+true
+true
+TypeError: no marshal_dump is defined for this object
+#<Shown:X @a=1>
+#<Only:X>
+2
+false
+:@r
+1
+1
+TypeError: no marshal_dump is defined for this object

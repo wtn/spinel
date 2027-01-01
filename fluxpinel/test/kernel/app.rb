@@ -60,6 +60,16 @@ module FxKernel
     end
   end
 
+  # an object with a field of the namespace of the compiler
+  class Sealed
+    attr_reader :a
+
+    def initialize(a, x) = (@a, @__sp_x = a, x)
+    def x = @__sp_x
+  end
+
+  def self.sealed(a, x) = Sealed.new(a, x)
+
   class Counter
     attr_reader :name, :n
 

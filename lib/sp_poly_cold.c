@@ -23265,10 +23265,11 @@ sp_bool sp_poly_has_key(sp_RbVal recv, sp_RbVal key) {
 }
 
 /* A computed instance_variable_set records, beside a new name, how many of the class's declared ivars were set
-   then (the name's cut), under the hidden key "@\x01name": the listings put the name after that many of them */
+   then (the name's cut), under the hidden key "@\x01name": the listings put the name after that many of them.
+   A list leaves such a key out, and the name of an ivar of the compiler's own (SP_INSP_PRIVATE_MARK) */
 int sp_bivar_marker_p(sp_sym k) {
   const char *n = sp_sym_to_s(k);
-  return n[0] == '@' && n[1] == 1;
+  return n[0] == '@' && (n[1] == 1 || n[1] == SP_INSP_PRIVATE_MARK);
 }
 static sp_sym sp_bivar_marker_sym(sp_sym k) {
   const char *s = sp_sym_to_s(k);
