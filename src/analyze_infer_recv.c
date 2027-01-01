@@ -164,21 +164,17 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          is the Integer 5 (#3837). */
       if (argc == 0) {
         int at_end = !(sp_streq(name, "begin") || sp_streq(name, "first") || sp_streq(name, "min"));
-        int rnode = nt_paren_single(nt, recv);
-        /* ...a local holding only such a literal too: `q = 0.5..3; q.end` is 3,
-           when its end is an Integer literal the stored double holds exactly */
-        if (at_end && nt_kind(nt, rnode) != NK_RangeNode) {
-          int sl = local_sole_range_shape(c, rnode);
-          int se = sl >= 0 ? nt_ref(nt, sl, "right") : -1;
-          long long v = se >= 0 && nt_kind(nt, se) == NK_IntegerNode ? nt_int(nt, se, "value", 0) : 0;
-          if (se >= 0 && nt_kind(nt, se) == NK_IntegerNode && v >= -(1LL << 53) && v <= (1LL << 53)) rnode = sl;
-        }
+        /* Use the same literal and constant reads as an_frange_may_int. */
+        int rnode = at_end ? range_lit_node(c, recv) : nt_paren_single(nt, recv);
         /* any other may hold an Integer bound only the run time knows:
            the Integer or the Float, boxed */
         if (nt_kind(nt, rnode) != NK_RangeNode && nt_ref(nt, id, "block") < 0 && an_frange_may_int(c, recv)) { *out = TY_POLY; return 1; }
         if (nt_kind(nt, rnode) == NK_RangeNode) {
           int side = nt_ref(nt, rnode, at_end ? "right" : "left");
-          if (side >= 0 && infer_type(c, side) == TY_INT) { *out = TY_INT; return 1; }
+          if (side >= 0) {
+            TyKind type = infer_type(c, side);
+            if (type == TY_INT || type == TY_POLY) { *out = type; return 1; }
+          }
         }
         *out = TY_FLOAT; return 1;
       }
@@ -1885,7 +1881,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     /* default Object#<=> (no user method): 0 or nil (#2686), an Integer that may be nil where emit_op_cmp_arm
        answers, and boxed where a subclass, a native method or a value object does. */
     if (sp_streq(name, "<=>") && argc == 1 && call_target(c, id, cid, "<=>", 0, NULL) < 0) {
-      *out = comp_ty_value_obj(c, rt) || cplan_overridden(c, cid, "<=>", 0) ||
+      *out = comp_ty_value_obj(c, rt) || (!cplan_builtin_call(c, id) && cplan_overridden(c, cid, "<=>", 0)) ||
              comp_native_method_find(c, cid, "<=>", 1, 0) >= 0 ? TY_POLY : TY_INT;
       return 1;
     }
@@ -1973,13 +1969,14 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          value is the argument as written, whatever the body returns (codegen
          passes the argument through a temp that is the expression's value).
          An argument not yet typed leaves the call to the method rule below,
-         which the next round revisits. */
+         which the next round revisits; an empty literal leaves it untyped
+         (an_setter_empty_open). */
       int smi = argc == 1 && call_is_setter_assign(c->nt, id)
                 ? call_target(c, id, cid, name, 0, NULL) : -1;
       if (smi >= 0) {
         TyKind rhsk = infer_type(c, argv[0]);
         /* (String handle slot stays TY_STRING) */
-        if (rhsk != TY_UNKNOWN) {
+        if (rhsk != TY_UNKNOWN || an_setter_empty_open(c, id, smi)) {
           an_user_call_record(c, id, smi, UC_INST, cid);
           *out = rhsk; return 1;
         }

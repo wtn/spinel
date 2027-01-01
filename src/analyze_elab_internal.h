@@ -171,6 +171,7 @@ struct LoadRecord {
   unsigned char hold_dirty;  /* 1 when nodes changed/extended while held, forcing refresh after outermost release */
   unsigned long placed;      /* the nodes the registration's walk and its lookups have placed (elab_ref_memo_state) */
   /* the histories (elab_program) */
+  struct { unsigned ver; unsigned long edits; int count, answer; } freeze_scan;   /* elab_may_freeze_class: 0 unknown, 1 no, 2 yes */
   int recorded;
   int frontier;              /* the statements recorded so far, in seq order: while the walk records, a query at p is complete for p.seq <= frontier (lr_ready) */
   struct ElabRec *rec;       /* the record's state while elab_program makes it */
@@ -676,6 +677,7 @@ int lr_object_table(Compiler *c, int cls);
 int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, int depth);
 int lr_word_gated(Compiler *c, const LrDef *d);
 int lr_ready(Compiler *c, LoadPoint p);
+int lr_jumps(const NodeTable *nt, int node);   /* may node leave the body it is in early (a return, a break, a throw)? */
 int lr_may_not_have_run(Compiler *c, const LrDef *v, LoadPoint p);
 void lr_run_points(Compiler *c);
 int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every);

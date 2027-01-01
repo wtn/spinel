@@ -19,6 +19,7 @@
 #include "repr.h"
 #include "order_plan.h"
 #include "view_state.h"
+#include "param_layout.h"
 #include "../lib/sp_sym_names.h"
 
 #include <stdio.h>
@@ -132,8 +133,9 @@ const char *raise_fn(const char *fn);
    code to run and always splices. (The super splice still declines past it,
    to a parent function no yielding method has: a known gap.) */
 #define MAX_RENAME 128
-/* The most parameters a call binds in order at the call site (emit_args_filled_argv's ordered path); a Method call
-   to a method with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
+/* Usual limit for ordered binding at the call site. A dispatch arm handing
+   off __callee__ must bind its defaults even past this limit. A Method call
+   with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
 #define ORDERED_BIND_MAX 64
 typedef struct {
   Buf *from;
@@ -225,6 +227,7 @@ void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b);
 int strbuf_io_outbuf(Compiler *c, int id);
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
 const char *io_readpartial_entry(const char *name);
+const char *io_readpartial_buf_entry(const char *name, int into);
 int emit_strbuf_io_read(Compiler *c, int id, Buf *b);
 void emit_str_concat_handle(Compiler *c, const char *sref, int argc, const int *argv, Buf *b, int indent);
 int sb_block_hoists(Compiler *c, int id);
@@ -540,7 +543,6 @@ typedef struct {
 } CgKwCall;
 typedef struct {
   int ie_poly_node;
-  int setter_value_inner;
   int cls_value_recv;
   int sn_proc_node;
   int sn_skip;
@@ -931,6 +933,7 @@ void emit_state_release(Compiler *c, EmitUnitState *s, int rollback);
    cannot reach the caller's block. */
 void refuse_yield_lost_block(Compiler *c, int id);
 void emit_yield_no_block_key(Compiler *c, int id, Buf *b);
+void emit_no_block_raise(int exec, Buf *b);
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */
 const char *conv_hook_owner(const char *cls, const char *hook);   /* the reopened class whose hook a builtin CLS's value answers, or NULL */
 /* Entering the body of a proc made from a literal block of scope `bs`, with
@@ -1029,11 +1032,15 @@ int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj
    type with no boxed form, a nil where `may_nil` says the subject may be
    nil). (codegen.c) */
 int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil);
-/* Does the `<=>` method mi call == or != in its body? Comparable#== by such a
-   `<=>` runs under the recursion guard (sp_cmp_eq_outer), as CRuby's cmp_equal
-   does; one that does not compares unguarded. */
-int cmp_body_asks_eq(Compiler *c, int mi);
-int class_obj_cmp_arm_known(int k);
+/* The C test that the answer of a `<=>` reads as 0, as Comparable#== takes it (CRuby's rb_cmpint): `call`, run once, answers
+   a value of type t (oint: with its nil beside it, sp_oint or sp_ofloat). nil is no 0; a NaN, which is neither above 0
+   nor below it, is one; and an answer that is no number is asked its own `> 0` and `< 0`. */
+void emit_cmp_answer_is_zero(Compiler *c, TyKind t, int oint, const char *call, Buf *b);
+/* Does the `<=>` of class k, or with `below` of a class below it too, ask ==
+   again (ic_method_asks_eq)? Comparable#== by such a `<=>` runs under the
+   recursion guard (sp_cmp_eq_outer), as CRuby's cmp_equal does; one that does
+   not compares unguarded. Answered per class by prepare_obj_cmp_dispatch. */
+int class_cmp_asks_eq(Compiler *c, int k, int below);
 int user_binop_arm_takes(Compiler *c, int k, const char *op, TyKind at, int may_nil);   /* sp_user_binop_dispatch's arm for k's op takes an argument of type at */
 /* May the class value row hold a class with its own self.=== (class_own_cmethod_eqq)? A constant holds its one class. */
 int class_value_may_own_eqq(Compiler *c, int row);
@@ -1255,6 +1262,7 @@ typedef struct {
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
   int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
+  int cmp_asks_eq;    /* some class's `<=>` asks == again (class_cmp_asks_eq): the guarded comparison's body is emitted */
   int has_user_coerce, has_user_to_io, has_user_write, has_native_write, has_user_init_copy, has_user_succ, has_user_infinite, has_user_floor, has_cycle_size;
   int prim_eq_open;   /* the primitives and Range whose == the program reopens, SP_OPEN_EQ_* bits (lib/sp_open_eq.h): containers compare boxed */
   int has_dyn_syms, obj_range_used, iter_collect_emitted, iter_collect_max_emitted, obj_deconstruct_pm_proto;
@@ -1628,6 +1636,7 @@ void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r);
 void emit_chown_id(Compiler *c, int node, Buf *b);
 int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b);   /* `*x` into the PolyArray _t<t> */
 void emit_splat_args(Compiler *c, int t, int first, int argc, const int *argv, Buf *b);
+int arg_may_be_no_keywords(Compiler *c, int arg);   /* codegen_call_kernel.c: `**h`, which passes no argument where h is empty */
 void emit_recv_rooted(Compiler *c, int recv, int t, TyKind type, Buf *b);
 int  push_recv_in_slot(Compiler *c, int recv, int argc, const int *argv, TyKind art);
 void emit_rat_coerce(Compiler *c, int node, Buf *b);
@@ -1906,6 +1915,9 @@ void emit_ivar_orw(Compiler *c, int id, int value_form, Buf *b);
 void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
+int emit_setter_empty_at(Compiler *c, int id, Scope *m, const char *tmp, Buf *b);
+int setter_arg_rereads(Compiler *c, int arg);
+int call_recv_path_root_call(Compiler *c, int id);
 void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
    -DSP_RBS_CHECK) before it narrows into a seeded slot. */
@@ -2155,6 +2167,7 @@ void ucall_refused(int id);
 int inline_splice_depth(void);
 /* the call whose body emit_inline_call_x splices innermost, or -1 */
 int inline_splice_call(void);
+int inline_splice_call_for(int mi);   /* the call splicing this lexical method, or -1 */
 int inline_splice_call_past_dtb(Compiler *c);   /* the innermost spliced call that is no `__dtb ` helper's */
 void inline_splice_depth_reset(int d);
 /* Refusal/diagnostic state and helpers live in Layer 1 (sp_diag.h). */
@@ -2574,6 +2587,8 @@ const char *mc_reopen_cls(Compiler *c, int class_id, const char *mname);
 const char *mc_top(Compiler *c, const char *name);
 /* A method's C function, spelled from the method (codegen_util.c) */
 const char *mc_method(Compiler *c, const Scope *s);
+int sg_repl_bit(Compiler *c, const char *name);   /* the bit of _sp_sgrepl for the accessor name, or -1 */
+int sg_held_scope(Compiler *c, int si);           /* does scope si have a second entry for a Method taken of it? */
 int mc_version_unkept(const Scope *s);
 /* The next of the eight names mc_method's answers live in, set to the
    formatted text: valid for the next seven spellings */
@@ -2967,16 +2982,6 @@ void emit_kw_splat_conv_check(Compiler *c, TyKind t, const char *val);
    stands, the temp then holding what binds: nil, a Hash, or the Hash a user
    object's #to_hash answered; anything else raises the TypeError. */
 void emit_kw_splat_conv_temp(Compiler *c, const char *tmp);
-/* Can method_missing handle a boxed object with no #to_hash? */
-int kw_splat_user_may_convert(Compiler *c);
-/* A `**` operand of a kind that is no Hash but can still be nil at run time
-   -- a nilable Integer or Float slot's nil, a pointer-backed kind's
-   NULL -- or that is true or false, which CRuby's TypeError names by value:
-   its conversion is checked on the boxed value, as a boxed one is. */
-int kw_splat_checked_boxed(Compiler *c, int node);
-/* A `**` operand that raises its TypeError whatever it holds: true or
-   false, or a kind that is no Hash and cannot be nil. */
-int kw_splat_raises(Compiler *c, int node);
 /* The same conversion inline, as a statement of an enclosing `({ ... })`:
    evaluates the `**` operand `node` into `b` and checks it there, for a
    site that evaluates its arguments in its own order. */
@@ -3299,6 +3304,11 @@ int view_push_iteration(Compiler *c, int block, TyKind kind, int pair);
    ArmCtx, g_arm, BoxedTemps, OperandResult, and view_* stack operations are
    declared in view_state.h. */
 void codegen_view_init(void);
+int zip_recv_is_array(Compiler *c, int recv);
+typedef struct { int recv, flag; } ZipBoxed;
+ZipBoxed zip_recv_boxed(ZipBoxed next);
+const char *zip_recv_array_cond(Compiler *c, int recv, char *buf, size_t cap);
+const char *zip_arg_fn(const char *cond, const char *row, const char *plain, char *buf, size_t cap);
 void emit_str_transform(Compiler *c, int id, const char *bang, StrTransform *t, int boxed, Buf *b);
 void emit_str_bang_transform(Compiler *c, int id, const char *bang, StrTransform *t, int mark, Buf *pre, int indent, Buf *b);
 void emit_as_equality(Compiler *c, int id, int condition, Buf *b);
@@ -3329,8 +3339,6 @@ void emit_ext_param_back(unsigned long long back, const char *const *slots, cons
 void emit_ext_sub_asked(Compiler *c, int recv, const char *name, int ahead, Buf *b);
 int stmt_may_rebind_local(Compiler *c, int stmt, int read, const char *name);
 int bind_poly_arg_temp(Compiler *c, int v, TyKind held, int tn);
-/* A call with keywords, one splat and only plain keywords reads the splat after the positionals that follow it. */
-int call_reads_splat_late(Compiler *c, const int *argv, int argc, int kwh);
 /* The runtime's copy of an Array splat operand of type at, NULL where there is none; and hold that copy of the
    Array operand x ran into, binding x to it from g_argov mark start. */
 const char *splat_copy_fn(TyKind at);
@@ -4028,7 +4036,7 @@ void emit_sock_family_arg(Compiler *c, int arg, int is_family, Buf *b);
 void emit_sock_port_arg(Compiler *c, int arg, Buf *b);
 void emit_sock_host_port(Compiler *c, int host, int port, const char *st, int *th, int *tp, Buf *b);
 /* TCPSocket.new with a local address or connect_timeout:; 0 with neither */
-int emit_tcp_connect_from(Compiler *c, int argc, const int *argv, Buf *b);
+int emit_tcp_connect_from(Compiler *c, int socket, int argc, const int *argv, Buf *b);
 int emit_unresolved_coerced(Compiler *c, int node, TyKind target, Buf *b);
 int emit_unresolved_into(Compiler *c, int node, Repr dest, Buf *b);
 int emit_unresolved_coerced_text(Compiler *c, int node, TyKind target, const char *txt, Buf *b);
@@ -4063,9 +4071,9 @@ void emit_split_pre(Compiler *c, int node, void (*emit)(Compiler *, int, Buf *),
 /* The run-time test that boxed value _t<tv>, the receiver recv of a call of
    name, is of a class whose own lookup answers name ahead of Object (the
    classes cplan_send_split_owners gives: a builtin one by its class id, a
-   program's by its name), written to b (NULL: counted only); with
-   no_class_values, without Module's and Class's, which answer class
-   values. The number of classes it tests, 0 for none. */
+   program's by its name), written to b; with no_class_values, without
+   Module's and Class's, which answer class values. The number of classes it
+   tests, 0 for none. */
 int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int no_class_values, Buf *b);
 void declare_local(Compiler *c, Buf *b, LocalVar *lv, int vol);
 void declare_local_named(Compiler *c, Buf *b, LocalVar *lv, const char *name, int vol);
@@ -4284,8 +4292,6 @@ void emit_pf_call_value(Compiler *c, int id, const Scope *pf, const char *call, 
 const char *bridge_blk_arg(Compiler *c, int mi);
 int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 
-void emit_cext_dispatch(Compiler *c, Buf *b);
-void emit_cext_to_int_routes(Compiler *c, Buf *b);
 typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
 typedef struct { int recv, cls; } CgTimesubView;

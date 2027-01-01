@@ -5473,7 +5473,7 @@ static int emit_socket_constructor(Compiler *c, const char *cn, int argc, const 
     return 1;
   }
   if (sp_streq(cn, "TCPSocket") && argc >= 2) {
-    if (emit_tcp_connect_from(c, argc, argv, b)) return 1;
+    if (emit_tcp_connect_from(c, 0, argc, argv, b)) return 1;
     int th, tp;
     buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], "_tcp", &th, &tp, b);
     buf_printf(b, "sp_sock_tcp_client(_t%d, _t%d); })", th, tp);
@@ -6126,7 +6126,9 @@ static int emit_array_new(Compiler *c, int id, int argc, const int *argv, Buf *b
     anblk = -1;
   if (argc == 0 && anblk < 0) {
     if (an_eff) emit_array_new_blk_effect(c, id);
-    buf_puts(b, "sp_PolyArray_new()");
+    /* (at the kind its use gave it, infer_empty_array_kind) */
+    const char *k = array_kind(repr_as_ty(c, id));
+    buf_printf(b, "sp_%sArray_new()", k ? k : "Poly");
     return 1;
   }
   if (argc == 1 && (anblk < 0 || array_new_copies(repr_as_ty(c, argv[0])) || is_empty_array_lit(nt, argv[0])) &&
