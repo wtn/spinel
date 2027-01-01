@@ -1391,6 +1391,19 @@ computed on as CRuby does; so is a `Float` NaN of any payload. The price is
 the flag beside the word: two registers for a nullable parameter or return,
 one bit per nullable scalar ivar, the bitmap on an array that holds nils.
 
+A write past the end of an Integer or Float Array (`a[a.size + 2] = 1`) makes
+the elements between nil. Where the analysis does not follow the write to the
+Array (one through a block parameter, `tap`, a Proc's parameter or an Array
+inside an Array), a block parameter or loop variable of `map`, `each`,
+`inject`, `select` or `for` is a plain number, and a use that CRuby refuses for
+nil raises `NotImplementedError`: arithmetic, a comparison by order, a method of
+numbers and an index. So does a use that prints the nil (`p x`,
+`p a.map { |x| x }`). Store a value at that index first. The read raises only
+where no condition, no block and no call of a method of the program stands
+between the read and the use, and no `rescue`, `ensure` or Fiber is open. The
+other uses read 0: `x || 0`, `x.nil?`, `x == 2`, a store in an Array or a Hash,
+an argument of a method, and a copy into another variable.
+
 #### A `Range` object needs `Integer`/`Float`/`String`/`Time` bounds
 
 An Integer Range is an unboxed value with `sp_int` bounds; a Range of

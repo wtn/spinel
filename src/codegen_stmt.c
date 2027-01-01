@@ -14540,7 +14540,7 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
         free(lr.p);
       }
       else
-        { emit_local_ref(c, idx, vn, b); buf_printf(b, k && slot_is_oint(target) ? " = sp_%sArray_oget(_t%d, _t%d);\n" : " = sp_%sArray_get(_t%d, _t%d);\n", k ? k : "Poly", ta, ti); }   /* (a String Array's is the branch above) */
+        { emit_local_ref(c, idx, vn, b); buf_printf(b, k && slot_is_oint(target) ? " = sp_%sArray_oget(_t%d, _t%d);\n" : elem_read_bound_in(c, body, vn, ct) ? " = sp_%sArray_get_bound(_t%d, _t%d);\n" : " = sp_%sArray_get(_t%d, _t%d);\n", k ? k : "Poly", ta, ti); }   /* (a String Array's is the branch above) */
     }
     emit_for_body(c, body, b, indent + 2, result);
     emit_indent(b, indent + 1); buf_puts(b, "}\n");

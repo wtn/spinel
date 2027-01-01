@@ -3946,6 +3946,229 @@ void emit_fresh_str_elem_param(Compiler *c, int block, const char *param, const 
   else buf_printf(b, " const char *lv_%s = %s; SP_GC_ROOT_STR(lv_%s);", local, bytes, local);
 }
 
+/* Does the code that reads the nil of a gap as a number go wrong for certain? Only a use that CRuby refuses for nil
+   (arithmetic, an order operator, a number's method, an Array index) or that prints the value counts, and only where
+   nothing but plain code stands between the read and the use: what is stored, returned, tested or compared may be as
+   right with 0 as with nil, and a condition or a call may leave first. */
+static int surely_read(Compiler *c, int n, const char *nm, int top);
+/* Does CRuby refuse `op` with nil on a side of it? */
+static int refuses_nil(Compiler *c, const char *op) {
+  return op && (is_arith_op(op) || is_order_op(op)) && !an_nil_may_answer(c, op) && !an_user_defines_method(c, op);
+}
+static int prints_value(Compiler *c, int call, const char *op) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, call, "receiver") >= 0 || !(is_inspect_print(op) || sp_streq(op, "puts") || sp_streq(op, "print")) ||
+      an_user_defines_method(c, op)) return 0;
+  NT_FOREACH_KIND(nt, NK_GlobalVariableWriteNode, w) if (nt_str_is(nt, w, "name", "$stdout") || nt_str_is(nt, w, "name", "$>")) return 0;
+  return 1;
+}
+static int is_object_method(const char *op) {
+  return object_instance_method_name(op) || builtin_object_method_known(op) || is_respond_to_name(op) ||
+         builtin_instance_method_known("Object", op) || builtin_instance_method_known("Kernel", op);
+}
+/* Is the code at n plain: variables, literals, a number's own methods, an element read, a print? It has no condition,
+   no block and no call that may leave. */
+static int is_plain(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  switch (nt_kind(nt, n)) {
+  case NK_StatementsNode: case NK_ParenthesesNode: case NK_ArgumentsNode: case NK_ArrayNode: case NK_LocalVariableReadNode:
+  case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode: case NK_LocalVariableWriteNode: case NK_IntegerNode:
+  case NK_FloatNode: case NK_StringNode: case NK_SymbolNode: case NK_TrueNode: case NK_FalseNode: case NK_NilNode:
+  case NK_InterpolatedStringNode: case NK_EmbeddedStatementsNode: break;
+  case NK_LocalVariableOperatorWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_GlobalVariableOperatorWriteNode:
+    if (an_user_defines_method(c, nt_str(nt, n, "binary_operator"))) return 0;
+    break;
+  case NK_CallNode: {
+    const char *op = nt_str(nt, n, "name");
+    int ent[CPT_MAX], r = nt_ref(nt, n, "receiver");
+    TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
+    if (!op || nt_safe_nav(nt, n) || nt_ref(nt, n, "block") >= 0 || cplan_entries(c, n, ent, CPT_MAX)) return 0;
+    if (r < 0 ? !prints_value(c, n, op)
+              : !(ty_is_int_or_float(rt) ? builtin_instance_method_known("Integer", op) && (!is_object_method(op) || sp_streq(op, "to_s") || sp_streq(op, "inspect"))
+                  : ty_is_array(rt) ? is_aref_name(op) : rt == TY_POLY && refuses_nil(c, op))) return 0;
+    break;
+  }
+  default: return 0;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (!is_plain(c, ch)) return 0;
+  return 1;
+}
+/* Does what the iterator `call` returns show the value of its block, for each nil that the block gets? `choice` for a
+   block that returns `x.nil?` or `x == 0` */
+static int block_value_shows(Compiler *c, int call, int choice) {
+  static const char *const names[] = { "map", "collect", "flat_map", "collect_concat", "filter_map", "group_by", "uniq", "to_h", NULL };
+  static const char *const choices[] = { "select", "filter", "reject", "count", "partition", "find_index", "take_while", "drop_while", NULL };
+  const char *nm = call >= 0 && nt_kind(c->nt, call) == NK_CallNode ? nt_str(c->nt, call, "name") : NULL;
+  char own[32];
+  int ent[CPT_MAX];
+  if (nm && !strncmp(nm, "__enum_", 7)) {   /* (`__enum_count__0`: a method of builtins/enumerable.rb) */
+    const char *end = strstr(nm + 7, "__");
+    snprintf(own, sizeof own, "%.*s", (int)(end ? end - nm - 7 : 31), nm + 7);
+    nm = own;
+  }
+  else if (nm && cplan_entries(c, call, ent, CPT_MAX)) return 0;
+  return nm && (str_in(nm, choices) || (!choice && str_in(nm, names)));
+}
+/* ...the value of node n, in the code at top (-1: as far as its expression goes) */
+static int use_is_sure(Compiler *c, int n, int top) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int test = 0, ch;   /* (`x.nil?`, `x == 0`: true for one of nil and 0, false for the other) */
+  for (int p; par && n >= 0; n = p) {
+    p = par[n];
+    NodeKind k = p >= 0 ? nt_kind(nt, p) : NK_NONE;
+    if (n == top) {   /* (the block's value: what the iterator returns has to be printed) */
+      if (k != NK_BlockNode) return 0;
+      const char *it = nt_str(nt, par[p], "name");
+      if (!test && it && (sp_streq(it, "sum") || !strncmp(it, "__enum_sum__", 12))) return refuses_nil(c, "+");
+      if (!block_value_shows(c, par[p], test)) return 0;
+      p = par[p]; top = -1; test = 0;
+      continue;
+    }
+    if (test && k != NK_StatementsNode && k != NK_ParenthesesNode && !(k == NK_CallNode && sp_streq(nt_str(nt, p, "name"), "!"))) return 0;
+    if (k != NK_StatementsNode)   /* (what else the expression runs before the use) */
+      for (NtChildIter it = nt_children(nt, p); nt_child_next(nt, &it, &ch); ) if (ch != n && !is_plain(c, ch)) return 0;
+    switch (k) {
+    case NK_StatementsNode: {
+      int sn; const int *sb = nt_arr(nt, p, "body", &sn);
+      if (!sn || sb[sn - 1] != n) return 0;
+      break;
+    }
+    case NK_ParenthesesNode: case NK_ArrayNode: case NK_EmbeddedStatementsNode: case NK_InterpolatedStringNode: break;
+    case NK_LocalVariableOperatorWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_GlobalVariableOperatorWriteNode:
+      return refuses_nil(c, nt_str(nt, p, "binary_operator"));
+    case NK_ArgumentsNode: {
+      int call = par[p], ent[CPT_MAX], recv = nt_ref(nt, call, "receiver");
+      const char *op = nt_str(nt, call, "name");
+      /* (a yield of a method of builtins/, whose block is written in place here) */
+      int blk = nt_kind(nt, call) == NK_YieldNode && scope_local(comp_scope_of(c, call), "__self") ? g_cg.yield.block_id : -1, an;
+      const int *av = nt_arr(nt, p, "arguments", &an);
+      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+        int i = 0, body = nt_ref(nt, blk, "body"); while (i < an && av[i] != n) i++;
+        const char *pn = block_param_name(c, blk, i);
+        return pn && body >= 0 && !block_param_is_multi(c, blk, i) && surely_read(c, body, pn, body) == 1;
+      }
+      if (nt_kind(nt, call) != NK_CallNode || !op || nt_safe_nav(nt, call) || nt_ref(nt, call, "block") >= 0 || cplan_entries(c, call, ent, CPT_MAX)) return 0;
+      if (recv < 0) return prints_value(c, call, op);
+      TyKind rt = repr_as_ty(c, recv);
+      return is_plain(c, recv) && ((ty_is_int_or_float(rt) || rt == TY_POLY) ? refuses_nil(c, op) : ty_is_array(rt) && is_aref_name(op));
+    }
+    case NK_CallNode: {
+      const char *op = nt_str(nt, p, "name");
+      int ent[CPT_MAX], num = ty_is_int_or_float(repr_as_ty(c, n));
+      if (!op || nt_ref(nt, p, "receiver") != n || nt_safe_nav(nt, p) || cplan_entries(c, p, ent, CPT_MAX) || an_nil_may_answer(c, op)) return 0;
+      int an; const int *av = nt_call_args(nt, p, &an);
+      if (num && (sp_streq(op, "nil?") || (an == 1 && is_eqeq_name(op) && nt_kind(nt, av[0]) == NK_IntegerNode && !nt_int(nt, av[0], "value", 1)))) test = 1;
+      if (test || sp_streq(op, "to_s") || sp_streq(op, "inspect")) break;
+      if (is_order_op(op) || is_arith_op(op)) return (num || repr_as_ty(c, n) == TY_POLY) && refuses_nil(c, op);
+      return num && builtin_instance_method_known("Integer", op) && !builtin_instance_method_known("NilClass", op) &&
+             !is_object_method(op);
+    }
+    default: return 0;
+    }
+  }
+  return 0;
+}
+/* Is the local `nm` used so for certain when the code at `n`, in the block or the statements `top`, runs: 1. -1 where
+   the code ahead of a use may leave or write the variable, 0 where plain code has no such use */
+static int surely_read(Compiler *c, int n, const char *nm, int top) {
+  const NodeTable *nt = c->nt;
+  const char *own = nt_str(nt, n, "name");
+  NodeKind k = nt_kind(nt, n);
+  int r, ch, mine = own && sp_streq(own, nm);
+  const int *par = comp_parent_map(c);   /* (a node two places share, as a folded respond_to?'s receiver, has the parent of one) */
+  if (k == NK_LocalVariableReadNode) return mine && use_is_sure(c, n, top);
+  if (k == NK_LocalVariableOperatorWriteNode && mine) return is_plain(c, n) && refuses_nil(c, nt_str(nt, n, "binary_operator")) ? 1 : -1;
+  if (k == NK_StatementsNode || k == NK_ArgumentsNode || is_plain(c, n)) {
+    for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (par[ch] != n) return -1; else if ((r = surely_read(c, ch, nm, top))) return r;
+    return k == NK_LocalVariableWriteNode && mine ? -1 : 0;
+  }
+  /* (what runs first in code that is not plain) */
+  int first = nt_ref(nt, n, k == NK_IfNode || k == NK_UnlessNode || k == NK_WhileNode || k == NK_UntilNode ? "predicate" :
+                            k == NK_AndNode || k == NK_OrNode ? "left" : k == NK_CallNode ? "receiver" : "arguments");
+  if (first < 0 && k == NK_CallNode) first = nt_ref(nt, n, "arguments");
+  return first >= 0 && par[first] == n && surely_read(c, first, nm, top) == 1 ? 1 : -1;
+}
+/* Does an element of an Array of kind rt, read into the variable `name` the
+   code at `body` uses, raise where it is the nil of a gap
+   (sp_IntArray_get_bound)? A program that skips the gap, or that takes its
+   nil as it takes 0, runs as it does in CRuby. */
+int elem_read_bound_in(Compiler *c, int body, const char *name, TyKind rt) {
+  return ty_is_num_array(rt) && name && body >= 0 && an_num_array_may_gain_nil(c) && surely_read(c, body, name, body) == 1;
+}
+int elem_read_bound(Compiler *c, int block, const char *orig, TyKind rt) {
+  return block >= 0 && elem_read_bound_in(c, nt_ref(c->nt, block, "body"), orig, rt);
+}
+/* The same for the read `a[i]` at `id`: a copy into a variable is asked of
+   the statements after it. */
+int elem_read_bound_at(Compiler *c, int id, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  const int *par = ty_is_num_array(rt) && an_num_array_may_gain_nil(c) ? comp_parent_map(c) : NULL;
+  int p = par ? par[id] : -1;
+  if (p < 0) return 0;
+  for (int q = p, d = 0; q >= 0 && d < 64 && !nt_is_scope_owner_kind(nt_kind(nt, q)); q = par[q], d++)
+    if (nt_kind(nt, q) == NK_RescueModifierNode || (nt_kind(nt, q) == NK_BeginNode && nt_ref(nt, q, "rescue_clause") >= 0)) return 0;
+  if (nt_kind(nt, p) != NK_LocalVariableWriteNode) return use_is_sure(c, id, -1);
+  int st = par[p], n = 0;
+  const int *b = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &n) : NULL;
+  int j = 0; while (j < n && b[j] != p) j++;
+  for (j++; j < n; j++) { int r = surely_read(c, b[j], nt_str(nt, p, "name"), st); if (r) return r == 1; }
+  return 0;
+}
+/* Does the code at `n` only calculate: no call of a method of the program,
+   no write but to a number's local, no block? Nothing in it can change an
+   Array. */
+static int only_calculates(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_LocalVariableWriteNode) { if (!ty_is_int_or_float(repr_as_ty(c, n))) return 0; }
+  else if (k == NK_YieldNode) {
+    int blk = g_cg.yield.block_id;
+    if (depth || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !only_calculates(c, nt_ref(nt, blk, "body"), 1)) return 0;
+  }
+  else if (k == NK_CallNode) {
+    int ent[CPT_MAX], r = nt_ref(nt, n, "receiver");
+    if (r < 0 || !ty_is_int_or_float(repr_as_ty(c, r)) || nt_ref(nt, n, "block") >= 0 || cplan_entries(c, n, ent, CPT_MAX)) return 0;
+  }
+  else if (k != NK_StatementsNode && k != NK_ParenthesesNode && k != NK_ArgumentsNode && k != NK_IfNode && k != NK_UnlessNode &&
+           k != NK_ElseNode && k != NK_AndNode && k != NK_OrNode && k != NK_LocalVariableReadNode && k != NK_IntegerNode &&
+           k != NK_FloatNode && k != NK_TrueNode && k != NK_FalseNode && k != NK_NilNode) return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (!only_calculates(c, ch, depth)) return 0;
+  return 1;
+}
+/* The loop of `block` over an Array of kind rt, twice behind one test of the
+   Array's nil bits: the first copy reads the elements without the test that
+   sp_IntArray_get_bound makes. Only for a body that cannot change the Array.
+   NULL leaves the loop as it is. */
+typedef struct { Buf **bp, *out, buf; } BoundTwin;
+void *bound_twin_begin(Compiler *c, int block, const char *orig, TyKind rt, Buf **bp) {
+  if (block < 0 || !elem_read_bound(c, block, orig, rt) || !only_calculates(c, nt_ref(c->nt, block, "body"), 0)) return NULL;
+  BoundTwin *t = sp_xcalloc(1, sizeof *t);
+  t->bp = bp; t->out = *bp; *bp = &t->buf;
+  return t;
+}
+void bound_twin_end(void *tw, const char *arr, int indent) {
+  BoundTwin *t = tw;
+  if (!t) return;
+  Buf *b = *t->bp = t->out;
+  const char *s = t->buf.p ? t->buf.p : "", *at = "Array_get_bound(";
+  if (!strstr(s, at) || strstr(s, ": ;") || strstr(s, "goto ") || strstr(s, "#define")) buf_puts(b, s);
+  else {
+    emit_indent(b, indent); buf_printf(b, "if (SP_LIKELY(!SP_MAY_NIL(%s))) {\n", arr);
+    const char *p = s;
+    for (const char *q; (q = strstr(p, at)); p = q + strlen(at)) { buf_putn(b, p, (size_t)(q - p)); buf_puts(b, "Array_get("); }
+    buf_puts(b, p);
+    emit_indent(b, indent); buf_puts(b, "} else {\n"); buf_puts(b, s);
+    emit_indent(b, indent); buf_puts(b, "}\n");
+  }
+  free(t->buf.p); free(t);
+}
+const char *bound_elem_sfx(Compiler *c, int block, const char *orig, TyKind rt) {
+  return elem_read_bound(c, block, orig, rt) ? "_bound" : typed_elem_store_sfx(rt);
+}
+
 /* Block iteration lowered to an inline C for-loop. Handles n.times,
    array.each, range.each, n.upto/downto. Returns 1 if handled. */
 /* Emit `lv_<p0> = <expr_src>` boxing if p0 is poly and src is concrete. */
@@ -3999,7 +4222,11 @@ void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig,
     buf_printf(b, "lv_%s = sp_poly_as_bigint(%s);\n", p0_ren, src_expr);
   }
   else {
-    buf_printf(b, "lv_%s = %s;\n", p0_ren, src_expr);
+    TyKind at = src_type == TY_INT ? TY_INT_ARRAY : TY_FLOAT_ARRAY;
+    const char *get = src_type == TY_INT ? "sp_IntArray_get(" : src_type == TY_FLOAT ? "sp_FloatArray_get(" : NULL;
+    if (get && !strncmp(src_expr, get, strlen(get)) && elem_read_bound(c, block, p0_orig, at))
+      buf_printf(b, "lv_%s = %.*s_bound%s;\n", p0_ren, (int)strlen(get) - 1, get, src_expr + strlen(get) - 1);
+    else buf_printf(b, "lv_%s = %s;\n", p0_ren, src_expr);
   }
 }
 
@@ -7281,6 +7508,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
        steps once per pass, `i = 0` ahead of the walk -- in place, behind one
        test (hcv_begin_walk), as a while over the same array reads them */
     void *ehcv = hd[0] && !rev && is_each_name(name) ? hcv_begin_walk(c, id, body, block, hl, recv, &b) : NULL;
+    void *twin = hd[0] ? NULL : bound_twin_begin(c, block, block_param_name(c, block, 0), rt, &b);
     emit_indent(b, indent);
     /* (reverse_each steps from the length the block leaves, as CRuby's does: a block that shrinks the
        receiver goes on below its new end, where the held position read past it) */
@@ -7399,7 +7627,12 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
              while's read below its own bound is */
           buf_printf(b, "lv_%s = ", p0);
           int cob = ehcv ? iter_cob_open(c, recv, 0, et, t, b) : 0;
-          buf_printf(b, "%s[_t%d]", hd, t);
+          if (elem_read_bound(c, block, block_param_name(c, block, 0), rt)) {
+            char hr[48]; hc_read_len(hd, hr, sizeof hr);
+            buf_printf(b, "(SP_LIKELY(_t%d < %s) ? %s[_t%d] : sp_%sArray_get_bound(", t, hr, hd, t, k);
+            buf_puts(b, rb.p); buf_printf(b, ", _t%d))", t);
+          }
+          else buf_printf(b, "%s[_t%d]", hd, t);
           if (cob) hc_cob_mark(b, 2);
           buf_puts(b, ";\n");
         }
@@ -7412,7 +7645,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
         buf_printf(b, "lv_%s = %s", p0, lift_big ? "sp_bigint_new_int(" : "");
         /* (an oint slot's element in place, its nil a nil-free length rules out) */
         int cob = ehcv && hd[0] ? iter_cob_open(c, recv, o0, et, t, b) : 0;
-        buf_printf(b, "sp_%sArray_%s(", k, o0 ? "oget" : "get");
+        buf_printf(b, "sp_%sArray_%s(", k, o0 ? "oget" : elem_read_bound(c, block, block_param_name(c, block, 0), rt) ? "get_bound" : "get");
         buf_puts(b, rb.p); buf_printf(b, ", _t%d)", t);
         if (cob) hc_cob_mark(b, 2);
         buf_puts(b, lift_big ? ");\n" : ";\n");
@@ -7432,6 +7665,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
     hcv_end(c, ehcv, indent);
+    bound_twin_end(twin, rb.p, indent);
     if (outer) { emit_indent(b, indent); buf_printf(b, "lv_%s = _t%d;\n", p0, ts); }
     free(rb.p);
     return 1;
@@ -7634,7 +7868,7 @@ static int iter_emit_array_ewi(Compiler *c, int id, Buf *b, int indent, int bloc
       int o0 = (sp_streq(k, "Int") || sp_streq(k, "Float")) && block_param_slot_is_oint(c, block, 0);
       buf_printf(b, "lv_%s = ", p0);
       int cob = iter_cob_open(c, recv, o0, ewi_et, t, b);
-      buf_printf(b, o0 ? "sp_%sArray_oget(" : "sp_%sArray_get(", k);
+      buf_printf(b, o0 ? "sp_%sArray_oget(" : elem_read_bound(c, block, block_param_name(c, block, 0), rt) ? "sp_%sArray_get_bound(" : "sp_%sArray_get(", k);
       buf_puts(b, rb.p); buf_printf(b, ", _t%d)", t);
       if (cob) hc_cob_mark(b, 2);
       buf_puts(b, ";\n");

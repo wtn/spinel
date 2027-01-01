@@ -8749,6 +8749,33 @@ static int mark_nullable_array_elems(Compiler *c) {
   return changed;
 }
 
+/* Can an Integer or Float Array of the program hold nil at all: a write that
+   may leave a gap or stores one, an Array made with one, or a call by name or
+   from C, which may be such a write? */
+int an_num_array_may_gain_nil(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (c->an.num_array_nil) return c->an.num_array_nil == 2;
+  int yes = c->n_cext_extensions > 0;
+  for (int id = 0; !yes && id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_IndexTargetNode || k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode || k == NK_IndexOperatorWriteNode) {
+      TyKind rt = infer_type(c, nt_ref(nt, id, "receiver"));
+      yes = ty_is_num_array(rt) || rt == TY_POLY || rt == TY_UNKNOWN;
+    }
+    else if (k == NK_ArrayNode) yes = nullable_int_elem_expr(c, id);
+    else if (k == NK_CallNode) {
+      const char *nm = nt_str(nt, id, "name");
+      int recv = nt_ref(nt, id, "receiver");
+      TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+      yes = nm && (is_send_or_method(nm) || sp_streq(nm, "instance_method") ||
+                   ((ty_is_num_array(rt) || rt == TY_POLY || rt == TY_UNKNOWN) && nullable_elem_mutation(c, id)) ||
+                   nullable_int_elem_expr(c, id));
+    }
+  }
+  c->an.num_array_nil = yes ? 2 : 1;
+  return yes;
+}
+
 static int mark_nullable_iter_and_case(Compiler *c, NnMarkSig *sig) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -9074,4 +9101,11 @@ void analyze_nullable_caches_free(void) {
   nn_struct_c = NULL; nn_struct_nt = NULL;
   nn_struct_count = nn_struct_nclasses = nn_struct_nscopes = -1;
   free(wnh_bodies); wnh_bodies = NULL; wnh_n = wnh_cap = 0;
+}
+/* May a method of the program's answer nil.op, or nil as the operand of a number's `op` (its coerce)? */
+int an_nil_may_answer(Compiler *c, const char *op) {
+  const char *const names[] = { op, METHOD_MISSING_NAME, "coerce" };
+  int nc = comp_core_class(c, CORE_NILCLASS);
+  for (int i = 0; nc >= 0 && i < 3; i++) if (call_target(c, -1, nc, names[i], 0, NULL) >= 0) return 1;
+  return 0;
 }

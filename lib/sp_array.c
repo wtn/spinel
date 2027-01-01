@@ -19,6 +19,8 @@
 #include "sp_random.h"  /* sp_krand_below for shuffle/sample */
 #include "sp_string.h"   /* sp_String builder for join/to_poly */
 #include "sp_inspect.h"  /* sp_inspect_container for the #inspect wrappers */
+#include "sp_fiber.h"    /* sp_fiber_current */
+#include "sp_exc_ctx.h"  /* sp_exc_top */
 #include "sp_str.h"      /* sp_str_succ for from_string_range */
 
 /* Issue #799: clamp e-s+1 against size_t overflow + an arbitrary sanity
@@ -2295,6 +2297,11 @@ static inline sp_int sp_arr_check_set_idx(sp_int i, sp_int len) {
 #define SP_IA_OFF(a) ((a)->start)
 #define SP_FA_OFF(a) ((sp_int)0)
 
+/* Is a rescue or an ensure open here, or the code in a Fiber, whose resume may have one? It may take what CRuby raises
+   for the nil of a gap, and such a program reads 0 as before. */
+static int sp_raise_may_be_taken(void) {
+  return sp_exc_top > 0 || (sp_fiber_current && sp_fiber_current->stack);
+}
 /* Shared cold nil-bitmap & checked-read ops for sp_IntArray and sp_FloatArray. */
 #define SP_DEFINE_SCALAR_COLD_OPS(T, E, OPT, ZERO, OFF) \
   SP_NOINLINE void T##_fresh_to(T *a, sp_int m, sp_int n) { \
@@ -2343,6 +2350,11 @@ static inline sp_int sp_arr_check_set_idx(sp_int i, sp_int len) {
   } \
   SP_NOINLINE SP_COLD E T##_get_opnd_slow(T *a, sp_int i) { \
     return OPT##_opnd(T##_oget_slow(a, i)); \
+  } \
+  SP_NOINLINE SP_COLD E T##_get_bound_slow(T *a, sp_int i) { \
+    if (!sp_raise_may_be_taken() && i >= 0 && i < a->len && T##_oget_slow(a, i).nil) \
+      sp_raise_cls("NotImplementedError", "the nil of a gap in a numeric Array is not supported here: store a value at that index first"); \
+    return T##_get(a, i); \
   } \
   SP_NOINLINE SP_COLD void T##_push_nil(T *a) { \
     T##_push(a, ZERO); \

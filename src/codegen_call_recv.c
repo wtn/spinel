@@ -2660,7 +2660,7 @@ static int emit_kind_array_map_bang(Compiler *c, Buf *b, const NodeTable *nt,
     if (sp_streq(k, "Str"))
       buf_printf(g_pre, " lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp, str_handle_face_open(bt_h), trecv, ti, str_handle_face_close(bt_h));
     else
-      buf_printf(g_pre, " lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, ti);
+      buf_printf(g_pre, " lv_%s = sp_%sArray_get%s(_t%d, _t%d);\n", bp, k, elem_read_bound(c, block, block_param_name(c, block, 0), rt) ? "_bound" : "", trecv, ti);
   }
   IterStep st; emit_iter_step_open(c, block, 0, g_indent + 1, &st);
   int bstep = st.slot && st.slot_ty == TY_POLY && (et == TY_INT || et == TY_FLOAT);
@@ -3282,7 +3282,14 @@ static void emit_kind_array_at(Compiler *c, int id, Buf *b, const NodeTable *nt,
     int oread = repr_opt_producer(c, id);
     if (hc_index_in_range(c, recv, argv[0]) && (!oread || !repr_elem_nil_reach(c, recv))) {
       if (oread) buf_printf(b, "%s(", oint_of(ek));
-      buf_printf(b, "%s[", hd); emit_int_expr(c, argv[0], b); buf_puts(b, "]");
+      if (elem_read_bound_at(c, id, rt)) {
+        char hr[48]; hc_read_len(hd, hr, sizeof hr);
+        buf_puts(b, "(SP_LIKELY("); emit_int_expr(c, argv[0], b);
+        buf_printf(b, " < %s) ? %s[", hr, hd); emit_int_expr(c, argv[0], b);
+        buf_printf(b, "] : sp_%sArray_get_bound(", k); emit_expr(c, recv, b);
+        buf_puts(b, ", "); emit_int_expr(c, argv[0], b); buf_puts(b, "))");
+      }
+      else { buf_printf(b, "%s[", hd); emit_int_expr(c, argv[0], b); buf_puts(b, "]"); }
       if (oread) buf_puts(b, ")");
       return;
     }
@@ -3353,7 +3360,7 @@ static void emit_kind_array_at(Compiler *c, int id, Buf *b, const NodeTable *nt,
   int uck = uo && g_ck.node == id;
   const char *uop = g_ck.op == g_ck_opnd ? NULL : g_ck.op;
   int rd = typed_elem_read_open(rt, id, b);
-  buf_printf(b, "sp_%sArray_%s%s(", k, uck ? (g_ck.op == g_ck_opnd ? "get_opnd" : uop ? "get_ck" : "get_arg") : uo ? "oget" : "get",
+  buf_printf(b, "sp_%sArray_%s%s(", k, uck ? (g_ck.op == g_ck_opnd ? "get_opnd" : uop ? "get_ck" : "get_arg") : uo ? "oget" : elem_read_bound_at(c, id, rt) ? "get_bound" : "get",
              typed_elem_store_sfx(rt));
   if (uck) g_ck.done = 1;
   emit_expr(c, recv, b); buf_puts(b, ", ");

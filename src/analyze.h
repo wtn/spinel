@@ -2317,6 +2317,8 @@ int nil_object_match_call(Compiler *c, int id);
 int an_builtin_reopen_answers(Compiler *c, int id, const char *name, int recv, TyKind rt, int bonly);   /* analyze_infer.c */
 int nullable_scalar_nil_only_call(Compiler *c, int id);
 int nullable_int_elem_array(Compiler *c, int node);
+int an_num_array_may_gain_nil(Compiler *c);
+int an_nil_may_answer(Compiler *c, const char *op);
 /* A boxed local proven to hold only arrays or nil, safe for direct indexing. */
 int expr_is_arr_or_nil(Compiler *c, int v);
 /* an Array literal with an element and no splat: it is never empty */

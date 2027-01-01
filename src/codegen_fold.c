@@ -1780,7 +1780,8 @@ void bp_elem_read(Compiler *c, int block, const char *orig, const char *k, int t
     char rd[96]; typed_elem_getf(rd, sizeof rd, TY_STR_ARRAY, k, "_t%d, _t%d", ta, ti);
     if (lv && lv->type == TY_POLY) emit_boxed_text(c, TY_STRING, rd, b); else buf_puts(b, rd);
   }
-  else buf_printf(b, "sp_%sArray_%s(_t%d, _t%d)", k, bp_slot_oint(c, block, orig, k) ? "oget" : "get", ta, ti);
+  else buf_printf(b, "sp_%sArray_%s(_t%d, _t%d)", k, bp_slot_oint(c, block, orig, k) ? "oget" :
+                  num && elem_read_bound(c, block, orig, sp_streq(k, "Int") ? TY_INT_ARRAY : TY_FLOAT_ARRAY) ? "get_bound" : "get", ta, ti);
 }
 #define BP0(c, block) block_param_name((c), (block), 0)
 
@@ -4469,6 +4470,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   }
   char elh[24] = "";
   if (tel >= 0) snprintf(elh, sizeof elh, "_t%d = ", tel);
+  void *twin = NULL;
   if (range) {
     int ts = ++g_tmp, te = ++g_tmp;
     buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); ", ts, ta);
@@ -4478,6 +4480,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
                ta, ts, ti, ta, ts, ti, te, ti, te, ti, ts);
   }
   else {
+    twin = bound_twin_begin(c, block, block_param_name(c, block, 1), rt, &b);
     buf_printf(b, "for (sp_int _t%d = %d; ", ti, start);
     buf_printf(b, "_t%d < sp_%sArray_length(_t%d)", ti, k, ta);
     emit_open_window(b, walk, ti, "1", "1");
@@ -4505,7 +4508,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   else if (nested) { emit_ctype(c, et, b); buf_printf(b, " lv_%s = (%s(sp_IntArray *)sp_PolyArray_get(_t%d, _t%d).v.p); ", p1, elh, ta, ti); }
   else if (rlv1 && oint_kind(et) && slot_is_oint(rlv1))
     buf_printf(b, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d); ", oint_ctype(et), p1, k, ta, ti);
-  else { emit_storage_ctype(c, et, b); buf_printf(b, " lv_%s = (%ssp_%sArray_get%s(_t%d, _t%d)); ", p1, elh, k, typed_elem_store_sfx(rt), ta, ti); }
+  else { emit_storage_ctype(c, et, b); buf_printf(b, " lv_%s = (%ssp_%sArray_get%s(_t%d, _t%d)); ", p1, elh, k, bound_elem_sfx(c, block, block_param_name(c, block, 1), rt), ta, ti); }
   /* `next v` inside a fold block sets the accumulator and moves on, so point
      the next-value channel at the accumulator temp for this body (#3356). The
      for above is a real C loop, so the depth must say so or a `next` at the
@@ -4573,6 +4576,8 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   }
   if (rd_lbl) g_cg.fn.redo_depth--;
   cg_loop_leave(sv_loop);
+  char ta_s[24]; snprintf(ta_s, sizeof ta_s, "_t%d", ta);
+  bound_twin_end(twin, ta_s, 0);
   /* the expression must carry the INFERRED type: a poly-typed reduce
      (e.g. a dyn-send body) boxes its scalar accumulator */
   int seedless_num = start == 1 && oint_kind(acc_ty);   /* an empty receiver answers nil */
@@ -5051,7 +5056,7 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
   emit_repr_ctype(c, repr_rendered(c, acc_ty, acc_h), b); buf_printf(b, " lv_%s = _t%d; ", p0, tacc);
   if (multi) {
     if (bp_slot_oint(c, block, vo, k)) buf_printf(b, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d); ", oint_ctype(elem_t), rename_local(vo), k, ta, ti);
-    else { emit_storage_ctype(c, elem_t, b); buf_printf(b, " lv_%s = sp_%sArray_get%s(_t%d, _t%d); ", rename_local(vo), k, typed_elem_store_sfx(rt), ta, ti); }
+    else { emit_storage_ctype(c, elem_t, b); buf_printf(b, " lv_%s = sp_%sArray_get%s(_t%d, _t%d); ", rename_local(vo), k, bound_elem_sfx(c, block, vo, rt), ta, ti); }
     buf_printf(b, "sp_int lv_%s = _t%d; ", rename_local(io), tidx);
   }
   else {
@@ -5320,7 +5325,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
       buf_puts(g_pre, ";\n");
     }
     else if (bp_slot_oint(c, block, vo, k)) buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(elem_t), rename_local(vo), k, ta, ti);
-    else { emit_storage_ctype(c, elem_t, g_pre); buf_printf(g_pre, " lv_%s = sp_%sArray_get%s(_t%d, _t%d);\n", rename_local(vo), k, typed_elem_store_sfx(rt), ta, ti); }
+    else { emit_storage_ctype(c, elem_t, g_pre); buf_printf(g_pre, " lv_%s = sp_%sArray_get%s(_t%d, _t%d);\n", rename_local(vo), k, bound_elem_sfx(c, block, vo, rt), ta, ti); }
     emit_indent(g_pre, din);
     emit_int_block_local(g_pre, li, rename_local(io), tidx);
     buf_puts(g_pre, "\n");
@@ -7037,7 +7042,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     snprintf(oel, sizeof oel, "sp_oint_of(sp_range_gather_at(_t%d, _t%d))", trecv, ti);
   }
   else {
-    snprintf(el, sizeof el, "sp_%sArray_get%s(_t%d, _t%d)", k, typed_elem_store_sfx(rt), trecv, ti);
+    snprintf(el, sizeof el, "sp_%sArray_get%s(_t%d, _t%d)", k, bound_elem_sfx(c, block, block_param_name(c, block, 0), rt), trecv, ti);
     snprintf(oel, sizeof oel, "sp_%sArray_oget(_t%d, _t%d)", k, trecv, ti);
   }
   int fresh = is_map && !range_recv && map_fills_fresh(c, block, rk, resr.elem, bb[bn - 1]);
@@ -7055,6 +7060,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     emit_root_ptr_kind(g_pre, rk, "Array", tres, init_c, "\n");
   }
   else emit_root_new_kind(g_pre, rk, "Array", tres, "\n");
+  void *twin = range_recv ? NULL : bound_twin_begin(c, block, block_param_name(c, block, 0), rt, &g_pre);
   emit_indent(g_pre, g_indent);
   if (range_recv) buf_printf(g_pre, "for (sp_int _t%d = sp_range_gather_from(_t%d); _t%d < _t%d; _t%d++) {\n", ti, trecv, ti, tcount, ti);
   else buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n", ti, ti, k, trecv, ti);
@@ -7145,6 +7151,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   if (use_shadow) { emit_indent(g_pre, bodyIndent); buf_puts(g_pre, "}\n"); }
   if (view >= 0) view_pop(c, view);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  char tr[24]; snprintf(tr, sizeof tr, "_t%d", trecv);
+  bound_twin_end(twin, tr, g_indent);
   if (range_recv) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_range_gather_end(_t%d, \"%s\");\n", trecv, name); }
   if (fresh) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray_end_fresh(_t%d, _t%d);\n", rk, tres, tfill); }
   if (!range_recv && k && rk && sp_streq(rk, k) && is_numeric_literal_tag(k)) {

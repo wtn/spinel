@@ -2693,6 +2693,7 @@ typedef struct {
     int infer_ignore_brk;
     int ret_no_new_poly;
     int nil_bignum_boxed;   /* a Bignum slot was boxed for a nil: a Bignum return over it boxes too */
+    int num_array_nil;   /* an_num_array_may_gain_nil's answer: 0 not asked, 1 no, 2 yes */
     int ivn_entries_hold;
     int vsite_hold;
     int vsite_hold_ready;

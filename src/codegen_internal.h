@@ -3837,6 +3837,12 @@ void emit_str_elem_param(Compiler *c, int block, const char *param, const char *
    Integer, or a step with runtime-dependent types). */
 void emit_scalar_member(Compiler *c, int block, const char *orig, const char *param,
                         TyKind type, const char *value, Buf *b, int indent);
+int elem_read_bound(Compiler *c, int block, const char *orig, TyKind rt);
+int elem_read_bound_in(Compiler *c, int body, const char *name, TyKind rt);
+int elem_read_bound_at(Compiler *c, int id, TyKind rt);
+void *bound_twin_begin(Compiler *c, int block, const char *orig, TyKind rt, Buf **bp);
+void bound_twin_end(void *tw, const char *arr, int indent);
+const char *bound_elem_sfx(Compiler *c, int block, const char *orig, TyKind rt);
 void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig, const char *p0_ren, TyKind src_type, const char *src_expr, Buf *b, int indent);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
 int emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent);

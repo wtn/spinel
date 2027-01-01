@@ -411,6 +411,17 @@ static SP_INLINE sp_float sp_FloatArray_get_opnd(sp_FloatArray *a, sp_int i) {
   if (SP_LIKELY(a && (unsigned long long)i < (unsigned long long)a->len)) { sp_float v = a->data[i]; if (SP_LIKELY(!a->nilbits)) return v; }
   return sp_FloatArray_get_opnd_slow(a, i);
 }
+/* An element bound to a variable that has no room for nil: the nil of a gap raises. */
+SP_NOINLINE SP_COLD sp_int sp_IntArray_get_bound_slow(sp_IntArray *a, sp_int i);
+SP_NOINLINE SP_COLD sp_float sp_FloatArray_get_bound_slow(sp_FloatArray *a, sp_int i);
+static SP_INLINE sp_int sp_IntArray_get_bound(sp_IntArray *a, sp_int i) {
+  if (SP_UNLIKELY(a && a->nilbits)) return sp_IntArray_get_bound_slow(a, i);
+  return sp_IntArray_get(a, i);
+}
+static SP_INLINE sp_float sp_FloatArray_get_bound(sp_FloatArray *a, sp_int i) {
+  if (SP_UNLIKELY(a && a->nilbits)) return sp_FloatArray_get_bound_slow(a, i);
+  return sp_FloatArray_get(a, i);
+}
 /* the `_o` spelling of the element read with its nil (a builtin row's sp_$AArray_get$O) */
 #define sp_IntArray_get_o(a, i) sp_IntArray_oget((a), (i))
 #define sp_FloatArray_get_o(a, i) sp_FloatArray_oget((a), (i))
