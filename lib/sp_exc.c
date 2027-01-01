@@ -3070,11 +3070,40 @@ SP_NORETURN SP_COLD void sp_exit_raise(int status) {
   sp_exit_raise_impl(status, "exit");
 }
 SP_NORETURN SP_COLD void sp_abort_raise_written(const char *msg) {
-  sp_exit_raise_impl(1, msg ? msg : "exit");
+  sp_exit_raise_impl(1, msg ? sp_exc_msg_given(msg) : "exit");
+}
+#ifndef SP_EXC_ABORT
+typedef struct { sp_Exception *exception; const char *text; } sp_AbortReport;
+static void sp_abort_report_fn(void *data) {
+  sp_AbortReport *r = data;
+  r->text = sp_exc_full_text(r->exception);
+}
+#endif
+/* What an abort with no message writes: the report of `$!`, its class alone
+   when its message raises, or NULL with no `$!`. */
+SP_COLD const char *sp_abort_errinfo_text(void) {
+#ifndef SP_EXC_ABORT
+  sp_Exception *e = (sp_Exception *)sp_cur_handled();
+  if (!e || !strcmp(e->cls_name, "FiberKillSignal")) return NULL;
+  sp_AbortReport r = { e, NULL };
+  SP_GC_ROOT(e);
+  if (!sp_exc_protect(sp_abort_report_fn, &r)) return r.text;
+  sp_StrArray *bt = sp_exc_backtrace(e);
+  const char *cls = sp_exc_cls_display(e->cls_name);
+  return bt && bt->len > 0 ? sp_sprintf("%s: %s", sp_StrArray_get(bt, 0), cls) : cls;
+#else
+  return NULL;
+#endif
 }
 SP_NORETURN SP_COLD void sp_abort_raise(const char *msg) {
-  if (msg) { fputs(msg, stderr); fputc('\n', stderr); }
-  sp_abort_raise_written(msg);
+  const char *given = msg;
+  if (!msg) msg = sp_abort_errinfo_text();
+  if (msg) {
+    size_t n = sp_str_byte_len(msg);
+    fwrite(msg, 1, n, stderr);
+    if (!n || msg[n - 1] != '\n') fputc('\n', stderr);
+  }
+  sp_abort_raise_written(given);
 }
 SP_NORETURN SP_COLD void sp_raise_bare(void) {
   sp_Exception *e = sp_cur_handled();
