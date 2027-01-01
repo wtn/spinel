@@ -496,6 +496,13 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   for (int i = 0; argc == 1 && one[i]; i++)
     if (FX_IS(one[i])) is_one = 1;
   if (FX_IS("split") && argc != 1) fx_arity_error(argc, 1, 0, 0);
+  if (FX_IS("dirname") && argc != 1) {
+    if (argc != 2) fx_arity_error(argc, 1, 1, 0);
+    const char *path = fx_path_arg(argv[0]);
+    SP_GC_ROOT_STR(path);
+    *out = sp_box_str_new(sp_file_dirname_level(path, sp_poly_arg_int_chk(argv[1])));
+    return 1;
+  }
   /* an open IO (or an object with to_io) is asked by its descriptor, as CRuby does: its path may be another file's by now */
   static const char *const by_fd[] = { "exist?", "directory?", "file?", "size", "mtime", "atime", "ctime", "chardev?",
                                        "blockdev?", "pipe?", "socket?", NULL };
@@ -1608,6 +1615,36 @@ static sp_RbVal fx_kernel_open(int argc, sp_RbVal *argv, const FxBlock *blk) {
   return fx_send_b(fx_class_box(fx_builtin("File")), "open", argc, argv, blk);
 }
 
+static sp_RbVal fx_kw_value(sp_RbVal kw, const char *key) {
+  sp_bool found = 0;
+  sp_RbVal v = kw.tag == SP_TAG_NIL ? kw : sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern(key)), &found);
+  return found ? v : sp_box_nil();
+}
+
+/* The mode given to IO.new, as an argument or by mode:, a flag word as its letters; NULL for none. */
+static const char *fx_fd_mode_arg(sp_RbVal mode, sp_RbVal kw) {
+  sp_RbVal named = fx_kw_value(kw, "mode");
+  if (mode.tag != SP_TAG_NIL && named.tag != SP_TAG_NIL) sp_raise_cls("ArgumentError", "mode specified twice");
+  if (mode.tag == SP_TAG_NIL) mode = named;
+  if (mode.tag == SP_TAG_NIL) return NULL;
+  if (mode.tag != SP_TAG_INT) return sp_poly_arg_str_chk(mode);
+  const char *m = sp_io_fdopen_mode((int)mode.v.i);
+  return sp_str_from_bytes(m, strlen(m));
+}
+
+/* The ArgumentError of a mode and keywords that set the same thing; answers whether a keyword sets the encoding. */
+static int fx_fd_mode_check(const char *mode, const char *enc, int bin, sp_RbVal kw) {
+  const size_t letters = strcspn(mode, ":");
+  const int text = memchr(mode, 't', letters) != NULL;
+  const int kb = sp_poly_truthy(fx_kw_value(kw, "binmode")), kt = sp_poly_truthy(fx_kw_value(kw, "textmode"));
+  const int ke = fx_kw_value(kw, "encoding").tag != SP_TAG_NIL || fx_kw_value(kw, "external_encoding").tag != SP_TAG_NIL;
+  if ((kb || bin) && (kt || text)) sp_raise_cls("ArgumentError", "both textmode and binmode specified");
+  if (kb && bin) sp_raise_cls("ArgumentError", "binmode specified twice");
+  if (kt && text) sp_raise_cls("ArgumentError", "textmode specified twice");
+  if (ke && enc) sp_raise_cls("ArgumentError", "encoding specified twice");
+  return ke;
+}
+
 /* IO.open(fd[, mode], **opts), IO.new and IO.for_fd, and those of File: an IO
    on the descriptor. The path of a File is that of path:, or nil; an IO with
    a path would be a File for the runtime, so it has none. The standard
@@ -1637,7 +1674,8 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
   sp_io_check_fd(fd);
   /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
      write-only descriptor would fail to open */
-  const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fl);
+  const char *mode = fx_fd_mode_arg(n == 2 ? argv[1] : sp_box_nil(), kw);
+  if (!mode) mode = fx_fd_mode(fl);
   SP_GC_ROOT_STR(mode);
   /* path: is read before the descriptor is taken, so one that is no String
      leaves the caller's descriptor alone, as in CRuby */
@@ -1653,7 +1691,14 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
      descriptor stays the caller's (fdopen would refuse it, and the
      runtime's helper would close it) */
   int write, bin, plus, acc = fl & O_ACCMODE;
-  fx_io_mode(mode, 0, &write, &bin, &plus);
+  const char *enc = fx_io_mode(mode, 0, &write, &bin, &plus);
+  const int kw_enc = fx_fd_mode_check(mode, enc, bin, kw);
+  SP_GC_ROOT_STR(enc);
+  if (enc) {
+    const size_t letters = (size_t)(enc - mode) - 1;
+    enc = sp_str_from_bytes(enc, strlen(enc));
+    mode = sp_str_from_bytes(mode, letters);
+  }
   if (((write || plus) && acc == O_RDONLY) || ((!write || plus) && acc == O_WRONLY))
     sp_raise_cls("Errno::EINVAL", "Invalid argument");
   sp_File *f;
@@ -1664,6 +1709,7 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
   }
   SP_GC_ROOT(f);
   f->is_file = file;
+  fx_popen_mode_apply(f, kw_enc ? NULL : enc, write, bin);
   if (kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
   if (path) {
     sp_gc_wb(f);
