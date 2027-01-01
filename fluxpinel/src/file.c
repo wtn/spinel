@@ -405,7 +405,8 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   }
   if ((FX_IS("chmod") && argc >= 1) || (FX_IS("chown") && argc >= 2)) {
     int np = FX_IS("chmod") ? 1 : 2;
-    sp_int a = argv[0].tag == SP_TAG_NIL ? -1 : sp_poly_arg_int_chk(argv[0]);
+    /* nil leaves an owner or a group as it is; a mode takes an Integer */
+    sp_int a = np == 2 && argv[0].tag == SP_TAG_NIL ? -1 : sp_poly_arg_int_chk(argv[0]);
     sp_int b = np == 2 && argv[1].tag != SP_TAG_NIL ? sp_poly_arg_int_chk(argv[1]) : -1;
     sp_PolyArray *paths = fx_path_args(argc - np, argv + np);
     SP_GC_ROOT(paths);
