@@ -702,25 +702,86 @@ static int spawn_opts_name(const NodeTable *nt, int n) {
   const char *s = an_literal_name(nt, n);
   return !s || spawn_opts_listed(s);   /* (a name made at run time may be any of them) */
 }
+/* Is n no name, or self: what a word of a class body (`attr_reader :a`, `def self.m`) acts on? */
+static int spawn_opts_self(const NodeTable *nt, int n) { return n < 0 || nt_kind(nt, n) == NK_SelfNode; }
+static int spawn_opts_class_apart(Compiler *c, int k, int depth);
+/* The class whose methods a def or a call at node id, with receiver r, gives or takes: -1 where it may be another
+   object's (`def h.dup`, `class << h`, the block of `Hash.class_eval`) */
+static int spawn_opts_owner(Compiler *c, int id, int r) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int p = par[id], prev = id; p >= 0; prev = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k)) break;
+    if (k == NK_SingletonClassNode) {
+      int e = nt_ref(nt, p, "expression");
+      if (!spawn_opts_self(nt, e)) return spawn_opts_self(nt, r) && nt_is_const_ref_kind(nt_kind(nt, e)) ? const_node_class_index(c, e) : -1;
+    }
+    /* (a block that runs on its call's receiver, a Struct's or a Data's own body aside) */
+    if (k == NK_CallNode && nt_ref(nt, p, "block") == prev) {
+      const char *m = nt_str(nt, p, "name");
+      int cr = nt_ref(nt, p, "receiver");
+      const char *rn = cr >= 0 && nt_kind(nt, cr) == NK_ConstantReadNode ? nt_str(nt, cr, "name") : NULL;
+      if (m && (is_send_family(m) || sp_streq(m, "refine") || sp_streq(m, "new") || strstr(m, "_eval") || strstr(m, "_exec")) &&
+          !is_record_class_builder(rn, m)) return -1;
+    }
+  }
+  if (!spawn_opts_self(nt, r)) return nt_is_const_ref_kind(nt_kind(nt, r)) ? const_node_class_index(c, r) : -1;
+  return holder_scope_class(c, id, holder_cbody(c, id));
+}
+/* Is module m mixed only into classes whose methods reach no Hash or Array? */
+static int spawn_opts_module_apart(Compiler *c, int m, int depth) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int argc = 0, first = 0;
+    const int *argv = nt_call_args(nt, id, &argc);
+    if (argc > 1 && is_send_family(nm)) { nm = an_literal_name(nt, argv[0]); first = 1; if (!nm) return 0; }
+    if (!sp_streq(nm, "include") && !sp_streq(nm, "prepend") && !sp_streq(nm, "extend")) continue;
+    int names = 0;
+    for (int i = first; i < argc; i++) {
+      int self = nt_kind(nt, argv[i]) == NK_SelfNode, k = nt_is_const_ref_kind(nt_kind(nt, argv[i])) ? const_node_class_index(c, argv[i]) : -1;
+      names |= k == m || (k < 0 && !self && !nt_is_const_ref_kind(nt_kind(nt, argv[i])));
+    }
+    if (names && !spawn_opts_class_apart(c, spawn_opts_owner(c, id, nt_ref(nt, id, "receiver")), depth + 1)) return 0;
+  }
+  return 1;
+}
+/* Do the methods of class or module k reach no Hash and no Array? */
+static int spawn_opts_class_apart(Compiler *c, int k, int depth) {
+  if (k < 0 || k >= c->nclasses || depth > 8) return 0;
+  if (comp_class_is_module(c, &c->classes[k]) && (is_builtin_module_name(c->classes[k].name) || !spawn_opts_module_apart(c, k, depth))) return 0;
+  static const char *const near[] = { "Hash", "Array", "Object", "BasicObject", "Kernel", "Enumerable", "Comparable", "Class", "Module", "Toplevel", NULL };
+  for (int j = k, hops = 0; j >= 0 && hops <= c->nclasses; j = c->classes[j].parent, hops++) {
+    if (j != k && sp_streq(c->classes[j].name, "Object")) break;
+    if (str_in(c->classes[j].name, near)) return 0;
+    int up = class_def_super(c->nt, c->classes[j].def_node);
+    const char *un = up >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, up)) ? nt_str(c->nt, up, "name") : NULL;
+    if (un && (sp_streq(un, "Hash") || sp_streq(un, "Array"))) return 0;
+  }
+  return 1;
+}
+static int spawn_opts_apart(Compiler *c, int id, int r) { return spawn_opts_class_apart(c, spawn_opts_owner(c, id, r), 0); }
 /* (one walk of the tree for all the names, kept for each tree: a def, an undef, an alias, define_method and its kin,
-   attr_*, undef_method and remove_method of a name, through send too, and a Struct's or a Data's members. The code of
-   builtins/ (node_bi) and the methods the compiler writes for a Struct are CRuby's own.) */
-static int spawn_opts_methods_touched(const NodeTable *nt) {
+   attr_*, undef_method and remove_method of a name, through send too, of a class whose methods a Hash or an Array may
+   run. The code of builtins/ (node_bi) and the methods the compiler writes for a Struct are CRuby's own.) */
+static int spawn_opts_methods_touched(Compiler *c) {
+  const NodeTable *nt = c->nt;
   for (int id = 0; id < nt->count; id++) {
     if (nt_int(nt, id, "node_bi", 0)) continue;
     NodeKind k = nt_kind(nt, id);
+    int named = 0, r = -1;
     if (k == NK_DefNode) {
       const char *n = nt_str(nt, id, "name");
-      if (n && !nt_str(nt, id, "synth") && spawn_opts_listed(n)) return 1;
+      r = nt_ref(nt, id, "receiver");
+      named = n && !nt_str(nt, id, "synth") && spawn_opts_listed(n);
     }
     else if (k == NK_UndefNode) {
       int argc = 0;
       const int *argv = nt_arr(nt, id, "names", &argc);
-      for (int i = 0; i < argc; i++) if (spawn_opts_name(nt, argv[i])) return 1;
+      for (int i = 0; i < argc; i++) named |= spawn_opts_name(nt, argv[i]);
     }
-    else if (k == NK_AliasMethodNode) {
-      if (spawn_opts_name(nt, nt_ref(nt, id, "new_name"))) return 1;
-    }
+    else if (k == NK_AliasMethodNode) named = spawn_opts_name(nt, nt_ref(nt, id, "new_name"));
     else if (k == NK_CallNode) {
       const char *m = nt_str(nt, id, "name");
       int argc = 0, first = 0;
@@ -730,20 +791,13 @@ static int spawn_opts_methods_touched(const NodeTable *nt) {
         first = 1;
       }
       if (!m) continue;
-      int r = nt_ref(nt, id, "receiver");
-      const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
-      int members = is_record_class_builder(rn, m);
-      if (is_define_method_name(m) || is_define_singleton_method_name(m) || is_alias_method_name(m)) {
-        if (first < argc && spawn_opts_name(nt, argv[first])) return 1;
-        continue;
-      }
-      if (!members && strncmp(m, "attr", 4) && !is_method_removal_name(m)) continue;
-      for (int i = first; i < argc; i++) {
-        NodeKind ak = nt_kind(nt, argv[i]);
-        if (members && !nt_is_str_or_sym_kind(ak) && ak != NK_SplatNode) continue;
-        if (spawn_opts_name(nt, argv[i])) return 1;
-      }
+      r = nt_ref(nt, id, "receiver");
+      if (is_define_method_name(m) || is_define_singleton_method_name(m) || is_alias_method_name(m))
+        named = first < argc && spawn_opts_name(nt, argv[first]);
+      else if (!strncmp(m, "attr", 4) || is_method_removal_name(m))
+        for (int i = first; i < argc; i++) named |= spawn_opts_name(nt, argv[i]);
     }
+    if (named && !spawn_opts_apart(c, id, r)) return 1;
   }
   return 0;
 }
@@ -753,7 +807,7 @@ int an_spawn_check_keys(Compiler *c) {
   AnMainCaches *am = an_main_get(c);
   if (am->spawn_opts.nt != nt || am->spawn_opts.count != nt->count ||
       am->spawn_opts.version != nt->version || am->spawn_opts.edits != nt->edits) {
-    am->spawn_opts.check = !spawn_opts_methods_touched(nt);
+    am->spawn_opts.check = !spawn_opts_methods_touched(c);
     am->spawn_opts.nt = nt;
     am->spawn_opts.count = nt->count;
     am->spawn_opts.version = nt->version;
