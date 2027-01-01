@@ -248,7 +248,10 @@ int holder_ivar_side(const Compiler *c, int node, int *cid) {
      at its call runs on the trampoline's receiver; a method of a class
      inlined into it, whose scope is its class's, reads its own ivars) */
   if (g_cg.self.ie_class_id >= 0 && s->class_id < 0 && !s->is_cmethod) { *cid = g_cg.self.ie_class_id; return IVS_INST; }
-  if (s->is_cmethod) { *cid = s->class_id; return s->class_id >= 0 ? IVS_CLASS : 0; }
+  if (s->is_cmethod) {   /* (main's singleton method has main's own) */
+    *cid = s->class_id >= 0 ? s->class_id : c->toplevel_class;
+    return *cid >= 0 ? IVS_CLASS : 0;
+  }
   if (s->class_id >= 0) { *cid = s->class_id; return IVS_INST; }
   /* a block or a proc written in a class or module body holds the body
      class's own slot */
