@@ -9915,6 +9915,16 @@ static const LrDef *alias_cond_first_arm(Compiler *c, const ElabEntry *e, LoadPo
   }
   return first;
 }
+/* Does a module that class ci prepends, or one it brings, have an instance method `name`? */
+static int class_prepends_method(Compiler *c, int ci, const char *name) {
+  int n = 0;
+  const LrMixin *mx = elab_class_mixins(c, ci, &n);
+  for (int i = 0; i < n; i++) {
+    int mod = mx[i].kind == LR_PREPEND ? elab_mixin_module(c, &mx[i]) : -1;
+    if (mod >= 0 && comp_self_method_in_chain(c, mod, name, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 static int alias_copy_source(Compiler *c, const ElabEntry *e) {
   LoadPoint p = elab_point_of(c, e->node);
   const LrDef *d = NULL;
@@ -9954,11 +9964,12 @@ static int alias_copy_source(Compiler *c, const ElabEntry *e) {
   int saved = maybe || (q == e->cls && elab_reads_super_method(c) &&
               alias_def_after(c, q, t, e->node, e->sg) >= 0);
   /* (the class's own def is bound by name, but for an alias of or as initialize, which `new` calls by that name,
+     for one whose name a prepended module has, whose super reaches it,
      and for an alias that takes the original's visibility
      as the run has it where the alias runs (elab_alias_vis_runtime): a method of its own, whose visibility is its
      own cell's) */
   if (q < 0 || si <= 0 || (q == e->cls && !saved && !scope_is_initialize(&c->scopes[si]) &&
-                           (e->sg || !sp_streq(e->name, "initialize")) &&
+                           (e->sg || (!sp_streq(e->name, "initialize") && !class_prepends_method(c, e->cls, e->name))) &&
                            (e->sg || !elab_alias_vis_runtime(c, e->cls, e->name, e->node))) ||
       c->scopes[si].class_id != q || c->scopes[si].def_node != d->node) return -1;
   /* the side the alias names: a class method of the ancestor's own, or on the class side an instance method of a
