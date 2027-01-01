@@ -11258,6 +11258,12 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
     enc = sp_io_mode_ext_enc(ext + 1);
     mode = sp_str_from_bytes(mode, (size_t)(ext - mode));
   }
+  /* a mode reads and writes only as the descriptor does */
+  int want = sp_io_mode_open_flags(mode), has = fcntl((int)fd, F_GETFL);
+  if (want < 0) sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", mode));
+  want &= O_ACCMODE;
+  has &= O_ACCMODE;
+  if (has != O_RDWR && want != has) sp_raise_cls("Errno::EINVAL", "Invalid argument");
   /* autoclose:false wraps a dup(2) of the fd: close/fin then flush and
      close only the dup, and the caller's descriptor stays open -- the
      no_autoclose flag alone was set and never read, so io.close closed the

@@ -4584,6 +4584,13 @@ const char *sp_file_realpath2(sp_RbVal path, sp_RbVal base, int dir) {
   if (b && !sp_file_absolute_path_p(p)) p = sp_file_join((const char *[]){b, p}, 2);
   return dir ? sp_file_realdirpath(p) : sp_file_realpath(p);
 }
+/* The mode given to IO.for_fd as the text of one: a flag word's own, NULL for nil */
+const char *sp_io_fd_mode_arg(sp_RbVal mode) {
+  if (mode.tag == SP_TAG_NIL) return NULL;
+  if (mode.tag != SP_TAG_INT) return sp_poly_arg_str_chk(mode);
+  const char *m = sp_io_fdopen_mode((int)mode.v.i);
+  return sp_str_from_bytes(m, strlen(m));
+}
 /* The mode as File.open reads it: flags, or a String of its letters; nil is "r", and a perm that is nil 0666. */
 sp_int sp_io_sysopen_boxed(sp_RbVal path, sp_RbVal mode, sp_RbVal perm) {
   SP_GC_ROOT_RBVAL(path); SP_GC_ROOT_RBVAL(mode); SP_GC_ROOT_RBVAL(perm);
