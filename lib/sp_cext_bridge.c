@@ -667,8 +667,16 @@ struct timeval rb_time_timeval(VALUE v) { return as_timeval(time_parts(v, 0)); }
 struct timeval rb_time_interval(VALUE v) { return as_timeval(time_parts(v, 1)); }
 
 extern double sp_poly_Float(sp_RbVal);
+/* Is v converted by its own methods, as no number, String, nil, true or false is? */
+static int converts_itself(VALUE v) {
+    switch(rb_type(v)) {
+    case T_NIL: case T_TRUE: case T_FALSE: case T_FIXNUM: case T_BIGNUM: case T_FLOAT: case T_RATIONAL: case T_COMPLEX: case T_STRING:
+        return 0;
+    }
+    return 1;
+}
 VALUE rb_Float(VALUE v) {
-    if(RB_TYPE_P(v,T_OBJECT)) {
+    if(converts_itself(v)) {
         const char *name=rb_obj_classname(v);
         VALUE converts=rb_funcall(v,rb_intern("__cext_respond_to?"),1,ID2SYM(rb_intern("to_f")));
         if(NIL_P(converts))return DBL2NUM(sp_poly_Float(sp_cext_rbval(v)));
@@ -1112,20 +1120,18 @@ void rb_check_type(VALUE value,int type) {
     rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",name,type_name(type));
 }
 extern sp_RbVal sp_kernel_Integer_val(sp_RbVal,sp_int,int);
-static VALUE try_to_int(VALUE v) { return rb_funcall(v,rb_intern("to_int"),0); }
+static VALUE try_to_int(VALUE v) { return SP_CEXT_CONVERTS(v,"to_int") ? rb_funcall(v,rb_intern("to_int"),0) : Qnil; }
 VALUE rb_Integer(VALUE v) {
-    if(RB_TYPE_P(v,T_OBJECT)) {
-        if(SP_CEXT_CONVERTS(v,"to_int")) {
-            int state;
-            VALUE saved=rb_errinfo();
-            VALUE n=rb_protect(try_to_int,v,&state);
-            if(state)rb_set_errinfo(saved);
-            else if(FIXNUM_P(n) || RB_TYPE_P(n,T_BIGNUM))return n;
-        }
+    if(converts_itself(v)) {
+        int state;
+        VALUE saved=rb_errinfo();
+        VALUE n=rb_protect(try_to_int,v,&state);
+        if(state)rb_set_errinfo(saved);
+        else if(FIXNUM_P(n) || RB_TYPE_P(n,T_BIGNUM))return n;
         VALUE s=rb_check_convert_type(v,T_STRING,"String","to_str");
         if(!NIL_P(s))v=s;
         else if(SP_CEXT_CONVERTS(v,"to_i")) {
-            VALUE n=rb_funcall(v,rb_intern("to_i"),0);
+            n=rb_funcall(v,rb_intern("to_i"),0);
             if(FIXNUM_P(n) || RB_TYPE_P(n,T_BIGNUM))return n;
             const char *name=rb_obj_classname(v);
             rb_raise(rb_eTypeError,"can't convert %s to Integer (%s#to_i gives %s)",name,name,rb_obj_classname(n));
