@@ -1697,10 +1697,10 @@ int const_path_builtin_other(Compiler *c, int id, int k) {
    top-level ones. Nor is a P the path names lexically: one nested in a
    namespace the path is written in. */
 /* Does builtin PN have a constant NM of its own? */
-static int builtin_has_const(Compiler *c, const char *pn, const char *nm) {
+int builtin_has_const(Compiler *c, const char *pn, const char *nm) {
   char q[192];
   snprintf(q, sizeof q, "%s::%s", pn, nm);
-  return builtin_const_name(q) || builtin_scoped_const_type(c, -1, pn, nm) != TY_UNKNOWN;
+  return builtin_const_name(q) || builtin_class_id(q) != 0 || builtin_scoped_const_type(c, -1, pn, nm) != TY_UNKNOWN;
 }
 /* Does the builtin class P (not a module, not BasicObject) reach NAME as
    every class does, through the modules Object has: one the top level
@@ -4820,8 +4820,9 @@ int const_lookup_order(Compiler *c, int k, int *out, int cap) {
   enum { CAP = 1024 };
   CpvEnt *L = sp_xmalloc(sizeof *L * CAP);
   int n = cpv_order(c, k, L, CAP, 0, 0), m = 0;
+  if (n > 0) out[m++] = k;
   for (int i = 0; i < n; i++) {
-    if (L[i].kind == CPV_HEAD) continue;
+    if (L[i].kind == CPV_HEAD || L[i].m == k) continue;
     if (m == cap) { m = 0; break; }
     out[m++] = L[i].m;
   }
