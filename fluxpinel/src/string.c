@@ -595,6 +595,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   }
   /* split with nil or " " as the pattern: on runs of whitespace, with a
      limit. The table has the form with no argument. */
+  if (FX_IS("split") && argc > 2) fx_arity_error(argc, 0, 2, 0);
   if (FX_IS("split") && argc >= 1 && argc <= 2 && (argv[0].tag == SP_TAG_NIL || (fx_is_string(argv[0]) && !strcmp(sp_poly_recv_s(argv[0], name), " "))) &&
       (argc < 2 || argv[1].tag == SP_TAG_INT)) {
     const char *s = sp_poly_recv_s(r, name);

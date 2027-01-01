@@ -552,7 +552,9 @@ static int fx_toenum_with_index(sp_RbVal r, sp_int from, const FxBlock *blk, sp_
 static int fx_toenum_blockless(const FxFiberData *d) {
   while (d && (!strcmp(d->meth, "with_index") || !strcmp(d->meth, "each_with_index") || !strcmp(d->meth, "with_object")))
     d = fx_toenum_data(d->recv);
-  if (!d || !fx_blockless_name(d->meth) || fx_find_hook(d->recv, d->meth)) return 0;
+  if (!d || fx_find_hook(d->recv, d->meth)) return 0;
+  if (fx_is_hash(d->recv) && fx_hash_by_block(d->recv, d->meth)) return !fx_find_hook(d->recv, "each");
+  if (!fx_blockless_name(d->meth)) return 0;
   if (!strncmp(d->meth, "transform_", 10)) return fx_is_hash(d->recv);
   return (fx_is_array(d->recv) || fx_is_hash(d->recv) || fx_is_range(d->recv)) && !fx_find_hook(d->recv, "each");
 }

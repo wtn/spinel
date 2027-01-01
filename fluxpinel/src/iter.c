@@ -69,6 +69,23 @@ static int fx_is_hash(sp_RbVal v) {
 static sp_RbVal fx_each_answer(sp_RbVal r) {
   if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return r;
   const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  /* with_index of an Enumerator answers as that one (fx_toenum_chain has those of a method that answers by its block) */
+  const char *m = e->insp_meth ? e->insp_meth : e->meth;
+  if (m && (!strncmp(m, "with_index", 10) || !strcmp(m, "each_with_index"))) {
+    const sp_RbVal of = e->insp_meth ? e->insp_src : e->source;
+    if (fx_is_hash(of)) return of;
+    if (of.tag == SP_TAG_OBJ && of.cls_id == SP_BUILTIN_ENUMERATOR && of.v.p) {
+      const sp_Enumerator *oe = (const sp_Enumerator *)of.v.p;
+      const char *om = oe->insp_meth ? oe->insp_meth : oe->meth ? oe->meth : "";
+      const sp_RbVal os = oe->insp_meth ? oe->insp_src : oe->source;
+      /* (these return their receiver, an Enumerator too) */
+      if (os.tag == SP_TAG_OBJ && os.cls_id == SP_BUILTIN_ENUMERATOR &&
+          (!strcmp(om, "each_entry") || !strncmp(om, "each_slice", 10) || !strncmp(om, "each_cons", 9) || !strcmp(om, "reverse_each")))
+        return os;
+      const sp_RbVal a = !strncmp(om, "cycle", 5) ? of : fx_each_answer(of);
+      if (!(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_ENUMERATOR)) return a;
+    }
+  }
   if (e->gen || !(e->has_src || e->source.tag != SP_TAG_NIL)) return r;
   static const char *const by_block[] = { "select", "filter", "find_all", "reject", "map", "collect",
                                           "flat_map", "collect_concat", "filter_map", "sort_by", "min_by",
@@ -84,10 +101,12 @@ static sp_RbVal fx_each_answer(sp_RbVal r) {
 /* The same after a walk to the end, whose Enumerator is src: that of
    Enumerator.new answers what its block did. */
 static sp_RbVal fx_walk_answer(sp_RbVal r, sp_RbVal src) {
+  const sp_RbVal answer = fx_each_answer(r);
+  if (!(answer.tag == SP_TAG_OBJ && answer.cls_id == SP_BUILTIN_ENUMERATOR)) return answer;
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && ((const sp_Enumerator *)r.v.p)->gen &&
       src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_ENUMERATOR && src.v.p)
     return ((const sp_Enumerator *)src.v.p)->gen_result;
-  return fx_each_answer(r);
+  return answer;
 }
 
 static int fx_seq_open(sp_RbVal r, FxSeq *s) {
@@ -433,9 +452,16 @@ static int fx_blockless_other(sp_RbVal r, const char *name, int *sized) {
     return fx_is_array(r) || fx_is_hash(r);
   if (FX_IS("sort_by!") || FX_IS("map!") || FX_IS("collect!")) return fx_is_array(r);
   if (FX_IS("transform_values!") || FX_IS("transform_keys!")) return fx_is_hash(r);
+  if (fx_collector_kind(name)) return fx_is_hash(r);
   *sized = 0;
   if (FX_IS("find_index") || FX_IS("take_while") || FX_IS("drop_while")) return any;
   return FX_IS("rindex") && fx_is_array(r);
+}
+
+/* Does the method name of the Hash r answer by what its block does? */
+static int fx_hash_by_block(sp_RbVal r, const char *name) {
+  int sized;
+  return fx_blockless_other(r, name, &sized) || FX_IS("find") || FX_IS("detect");
 }
 
 static int fx_blockless(sp_RbVal r, const char *name, sp_RbVal *out) {
