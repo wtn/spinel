@@ -25133,9 +25133,52 @@ static int program_has_class_eq_cmethod(Compiler *c) {
     if (class_eq_arm_scope(c, k) >= 0) return 1;
   return 0;
 }
-/* sp_class_eq_fn: the == a class value defines as its own class method, for
-   the boxed class equality path (sp_poly_eq_slow). 0 for a class without one,
-   or one this table cannot pass the argument to. */
+/* One arm's body: the call of method mi with b, where its parameter takes it */
+static void emit_class_eq_arm(Compiler *c, int mi, Buf *b) {
+  Scope *m = &c->scopes[mi];
+  int api = arm_arg_param(c, m);
+  char guard[200], argbuf[200];
+  if (!user_dispatch_arg(c, m, api, "b", guard, sizeof guard, argbuf, sizeof argbuf)) { buf_puts(b, "break; }\n"); return; }
+  Buf call; memset(&call, 0, sizeof call);
+  buf_printf(&call, "%s(", mc_method(c, m));
+  if (cmethod_takes_self_cls(c, m)) buf_puts(&call, "sp_unbox_class(a), ");
+  buf_puts(&call, argbuf);
+  emit_cmethod_block_arg(c, -1, m, -1, &call);
+  buf_puts(&call, ")");
+  if (guard[0]) buf_printf(b, "if (!(%s)) break; ", guard);
+  if (method_is_void(m)) buf_printf(b, "(void)(%s); *eq = FALSE; return 1; }\n", call.p);
+  else if ((TyKind)m->ret == TY_BOOL) buf_printf(b, "*eq = %s; return 1; }\n", call.p);
+  else if ((TyKind)m->ret == TY_POLY) buf_printf(b, "*eq = sp_poly_truthy(%s); return 1; }\n", call.p);
+  else {
+    Buf bx; memset(&bx, 0, sizeof bx);
+    emit_boxed_ret_call(c, m, call.p, &bx);
+    buf_printf(b, "*eq = sp_poly_truthy(%s); return 1; }\n", bx.p ? bx.p : "sp_box_nil()");
+    free(bx.p);
+  }
+  free(call.p);
+}
+/* The == of the program's reopened Class (cls 1) or Module (cls 0), which a class with no arm of its own answers */
+static int class_eq_reopen_scope(Compiler *c, int cls) {
+  int def = comp_class_eq_def(c, cls, NULL);
+  int mi = def >= 0 ? class_eq_arm_scope(c, cls ? comp_core_class(c, CORE_CLASS_REOPEN) : module_reopen_class(c)) : -1;
+  return mi >= 0 && c->scopes[mi].def_node == def && cmethod_takes_self_cls(c, &c->scopes[mi]) ? mi : -1;
+}
+/* Does sp_class_eq_fn hand the == of def, the program's Class#== or Module#==, an operand of any class? (none: no def) */
+int class_eq_table_takes(Compiler *c, int def) {
+  if (def < 0) return 1;
+  for (int cls = 0; cls < 2; cls++) {
+    int mi = class_eq_reopen_scope(c, cls);
+    if (mi < 0 || c->scopes[mi].def_node != def) continue;
+    Scope *m = &c->scopes[mi];
+    int api = arm_arg_param(c, m);
+    LocalVar *p = api >= 0 && m->pnames[api] ? scope_local(m, m->pnames[api]) : NULL;
+    return p && p->type == TY_POLY;
+  }
+  return 0;
+}
+/* sp_class_eq_fn: the == a class value defines as its own class method, or Class or Module in the program, for
+   the boxed class equality path (sp_poly_eq_slow). 0 for a class without one, or one this table cannot pass the
+   argument to. */
 static void emit_class_eq_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static int sp_class_eq_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *eq) {\n"
               "  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);\n"
@@ -25143,31 +25186,26 @@ static void emit_class_eq_dispatch(Compiler *c, Buf *b) {
               "  switch (a.cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
     int mi = class_eq_arm_scope(c, k);
-    if (mi < 0) continue;
-    Scope *m = &c->scopes[mi];
-    int api = arm_arg_param(c, m);
     char guard[200], argbuf[200];
-    if (!user_dispatch_arg(c, m, api, "b", guard, sizeof guard, argbuf, sizeof argbuf)) continue;
-    Buf call; memset(&call, 0, sizeof call);
-    buf_printf(&call, "%s(", mc_method(c, m));
-    if (cmethod_takes_self_cls(c, m)) buf_puts(&call, "sp_unbox_class(a), ");
-    buf_puts(&call, argbuf);
-    emit_cmethod_block_arg(c, -1, m, -1, &call);
-    buf_puts(&call, ")");
+    if (mi < 0 || !user_dispatch_arg(c, &c->scopes[mi], arm_arg_param(c, &c->scopes[mi]), "b", guard, sizeof guard, argbuf, sizeof argbuf)) continue;
+    int def = c->scopes[mi].def_node, live = def < 0 ? 0 : def == comp_class_eq_def(c, 1, NULL) ? 1 : def == comp_class_eq_def(c, 0, NULL) ? 2 : 0;
     buf_printf(b, "    case %d: { ", k);
-    if (guard[0]) buf_printf(b, "if (!(%s)) break; ", guard);
-    if (method_is_void(m)) buf_printf(b, "(void)(%s); *eq = FALSE; return 1; }\n", call.p);
-    else if ((TyKind)m->ret == TY_BOOL) buf_printf(b, "*eq = %s; return 1; }\n", call.p);
-    else if ((TyKind)m->ret == TY_POLY) buf_printf(b, "*eq = sp_poly_truthy(%s); return 1; }\n", call.p);
-    else {
-      Buf bx; memset(&bx, 0, sizeof bx);
-      emit_boxed_ret_call(c, m, call.p, &bx);
-      buf_printf(b, "*eq = sp_poly_truthy(%s); return 1; }\n", bx.p ? bx.p : "sp_box_nil()");
-      free(bx.p);
-    }
-    free(call.p);
+    if (live) buf_printf(b, "if (!(sp_class_eq_live & %d)) break; ", live);
+    emit_class_eq_arm(c, mi, b);
   }
-  buf_puts(b, "    default: break;\n  }\n  return 0;\n}\n");
+  buf_puts(b, "    default: break;\n  }\n");
+  int rc = class_eq_reopen_scope(c, 1), rm = class_eq_reopen_scope(c, 0);
+  if (rc >= 0) {
+    buf_puts(b, "  while ((sp_class_eq_live & 1) && !sp_class_is_module_val(sp_unbox_class(a))) { ");
+    emit_class_eq_arm(c, rc, b);
+  }
+  if (rm >= 0) {
+    int other = 0;
+    comp_class_eq_def(c, 1, &other);
+    buf_printf(b, "  while ((sp_class_eq_live & 2)%s) { ", other ? " && sp_class_is_module_val(sp_unbox_class(a))" : "");
+    emit_class_eq_arm(c, rm, b);
+  }
+  buf_puts(b, "  return 0;\n}\n");
 }
 /* Generate sp_user_eql_dispatch, the same table for eql? alone: uniq and the
    set operations ask it of any argument (sp_poly_eql_strict), where
@@ -26909,6 +26947,7 @@ static void emit_tu_init_fwd_decls(Compiler *c, const TuInitFlags *f, Buf *b) {
     buf_puts(b, "static sp_RbVal sp_user_binop_dispatch(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);\n");
   if (program_has_class_eq_cmethod(c))
     buf_puts(b, "static int sp_class_eq_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *eq);\n");
+  if (comp_class_eq_def(c, 1, NULL) >= 0 || comp_class_eq_def(c, 0, NULL) >= 0) buf_puts(b, "static int sp_class_eq_live;\n");
   if (f->user_eql)
     buf_puts(b, "static sp_RbVal sp_user_eql_dispatch(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);\n");
   /* (the dispatch tables' arms read a singleton subclass's instance as its

@@ -24734,7 +24734,44 @@ static int emit_try_convert_test(Compiler *c, int id, Buf *b) {
   buf_printf(b, "; sp_pd_%s(%s); })%s", fn, class_value_key(c, recv, val, key, sizeof key), boxed ? ")" : "");
   return 1;
 }
+static int scope_is_ver_entry(Compiler *c, int mi) {
+  for (int i = 0; i < c->nver_entries; i++) if (c->ver_entries[i].scope == mi) return 1;
+  return 0;
+}
+/* Is mi the entry that tells the == of Class from that of Module at run time, on a class with no class method == of its own? */
+static int class_eq_entry(Compiler *c, int mi, int kd, int md) {
+  const Scope *m = &c->scopes[mi];
+  if (kd < 0 || md < 0 || !m->is_cmethod || !scope_is_ver_entry(c, mi)) return 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (!s->is_cmethod || s->def_node < 0 || s->def_node == kd || s->def_node == md || !s->name ||
+        !sp_streq(comp_scope_user_name(s), "==") || scope_is_ver_entry(c, i)) continue;
+    for (int k = m->class_id; k >= 0; k = c->classes[k].parent) if (s->class_id == k) return 0;
+  }
+  return 1;
+}
+/* `Q == x` and `Q != x` on a class known here, where the program's Class#== or Module#== answers: asked as a boxed class
+   is (sp_class_eq_fn), which has the == from where its def has run. A == whose value is no true or false keeps the call
+   that hands it on. */
+static int emit_known_class_eq(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const char *name = nt_str(nt, id, "name");
+  if (recv < 0 || !is_eq_or_ne(name) || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0 ||
+      repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) != TY_CLASS) return 0;
+  int kd = comp_class_eq_def(c, 1, NULL), md = comp_class_eq_def(c, 0, NULL), ne = is_neq_name(name);
+  const int *argv = nt_call_args(nt, id, &argc);
+  if ((kd < 0 && md < 0) || argc != 1 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  int mi = cplan_user(c, id).mi, def = mi >= 0 ? c->scopes[mi].def_node : -1;
+  if (ne ? mi >= 0 : mi < 0 || (!(def >= 0 && (def == kd || def == md)) && !class_eq_entry(c, mi, kd, md)) || c->scopes[mi].ret != TY_BOOL) return 0;
+  if (!class_eq_table_takes(c, kd) || !class_eq_table_takes(c, md)) return 0;
+  buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(" : "("); if (ne) buf_puts(b, "!");
+  emit_poly_cmp_ordered(c, "sp_poly_eq", recv, argv[0], b);
+  buf_puts(b, ")");
+  return 1;
+}
 void emit_call_in_frame(Compiler *c, int id, Buf *b) {
+  if (emit_known_class_eq(c, id, b)) return;
   if (emit_call_chain_held(c, id, b)) return;
   if (emit_try_convert_test(c, id, b)) return;
   if (emit_const_removal(c, id, b)) return;

@@ -1409,6 +1409,7 @@ int poly_binop_answers_boxed(const char *op);
 int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, int arg, Buf *b);
 void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, const char *arg, Buf *b);
 int ne_negates_reopened_eq(Compiler *c, int id, int recv, TyKind rt);
+int class_eq_table_takes(Compiler *c, int def);
 const char *const_read_name(Compiler *c, int id, SpName *out);   /* the name CRuby shows for the constant node id reads */
 int program_builtin_may_to_str(Compiler *c);   /* a to_str of the program may answer for a builtin value */
 int program_rt_may_to_str(Compiler *c);        /* a builtin element of a boxed match may have the program's to_str */
