@@ -40249,6 +40249,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_step_kwargs, ANPF_NONE),  /* n.step(to: X, by: Y) -> n.step(X, Y) */
   FP_MUT(desugar_nil_count_arg, ANPF_NONE),  /* a.max(nil) -> a.max; a.max(n) -> n.nil? ? a.max : a.max(n) */
   FP_MUT(desugar_arith_seq_step, ANPF_NONE),  /* e = n.step(X, Y) -> __aseq_step(n, X, Y) */
+  FP_MUT(desugar_aseq_own_recv, ANPF_NONE),  /* e.size, a reopened Enumerator#size -> __enum#boxed(e).size */
   FP_TREE(desugar_defined_method_call),  /* defined?(r.m) -> r.respond_to?(:m) */
   FP_MUT(desugar_respond_to_flag, ANPF_NONE),  /* r.respond_to?(:m, flag) -> flag ? r.respond_to?(:m, true) : r.respond_to?(:m, false) */
   FP_MUT(desugar_respond_to_missing, ANPF_NONE),  /* r.respond_to?(:m) -> t.respond_to?(:m) || t.respond_to_missing?(:m, false) */

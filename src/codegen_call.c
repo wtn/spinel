@@ -2666,6 +2666,8 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
    name). The pick's own recursions take the pick alone. */
 /* The key being emitted is of a call that is the builtin's alone (emit_poly_plan_key) */
 static int g_poly_key_builtin;
+/* ... of a typed Enumerator boxed to tell an arithmetic sequence (desugar_aseq_own_recv) */
+static int g_poly_key_enum;
 static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guard, int prim_cand, int exc_cand,
                                        const char *pick_name, Buf *b) {
   if (!program_has_arysub(c)) {
@@ -2718,11 +2720,13 @@ void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *
   int exc = name && exc_subclass_writes(c, name) && emit_exc_write_key_open(c, tv, setter_base(name), 1, b);
   /* (a call that is the builtin's alone, a reopening's super lowered to the call on self, has no arm of the
      reopening's: a boxed Array or Hash keys by its own kind, to the builtin's arms) */
-  int sv = g_poly_key_builtin;
+  int sv = g_poly_key_builtin, sve = g_poly_key_enum;
   g_poly_key_builtin = id >= 0 && cplan_builtin_call(c, id);
+  g_poly_key_enum = id >= 0 && nt_int(c->nt, id, "aseq_box", 0);
   emit_poly_dispatch_key_top(c, id, tv, (form & (PPF_KEY_CLS0 | PPF_KEY_CLSV)) != 0, (form & PPF_KEY_PRIM) != 0,
                              (form & PPF_KEY_EXC) != 0, name, b);
   g_poly_key_builtin = sv;
+  g_poly_key_enum = sve;
   if (exc) buf_puts(b, "; })");
 }
 
@@ -2861,7 +2865,7 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
       if (fbi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FIBER) ? %d : ", tv, tv, fbi); }
       if (mdi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA) ? %d : ", tv, tv, mdi); }
       int eni = poly_key_reopen(c, CORE_ENUMERATOR, pick_name), rni = poly_key_reopen(c, CORE_RANDOM, pick_name);
-      if (eni >= 0 && !reopened_ahead_of_calls(c, comp_core_class(c, CORE_ENUMERATOR), pick_name)) eni = -1;
+      if (eni >= 0 && !g_poly_key_enum && !reopened_ahead_of_calls(c, comp_core_class(c, CORE_ENUMERATOR), pick_name)) eni = -1;
       if (rni >= 0 && !reopened_ahead_of_calls(c, comp_core_class(c, CORE_RANDOM), pick_name)) rni = -1;
       /* (an included module's stands behind the class's own method) */
       if (eni >= 0 && pick_name && included_behind_builtin(c, eni, "Enumerator", pick_name)) eni = -1;
