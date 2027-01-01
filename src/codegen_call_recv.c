@@ -5400,8 +5400,15 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
       if (!lvw) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", to, name);
       /* an in-place mutator on a frozen string raises FrozenError (#3003) */
       buf_printf(b, "if (sp_str_is_locked(_t%d)) sp_raise_locked_str(); ", to);
-      if (!sb_same_ok) buf_printf(b, "if (sp_str_is_frozen_val(_t%d)) sp_raise_frozen_str(_t%d); ", to, to);
+      /* (sub!'s block form tests it ahead of its loop, after the pattern: a pattern of a wrong class is the TypeError) */
+      if (!sb_same_ok && !(sb_block_hoists(c, id) && !str_bang_frozen_first(name)))
+        buf_printf(b, "if (sp_str_is_frozen_val(_t%d)) sp_raise_frozen_str(_t%d); ", to, to);
       if (subm) buf_puts(g_pre ? g_pre : b, "sp_re_sub_matched = 0; ");
+      /* (a pattern held for the loop puts it inside a statement expression, and the test below is outside) */
+      if (transform.own_match && sb_block_hoists(c, id)) {
+        transform.match_decl = ++g_tmp;
+        buf_printf(g_pre, "int _t%d = 0; ", transform.match_decl);
+      }
       Buf nb = {0};
       int nbind = lvw || held || hbind >= 0 ? -1 : view_bind_temp(recv, to);
       transform.nil_tested = !lvw;
