@@ -22348,6 +22348,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     if (ord_exact) {
       if (ord) {
         if (raw_state_read) state_read = (os && os->at == OPA_HOLD) || prev_drop;
+        /* (`$1 + s.gsub(re) { }`: the read is taken ahead of a later operand's match) */
+        if (k == NK_NumberedReferenceReadNode || k == NK_BackReferenceReadNode)
+          for (int j = i + 1; j < nop && !state_read; j++) state_read = operand_may_set_match(c, operand[j]);
         if (k == NK_LocalVariableReadNode) {
           if (os && os->at == OPA_HOLD) local_read = 1;
           for (int j = 0; !local_read && j < i; j++)
