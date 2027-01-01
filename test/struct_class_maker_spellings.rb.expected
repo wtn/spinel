@@ -1,0 +1,30 @@
+#<struct z=1>
+4
+3
+#<data Coord z=4>
+#<struct Made z=5>
+K
+6
+[1, 2]
+#<struct q=7>
+#<struct Made z=:z>
+1
+"s"
+:z
+8
+9
+#<struct z=10>
+#<struct y=11>
+#<struct w=1, v=2>
+#<struct z=12>
+K
+1
+2
+4
+"s"
+3
+Below
+:z
+:z
+:z
+:z
