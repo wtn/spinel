@@ -1118,9 +1118,10 @@ int desugar_reopened_op_write(Compiler *c) {
 }
 
 /* `x += obj` (and - | &) on a variable that holds an Array, obj an object with a #to_ary: written out as
-   `x = x + obj`, whose operand desugar_array_op_to_ary converts. The slot's type is asked of a read of the
-   variable, made once and kept with the node. */
-int desugar_array_op_write_to_ary(Compiler *c) {
+   `x = x + obj`, whose operand desugar_array_op_to_ary converts. So is `$x % v` (and * <<) on a global, a class
+   variable or an ivar that holds a String, whose slot takes no operator but + in place. The slot's type is asked of a
+   read of the variable, made once and kept with the node. */
+int desugar_slot_op_write(Compiler *c) {
   static const struct { NodeKind k; const char *write, *read; } vars[] = {
     { NK_LocalVariableOperatorWriteNode,    "LocalVariableWriteNode",    "LocalVariableReadNode" },
     { NK_InstanceVariableOperatorWriteNode, "InstanceVariableWriteNode", "InstanceVariableReadNode" },
@@ -1129,16 +1130,18 @@ int desugar_array_op_write_to_ary(Compiler *c) {
   };
   int n_to_ary = -1, changed = 0;
   (void)comp_name_responders(c, "to_ary", 0, &n_to_ary);
-  if (n_to_ary == 0) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
-  for (int f = 0; f < (int)(sizeof vars / sizeof vars[0]); f++)
+  for (int f = n_to_ary == 0 ? 1 : 0; f < (int)(sizeof vars / sizeof vars[0]); f++)
     NT_FOREACH_KIND(nt, vars[f].k, id) {
       if (id >= n0) continue;
       const char *bop = nt_str(nt, id, "binary_operator");
       int v = nt_ref(nt, id, "value");
-      if (!bop || v < 0 || !(sp_streq(bop, "+") || sp_streq(bop, "-") || sp_streq(bop, "|") || sp_streq(bop, "&")) ||
-          !ary_operand_has_to_ary(c, id, v)) continue;
+      if (!bop || v < 0) continue;
+      int str = f >= 1 && (sp_streq(bop, "%") || sp_streq(bop, "*") || sp_streq(bop, "<<"));
+      if (!str && (n_to_ary == 0 ||
+                   !(sp_streq(bop, "+") || sp_streq(bop, "-") || sp_streq(bop, "|") || sp_streq(bop, "&")) ||
+                   !ary_operand_has_to_ary(c, id, v))) continue;
       char op[4]; snprintf(op, sizeof op, "%s", bop);
       int base = nt->count, rd = nt_int(nt, id, "ary_slot_read", -1);
       if (rd < 0) {
@@ -1151,7 +1154,8 @@ int desugar_array_op_write_to_ary(Compiler *c) {
         nt_node_set_int(nt, id, "ary_slot_read", rd);
         comp_stamp_scope_from(c, base, id);
       }
-      if (!ty_is_array(infer_type(c, rd))) continue;
+      TyKind st = infer_type(c, rd);
+      if (str ? st != TY_STRING : !ty_is_array(st)) continue;
       base = nt->count;
       int call = ca_attr_call(nt, rd, op, v, 0);
       if (call < 0) continue;

@@ -201,6 +201,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         if (name) SP_FMT_FAIL(sp_sprintf("named%.*s after <%.*s>", len, p, name_len, name));
         if (used > 0) SP_FMT_FAIL(sp_sprintf("named%.*s after unnumbered(%lld)", len, p, (long long)used));
         if (used == -1) SP_FMT_FAIL(sp_sprintf("named%.*s after numbered", len, p));
+        if (used != -2) a = sp_fmt_named_list(a);
         used = -2;
         name = p + 1; name_len = len - 2;
         const char *nm = sp_str_from_bytes(name, (size_t)name_len);
@@ -526,6 +527,11 @@ else if (conv == 'c') {
       /* an Integer is a codepoint (UTF-8 encoded), a String contributes its
          first whole character -- not a single truncated byte (#3083) */
       char cbuf[8]; int clen = 0;
+      /* (an object's #to_str comes before its #to_int) */
+      if (sp_poly_is_user_obj(v)) {
+        sp_RbVal s = sp_poly_check_str_box(v);
+        if (!sp_poly_nil_p(s)) { v = s; text = sp_strface_b_box(v); }
+      }
       if (text) {
         size_t len = sp_str_byte_len(text);
         if (len) {

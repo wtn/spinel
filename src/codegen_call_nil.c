@@ -279,6 +279,11 @@ static void nil_target_operands(Compiler *c, int id, int boxed, NilOperands *o) 
        rule, where poly_target_call keeps such a receiver) */
     if (!rebound) rebound = nil_target_read_rebound(c, r, a);
   }
+  /* (and a global an argument reassigns, but not a boxed one, which a
+     mutator's arm writes back into) */
+  TyKind gty = rk == NK_GlobalVariableReadNode && !boxed ? repr_as_ty(c, r) : TY_UNKNOWN;
+  int gheld = (ty_is_object(gty) || ty_is_array(gty) || ty_is_obj_array(gty) || ty_is_hash(gty) || gty == TY_IO ||
+               gty == TY_STRING || cplan_nil_thread_kind(gty)) && nil_target_read_rebound(c, r, a);
   /* (nor an ivar's, when no argument runs code: nothing can write the slot
      between the test and the call, which reads it again, and an element
      read in a hot loop pays for no temp or root; nor a String ivar a
@@ -286,7 +291,7 @@ static void nil_target_operands(Compiler *c, int id, int boxed, NilOperands *o) 
   int ivar_slot = rk == NK_InstanceVariableReadNode &&
                   (a < 0 || !subtree_has_side_effect(c, a) ||
                    (repr_as_ty(c, r) == TY_STRING && an_str_mutator_name(nt_str(nt, id, "name"))));
-  if ((rk != NK_LocalVariableReadNode || rebound) && rk != NK_GlobalVariableReadNode &&
+  if ((rk != NK_LocalVariableReadNode || rebound) && (rk != NK_GlobalVariableReadNode || gheld) &&
       (!hc_recv_cached(c, r) || (rk == NK_CallNode && ty_is_object(repr_as_ty(c, r)))) &&
       !(boxed && (rk == NK_InstanceVariableReadNode || rk == NK_ClassVariableReadNode)) && !ivar_slot) {
     nil_operands_add(o, r, repr_as_ty(c, r));

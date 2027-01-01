@@ -8025,6 +8025,7 @@ int sp_fmt_binary(const char *spec, size_t sl, char conv, long long val,
 int sp_fmt_binary_big(const char *spec, size_t sl, char conv, const char *mag,
                       char *out, size_t osz);
 
+sp_PolyArray *sp_fmt_named_list(sp_PolyArray *a);
 sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose);  /* defined after the hash structs */
 /* Splat arguments into the print builtins: puts(*a) / print(*a) / p(*a)
    expand each element of the (any-kind) array as its own argument. puts

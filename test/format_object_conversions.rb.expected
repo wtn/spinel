@@ -1,0 +1,25 @@
+"12"
+"c 1"
+to_hash
+"1.5 4"
+to_hash
+"1.5"
+"1 2"
+"single"
+TypeError: can't convert Pair into Integer
+TypeError: can't convert Wrong to Array (Wrong#to_ary gives Integer)
+TypeError: can't convert Wrong to Hash (Wrong#to_hash gives Integer)
+TypeError: can't convert Wrong to String (Wrong#to_str gives Integer)
+"1-2"
+to_hash
+"4"
+2
+"12|"
+"12|12|"
+"12|12|"
+["a,a,", "b;"]
+"o|o|"
+"o|o|"
+" ch "
+[1, 2, 3]
+[7]

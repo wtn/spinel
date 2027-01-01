@@ -22701,6 +22701,18 @@ sp_StrStrHash *sp_StrIntHash_to_s_values(sp_StrIntHash *h) {
   return r;
 }
 
+/* The arguments of a format with a named reference: one program object with a #to_hash is replaced by its Hash */
+sp_PolyArray *sp_fmt_named_list(sp_PolyArray *a) {
+  if (!a || a->len != 1 || !sp_poly_is_user_obj(a->data[0])) return a;
+  SP_GC_ROOT(a);
+  sp_RbVal h = sp_poly_try_convert_obj(a->data[0], "Hash", "to_hash", 5);
+  if (h.tag == SP_TAG_NIL) return a;
+  SP_GC_ROOT_RBVAL(h);
+  sp_PolyArray *r = sp_PolyArray_new();
+  SP_GC_ROOT(r);
+  sp_PolyArray_push(r, h);
+  return r;
+}
 sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose) {
   sp_RbVal h = (a && a->len > 0) ? a->data[a->len - 1] : sp_box_nil();
   SP_GC_ROOT_RBVAL(h);
@@ -24627,8 +24639,9 @@ sp_PolyArray *sp_poly_enum_recv(sp_RbVal v, const char *m) {
   return sp_enum_items_from(v);
 }
 sp_PolyArray *sp_format_args(sp_RbVal v) { v = sp_arr_res(v);
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return sp_poly_to_poly_array(v);
   SP_GC_ROOT_RBVAL(v);
+  v = sp_poly_ary_operand(v);
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return sp_poly_to_poly_array(v);
   sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
   sp_PolyArray_push(a, v);
   return a;
@@ -25097,10 +25110,8 @@ sp_PolyArray *sp_PolyArray_flatten_bang(sp_PolyArray *a) {sp_gc_wb((void*)a);
 }
 sp_RbVal sp_poly_str_mod(sp_RbVal a, sp_RbVal b) { b = sp_arr_res(b);
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
-  sp_PolyArray *ar = (b.tag == SP_TAG_OBJ && sp_poly_is_array_kind(b.cls_id))
-                       ? sp_poly_to_poly_array(b) : sp_PolyArray_new();
+  sp_PolyArray *ar = sp_format_args(b);
   SP_GC_ROOT(ar);
-  if (!(b.tag == SP_TAG_OBJ && sp_poly_is_array_kind(b.cls_id))) sp_PolyArray_push(ar, b);
   const char *format = sp_rbval_string_bytes(a);
   return sp_box_str_new(sp_str_format_polyarr(format ? format : sp_str_empty, ar));
 }

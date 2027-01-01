@@ -314,10 +314,9 @@ static int emit_string_percent(Compiler *c, int id, int recv, int arg, TyKind at
   if (ty_is_hash(at) && k == NK_StringNode && emit_named_format(c, recv, arg, b)) return 1;
   /* a poly RHS may hold an Array (spread across the directives) or a scalar
      (a one-element list) -- the distinction is only known at runtime. An
-     object of a class of the program's that is no Array and has no to_ary
-     is one argument, whose %s is its to_s, as CRuby formats it boxed. */
-  int plain_obj = ty_is_object(at) && class_builtin_parent(c, ty_object_class(at)) == -116 &&
-                  (cplan_implied_target(c, id, arg, ty_object_class(at), "to_ary", 0, NULL) < 0 || cplan_type_made_to_ary(c, at));
+     object of a class of the program's that is no Array is boxed, and
+     spreads by its to_ary or is one argument (sp_format_args). */
+  int plain_obj = ty_is_object(at) && class_builtin_parent(c, ty_object_class(at)) == -116;
   if (!(at == TY_POLY_ARRAY || array_kind(at) || at == TY_POLY || plain_obj ||
         (at == TY_UNKNOWN && format_untyped_array(c, arg)) ||
         at == TY_INT || at == TY_FLOAT || at == TY_STRING || at == TY_SYMBOL ||

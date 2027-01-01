@@ -3085,6 +3085,8 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
   int typed = R->typed;
   int prog_int_conv = cr_has_or_names(R, "to_int") || cr_has_or_names(R, "to_i");
   int prog_flt_conv = prog_int_conv || cr_has_or_names(R, "to_f");
+  /* (a format's %d takes an object by #to_str too, and a named reference by #to_hash) */
+  int fmt_int_conv = prog_int_conv || cr_has_or_names(R, "to_str"), fmt_hash_conv = cr_has_or_names(R, "to_hash");
 
   int has_kint = 0, has_kflt = 0, has_hmerge = 0, has_kcap = 0, has_kenc = 0;
   int has_tryconv = 0, has_krat = 0, has_kcpx = 0, has_dkey = 0, has_eqcall = 0;
@@ -3109,16 +3111,19 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
     else if (sp_streq(nm, "try_convert")) has_tryconv = 1;
     else if (sp_streq(nm, "Complex")) has_kcpx = 1;
     else if (!has_eqcall && (sp_streq(nm, "==") || sp_streq(nm, "!=") || sp_streq(nm, "eql?"))) has_eqcall = 1;
-    else if (((!has_kflt && prog_flt_conv) || (!has_kint && prog_int_conv)) &&
+    else if (((!has_kflt && prog_flt_conv) || (!has_kint && fmt_int_conv) || (!has_hmerge && fmt_hash_conv)) &&
              (is_format_alias(nm) || is_printf_name(nm) ||
               (sp_streq(nm, "%") && format_recv_maybe_string(c, id, typed)))) {
       if (prog_flt_conv) has_kflt = 1;
-      if (prog_int_conv) has_kint = 1;
+      if (fmt_int_conv) has_kint = 1;
+      if (fmt_hash_conv) has_hmerge = 1;
     }
   }
-  if (((!has_kflt && prog_flt_conv) || (!has_kint && prog_int_conv)) && prog_format_op_write(c, typed)) {
+  if (((!has_kflt && prog_flt_conv) || (!has_kint && fmt_int_conv) || (!has_hmerge && fmt_hash_conv)) &&
+      prog_format_op_write(c, typed)) {
     has_kflt |= prog_flt_conv;
-    has_kint |= prog_int_conv;
+    has_kint |= fmt_int_conv;
+    has_hmerge |= fmt_hash_conv;
   }
 
   /* a Numeric of the program's own converts through its #to_f wherever a
@@ -40337,7 +40342,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_instance_eval_builtin, ANPF_NONE),  /* "s".instance_eval { m } -> splice on a temp */
   FP_TREE(desugar_builtin_class_var_recv),  /* k = Array; k.new(..) -> Array.new(..) */
   FP_MUT(desugar_compose_method_operand, ANPF_NONE),  /* proc >> meth -> proc >> meth.to_proc */
-  FP_MUT(desugar_array_op_write_to_ary, ANPF_NONE),  /* a += w -> a = a + w (w answers to_ary) */
+  FP_MUT(desugar_slot_op_write, ANPF_NONE),  /* a += w -> a = a + w (w answers to_ary); $s %= v -> $s = $s % v */
   FP_MUT(desugar_array_op_to_ary, ANPF_NONE),  /* [1] + w -> [1] + w.to_ary (w answers to_ary) */
   FP_MUT(desugar_masgn_to_ary, ANPF_NONE),  /* a, b = w -> a, b = w.to_ary (w answers to_ary) */
   FP_MUT(desugar_masgn_class_setters, ANPF_NONE),  /* a, K.x = v, w -> a, t = v, w; K.x = t */
