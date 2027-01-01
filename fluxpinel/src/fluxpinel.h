@@ -344,6 +344,12 @@ typedef struct FxFrameStack {
   const FxClass *const_private_ref; /* scope whose const_missing runs for a private constant */
 } FxFrameStack;
 
+#define FX_PAIRS_VALUES 1   /* its elements, as the values of the yield */
+#define FX_PAIRS_LOOSE  2   /* the Array, bound as a block that is no lambda binds it */
+#define FX_PAIRS_LAZY   3   /* its elements where the lambda has two parameters or more, in the Ruby of Lazy */
+#define FX_PAIRS_SPREAD 5   /* its elements, however many: the tuple of zip */
+#define FX_PAIRS_BLOCK  6   /* the value, an Array or not, bound as a block that is no lambda binds it */
+#define FX_PAIRS_GROUP  4   /* the Array, but several values that one yield of the program gave as FX_PAIRS_LOOSE */
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the
    block of a Proc. A block literal lives in the C frame of its call. */
 typedef struct FxBlock {
@@ -357,6 +363,7 @@ typedef struct FxBlock {
   int depth;                      /* home->depth; the home is live while
                                      fs->serial[depth] == serial */
   int lambda;
+  int pairs;                      /* FX_PAIRS_*: what a lambda gets of an Array yielded to it (fx_pairs_mode) */
   struct sp_re_home_box *re_home; /* sp_re_home() where the block was written ($~) */
   void *proc;                     /* the FxProc that carries the block, or NULL */
   /* a block of C: a yield calls cfn(ctx, argc, argv). It stops the call

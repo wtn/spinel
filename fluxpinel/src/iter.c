@@ -23,6 +23,8 @@ typedef struct {
   sp_int i, last;
   int mark;               /* the frame of a Hash on the path of the walks, which holds the
                              next place (sp_hash_iter_relocate), or -1 */
+  FxBlock *lambda;    /* the lambda that takes the items, or NULL */
+  int several;        /* its FX_PAIRS_* for a step of several values */
 } FxSeq;
 
 /* A Hash that a block walks: a new key raises, and a delete moves the place
@@ -94,6 +96,7 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   s->range = 0;
   s->walk = 0;
   s->hash = NULL;
+  s->lambda = NULL;
   if (fx_is_array(r)) return 1;
   /* a String or Symbol Range: the Enumerator of the runtime that steps one
      element at a time (sp_srange_endless_enum for an endless one,
@@ -164,7 +167,12 @@ static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
   }
   if (s->walk) {
     if (s->i >= sp_enum_walk_len(s->src)) return 0;
-    *v = sp_enum_walk_at(s->src, s->i++);
+    if (SP_UNLIKELY(s->lambda != NULL)) {
+      *v = sp_enum_walk_step(s->src, s->i++);
+      s->lambda->pairs = sp_poly_is_pack(*v) ? s->several : 0;
+      *v = sp_yield_one(*v);
+    }
+    else *v = sp_enum_walk_at(s->src, s->i++);
     return 1;
   }
   if (s->hash) {
@@ -359,6 +367,23 @@ static sp_RbVal fx_collect_done(int k, sp_PolyArray *acc) {
 }
 
 static int fx_enum_include(sp_RbVal r, sp_RbVal x, sp_RbVal *out);
+static int fx_pairs_loose_name(const char *name);
+static int fx_pairs_several(const char *name, int item);
+/* What one step of a receiver yields (fx_step_kind) */
+enum {
+  FX_STEP_ONE,     /* one value */
+  FX_STEP_PAIR,    /* two values */
+  FX_STEP_HASH,    /* the pair of a Hash */
+  FX_STEP_MAP,     /* the pair of a Hash through its map */
+  FX_STEP_FIND,    /* several values through find */
+  FX_STEP_ITEM,    /* several values as one item, through select and the like */
+  FX_STEP_ANY,     /* what the each of the program yields */
+  FX_STEP_ANY_FIND,/* the same through find */
+  FX_STEP_ANY_ITEM /* the same as one item */
+};
+static int fx_step_kind(sp_RbVal r);
+static int fx_over_lazy(sp_RbVal r);
+static int fx_lazy_of_pairs(sp_RbVal r);
 
 /* The pairs of the step of an endless Range of objects (with_index,
    each_with_index, each_with_object) have no size in CRuby, though the step
@@ -755,6 +780,14 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   }
   if (FX_IS("combination") && fx_is_array(r)) return fx_array_combination(r, argc, argv, blk, out);
   if (!fx_seq_open(r, &s)) return 0;
+  FxBlock lb;
+  if (blk && SP_UNLIKELY(blk->lambda) && !blk->pairs && s.walk && sp_poly_yields_pair(s.src) != SP_PAIR_EACH) {
+    lb = *blk;
+    const int kind = fx_step_kind(r);
+    s.several = kind == FX_STEP_ANY || kind == FX_STEP_ANY_ITEM ? fx_pairs_several(name, kind == FX_STEP_ANY_ITEM) : 0;
+    s.lambda = &lb;
+    blk = &lb;
+  }
   FX_SEQ_ROOT(s);
   if ((FX_IS("bsearch") || FX_IS("bsearch_index")) && fx_is_array(r)) {
     if (argc) fx_arity_error(argc, 0, 0, 0);
@@ -956,6 +989,25 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       if (!have || (max ? fx_cmp(y, bkey) > 0 : fx_cmp(y, bkey) < 0)) { best = v; bkey = y; have = 1; }
     }
     *out = best;
+    return 1;
+  }
+  if (argc == 0 && FX_IS("minmax_by") && r.cls_id == SP_BUILTIN_ENUMERATOR) {
+    sp_RbVal end[2] = { sp_box_nil(), sp_box_nil() }, key[2] = { sp_box_nil(), sp_box_nil() };
+    SP_GC_ROOT_RBVAL(end[0]);
+    SP_GC_ROOT_RBVAL(end[1]);
+    SP_GC_ROOT_RBVAL(key[0]);
+    SP_GC_ROOT_RBVAL(key[1]);
+    for (int have = 0; fx_seq_next(&s, &v); have = 1) {
+      y = fx_y1(blk, v);
+      FX_STOP();
+      v = sp_yield_one(v);
+      if (!have || fx_cmp(y, key[0]) < 0) { end[0] = v; key[0] = y; }
+      if (!have || fx_cmp(y, key[1]) > 0) { end[1] = v; key[1] = y; }
+    }
+    acc = sp_PolyArray_new();
+    sp_PolyArray_push(acc, end[0]);
+    sp_PolyArray_push(acc, end[1]);
+    *out = sp_box_poly_array(acc);
     return 1;
   }
   if (argc == 0 && (FX_IS("min") || FX_IS("max"))) {
@@ -1654,6 +1706,11 @@ static sp_RbVal fx_to_h_pair(sp_RbVal pair, sp_int idx) {
   return a;
 }
 
+/* The block on v, the value or the several values of one yield. */
+static sp_RbVal fx_enum_walk_y(FxEnumWalk *w, int argc, sp_RbVal v) {
+  return argc > 1 && SP_UNLIKELY(w->user->pairs == FX_PAIRS_GROUP) ? fx_yield_several(w->user, v) : fx_y1(w->user, v);
+}
+
 /* One value of each: several yielded values are one Array, as each_entry
    gives them. */
 static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
@@ -1672,7 +1729,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     return sp_box_nil();
   case FX_EN_SELECT: {
     /* the block runs as each yields its value, so a change of the state that each makes shows in it */
-    sp_RbVal t = fx_y1(w->user, v);
+    sp_RbVal t = fx_enum_walk_y(w, argc, v);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     if (sp_poly_truthy(t) != w->reject) sp_PolyArray_push(w->acc, v);
     return sp_box_nil();
@@ -1692,7 +1749,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     return sp_box_nil();
   }
   case FX_EN_GROUP_BY: {
-    sp_RbVal k = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_y1(w->user, v);
+    sp_RbVal k = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_enum_walk_y(w, argc, v);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     SP_GC_ROOT_RBVAL(k);
     sp_RbVal list = sp_PolyPolyHash_get(w->hash, k);
@@ -1707,7 +1764,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
   }
   case FX_EN_DROP_WHILE: {
     if (!w->hit) {
-      sp_RbVal t = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_y1(w->user, v);
+      sp_RbVal t = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_enum_walk_y(w, argc, v);
       if (L.ctl != FX_CTL_NONE) return sp_box_nil();
       if (sp_poly_truthy(t)) return sp_box_nil();
       w->hit = 1;
@@ -1717,7 +1774,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
   }
   case FX_EN_MIN_BY:
   case FX_EN_MAX_BY: {
-    sp_RbVal k = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_y1(w->user, v);
+    sp_RbVal k = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_enum_walk_y(w, argc, v);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     SP_GC_ROOT_RBVAL(k);
     int max = w->mode == FX_EN_MAX_BY;
@@ -1729,7 +1786,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     return sp_box_nil();
   }
   case FX_EN_MINMAX_BY: {
-    sp_RbVal k = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_y1(w->user, v);
+    sp_RbVal k = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_enum_walk_y(w, argc, v);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     SP_GC_ROOT_RBVAL(k);
     if (!w->hit) {
@@ -1744,7 +1801,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
   }
   case FX_EN_MIN_BY_N:
   case FX_EN_MAX_BY_N: {
-    sp_RbVal k = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_y1(w->user, v);
+    sp_RbVal k = argc == 0 ? fx_yield(w->user, 0, NULL) : fx_enum_walk_y(w, argc, v);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     SP_GC_ROOT_RBVAL(k);
     int max = w->mode == FX_EN_MAX_BY_N;
@@ -1788,7 +1845,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
   }
   case FX_EN_FIND:
   case FX_EN_TAKE_WHILE: {
-    sp_RbVal t = fx_y1(w->user, v);
+    sp_RbVal t = fx_enum_walk_y(w, argc, v);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     if (w->mode == FX_EN_TAKE_WHILE) {
       if (!sp_poly_truthy(t)) return fx_cblock_stop(w->self);
@@ -1801,7 +1858,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     return fx_cblock_stop(w->self);
   }
   default: {
-    int eq = w->user ? sp_poly_truthy(fx_y1(w->user, v))
+    int eq = w->user ? sp_poly_truthy(fx_enum_walk_y(w, argc, v))
                      : (v.tag == SP_TAG_CLASS && sp_poly_equal(v, w->arg)) || sp_poly_truthy(fx_send(v, "==", 1, &w->arg));
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     if (!eq) { w->index++; return sp_box_nil(); }
@@ -1914,6 +1971,12 @@ static int fx_hash_own_enum(const char *name) {
    Array, Hash or String. */
 static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out, int bound) {
+  FxBlock lb;
+  if (blk && SP_UNLIKELY(blk->lambda) && !blk->pairs && (fx_lazy_of_pairs(r) || fx_pairs_loose_name(name))) {
+    lb = *blk;
+    lb.pairs = fx_lazy_of_pairs(r) ? FX_PAIRS_LAZY : FX_PAIRS_GROUP;
+    blk = &lb;
+  }
   /* a class or module of the program that extends Enumerable, too;
      and a Hash whose each is the program's, for an Enumerable method
      outside fx_hash_own_enum */
@@ -1994,8 +2057,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     int unsized = is_find || FX_IS("find_index") || FX_IS("take_while") || FX_IS("drop_while");
     int has_size = hash_each || (!slice_enum && fx_find_method(fx_lookup_class(r), sp_sym_intern("size")) != NULL);
     int sized = !unsized && has_size;
-    int regroup = argc == 0 && (FX_IS("partition") || FX_IS("group_by"));
-    if (regroup || hash_each || !sized || argc > 0 || is_cycle) {
+    if (!sized || argc > 0 || !FX_IS("each_entry") || fx_over_lazy(r)) {
       sp_PolyArray *ea = sp_PolyArray_new();
       SP_GC_ROOT(ea);
       sp_PolyArray_push(ea, sp_box_sym(sp_sym_intern(name)));
@@ -2847,6 +2909,131 @@ static int fx_params_arity(const pm_parameters_node_t *ps, int lambda) {
   int min = req + reqkw;
   int opt = lambda ? rest || ps->optionals.size || (!reqkw && optkw) : rest;
   return opt ? -(min + 1) : min;
+}
+
+/* Is name a method of Enumerable that reads several yielded values as one item, and gives them to a lambda as to a
+   block that is none? */
+static int fx_pairs_loose_name(const char *name) {
+  static const char *const loose[] = { "select", "filter", "find_all", "reject", "find", "detect", "partition", "group_by",
+                                       "min_by", "max_by", "minmax_by", "sort_by", "each_entry", "drop_while",
+                                       "slice_before", "slice_after", "cycle", NULL };
+  for (int i = 0; loose[i]; i++) if (!strcmp(name, loose[i])) return 1;
+  return 0;
+}
+
+static int fx_name_in(const char *name, const char *const *names) {
+  for (int i = 0; names[i]; i++) if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
+/* Is r a Lazy, or an Enumerator of one, which is a Lazy in CRuby? */
+static int fx_over_lazy(sp_RbVal r) {
+  while (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p) {
+    const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+    r = e->insp_meth ? e->insp_src : e->source;
+  }
+  if (!fx_is_fx_object(r)) return 0;
+  for (const FxClass *k = fx_lookup_class(r); k; k = k->super) if (!strcmp(k->name, "Enumerator::Lazy")) return 1;
+  return 0;
+}
+
+static int fx_step_kind(sp_RbVal r) {
+  static const char *const two[] = { "each_with_object", "each_with_index", "with_object", "with_index", NULL };
+  static const char *const own[] = { "select", "filter", "reject", "select!", "filter!", "reject!", "delete_if", "keep_if", NULL };
+  static const char *const one[] = { "each_slice", "each_cons", "slice_when", "chunk_while", "chunk", "reverse_each", NULL };
+  static const char *const each[] = { "each", "each_pair", NULL }, *const map[] = { "map", "collect", NULL },
+                    *const find[] = { "find", "detect", NULL };
+  if (fx_is_hash(r)) return FX_STEP_HASH;
+  if (r.tag != SP_TAG_OBJ || !r.v.p) return FX_STEP_ONE;
+  if (r.cls_id != SP_BUILTIN_ENUMERATOR) return fx_is_fx_object(r) && !fx_record_of(fx_class_of(r)) ? FX_STEP_ANY : FX_STEP_ONE;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  /* the call that made it, as its inspect shows it */
+  const char *m = e->insp_meth ? e->insp_meth : e->meth;
+  const sp_RbVal src = e->insp_meth ? e->insp_src : e->source;
+  const int pair = e->yields_pair == SP_PAIR_EACH;
+  if (!m) return pair ? FX_STEP_PAIR : e->gen ? FX_STEP_ANY : FX_STEP_ONE;
+  for (int i = 0; two[i]; i++) {
+    const size_t n = strlen(two[i]);
+    if (!strncmp(m, two[i], n) && (!m[n] || m[n] == '(')) return FX_STEP_PAIR;   /* (with_index(1)) */
+  }
+  if (fx_name_in(m, one)) return FX_STEP_ONE;
+  if (fx_is_hash(src) && e->gen && pair) return FX_STEP_PAIR;   /* (a with_index over one) */
+  if (fx_is_hash(src) && fx_name_in(m, own)) return FX_STEP_PAIR;
+  if (!strcmp(m, "each_pair") && fx_is_fx_object(src) && fx_record_of(fx_class_of(src))) return FX_STEP_HASH;
+  int from = fx_step_kind(src);
+  if (from == FX_STEP_ONE) return !pair ? e->gen && src.tag == SP_TAG_NIL ? FX_STEP_ANY : FX_STEP_ONE
+                                  : fx_name_in(m, find) ? FX_STEP_FIND : fx_pairs_loose_name(m) ? FX_STEP_ITEM : FX_STEP_PAIR;
+  if (fx_name_in(m, each)) return from;
+  if (from == FX_STEP_HASH) return fx_name_in(m, map) ? FX_STEP_MAP : fx_name_in(m, find) ? FX_STEP_FIND : FX_STEP_ONE;
+  if (from == FX_STEP_MAP) return fx_name_in(m, map) ? from : FX_STEP_ONE;
+  if (from == FX_STEP_FIND) return fx_name_in(m, map) || fx_name_in(m, find) ? from : FX_STEP_ONE;
+  if (from == FX_STEP_ITEM) return FX_STEP_ONE;
+  if (from == FX_STEP_ANY_FIND) return fx_name_in(m, map) || fx_name_in(m, find) ? from : FX_STEP_ONE;
+  if (fx_name_in(m, find)) return from == FX_STEP_PAIR ? FX_STEP_FIND : FX_STEP_ANY_FIND;
+  if (!fx_pairs_loose_name(m)) return from;
+  /* (the each_entry of an Enumerator has made its items) */
+  return from == FX_STEP_PAIR || (!strcmp(m, "each_entry") && (!fx_is_fx_object(src) || fx_over_lazy(src))) ? FX_STEP_ITEM : FX_STEP_ANY_ITEM;
+}
+
+static int fx_lazy_of_pairs(sp_RbVal r) {
+  if (!fx_is_fx_object(r)) return 0;
+  for (const FxClass *k = fx_lookup_class(r); k; k = k->super)
+    if (!strcmp(k->name, "Enumerator::Lazy")) {
+      sp_RbVal src = fx_ivar_get(r, sp_sym_intern("@__fx_source"));
+      const int kind = fx_step_kind(src);
+      return kind == FX_STEP_HASH || kind == FX_STEP_PAIR;
+    }
+  return 0;
+}
+
+/* The count of the required parameters of the lambda b, or 0 where it has an optional one. */
+static int fx_lambda_required_only(const FxBlock *b) {
+  if (!b->node) return fx_proc_arity(b);
+  const pm_constant_id_list_t *locals;
+  const pm_node_t *params, *body;
+  fx_block_parts(b->node, &locals, &params, &body);
+  if (!params || !PM_NODE_TYPE_P(params, PM_BLOCK_PARAMETERS_NODE)) return fx_proc_arity(b);
+  const pm_parameters_node_t *ps = ((const pm_block_parameters_node_t *)params)->parameters;
+  if (!ps || ps->optionals.size || ps->rest || ps->keyword_rest) return 0;
+  for (size_t i = 0; i < ps->keywords.size; i++)
+    if (PM_NODE_TYPE_P(ps->keywords.nodes[i], PM_OPTIONAL_KEYWORD_PARAMETER_NODE)) return 0;
+  return (int)(ps->requireds.size + ps->posts.size);
+}
+
+/* What a lambda gets in the method name of Enumerable where one step yields several values (FX_PAIRS_*), as one
+   item where item is set. */
+static int fx_pairs_several(const char *name, int item) {
+  static const char *const whole[] = { "each_slice", "each_cons", "inject", "reduce", "each_with_index", "each_with_object",
+                                       "with_index", "with_object", "sum", "then", "yield_self", "tap", "instance_eval",
+                                       "instance_exec", "slice_when", "chunk_while", "sort", "min", "max", "minmax",
+                                       "reverse_each", "chunk", "to_set", NULL };
+  if (item) return !strcmp(name, "each") ? FX_PAIRS_LOOSE : 0;
+  if (fx_name_in(name, whole)) return 0;
+  return fx_pairs_loose_name(name) ? FX_PAIRS_LOOSE : FX_PAIRS_SPREAD;
+}
+
+/* What the lambda b gets of a pair that the builtin method name of r yields (FX_PAIRS_*), as CRuby: an Enumerator of
+   pairs yields two values to most methods, and the pair as one item to the others. */
+static int fx_pairs_mode(sp_RbVal r, const char *name, int argc, const FxBlock *b) {
+  if (!strcmp(name, "zip")) {
+    if (!fx_is_array(r)) return !b->node ? FX_PAIRS_GROUP : argc ? FX_PAIRS_LOOSE : FX_PAIRS_SPREAD;
+    return argc && fx_lambda_required_only(b) > 1 ? FX_PAIRS_SPREAD : 0;
+  }
+  if (fx_is_array(r)) return !strcmp(name, "to_h") ? FX_PAIRS_BLOCK : 0;
+  const int kind = fx_step_kind(r);
+  if (kind == FX_STEP_PAIR || kind == FX_STEP_ITEM) {
+    static const char *const lazy[] = { "map", "collect", "flat_map", "collect_concat", "filter_map", "take_while", NULL };
+    if (fx_over_lazy(r) && !fx_name_in(name, lazy)) return 0;
+    const int mode = fx_pairs_several(name, kind == FX_STEP_ITEM);
+    return mode == FX_PAIRS_SPREAD ? FX_PAIRS_VALUES : mode;
+  }
+  if (kind == FX_STEP_ANY_FIND ? !b->node || !fx_proc_arity(b) : kind != FX_STEP_HASH && kind != FX_STEP_MAP && kind != FX_STEP_FIND) return 0;
+  if (!strcmp(name, "to_h")) return fx_is_hash(r) ? FX_PAIRS_VALUES : 0;
+  if (!strcmp(name, "find") || !strcmp(name, "detect")) return kind == FX_STEP_MAP ? 0 : FX_PAIRS_LOOSE;
+  if (strcmp(name, "map") && strcmp(name, "collect") && (strcmp(name, "each") || kind == FX_STEP_HASH)) return 0;
+  if (kind == FX_STEP_FIND && !strcmp(name, "each") && !b->node) return 0;   /* (a Method) */
+  const int n = fx_proc_arity(b);
+  return (n < 0 ? -n - 1 : n) > 1 ? FX_PAIRS_VALUES : 0;
 }
 
 /* A curried Proc: the arguments so far, and the Proc that runs when their

@@ -39,6 +39,7 @@ class Array
   end
 
   def sort_by!
+    return self if self.size < 2 && !self.frozen?
     self.replace(self.sort_by { |e| yield e })
   end
 
