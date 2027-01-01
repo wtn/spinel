@@ -2846,6 +2846,18 @@ static void emit_pre_n_cover(Compiler *c, const char *name, const PolyTemps *T, 
   free(ob.p);
 }
 
+/* A membership query's NoMethodError for a value whose class has no such method, one statement: where the program's
+   root method answers the name, it answers first (emit_poly_root_default). */
+static void emit_include_miss(Compiler *c, int id, const char *name, const PolyTemps *T, Buf *b) {
+  Buf root = {0};
+  emit_poly_root_default(c, id, nt_ref(c->nt, id, "receiver"), name, T->argc, T->argv, T->atmp, T->atmp_ty, T->atmp_h,
+                         T->ret, T->tv, T->tr, &root);
+  if (root.p) buf_printf(b, "do {%s", root.p);
+  buf_printf(b, " sp_raise_poly_nomethod(\"%s\", _t%d);", name, T->tv);
+  if (root.p) buf_puts(b, " } while (0);");
+  free(root.p);
+}
+
 /* Boxed String#include? and Hash-only key?/has_key? NoMethodError guards (#4072, #4279). */
 static void emit_pre_n_include(Compiler *c, int id, const char *name, int is_include_p,
                                const PolyTemps *T, const char *strarg, Buf *b) {
@@ -2857,7 +2869,7 @@ static void emit_pre_n_include(Compiler *c, int id, const char *name, int is_inc
     /* String answers include? alone (member?/key?/has_key? raise NoMethodError). */
     if (!inc_str_own) {
       buf_puts(b, "if ("); emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
-      buf_printf(b, ") sp_raise_poly_nomethod(\"%s\", _t%d);\nelse ", name, tv);
+      buf_puts(b, ")"); emit_include_miss(c, id, name, T, b); buf_puts(b, "\nelse ");
     }
     /* key? and has_key? are Hash methods: Array/Range raise NoMethodError unless reopened. */
     int kq_ary = !is_membership_alias(name) && !core_reopen_answers(c, -1, CORE_ARRAY, name);
@@ -2876,7 +2888,7 @@ static void emit_pre_n_include(Compiler *c, int id, const char *name, int is_inc
         buf_printf(b, "_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE ||"
                       " _t%d.cls_id == SP_BUILTIN_OBJ_RANGE || _t%d.cls_id == SP_BUILTIN_TIME_RANGE",
                    tv, tv, tv, tv);
-      buf_printf(b, ")) sp_raise_poly_nomethod(\"%s\", _t%d);\nelse ", name, tv);
+      buf_puts(b, "))"); emit_include_miss(c, id, name, T, b); buf_puts(b, "\nelse ");
     }
     return;
   }
@@ -3863,8 +3875,8 @@ static void emit_poly_cases_pack_join(Compiler *c, const PolySpecialsN *ps, cons
   }
 }
 
-static void emit_poly_cases_include(Compiler *c, int cop, const char *name, const PolyTemps *T,
-                                    const char *strarg, Buf *b) {
+static void emit_poly_cases_include(Compiler *c, int id, int cop, const char *name, const PolyTemps *T,
+                                    const PolyKw *kw, const char *strarg, Buf *b) {
   int tv = T->tv, tr = T->tr, a0 = T->atmp[0];
   poly_obs_builtin(PB_INCLUDE_CASES);
   const char *ibo = (T->ret == TY_POLY) ? "sp_box_bool(" : "";
@@ -3874,7 +3886,9 @@ static void emit_poly_cases_include(Compiler *c, int cop, const char *name, cons
   poly_emit_boxed_temp_buf(c, T, 0, &ab_box);
   const char *ab_s = ab_box.p ? ab_box.p : "sp_box_nil()";
 
-  buf_printf(b, " default: { sp_poly_enum_name_chk(_t%d, \"%s\");", tv, name);
+  buf_puts(b, " default:");
+  int whole = emit_poly_root_default_kw(c, id, nt_ref(c->nt, id, "receiver"), name, T, kw, tr, b) == 2;
+  buf_printf(b, "%s { sp_poly_enum_name_chk(_t%d, \"%s\");", whole ? " if (0)" : "", tv, name);
   if (!member_alias)
     buf_printf(b, " if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) sp_raise_poly_nomethod(\"%s\", _t%d);", tv, tv, name, tv);
   if (cop == PCN_INCLUDE_P && g_cgp.needs_class_machinery)
@@ -3961,7 +3975,9 @@ static void emit_poly_cases_include(Compiler *c, int cop, const char *name, cons
       buf_printf(b, " case SP_BUILTIN_FLOAT_RANGE: _t%d = %ssp_frange_cover_poly(*(sp_FloatRange *)_t%d.v.p, %s)%s; break;", tr, ibo, tv, ab_s, ibc);
     }
   }
-  else buf_printf(b, " case SP_BUILTIN_STR_RANGE: sp_raise_poly_nomethod(\"%s\", _t%d); break;", name, tv);
+  else {
+    buf_puts(b, " case SP_BUILTIN_STR_RANGE:"); emit_include_miss(c, id, name, T, b); buf_puts(b, " break;");
+  }
   free(ab_box.p);
 
   char tn[32]; snprintf(tn, sizeof tn, "_t%d", a0);
@@ -4187,7 +4203,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
   if (ps->unshift) emit_poly_cases_unshift(c, T, kw, b);
   if (ps->push) emit_poly_cases_push(c, id, cop, name, ps->kwh, splat_a, T, kw, b);
   if (ps->ppack || ps->pjoin) emit_poly_cases_pack_join(c, ps, T, strarg, b);
-  if (ps->include) emit_poly_cases_include(c, cop, name, T, strarg, b);
+  if (ps->include) emit_poly_cases_include(c, id, cop, name, T, kw, strarg, b);
   if (ps->arr_index || ps->intersect) emit_poly_cases_arr_index_intersect(c, id, cop, ps, T, b);
   if (ps->strftime) emit_poly_cases_strftime(c, ps, T, strarg, b);
   if (is_aref || is_fetch) emit_poly_cases_aref_fetch(c, T, strarg, is_aref, is_fetch, b);
@@ -4867,7 +4883,9 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
      the argument is of no class the Range covers. A boxed result starts at
      nil, so it is given the false. */
   else if (ps->cover) {
-    buf_printf(b, " default: if (!(_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_RANGE ||"
+    buf_puts(b, " default:");
+    emit_poly_root_default_kw(c, id, recv, name, T, kw, T->tr, b);
+    buf_printf(b, " if (!(_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_RANGE ||"
                   " _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE)))"
                   " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", T->tv, T->tv, T->tv, T->tv, name, T->tv);
     if (T->ret == TY_POLY) buf_printf(b, " else _t%d = sp_box_bool(0);", T->tr);
@@ -4889,9 +4907,12 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
   if (done > 0) return;
   Buf raises = {0};
   emit_poly_count_raises(c, id, name, tv, blk_tmp, &raises);
-  int counted = raises.p != NULL;
-  if (counted) buf_printf(b, " default:%s", raises.p);
-  free(raises.p);
+  /* (an arm of the switch that leaves the default to this, split's: the program's root method answers first) */
+  Buf root = {0};
+  if (done < 0 && argc > 0) emit_poly_root_default(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, &root);
+  int counted = raises.p || root.p;
+  if (counted) buf_printf(b, " default:%s%s", root.p ? root.p : "", raises.p ? raises.p : "");
+  free(raises.p); free(root.p);
   int kept = emit_poly_builtin_default(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, !counted, b);
   if (!kept && counted && done < 0) buf_puts(b, " break;");
   if (g_plan_check)

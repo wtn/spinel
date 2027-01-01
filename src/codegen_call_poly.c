@@ -3620,18 +3620,30 @@ static void emit_root_ahead_arity(Compiler *c, int id, const char *name, int arg
   if (!argc || nt_argv_has(nt, argv, argc, NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
       nt_argv_has(nt, argv, argc - 1, NT_ARG_SPLAT)) return;
   for (int i = 0; i < nahead; i++) {
-    const SpAritySpec *r = ahead_ci[i] < 0 ? builtin_arity_spec_find(ahead[i], name, 0, 0) : NULL;
-    if (!r || builtin_counts_when_walked(ahead[i], name) || (blk && sp_streq(name, "slice_after"))) continue;
-    int min = blk ? r->blk_min : r->min, max = blk ? r->blk_max : r->max;
-    if (min < 0 || (!min && max < 0) || (!splat && argc >= min && (max < 0 || argc <= max))) continue;
-    int k = comp_builtin_class_named(c, ahead[i]), own = k >= 0 ? call_target(c, id, k, name, 0, NULL) : -1;
-    if (own >= 0 && own != mi) continue;
-    char n[48];
-    if (splat) snprintf(n, sizeof n, "%d + _t%d->len", argc - 1, atmp[argc - 1]);
-    else snprintf(n, sizeof n, "%d", argc);
-    buf_puts(b, " if (");
-    emit_poly_isa_test(c, ahead[i], -1, v, 0, b);
-    buf_printf(b, ") { sp_arity_check(%s, %d, %d, NULL); }", n, min, max);
+    /* (Numeric's own method takes what its classes do not: round(1, 2, 3)) */
+    static const char *const numeric[] = { "Integer", "Float", "Rational", "Complex" };
+    int nn = ahead_ci[i] < 0 && sp_streq(ahead[i], "Numeric") ? 4 : 0;
+    for (int j = 0; j < (nn ? nn : 1); j++) {
+      const char *cls = nn ? numeric[j] : ahead[i];
+      const SpAritySpec *r = ahead_ci[i] < 0 ? builtin_arity_spec_find(cls, name, 0, 0) : NULL;
+      if (!r || builtin_counts_when_walked(cls, name) || (blk && sp_streq(name, "slice_after"))) continue;
+      int min = blk ? r->blk_min : r->min, max = blk ? r->blk_max : r->max;
+      if (min < 0 || (!min && max < 0) || (!splat && argc >= min && (max < 0 || argc <= max))) continue;
+      int k = comp_builtin_class_named(c, cls), own = k >= 0 ? call_target(c, id, k, name, 0, NULL) : -1;
+      if (own >= 0 && own != mi) continue;
+      char n[48];
+      if (splat) snprintf(n, sizeof n, "%d + _t%d->len", argc - 1, atmp[argc - 1]);
+      else snprintf(n, sizeof n, "%d", argc);
+      buf_puts(b, " if (");
+      emit_poly_isa_test(c, cls, -1, v, 0, b);
+      /* (a count over an optional one's is told of the optional count alone where CRuby does: Range#first, expected 1) */
+      const char *hi = blk ? r->blk_hi_exp : r->hi_exp;
+      char lo[72];
+      if (hi && max > min && atoi(hi) == max && !strchr(hi, '.') && !strchr(hi, '+'))
+        snprintf(lo, sizeof lo, "%s > %d ? %d : %d", n, max, max, min);
+      else snprintf(lo, sizeof lo, "%d", min);
+      buf_printf(b, ") { sp_arity_check(%s, %s, %d, NULL); }", n, lo, max);
+    }
   }
 }
 /* The root default of a boxed receiver's dispatch with arguments, as the

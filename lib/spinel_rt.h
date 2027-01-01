@@ -11103,13 +11103,7 @@ sp_RbVal sp_poly_last(sp_RbVal v);
 sp_RbVal sp_poly_first_n(sp_RbVal v, sp_int n);
 static SP_O0_INLINE sp_RbVal sp_poly_last_n(sp_RbVal v, sp_int n) {
   { sp_RbVal q; if (sp_aseq_boxed_part(v, 3, sp_box_int(n), &q)) return q; }
-  sp_poly_ary_chk(v, "last", 1);
-  sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
-  if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
-  sp_int len = sp_poly_arr_len_ex(v);
-  if (n > len) n = len;
-  for (sp_int i = len - n; i < len; i++) sp_PolyArray_push(out, sp_poly_each_elem(v, i));
-  return sp_box_poly_array(out);
+  return sp_poly_arr_last_n(v, n);
 }
 static SP_O0_INLINE sp_RbVal sp_poly_sample(sp_RbVal v) {
   sp_poly_ary_chk(v, "sample", 0);

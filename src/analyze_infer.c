@@ -7905,6 +7905,13 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
   if (recv < 0 || (rt != TY_POLY && a0 != TY_POLY)) return 0;
   if (infer_poly_op_or_cmp(c, id, name, recv, argc, rt, out)) return 1;
   if (rt != TY_POLY) return 0;
+  /* (a root method of the program's answers ahead of the builtin rows that type a call with an argument by one class's
+     answer: first(1), last(1), values_at(1), split(",")). Where a builtin class answers too the result is boxed, which
+     the dispatch's default arms hold both answers in. */
+  if (argc > 0 && nt_ref(nt, id, "block") < 0 && !nt_argv_has_splat(nt, argv, argc) && an_root_default_answers(c, id, out)) {
+    if (cplan_builtin_row_ahead(c, id, name)) *out = TY_POLY;
+    return 1;
+  }
   /* a user class owning the name answers beside the builtin, whose
      answer the dispatch's builtin arm takes its shape from */
   if (nt_ref(nt, id, "block") < 0 && an_user_defines_or_reads(c, name))

@@ -53699,6 +53699,95 @@ static int iter_splat_args(Compiler *c, int late) {
   return changed;
 }
 int desugar_iter_splat_args(Compiler *c) { return iter_splat_args(c, 0); }
+/* Is node under a class of the program's own (own: its parent is)? Its ClassNode, or a call with a block on a constant
+   (`Own.class_eval { }`, `Class.new { }`) that is neither a root class nor Module. */
+static int root_own_scope(const NodeTable *nt, int node, int own) {
+  NodeKind k = nt_kind(nt, node);
+  int cp = k == NK_ClassNode ? nt_ref(nt, node, "constant_path")
+         : k == NK_CallNode && nt_ref(nt, node, "block") >= 0 ? nt_ref(nt, node, "receiver") : -1;
+  NodeKind ck = cp >= 0 ? nt_kind(nt, cp) : NK_NONE;
+  if (k != NK_ClassNode && ck != NK_ConstantReadNode && ck != NK_ConstantPathNode) return own;
+  const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  if (cn && (sp_streq(cn, "Object") || sp_streq(cn, "BasicObject"))) return 0;
+  return k == NK_ClassNode || !cn || (!sp_streq(cn, "Kernel") && !sp_streq(cn, "Module")) ? 1 : own;
+}
+/* The constants given to an include or a prepend (sent by name too) under node, on self outside a class of the
+   program's own or on a root class. */
+static void root_mixed_names(const NodeTable *nt, int node, int own, SpStrSet *mixed) {
+  if (node < 0) return;
+  int recv = nt_kind(nt, node) == NK_CallNode ? nt_ref(nt, node, "receiver") : -1, on = !own;
+  if (recv >= 0) {
+    NodeKind rk = nt_kind(nt, recv);
+    const char *rn = rk == NK_ConstantReadNode || rk == NK_ConstantPathNode ? nt_str(nt, recv, "name") : NULL;
+    if (rk != NK_SelfNode) on = rn && (sp_streq(rn, "Object") || sp_streq(rn, "Kernel") || sp_streq(rn, "BasicObject"));
+  }
+  own = root_own_scope(nt, node, own);
+  const char *nm = on && nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  if (nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend") || sp_streq(nm, "send") || sp_streq(nm, "public_send") ||
+             sp_streq(nm, "__send__"))) {
+    int argc = 0, args = nt_ref(nt, node, "arguments");
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    for (int i = 0; i < argc; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      const char *mn = ak == NK_ConstantReadNode || ak == NK_ConstantPathNode ? nt_str(nt, av[i], "name") : NULL;
+      if (mn) sp_strset_add_ref(mixed, mn, 16);
+    }
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); ) root_mixed_names(nt, ch, own, mixed);
+}
+/* The names of the defs under node that Object may reach: those outside a class of the program's own, and outside a
+   module that is not Kernel nor mixed in (root_mixed_names). */
+static void root_def_names(const NodeTable *nt, int node, int own, const SpStrSet *mixed, SpStrSet *names) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  own = root_own_scope(nt, node, own);
+  if (k == NK_ModuleNode) {
+    int cp = nt_ref(nt, node, "constant_path");
+    const char *mn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    own = !mn || (!sp_streq(mn, "Kernel") && !sp_strset_has(mixed, mn));
+  }
+  const char *dn = k == NK_DefNode && !own && nt_ref(nt, node, "receiver") < 0 ? nt_str(nt, node, "name") : NULL;
+  if (dn) sp_strset_add_ref(names, dn, 64);
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); ) root_def_names(nt, ch, own, mixed, names);
+}
+/* `v.m(*a, x, *b)`, where a method of Object's may answer m -> `v.m(*[*a, x, *b])`: the dispatch of a boxed v hands
+   Object's method one splat that ends the list (cplan_root_default). */
+int desugar_root_splat_list(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, named = 0;
+  SpStrSet names = {0}, mixed = {0};
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int argc = 0, ahead = 0, args = nt_ref(nt, id, "receiver") >= 0 ? nt_ref(nt, id, "arguments") : -1;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    if (argc < 2 || nt_argv_has(nt, av, argc, NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
+    for (int i = 0; i < argc - 1; i++) {
+      int ex = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
+      ahead |= ex >= 0 && nt_kind(nt, ex) != NK_ArrayNode;
+    }
+    if (!ahead) continue;
+    if (!named++) {
+      for (int r = 0; r < nt_nroots(nt); r++) root_mixed_names(nt, nt_root(nt, r), 0, &mixed);
+      for (int r = 0; r < nt_nroots(nt); r++) root_def_names(nt, nt_root(nt, r), 0, &mixed, &names);
+    }
+    const char *nm = nt_str(nt, id, "name");
+    /* (not pow: an Integer's, given a splat, has no arm of its own, and would run Object's) */
+    if (!nm || !sp_strset_has(&names, nm) || sp_streq(nm, "pow")) continue;
+    int *kept = sp_xmalloc(sizeof *kept * (size_t)argc);
+    memcpy(kept, av, sizeof *kept * (size_t)argc);
+    int list = nt_new_node(nt, "ArrayNode"), splat = nt_new_node(nt, "SplatNode");
+    nt_node_set_arr(nt, list, "elements", kept, argc);
+    nt_node_set_ref(nt, splat, "expression", list);
+    nt_node_set_arr(nt, args, "arguments", &splat, 1);
+    free(kept);
+    changed = 1;
+  }
+  sp_strset_free_refs(&mixed);
+  sp_strset_free_refs(&names);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 int desugar_reduce_splat_args(Compiler *c) { return reduce_splat_args(c, 0); }
 /* The two for the boxed receivers they left to the method_missing passes, which have run */
 int desugar_missing_splat_args(Compiler *c) {
