@@ -1,0 +1,56 @@
+KeyError
+"KeyError"
+no key is available
+no receiver is available
+KeyError
+"given"
+no key is available
+no receiver is available
+KeyError
+"given"
+no key is available
+no receiver is available
+NameError
+"NameError"
+no receiver is available
+NameError
+"given"
+no receiver is available
+NameError
+"given"
+no receiver is available
+NoMethodError
+"NoMethodError"
+no receiver is available
+NoMethodError
+"given"
+no receiver is available
+NoMethodError
+"given"
+no receiver is available
+FrozenError
+"FrozenError"
+no receiver is available
+FrozenError
+"given"
+no receiver is available
+FrozenError
+"given"
+no receiver is available
+NoMatchingPatternKeyError
+"NoMatchingPatternKeyError"
+no key is available
+NoMatchingPatternKeyError
+"given"
+no key is available
+NoMatchingPatternKeyError
+"given"
+no key is available
+nil
+no receiver is available
+no key is available
+no matchee is available
+:b
+{a: 1}
+key not found: :b
+no key is available

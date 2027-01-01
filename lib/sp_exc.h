@@ -136,6 +136,7 @@ void sp_exc_stage_name_bytes(const char *nm); /* NameError#name, a length-bearin
 void sp_exc_stage_name_counted(const char *nm);   /* a Symbol name with its byte length */
 
 int sp_exc_cls_matches(const char *raised, const char *target);
+int sp_exc_records_subject(const char *cls);
 /* Does the builtin exception class `cid` descend from the builtin exception
    class `tid` (SP_BCLS_* ids)? 1 or 0 when the id hierarchy answers, -1 when
    it does not (an id of 0, a class without an id, a target that is no

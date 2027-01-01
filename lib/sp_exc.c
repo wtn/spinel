@@ -363,6 +363,12 @@ int sp_exc_cls_matches(const char *raised, const char *target) {
   if (!strcmp(target, "Object") || !strcmp(target, "BasicObject") || !strcmp(target, "Kernel")) return 1;
   return 0;
 }
+/* Is cls of a family that records what it was raised for (KeyError's key and receiver, NameError's and FrozenError's
+   receiver, NoMatchingPatternKeyError's key and matchee)? The readers raise ArgumentError where nothing was recorded */
+int sp_exc_records_subject(const char *cls) {
+  return sp_exc_cls_matches(cls, "KeyError") || sp_exc_cls_matches(cls, "NameError") ||
+         sp_exc_cls_matches(cls, "FrozenError") || sp_exc_cls_matches(cls, "NoMatchingPatternKeyError");
+}
 /* Which of n class names `raised` reaches first going up its ancestry (the
    class itself first, then its user and builtin parents): the index of that
    name, or -1 when none is an ancestor. Picks the most-derived reopening of
@@ -2782,7 +2788,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
      no key or receiver, where the runtime's raisers do: #key and #receiver
      raise ArgumentError on it, as in CRuby */
   if (user_raise && !sp_pending_exc_obj && msg && cls && carried &&
-      (sp_exc_cls_matches(cls, "KeyError") || sp_exc_cls_matches(cls, "NameError") || sp_exc_cls_matches(cls, "FrozenError"))) {
+      sp_exc_records_subject(cls)) {
     sp_Exception *ue = sp_exc_new_for_catch(cls, msg);
     ue->has_key = 0; ue->has_recv = 0;
     sp_pending_exc_obj = ue;
@@ -2903,7 +2909,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
     }
     /* (an uncaught raise the program wrote records no key or receiver either, for a reopened #message) */
     if (!pending && user_raise && cls &&
-        (sp_exc_cls_matches(cls, "KeyError") || sp_exc_cls_matches(cls, "NameError") || sp_exc_cls_matches(cls, "FrozenError"))) {
+        sp_exc_records_subject(cls)) {
       e->has_key = 0; e->has_recv = 0;
     }
     if (sp_user_exc_detailed_fn) detailed = e;

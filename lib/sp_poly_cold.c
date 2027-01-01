@@ -8089,6 +8089,15 @@ SP_NORETURN SP_COLD sp_RbVal sp_raise_cls_handle(const char *cls, sp_String *msg
   SP_UNREACHABLE();
 }
 
+/* `raise k, msg` the program wrote, k a class in a value: no key or receiver is recorded, as for `raise KeyError, msg`.
+   (A reopened FrozenError's initialize, or a NoMatchingPatternKeyError's, is run by sp_raise_cls.) */
+static SP_NORETURN SP_COLD void sp_raise_cls_value(const char *cn, const char *msg) {
+  if (sp_exc_records_subject(cn) &&
+      (!sp_user_exc_reinit_fn || sp_exc_cls_matches(cn, "KeyError") || sp_exc_cls_matches(cn, "NameError")))
+    sp_raise_cls_u(cn, msg);
+  sp_raise_cls(cn, msg);
+}
+
 SP_NORETURN SP_COLD void sp_raise_poly(sp_RbVal v) {
   /* a String boxed as its shared handle is a String too: a RuntimeError
      whose message is that
@@ -8139,7 +8148,7 @@ SP_NORETURN SP_COLD void sp_raise_poly(sp_RbVal v) {
         sp_raise_cls(cn, sp_syserr_build(cn, 0, NULL)->msg);
       /* no message: #message answers the class's name when it is asked, which
          for an unnamed Class.new class is not the name it raises under */
-      sp_raise_cls(cn, sp_str_empty);
+      sp_raise_cls_value(cn, sp_str_empty);
     }
   }
   sp_raise_operand_type("exception class/object expected");
@@ -8183,7 +8192,7 @@ SP_NORETURN SP_COLD void sp_raise_poly_msg(sp_RbVal v, sp_RbVal m) {
         if (!(sp_user_exc_parent_fn && sp_user_exc_parent_fn(cn))) sp_raise_exc(se);
         sp_raise_cls(cn, se->msg);
       }
-      sp_raise_cls(cn, msg ? msg : sp_str_empty);
+      sp_raise_cls_value(cn, msg ? msg : sp_str_empty);
     }
   }
   sp_raise_operand_type("exception class/object expected");
@@ -8208,8 +8217,9 @@ SP_NORETURN SP_COLD void sp_raise_poly_msg_h(sp_RbVal v, sp_RbVal m) {
       sp_raise_cls(cn, sp_strbuf_read(h));   /* print and trap, as sp_raise_cls_handle */
 #endif
       SP_GC_ROOT(h);
-      sp_raise_exc((sp_Exception *)sp_exc_attach_msg(
-        sp_exc_new_for_catch(cn, sp_exc_msg_given(sp_strbuf_read(h))), h));
+      sp_Exception *e = sp_exc_new_for_catch(cn, sp_exc_msg_given(sp_strbuf_read(h)));
+      e->has_key = 0; e->has_recv = 0;
+      sp_raise_exc((sp_Exception *)sp_exc_attach_msg(e, h));
     }
   }
   sp_raise_poly_msg(v, m);
