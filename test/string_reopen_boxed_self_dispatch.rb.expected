@@ -1,0 +1,20 @@
+5
+false
+3
+4
+[Word, true, false, 5, false]
+[Loud, true, true, 3, false]
+[Plain, false, false, 2, false]
+[String, false, false, 5, false]
+[:string, "hello", Word]
+[:string, "hey", Loud]
+[:string, "abcd", Plain]
+[Word, true, [:loud, "hello", Word], [:string, "hello", Word], [:none, "hello", Word]]
+[Loud, true, true, [:string, "hey", Loud], [:none, "hey", Loud]]
+[Plain, [:word, "ab", Plain], [:loud, "ab", Plain], [:string, "ab", Plain], [:none, "ab", Plain]]
+[String, [:word, "plain", String], [:loud, "plain", String], [:string, "plain", String], [:none, "plain", String]]
+true
+true
+false
+false
+true
