@@ -1,0 +1,26 @@
+"Shop"
+"Stall"
+"Tools"
+"Shop"
+[Class, 1, 2]
+["Shop", "Shop", 5]
+"a shop"
+4
+5
+"7"
+"Shop"
+"main"
+-2
+0
+-2
+"method 'six' for class '#<Class:Shop>' is private"
+:six
+"method 'six' for class 'Shop' is private"
+:six
+"text"
+"sym"
+"Object"
+"Objectb"
+6
+"Object"
+"Shop"

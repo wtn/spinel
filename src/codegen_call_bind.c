@@ -1670,8 +1670,8 @@ static int emit_bind_call_methods(Compiler *c, int id, int recv, const int *argv
     if (dispatch) {
       int ti = targets[i].mi;
       buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s", tu, mc_method(c, &c->scopes[ti]));
-      /* (a Method taken from a builtin value holds its __bam_ wrapper: it is known by its name and owner) */
-      if (!targets[i].singleton_ci && builtin_class_method(c, ti))
+      /* (a Method taken from a builtin value, of Object's own def too, holds its __bam_ wrapper: it is known by its name and owner) */
+      if (!targets[i].singleton_ci && (builtin_class_method(c, ti) || (!c->scopes[ti].is_cmethod && c->scopes[ti].class_id == comp_core_class(c, CORE_OBJECT))))
         buf_printf(b, " || (%s.cls_id == %d && !strcmp(((sp_BoundMethod *)_t%d.v.p)->name, \"%s\"))",
                    owner, c->scopes[ti].class_id, tu, c->scopes[ti].name);
       buf_puts(b, ") { ");
