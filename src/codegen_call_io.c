@@ -2030,8 +2030,39 @@ static void emit_poly_io_other_arm(Compiler *c, int id, const NodeTable *nt, con
   }
 }
 
-/* the IO methods on a poly receiver that may hold a stream (write, read, gets, puts, print, ...) */
+/* Does the boxed IO arm of the call answer a bare sp_int, whatever the call's own slot is? (A count CRuby refuses
+   ends in the slot's dead value.) */
+static int poly_io_arm_plain_int(Compiler *c, int id, const char *name, int argc, const int *argv) {
+  const PolyIoArm *pa = poly_io_arm_find(name);
+  const DescCtrlArm *dc = desc_ctrl_find(name);
+  if (dc) return dc->op == DESC_SYSSEEK || dc->op == DESC_FCNTL || dc->op == DESC_IOCTL;
+  if (!pa) return 0;
+  int splat = nt_argv_has_splat(c->nt, argv, argc);
+  switch (pa->op) {
+  case PIO_UNARY:
+    return (argc == 0 || splat) && repr_as_ty(c, id) == TY_INT;
+  case PIO_BM_READER: return pa->ret_ty == TY_INT;
+  case PIO_WRITE: case PIO_REWIND: return 1;
+  case PIO_SEEK: case PIO_PWRITE: return argc >= 1;
+  case PIO_NONBLOCK: return !(pa->flags & PIO_F_FLAG1);
+  default: return 0;
+  }
+}
+
+static int emit_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
+/* the IO methods on a poly receiver that may hold a stream (write, read, gets, puts, print, ...). A call whose slot
+   holds nil, for a method of the name that no value here runs, takes the arm's Integer as that slot's. */
 int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  if (recv < 0 || !repr_opt_producer(c, id) || !poly_io_arm_plain_int(c, id, name, argc, argv))
+    return emit_poly_io_arms(c, id, b, nt, name, recv, argc, argv);
+  Buf t = {0};
+  int ok = emit_poly_io_arms(c, id, &t, nt, name, recv, argc, argv);
+  if (ok) buf_printf(b, "sp_oint_of(%s)", t.p ? t.p : "0");
+  free(t.p);
+  return ok;
+}
+
+static int emit_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   if (recv >= 0 && cplan_send_kernel_fn(c, id)) return 0;
   if (recv >= 0 && g_io_split_skip != id && cplan_send_kernel_io_split(c, id) &&
       emit_kernel_io_split(c, id, b, nt, name, recv, argc, argv))
