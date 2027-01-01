@@ -8440,7 +8440,7 @@ sp_int sp_File_seek(sp_File *f, sp_int off, sp_int whence) {
     int e = errno;
     sp_io_fd_unuse(f);
     errno = e;
-    if (at < 0) sp_file_raise_errno("rb_io_seek", f->path ? f->path : "");
+    if (at < 0) sp_io_raise_path_errno(f, "rb_io_seek");
     off = (sp_int)at;
     w = SEEK_SET;
   }
@@ -8449,8 +8449,8 @@ sp_int sp_File_seek(sp_File *f, sp_int off, sp_int whence) {
      absolute offset is Errno::EINVAL in CRuby, and a caller that rescues
      Errno read the -1 as a successful seek (#4623); so is a whence that
      names no position */
-  if (w == -1) { errno = EINVAL; sp_file_raise_errno("rb_io_seek", f->path ? f->path : ""); }
-  if (sp_io_seek(f, (off_t)off, w) != 0) sp_file_raise_errno("rb_io_seek", f->path ? f->path : "");
+  if (w == -1) { errno = EINVAL; sp_io_raise_path_errno(f, "rb_io_seek"); }
+  if (sp_io_seek(f, (off_t)off, w) != 0) sp_io_raise_path_errno(f, "rb_io_seek");
   return 0;
 }
 
@@ -8473,17 +8473,18 @@ sp_int sp_File_tell(sp_File *f) {
   SP_IO_OPEN(f);
   sp_io_write_settle(f);   /* (where a write in append mode goes is known once it is out) */
   sp_io_use(f);
+  errno = 0;   /* (an ungetc of more than was read has a position below 0 and no error) */
   const off_t at = sp_io_tell_used(f);
+  const int e = errno;
   sp_io_unuse(f);
+  if (at == -1 && e == ESPIPE) { errno = e; sp_io_raise_path_errno(f, "rb_io_tell"); }
   return (sp_int)at;
 }
 
 sp_int sp_File_rewind(sp_File *f) {
   SP_IO_OPEN(f);
-  if (sp_io_seek(f, 0, SEEK_SET) != 0) {   /* (a pipe: no error, as rewind(3) has none) */
-    clearerr(sp_io_use(f));
-    sp_io_unuse(f);
-  }
+  if (sp_io_seek(f, 0, SEEK_SET) != 0) sp_io_raise_path_errno(f, "rb_io_rewind");
+  sp_File_set_lineno(f, 0);
   return 0;
 }
 
@@ -9454,12 +9455,14 @@ void sp_io_set_nonblock(sp_File *f, int on) { sp_io_fcntl_nb(f, F_SETFL, on ? O_
 /* IO#pwrite(str, offset): write without moving the file position. */
 sp_int sp_File_pwrite_n(sp_File *f, const char *s, size_t n, sp_int off) {
   SP_GC_ROOT(f); SP_GC_ROOT_STR(s);
-  SP_IO_OPEN(f);
+  sp_io_check_writable(f);
   FILE *fp = sp_io_enter(f);
   fflush(fp);
   ssize_t put = pwrite(fileno(fp), s ? s : "", n, (off_t)off);
+  int e = errno;
   sp_io_leave(f);
-  if (put < 0) sp_file_raise_errno("pwrite", f->path ? f->path : "");
+  errno = e;
+  if (put < 0) sp_io_raise_path_errno(f, "rb_io_pwrite");
   return (sp_int)put;
 }
 sp_int sp_File_pwrite(sp_File *f, const char *s, sp_int off) {
