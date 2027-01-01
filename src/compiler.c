@@ -8987,6 +8987,27 @@ void comp_prep_chain_add(ClassInfo *ci, const char *from, const char *to) {
   ci->prep_to[ci->nprep_chain]   = sp_xstrdup(to);
   ci->nprep_chain++;
 }
+/* The method behind a module's in class m->class_id's chain for the name of m's def, where m is the class's copy of a
+   def the module replaced after an alias of it (m stands under the alias's name): the one after the copy of the
+   module's own; NULL where the chain has none of the module's */
+static const char *kept_module_def_super(Compiler *c, const Scope *m) {
+  int body = c->node_cbody[m->def_node];
+  char name[320];
+  snprintf(name, sizeof name, "%s", comp_scope_def_name(c, m));
+  const char *at = name, *behind = NULL;
+  for (int hop = 0; at && hop < 256; hop++) {
+    int k = call_target(c, -1, m->class_id, at, CT_OWN, NULL);
+    const char *next = comp_prep_chain_target(c, m->class_id, at);
+    if (k >= 0 && c->scopes[k].def_node >= 0 && c->node_cbody[c->scopes[k].def_node] == body) behind = next;
+    at = next;
+  }
+  return behind;
+}
+/* Is m a def that its class or module replaces after an alias of it? It stands under the alias's name. */
+static int scope_kept_def(Compiler *c, const Scope *m) {
+  return m->class_id >= 0 && m->shadow == SHADOW_NONE && !m->shadow_user && !m->alias_of && m->entry == ENTRY_NONE &&
+         m->def_node >= 0 && nt_kind(c->nt, m->def_node) == NK_DefNode && !sp_streq(comp_scope_def_name(c, m), m->name);
+}
 
 const char *comp_super_shadow(Compiler *c, const Scope *s) {
   if (!s || !s->name) return NULL;
@@ -8999,8 +9020,15 @@ const char *comp_super_shadow(Compiler *c, const Scope *s) {
      superclass method". */
   const Scope *m = s->is_proc_form && s->pf_source ? &c->scopes[s->pf_source - 1] : s;
   char key[320];
-  snprintf(key, sizeof key, "%s%s", m->is_cmethod ? "self." : "", m->name);
+  int kept = scope_kept_def(c, m), copy = m->is_include_copy || m->origin_module_ci;
+  snprintf(key, sizeof key, "%s%s", m->is_cmethod ? "self." : "", kept && !copy ? comp_scope_def_name(c, m) : m->name);
   const char *t = comp_prep_chain_target(c, m->class_id, key);
+  if (!t && kept && m->is_include_copy && !m->is_cmethod) t = kept_module_def_super(c, m);
+  /* (the copy of an include that may not have run stands in front of the later def, which is no super of this one) */
+  if (t && kept) {
+    int g = call_target(c, -1, m->class_id, t, CT_OWN | (m->is_cmethod ? CT_CMETHOD : 0), NULL);
+    if (g >= 0 && c->scopes[g].mixin_guarded) return NULL;
+  }
   if (m == s || !t) return t;
   int k = call_target(c, -1, m->class_id, t, CT_OWN | (m->is_cmethod ? CT_CMETHOD : 0), NULL);
   if (k < 0) return NULL;

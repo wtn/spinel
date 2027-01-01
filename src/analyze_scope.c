@@ -13683,6 +13683,18 @@ static int scope_body_has_super(Compiler *c, int scope_idx) {
 static int inc_super_reached(Compiler *c, int mi, int cls, const char *name) {
   return scope_body_has_super(c, mi) || elab_history_absent(c, cls, 0, name);
 }
+/* Has class ci a def of `name` that a later def replaced after an alias of it, and that calls super? It stands under
+   the alias's name. */
+static int class_kept_def_supers(Compiler *c, int ci, const char *name) {
+  if (elab_history_count(c, ci, name) < 2) return 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *k = &c->scopes[s];
+    if (k->class_id == ci && k->name && !k->shadow && !k->is_cmethod && !k->is_include_copy && !k->alias_of && k->def_node >= 0 &&
+        !sp_streq(k->name, name) && nt_kind(c->nt, k->def_node) == NK_DefNode && sp_streq(comp_scope_def_name(c, k), name) &&
+        scope_body_has_super(c, s)) return 1;
+  }
+  return 0;
+}
 /* Does the program reach module method ms behind class ci's own method
    own of its name (on the class side when sg): a super in own's body, or
    a call that meets the module's version before own replaces it
@@ -13694,7 +13706,8 @@ static int mixin_reached_behind_own(Compiler *c, int ci, int sg, int own, int ms
      well, elab_version_met: `alias n m` in a subclass's singleton, whose
      copy's super starts from the extend's copy) */
   if (sg) return scope_body_has_super(c, own) || elab_version_met(c, ci, sg, c->scopes[ms].name, c->scopes[ms].def_node);
-  return scope_body_has_super(c, own) || elab_version_called(c, ci, sg, c->scopes[ms].name, c->scopes[ms].def_node);
+  return scope_body_has_super(c, own) || elab_version_called(c, ci, sg, c->scopes[ms].name, c->scopes[ms].def_node) ||
+         class_kept_def_supers(c, ci, comp_scope_user_name(&c->scopes[ms]));
 }
 
 /* Give a copied method its own default values: clone each one and walk it
