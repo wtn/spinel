@@ -657,6 +657,7 @@ static int self_mutator_call(const char *nm) {
    may_nil where it fills one (sp_IntArray_set_slow), and the whole-array
    reads ask that flag, so this mark only types the elements read out. */
 static int index_gap_past_len(Compiler *c, int recv, long long k, int depth);
+static LocalVar *elem_const(Compiler *c, int node);
 static int index_write_gaps(Compiler *c, int call, int ix) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, call, "receiver");
@@ -680,6 +681,53 @@ static int index_write_gaps(Compiler *c, int call, int ix) {
   long long k = nt_int(nt, ix, "value", 0);
   return k >= 1 && index_gap_past_len(c, recv, k, 0);
 }
+/* ...by the writes of kind wk to the variable nm */
+static int gap_named_writes(Compiler *c, NodeKind wk, const char *nm, long long k, int depth) {
+  const NodeTable *nt = c->nt;
+  int nw = 0; const int *ws = nt_nodes_of_kind(nt, wk, &nw);
+  for (int i = 0; i < nw && nm; i++) {
+    const char *wn = nt_str(nt, ws[i], "name");
+    if (wn && sp_streq(wn, nm) && index_gap_past_len(c, nt_ref(nt, ws[i], "value"), k, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* ...by what the constructor call id gives member m of Struct or Data class cid */
+static int gap_member_arg(Compiler *c, int id, int cid, int m, long long k, int depth) {
+  const NodeTable *nt = c->nt;
+  int ks[8], nk = new_recv_classes(c, nt_ref(nt, id, "receiver"), ks, 8), hit = 0;
+  for (int q = 0; q < nk; q++) hit |= ks[q] == cid;
+  if (!hit) return 0;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  int kwh = nt_argv_kwh(nt, av, an);
+  int v = kwh >= 0 ? ie_kwhash_value(c, kwh, c->classes[cid].ivars[m] + 1) : m < an ? av[m] : -1;
+  return v >= 0 && (kwh >= 0 || !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK)) && index_gap_past_len(c, v, k, depth + 1);
+}
+/* ...by the writes of the ivar iv: its own, an attribute writer's, instance_variable_set's, and a constructor's where
+   iv is a member of ci */
+static int gap_ivar_writes(Compiler *c, const ClassInfo *ci, const char *iv, long long k, int depth) {
+  const NodeTable *nt = c->nt;
+  if (!iv || iv[0] != '@') return 0;
+  if (gap_named_writes(c, NK_InstanceVariableWriteNode, iv, k, depth) ||
+      gap_named_writes(c, NK_InstanceVariableOrWriteNode, iv, k, depth)) return 1;
+  SP_NAME(wnb); const char *wn = sp_namef(&wnb, "%s=", iv + 1);
+  int an;
+  for (int id = an_calls_named_first(c, wn); id >= 0; id = an_calls_named_next(id)) {
+    const int *av = nt_call_args(nt, id, &an);
+    if (an == 1 && index_gap_past_len(c, av[0], k, depth + 1)) return 1;
+  }
+  for (int id = an_calls_named_first(c, "instance_variable_set"); id >= 0; id = an_calls_named_next(id)) {
+    const int *av = nt_call_args(nt, id, &an);
+    const char *sn = an == 2 ? an_literal_name(nt, av[0]) : NULL;
+    if (sn && sp_streq(sn, iv) && index_gap_past_len(c, av[1], k, depth + 1)) return 1;
+  }
+  int m = ci && (ci->is_struct || ci->is_data) ? comp_ivar_index((ClassInfo *)ci, iv) : -1;
+  if (m < 0 || m >= ci->nmembers) return 0;
+  static const char *const makers[] = { "new", "[]" };
+  for (int q = 0; q < 2; q++)
+    for (int id = an_calls_named_first(c, makers[q]); id >= 0; id = an_calls_named_next(id))
+      if (gap_member_arg(c, id, ci->idx, m, k, depth)) return 1;
+  return 0;
+}
 /* Can the array `recv` names be shorter than k+1 elements, by its sources?
    A local's array literals (the shortest one), another name it was
    assigned or bound from, and the array a reader's instance variable holds
@@ -692,13 +740,24 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
   NodeKind rk = nt_kind(nt, recv);
   if (rk == NK_ArrayNode) { int en = 0; nt_arr(nt, recv, "elements", &en); return k > en; }
   if (rk == NK_InstanceVariableReadNode) {
-    const char *iv = nt_str(nt, recv, "name");
-    int nw = 0; const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
-    for (int i = 0; i < nw && iv; i++) {
-      const char *wn = nt_str(nt, ws[i], "name");
-      if (wn && sp_streq(wn, iv) && index_gap_past_len(c, nt_ref(nt, ws[i], "value"), k, depth + 1)) return 1;
-    }
+    ClassInfo *ci = NULL;
+    nullable_elem_ivar(c, recv, &ci);
+    return gap_ivar_writes(c, ci, nt_str(nt, recv, "name"), k, depth);
+  }
+  if (rk == NK_GlobalVariableReadNode) return gap_named_writes(c, NK_GlobalVariableWriteNode, nt_str(nt, recv, "name"), k, depth);
+  if (rk == NK_ClassVariableReadNode) return gap_named_writes(c, NK_ClassVariableWriteNode, nt_str(nt, recv, "name"), k, depth);
+  if (rk == NK_LocalVariableWriteNode) return index_gap_past_len(c, nt_ref(nt, recv, "value"), k, depth + 1);
+  if (nt_is_const_ref_kind(rk)) {
+    const char *key = const_key_at(c, recv);
+    for (int pass = 0; key && pass < 2; pass++)
+      for (int w = pass ? const_path_writes_head(c, key) : const_writes_head(c, key); w >= 0; w = const_writes_next(c, w))
+        if (index_gap_past_len(c, nt_ref(nt, w, "value"), k, depth + 1)) return 1;
     return 0;
+  }
+  if (rk == NK_SuperNode || rk == NK_ForwardingSuperNode) {
+    Scope *ss = comp_scope_of(c, recv);
+    int mi = ss && ss->class_id >= 0 && ss->name ? cplan_super_target(c, recv, ss, NULL) : -1;
+    return mi >= 0 && index_gap_past_len(c, scope_body_last(c, mi), k, depth + 1);
   }
   if (rk == NK_CallNode) {
     int rr = nt_ref(nt, recv, "receiver");
@@ -727,10 +786,18 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
       if (bn && str_in(bn, SPELL) && (rt == TY_STRING || ty_is_range(rt))) return 1;
     }
     /* (a reader: `def v = @v`) */
-    if (nt_ref(nt, recv, "arguments") >= 0 || rr < 0 || !ty_is_object(comp_ntype(c, rr))) return 0;
-    int mi = call_target(c, recv, ty_object_class(comp_ntype(c, rr)), nt_str(nt, recv, "name"), 0, NULL);
+    if (nt_ref(nt, recv, "arguments") >= 0 || rr < 0) return 0;
+    int mi = cplan_user(c, recv).mi;
     int b = mi >= 0 && mi < c->nscopes ? scope_body_last(c, mi) : -1;
-    return b >= 0 && nt_kind(nt, b) == NK_InstanceVariableReadNode && index_gap_past_len(c, b, k, depth + 1);
+    if (b >= 0) {
+      NodeKind bk = nt_kind(nt, b);
+      return (bk == NK_InstanceVariableReadNode || bk == NK_ClassVariableReadNode || bk == NK_GlobalVariableReadNode ||
+              bk == NK_SuperNode || bk == NK_ForwardingSuperNode) && index_gap_past_len(c, b, k, depth + 1);
+    }
+    /* (an attr_reader's ivar, or a member) */
+    ClassInfo *ci = NULL;
+    int iv = object_call_ivar(c, recv, &ci, &mi);
+    return iv >= 0 && ci && gap_ivar_writes(c, ci, ci->ivars[iv], k, depth);
   }
   if (rk != NK_LocalVariableReadNode) return 0;
   Scope *sc = comp_scope_of(c, recv);
@@ -741,7 +808,9 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
     int wv = nt_ref(nt, id, "value");
     if (wv < 0) continue;
     NodeKind wk = nt_kind(nt, nt_paren_single(nt, wv));
-    if ((wk == NK_ArrayNode || wk == NK_LocalVariableReadNode || wk == NK_InstanceVariableReadNode || wk == NK_CallNode) &&
+    if ((wk == NK_ArrayNode || wk == NK_LocalVariableReadNode || wk == NK_InstanceVariableReadNode || wk == NK_CallNode ||
+         wk == NK_LocalVariableWriteNode || wk == NK_GlobalVariableReadNode || wk == NK_ClassVariableReadNode ||
+         nt_is_const_ref_kind(wk)) &&
         index_gap_past_len(c, wv, k, depth + 1)) return 1;
   }
   /* (a parameter: the arguments its calls pass, a keyword's by its name,
@@ -1263,9 +1332,18 @@ static int elem_slots_d(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, 
   }
   return r | w;
 }
+/* The constant that node reads or writes, where it is an Integer or Float Array */
+static LocalVar *elem_const(Compiler *c, int node) {
+  LocalVar *k = comp_const_at(c, node);
+  return k && ty_is_num_array(k->type) ? k : NULL;
+}
 static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud) {
   const NodeTable *nt = c->nt;
   int r = 0;
+  if (nt_is_const_ref_kind(nt_kind(nt, v))) {
+    LocalVar *k = elem_const(c, v);
+    return k ? fn(c, &k->nullable_int_elem, v, tail, ud) : 0;
+  }
   if (nt_kind(nt, v) == NK_ClassVariableReadNode) {
     ClassInfo *ci = NULL;
     int cv = cvar_slot(c, v, &ci);
@@ -1521,6 +1599,13 @@ static int mark_boxed_arrays(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     int r = nt_ref(nt, id, "receiver");
+    /* (an attribute writer or instance_variable_set: the ivar may be boxed) */
+    if (nm && r >= 0 && (setter_base(nm) || is_ivar_set_name(nm))) {
+      int wn; const int *wv = nt_call_args(nt, id, &wn);
+      if (wn == (setter_base(nm) ? 1 : 2) && nt_kind(nt, wv[wn - 1]) != NK_SplatNode && ty_is_num_array(infer_type(c, wv[wn - 1])))
+        changed |= mark_boxed_value(c, wv[wn - 1]);
+      continue;
+    }
     if (!nm || r < 0 || !is_poly_container(infer_type(c, r)) || !(self_mutator_call(nm) || sp_streq(nm, "[]=") || sp_streq(nm, "store")))
       continue;
     int an; const int *av = nt_call_args(nt, id, &an);
@@ -1608,6 +1693,10 @@ static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
     ClassInfo *ci = NULL;
     int cv = cvar_slot(c, v, &ci);
     return (cv >= 0 && (ci->cvar_nullable_int_elem[cv] & NIE_MARKED)) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (nt_is_const_ref_kind(k)) {
+    LocalVar *cv = elem_const(c, v);
+    return (cv && (cv->nullable_int_elem & NIE_MARKED)) ? VO_STOP_1 : VO_STOP_0;
   }
   if (is_ivar_write_kind(k)) {
     ClassInfo *ci = NULL;
@@ -8776,6 +8865,20 @@ static int mark_nullable_iter_and_case(Compiler *c, NnMarkSig *sig) {
 static int mark_nullable_cvars(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
+  /* A constant that holds the array of another name */
+  for (int k = 0; k < c->nconsts; k++) {
+    LocalVar *cv = &c->consts[k];
+    if (!ty_is_num_array(cv->type) || !cv->name) continue;
+    int *bits = &cv->nullable_int_elem;
+    for (int pass = 0; pass < 2; pass++)
+      for (int w = pass ? const_path_writes_head(c, cv->name) : const_writes_head(c, cv->name); w >= 0; w = const_writes_next(c, w)) {
+        int v = nt_ref(nt, w, "value");
+        if (v < 0) continue;
+        if (*bits & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(*bits));
+        if (!(*bits & NIE_REACH) && elem_nil_reach_expr(c, v)) { *bits |= NIE_REACH; changed = 1; }
+        if (!(*bits & NIE_MARKED) && nullable_int_elem_expr(c, v)) { *bits |= NIE_MARKED; changed = 1; }
+      }
+  }
   /* ... and through a class variable */
   NT_FOREACH_KIND(nt, NK_ClassVariableWriteNode, id) {
     int v = nt_ref(nt, id, "value");
