@@ -33399,7 +33399,7 @@ int cplan_nil_thread_kind(TyKind t) {
 }
 static int cplan_nil_family(TyKind t) {
   return t == TY_STRING || ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) ||
-         t == TY_IO || ty_is_object(t) || t == TY_METHOD || t == TY_REGEX || cplan_nil_thread_kind(t);
+         t == TY_IO || ty_is_object(t) || t == TY_METHOD || t == TY_REGEX || t == TY_MATCHDATA || cplan_nil_thread_kind(t);
 }
 
 /* Is self at node id an Object, so that Object's protected method is open
@@ -34501,9 +34501,10 @@ static int cplan_nil_runs_other(Compiler *c, int call, TyKind rt, const char *na
   int k = rt == TY_STRING ? comp_core_class(c, CORE_STRING)
         : ty_is_array(rt) ? comp_core_class(c, CORE_ARRAY)
         : ty_is_hash(rt) ? comp_core_class(c, CORE_HASH)
+        : rt == TY_MATCHDATA ? comp_core_class(c, CORE_MATCHDATA)
         : ty_is_object(rt) ? ty_object_class(rt) : -1;
-  if (k < 0) return 0;
-  int own = call_target(c, call, k, name, 0, NULL);
+  if (k < 0 && rt != TY_MATCHDATA) return 0;
+  int own = k < 0 ? -1 : call_target(c, call, k, name, 0, NULL);
   /* (a receiver whose class has none runs Object's through its fallback,
      with the value boxed, which answers for nil as nil's own) */
   return own != nmi && (own >= 0 || nilcls);
@@ -34809,6 +34810,9 @@ int cplan_nil(Compiler *c, int id) {
   /* (and see cplan_nil_ivar_tested) */
   NodeKind rk = nt_kind(nt, r);
   int ivar_tested = rk == NK_InstanceVariableReadNode && cplan_nil_ivar_tested(c, id, r, rt, nm);
+  /* (a MatchData is nil wherever a match failed, and its readers take a NULL for a match of nothing: tested in any
+     slot, from a match the fact cannot bound) */
+  const int md = rt == TY_MATCHDATA;
   /* (an == on an object, which the program gives NilClass too: nil's is asked of an ivar that holds nil) */
   if (rk == NK_InstanceVariableReadNode && ty_is_object(rt) && sp_streq(nm, "==") &&
       cplan_core_method(c, id, CORE_NILCLASS, nm) >= 0) ivar_tested = 1;
@@ -34816,7 +34820,7 @@ int cplan_nil(Compiler *c, int id) {
      nil passed on would be lost, and nothing else writes the slot. So is a global nothing has written yet, below, and
      the local a method_missing split holds it in) */
   int op_write = ty_is_object(rt) && nt_int(nt, id, "op_write", 0);
-  if (((rk == NK_InstanceVariableReadNode && !conv && !ivar_tested) || rk == NK_ClassVariableReadNode) && !op_write) return CN_NONE;
+  if (((rk == NK_InstanceVariableReadNode && !conv && !ivar_tested) || rk == NK_ClassVariableReadNode) && !op_write && !md) return CN_NONE;
   /* a local or a global is tested in its slot, where a mutator writes
      back: a slot that holds the pointer, or a shared String's handle; one
      held another way (a box a read unboxes) is left as it is */
@@ -34829,7 +34833,7 @@ int cplan_nil(Compiler *c, int id) {
     }
     else if (sn && sn[0] == '$') lv = comp_gvar(c, comp_resolve_gvar(c, sn + 1));
     Repr sr = repr_of_slot(c, lv);
-    if (!lv || !(sr.kind == RK_PTR && (sr.handle || sr.as_ty == rt))) return CN_NONE;
+    if (!(md && !lv) && (!lv || !(sr.kind == RK_PTR && (sr.handle || sr.as_ty == rt)))) return CN_NONE;
   }
   /* An ivar tested here has a stable slot like a local. Other String
      results need their own nil check unless conversion handles it. */
@@ -34861,7 +34865,7 @@ int cplan_nil(Compiler *c, int id) {
   /* (a Method in a local a define_method block reads from around it, a global of the compiler's: its call goes to the
      method the writes name (method_recv_node), which a write that did not run leaves unread) */
   int captured_method = rk == NK_GlobalVariableReadNode && rt == TY_METHOD && nt_int(nt, r, "was_local", 0);
-  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested && !op_write && !captured_method) return CN_NONE;
+  if (!cplan_nil_written(why) && !md && !conv && !ivar_tested && !reader_tested && !op_write && !captured_method) return CN_NONE;
   /* an element read the facts keep within its array reads an element: it is
      nil only where the array holds one (NFW_ELEM_NIL), not past the end */
   if (why == NFW_ELEM && !conv && !ivar_tested && an_elem_read_in_bounds(c, r)) return CN_NONE;
@@ -44944,7 +44948,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
   if (resolved && recv >= 0 &&
       ((ty_is_object(rt) && !comp_ty_value_obj(c, rt)) || rt == TY_EXCEPTION ||
        comp_ty_is_timesub(c, rt) ||
-       (rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv))))
+       (rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv) && (yes || rt != TY_MATCHDATA))))
     rto.nil_obj = 1;
   if (resolved) rto.ans = yes;
   return rto;
@@ -46874,6 +46878,8 @@ static int cplan_nil_program_served(Compiler *c, int id) {
      Integer, as a Queue's size beside NilClass#size) */
   if (g_promote_mode && want.kind == RK_SCALAR && want.as_ty == TY_INT &&
       repr_method_ret_ty(&c->scopes[mi]) == TY_POLY) return 1;
+  /* (a MatchData's begin and end are Integers that may be nil) */
+  if (comp_ntype(c, nt_ref(c->nt, id, "receiver")) == TY_MATCHDATA) return cplan_nil_object_answer_fits(c, id, mi);
   return nil_method_result_fits(&c->scopes[mi], want);
 }
 

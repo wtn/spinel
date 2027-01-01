@@ -5347,8 +5347,10 @@ static void emit_method_self_capture(Compiler *c, int id, const NodeTable *nt, i
       buf_printf(b, "({ void *_t%d = (void *)(", st->self_tmp);
       emit_expr(c, recv, b);
       buf_printf(b, "); SP_GC_ROOT%s(_t%d); ", st->self_is_str ? "_STR" : "", st->self_tmp);
-      if (nil_fact_node(c, recv))
-        buf_printf(b, "if (!_t%d) sp_raise_cls(\"NameError\", \"undefined method '%s' for class 'NilClass'\"); ", st->self_tmp, sym);
+      const char *bsym = bam_builtin_sym(c, mi, NULL);
+      /* (a MatchData's wrapper takes the nil of a failed match for a method nil has) */
+      if (nil_fact_node(c, recv) && !(rt2 == TY_MATCHDATA && bsym && is_nil_method(bsym)))
+        buf_printf(b, "if (!_t%d) sp_raise_cls(\"NameError\", \"undefined method '%s' for class 'NilClass'\"); ", st->self_tmp, bsym ? bsym : sym);
     }
   }
   if (st->self_rooted && !captured_name && !boxed_wrapper && nt_pass_flag(nt, id, NT_PF_PUBLIC_CAPTURE)) {
