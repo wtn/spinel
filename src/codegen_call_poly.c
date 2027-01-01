@@ -5673,8 +5673,8 @@ void emit_builtin_len_cases(Buf *b, int tr, int tv, const char *open, const char
 
 /* A builtin Hash shares the user arms' receiver, arguments and Proc.
    Re-emitting the call would evaluate them again. */
-static int emit_poly_merge_default(Compiler *c, int id, const char *name, const PolyTemps *T,
-                                   const PolyKw *kw, int blk_tmp, Buf *b) {
+int emit_poly_merge_default(Compiler *c, int id, const char *name, const PolyTemps *T,
+                            const PolyKw *kw, int blk_tmp, Buf *b) {
   /* (a `&b` that resolves to no block and no Proc is a call without one) */
   int tp = nt_ref(c->nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, blk_tmp) : -1;
   PolyArgs args = { T->argv, T->pos_argc, T->atmp, T->atmp_ty, T->atmp_h, kw, NULL };

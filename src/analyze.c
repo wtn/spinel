@@ -9307,18 +9307,12 @@ static int hash_merge_fold(Compiler *c, int id, int typed) {
   return 1;
 }
 
-/* Whether class k answers `nm` with a method of its own (a Hash subclass's
-   or Hash's reopened one included) that takes `an` arguments. */
-static int class_takes_merge_argc(Compiler *c, int id, int k, const char *nm, int an) {
-  int mi = call_target(c, id, k, nm, 0, NULL);
-  return mi >= 0 && def_takes_argc(c->nt, c->scopes[mi].def_node, an);
-}
-
 /* The fold of hash_merge_fold, for a call desugar_enum_chain_shapes left
    (marked merge_fold_wait) because the program may own the name. Once the
    receiver is typed, a Hash or an object of a class with no method of the
-   name that takes every argument in one call folds as it would have
-   before. Any other receiver (a class, a String, ...) keeps the call. */
+   name folds as it would have before. Any other receiver (a class, a
+   String, ...) keeps the call, and so does one whose own method takes
+   another count, which raises. */
 static int desugar_hash_merge_fold(Compiler *c) {
   /* the fold cannot be taken back: a block parameter typed a Hash in an
      optimistic round may hold the program's own object after */
@@ -9334,17 +9328,15 @@ static int desugar_hash_merge_fold(Compiler *c) {
     if (an < 2) continue;
     TyKind t = infer_type(c, recv);
     int own = 0;
-    if (ty_is_object(t)) own = class_takes_merge_argc(c, id, ty_object_class(t), nm, an);
+    if (ty_is_object(t)) own = call_target(c, id, ty_object_class(t), nm, 0, NULL) >= 0;
     else if (ty_is_hash(t)) {
-      int mi = comp_builtin_kind_reopen_mi(c, id, t, nm);
-      own = mi >= 0 && def_takes_argc(c->nt, c->scopes[mi].def_node, an);
+      own = comp_builtin_kind_reopen_mi(c, id, t, nm) >= 0;
     }
-    /* a value of either kind: the dispatch's merge! / update arms take every
-       argument, to a Hash and to an object alike (its merge arm reads the
-       first one only, so a merge still folds) */
+    /* a value of either kind: the dispatch's arms take every argument, to a
+       Hash and to an object alike */
     else if (t == TY_POLY) {
-      for (int k = 0; k < c->nclasses && !own && is_hash_merge_bang(nm); k++)
-        own = class_takes_merge_argc(c, id, k, nm, an);
+      for (int k = 0; k < c->nclasses && !own; k++)
+        own = call_target(c, id, k, nm, 0, NULL) >= 0;
     }
     /* (a receiver nothing typed, such as a `{}` only these calls fill) */
     else own = t != TY_UNKNOWN;
@@ -10616,7 +10608,7 @@ static int lower_hash_merge_shape(Compiler *c, LowerCtx *lc, int id, const char 
     if (argsn >= 0) nt_arr(nt, argsn, "arguments", &an);
     /* a receiver that may be the program's own object waits for its type
        (desugar_hash_merge_fold) */
-    if (an >= 2 && prog_may_own_name(nt, nm, an)) nt_node_set_int(nt, id, "merge_fold_wait", 1);
+    if (an >= 2 && prog_may_own_name(nt, nm, -1)) nt_node_set_int(nt, id, "merge_fold_wait", 1);
     else hash_merge_fold(c, id, 0);
     return 1;
   }
