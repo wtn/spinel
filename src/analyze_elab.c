@@ -24294,6 +24294,67 @@ static int lr_send_helper_window(Compiler *c, LoadRecord *r, const int *par, int
   w->post = r->post;
   return 1;
 }
+/* May a version of `name` be made in window w, or under a condition? */
+static int lr_version_in_window(Compiler *c, LoadRecord *r, const char *name, const ElabWindow *w) {
+  const LrVers *x = lr_vers(r, name);
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink)
+    for (int j = 0; j < r->hist[i].n; j++) {
+      const LrDef *v = &r->hist[i].v[j];
+      if (!lr_is_version(v)) continue;
+      LoadPoint d = elab_point_of(c, v->node);
+      if (d.region != w->from.region || elab_point_may(c, v->node) || elab_point_partial(c, v->node) || (d.seq >= w->from.seq && d.seq < w->to.seq)) return 1;
+    }
+  return 0;
+}
+/* The window of call id in a copy of an Integer's, Float's or Comparable's method made for one call (bx_clone_site_copy,
+   analyze_desugar.c): that call's, and those of the calls by the copy's name a later pass made of it. One in a lambda or
+   a block that may be kept, or in a body that may be suspended, runs up to the end of the load. 0 for a call in no such
+   copy, or where one of them has no window, and for one with a block whose method is defined again in the window: no
+   version entry takes each block (emit_reopen_block_call_have). */
+static int lr_site_copy_window(Compiler *c, LoadRecord *r, const int *par, int np, int id, ElabWindow *w) {
+  const NodeTable *nt = c->nt;
+  int a = id;
+  while (a >= 0 && a < np && nt_kind(nt, a) != NK_DefNode) a = par[a];
+  int site = a >= 0 && a < np ? (int)nt_int(nt, a, "bx_site", -1) : -1;
+  static int depth;   /* (copies in copies) */
+  if (site < 0 || depth > 16) return 0;
+  int kept = lr_may_suspend(c, r);
+  for (int k = id; k != a && !kept; k = par[k])
+    kept = nt_kind(nt, k) == NK_LambdaNode || (nt_kind(nt, k) == NK_BlockNode && par[k] >= 0 && elab_block_when(c, par[k], 1) < ELAB_BLK_ASSUMED);
+  const char *name = nt_str(nt, a, "name");
+  int any = 0, ok = 1;
+  depth++;
+  int s = nt_kind(nt, site) == NK_CallNode && nt_int(nt, site, "bx_copy", -1) == a ? site : -1;
+  for (int next = name ? an_calls_named_first(c, name) : -1; ok && (s >= 0 || next >= 0); ) {
+    if (s < 0) { s = next; next = an_calls_named_next(s); }
+    int o = s;
+    while (o >= 0 && o < np && nt_kind(nt, o) != NK_DefNode) o = par[o];
+    ElabWindow sw;
+    /* (not its call of itself) */
+    if (o != a && !(ok = elab_call_window(c, s, &sw) == ELAB_YES && (!any || w->never || sw.never || sw.from.region == w->from.region))) break;
+    s = -1;
+    if (o == a) continue;
+    if (!any || w->never) *w = sw;
+    else if (!sw.never) {
+      if (sw.from.seq < w->from.seq) w->from = sw.from;
+      if (sw.to.seq > w->to.seq) w->to = sw.to;
+      w->closed &= sw.closed;
+      w->wraps |= sw.wraps;
+      w->post |= sw.post;
+      w->after &= sw.after;
+    }
+    any = 1;
+  }
+  depth--;
+  if (any && ok && kept && !w->never) {
+    w->to.seq = r->rend[w->from.region];
+    w->closed = 0;
+    w->post = r->post;
+  }
+  if (any && ok && !w->never && nt_ref(nt, id, "block") >= 0 && lr_version_in_window(c, r, nt_str(nt, id, "name"), w)) ok = 0;
+  if (!ok) *w = (ElabWindow){ { -1, -1 }, { -1, -1 }, 0, 0, 0, 0, 0 };
+  return any && ok;
+}
 /* A method's body runs at no statement that runs no code of the program's (lr_run_points): its window w from the first
    that may, w's last when none does */
 static void lr_window_to_run(const LoadRecord *r, ElabWindow *w) {
@@ -24329,6 +24390,7 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   LoadPoint p = elab_point_of(c, a), end;
   if (r->recorded && (p.region < 0 || nt_int(c->nt, id, "enum_in_copy", -1) >= 0) && lr_enum_walk_window(c, r, id, w)) return ELAB_YES;
   if (r->recorded && p.region < 0 && lr_send_helper_window(c, r, par, np, id, w)) return ELAB_YES;
+  if (r->recorded && lr_site_copy_window(c, r, par, np, id, w)) return ELAB_YES;
   const Scope *made = p.region < 0 && a >= 0 ? comp_scope_of(c, id) : NULL;
   const Scope *msrc = made && made->ts_source > 0 && made->ts_source <= c->nscopes ? &c->scopes[made->ts_source - 1] : made;
   if (r->recorded && r->nregion < 2 && made && made->idx > 0 && made->entry == ENTRY_NONE &&

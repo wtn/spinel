@@ -27935,9 +27935,10 @@ static int emit_reopen_block_call_have(Compiler *c, int id, int recv, int mi, co
      container counts: a boxed one (an Integer under --int-overflow=promote,
      a poly value) reaches a block typed for a boxed value, which reads it
      as it is. The method has no function of its own, so the call is
-     refused here rather than named and left to the C compiler. */
+     refused here rather than named and left to the C compiler. A call with
+     no block hands the container to none. */
   int pci = c->scopes[mi].class_id;
-  if (reopen_pf_raw_self(c, pci) && pci != comp_core_class(c, CORE_FIBER) && pci != comp_core_class(c, CORE_THREAD) &&
+  if ((have >= 0 || nt_ref(nt, id, "block") >= 0) && reopen_pf_raw_self(c, pci) && pci != comp_core_class(c, CORE_FIBER) && pci != comp_core_class(c, CORE_THREAD) &&
       pci != comp_core_class(c, CORE_MATCHDATA) && pci != comp_core_class(c, CORE_REGEXP) &&
       reopen_yields_known_container(c, &c->scopes[mi]))
     unsupported_feature(c, id, pci == comp_core_class(c, CORE_ENUMERATOR)

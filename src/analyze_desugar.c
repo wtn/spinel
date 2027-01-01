@@ -53386,7 +53386,7 @@ static void bx_mark_unseen_reopens(Compiler *c, BxAnchor *A, BxTables *T, int xc
   }
 }
 
-static int bx_clone_site_copy(NodeTable *nt, int ver, int in_copy, const char *cn,
+static int bx_clone_site_copy(NodeTable *nt, int site, int ver, int in_copy, const char *cn,
                               int **nb, int *nbn, int *cap) {
   int cbase = nt->count;
   int copy = nt_clone_subtree(nt, ver);
@@ -53395,6 +53395,7 @@ static int bx_clone_site_copy(NodeTable *nt, int ver, int in_copy, const char *c
      the walk reaches them below */
   nt_node_set_int(nt, copy, "bx_def", ver);
   nt_node_set_int(nt, copy, "bx_in_copy", in_copy);
+  nt_node_set_int(nt, copy, "bx_site", site);
   for (int j = cbase; j < nt->count; j++)
     if (j != copy && nt_kind(nt, j) == NK_CallNode && nt_int(nt, j, "bx_copy", -1) < 0)
       nt_node_set_int(nt, j, "bx_in_copy", copy);
@@ -53531,7 +53532,7 @@ static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *
         char cn[256];
         if (seq >= 0) snprintf(cn, sizeof cn, "%s__%d", base, seq);
         else snprintf(cn, sizeof cn, "%s__n%s", base, comp_node_tag(c, id));   /* past the table: the node id, still unique */
-        entry = bx_clone_site_copy(nt, ver, in_copy, cn, nb, nbn, cap);
+        entry = bx_clone_site_copy(nt, id, ver, in_copy, cn, nb, nbn, cap);
         if (entry < 0) break;
         /* (a call that may run ahead of the program's clamp or between? keeps a boxed or a String receiver's builtin) */
         if (closure && bx == SP_BX_COMPARABLE && nt_int(nt, gd, "bx_own", 0) && sp_builtin_extra_name_index(bx, cn0) >= 0 &&
@@ -53553,7 +53554,7 @@ static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *
     if (alt_gd >= 0 && last >= 0) {
       char cn[256];
       snprintf(cn, sizeof cn, "%s%s__a%s", sp_bx_prefix[alt_bx], cn0, comp_node_tag(c, id));
-      int cp = bx_clone_site_copy(nt, alt_gd, in_copy, cn, nb, nbn, cap);
+      int cp = bx_clone_site_copy(nt, id, alt_gd, in_copy, cn, nb, nbn, cap);
       if (cp < 0) continue;
       nt_node_set_int(nt, id, "bx_cmp_alt", cp);
       nt_node_set_int(nt, id, "bx_alt_bx", alt_bx);
