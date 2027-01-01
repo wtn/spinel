@@ -1625,6 +1625,7 @@ sp_StrArray*sp_str_split(const char*s,const char*sep){if(!s)sp_nil_recv("split")
   sp_str_check_valid(s);
   SP_GC_ROOT_STR(sep);
   sp_str_check_valid(sep);   /* the separator's bytes too */
+  sp_str_check_compatible_encoding(s,sep);
   sp_StrArray*a=sp_StrArray_new();
   sp_str_split_into(a,s,sep);
   return a;
@@ -1661,6 +1662,7 @@ sp_StrArray*sp_str_split_limit(const char*s,const char*sep,sp_int n){if(!s)sp_ni
   if(n!=1)sp_str_check_valid(sep);
   if(pe==s)return a;
   if(n!=1)sp_str_check_valid(s);   /* a limit of 1 answers the String whole, unread, as CRuby does */
+  if(n!=1)sp_str_check_compatible_encoding(s,sep);
   size_t sl=sp_str_byte_len(sep);
   if(sl==0){
     const char*p=s;
