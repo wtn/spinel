@@ -8750,7 +8750,18 @@ static void emit_stream_block(Compiler *c, int id, int recv, int block, int ewi_
     emit_indent(b, indent);
     buf_printf(b, "int _t%d = sp_poly_is_empty_step(_t%d);\n", enum_empty_tmp, tv);
   }
-  for (int k = 0; k < 2 || !ewi_walk; k++) {
+  /* (a rest, or a third parameter, takes what the element and the index leave it) */
+  int whole = ewi_walk && (block_rest_name(c, block) || block_param_name(c, block, 2));
+  if (whole) {
+    int ta = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "{ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); sp_PolyArray_push(_t%d, _t%d); sp_PolyArray_push(_t%d, sp_box_int(_t%d - 1));\n",
+               ta, ta, ta, tv, ta, ti2);
+    char args[24]; snprintf(args, sizeof args, "_t%d", ta);
+    emit_boxed_yield_binds(c, block, args, b, indent + 1, 0);
+    emit_indent(b, indent); buf_puts(b, "}\n");
+  }
+  for (int k = 0; !whole && (k < 2 || !ewi_walk); k++) {
     const char *q = block_param_name(c, block, k);
     if (!q && k > 1) break;
     LocalVar *lvq = bsc && q ? scope_local(bsc, q) : NULL;
