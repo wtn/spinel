@@ -46228,8 +46228,9 @@ int desugar_quant_callable_pattern(Compiler *c) {
    end either way, and the typed emitters are the faster path. */
 /* The LR_ENUM_WALK row call `id` has the shape of but for its block's
    break: the name, the count of plain arguments and a literal block. (The
-   rows that ask the receiver's own call, with_index's, stay the breaking
-   block's.) NULL where none. */
+   row that asks the receiver's own call, with_index's, is the breaking
+   block's, and an IO's walk's, which desugar_enum_walk_calls asks; that one
+   takes each_with_index too.) NULL where none. */
 static const LowerRow *enum_walk_row_unbroken(const NodeTable *nt, int id) {
   const char *nm = nt_str(nt, id, "name");
   int blk = nt_ref(nt, id, "block");
@@ -46238,7 +46239,8 @@ static const LowerRow *enum_walk_row_unbroken(const NodeTable *nt, int id) {
   if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return NULL;
   const LowerRow *r;
   for (int i = 0; (r = lower_row_at(i)) != NULL; i++) {
-    if (r->family != LR_ENUM_WALK || r->recv != LR_RECV_SOME || r->recv_calls || !sp_streq(r->name, nm)) continue;
+    if (r->family != LR_ENUM_WALK || r->recv != LR_RECV_SOME) continue;
+    if (!sp_streq(r->name, nm) && !(r->recv_calls && an == 0 && sp_streq(nm, "each_with_index"))) continue;
     if ((r->argc_min >= 0 && an < r->argc_min) || (r->argc_max >= 0 && an > r->argc_max)) continue;
     return r;
   }
@@ -46287,6 +46289,42 @@ static int enum_walk_gsub_kept(const NodeTable *nt, int id, const char *hn) {
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   return an != 1 || nt_kind(nt, av[0]) != NK_IntegerNode || nt_int(nt, av[0], "value", 0) <= 0;
 }
+/* Set while the walk asks for an IO's Enumerator alone (enum_walk_io) */
+static int ew_io_only;
+/* Is n a blockless each, each_line, each_char or each_byte of an IO, whose steps read it: lineno and pos are the
+   step's, and the block may read on? Or the pairs of one (`f.each_line.with_index`) */
+static int enum_io_walk(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  for (;;) {
+    const char *nm = nt_kind(nt, n) == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+    int r = nm ? nt_ref(nt, n, "receiver") : -1;
+    if (r < 0 || nt_ref(nt, n, "block") >= 0) return 0;
+    int each = sp_streq(nm, "each");
+    if (infer_type(c, r) == TY_IO) return each || sp_streq(nm, "each_line") || sp_streq(nm, "each_char") || sp_streq(nm, "each_byte");
+    if (!each && !sp_streq(nm, "with_index") && !sp_streq(nm, "each_with_index")) return 0;
+    n = nt_paren_single(nt, r);
+  }
+}
+/* Is call n (its name, receiver and block) one that makes a generator's Enumerator, or one with no end to read to? */
+static int enum_generator_call(Compiler *c, int n, const char *nm, int r, int blk) {
+  const NodeTable *nt = c->nt;
+  if (sp_streq(nm, "new") && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, n, "arguments") < 0 &&
+      r >= 0 && const_recv_core_class(c, r) == CORE_ENUMERATOR) return 1;
+  if (blk < 0 && r < 0 && nt_ref(nt, n, "arguments") < 0 && sp_streq(nm, "loop") &&
+      call_target(c, n, -1, nm, CT_TOP, NULL) < 0) return 1;
+  if (blk < 0 && r >= 0 && nt_ref(nt, n, "arguments") < 0 && sp_streq(nm, "cycle") && ty_is_array(infer_type(c, r)))
+    return 1;
+  if (!ew_no_gsub && enum_gsub_walk(c, n)) return 1;
+  if (blk < 0 && r >= 0 && (is_each_window(nm) || is_each_name(nm))) {
+    int rg = nt_paren_single(nt, r);
+    TyKind rty = infer_type(c, r);
+    Scope *rsc = nt_kind(nt, rg) == NK_SelfNode ? comp_scope_of(c, rg) : NULL;
+    if ((rty == TY_RANGE && nt_kind(nt, rg) == NK_RangeNode && nt_ref(nt, rg, "right") < 0) ||
+        (rsc && (rty == TY_RANGE || (rty == TY_POLY && rsc->class_id == comp_core_class(c, CORE_RANGE)))))
+      return 1;
+  }
+  return 0;
+}
 static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
   Compiler *c = (Compiler *)ud;
   const NodeTable *nt = c->nt;
@@ -46315,21 +46353,8 @@ static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
     const char *nm = nt_str(nt, n, "name");
     int r = nt_ref(nt, n, "receiver"), blk = nt_ref(nt, n, "block");
     if (!nm) return VO_STOP_1;
-    if (sp_streq(nm, "new") && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, n, "arguments") < 0 &&
-        r >= 0 && const_recv_core_class(c, r) == CORE_ENUMERATOR) return VO_STOP_0;
-    if (blk < 0 && r < 0 && nt_ref(nt, n, "arguments") < 0 && sp_streq(nm, "loop") &&
-        call_target(c, n, -1, nm, CT_TOP, NULL) < 0) return VO_STOP_0;
-    if (blk < 0 && r >= 0 && nt_ref(nt, n, "arguments") < 0 && sp_streq(nm, "cycle") && ty_is_array(infer_type(c, r)))
-      return VO_STOP_0;
-    if (!ew_no_gsub && enum_gsub_walk(c, n)) return VO_STOP_0;
-    if (blk < 0 && r >= 0 && (is_each_window(nm) || is_each_name(nm))) {
-      int rg = nt_paren_single(nt, r);
-      TyKind rty = infer_type(c, r);
-      Scope *rsc = nt_kind(nt, rg) == NK_SelfNode ? comp_scope_of(c, rg) : NULL;
-      if ((rty == TY_RANGE && nt_kind(nt, rg) == NK_RangeNode && nt_ref(nt, rg, "right") < 0) ||
-          (rsc && (rty == TY_RANGE || (rty == TY_POLY && rsc->class_id == comp_core_class(c, CORE_RANGE)))))
-        return VO_STOP_0;
-    }
+    if (enum_io_walk(c, n)) return VO_STOP_0;
+    if (!ew_io_only && enum_generator_call(c, n, nm, r, blk)) return VO_STOP_0;
     /* a method of the program's: what it answers (VO_FOLLOW_CALLS) */
     int tg[CPT_MAX];
     if ((r < 0 || nt_kind(nt, r) == NK_SelfNode || ty_is_object(infer_type(c, r))) && blk < 0 &&
@@ -46387,6 +46412,13 @@ static int enum_walk_steps_code(Compiler *c, int recv) {
     .on_vp_special = NULL
   };
   return !vo_walk_run(c, &cfg, recv, c);
+}
+/* Is every Enumerator recv may hold an IO's walk (enum_io_walk)? */
+static int enum_walk_io(Compiler *c, int recv) {
+  ew_io_only = 1;
+  int r = enum_walk_steps_code(c, recv);
+  ew_io_only = 0;
+  return r;
 }
 /* The same question of a boxed receiver: is every Enumerator it may hold a generator's, or one with no end? */
 static int enum_walk_steps_code_poly(Compiler *c, int recv) {
@@ -46597,6 +46629,8 @@ int desugar_enum_walk_calls(Compiler *c) {
         names[nnames++] = fr->name;
       }
     }
+    SP_VEC_ENSURE(names, cnames, nnames + 1, 32);
+    names[nnames++] = "each_with_index";   /* (an IO's, by with_index's row: enum_walk_row_unbroken) */
     for (int ni = 0; ni < nnames; ni++) {
       for (int id = an_calls_named_first(c, names[ni]); id >= 0; id = an_calls_named_next(id)) {
         if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -46645,6 +46679,7 @@ int desugar_enum_walk_calls(Compiler *c) {
       if (!hn) continue;
       stepped = 0;
     }
+    if (stepped && r->recv_calls && (rt != TY_ENUMERATOR || !enum_walk_io(c, recv))) continue;
     ew_no_gsub = enum_walk_gsub_kept(nt, id, hn);
     /* a boxed receiver that may hold an Enumerator the walk takes: any for a block that leaves the walk, else one
        whose Enumerators are all generators or endless ones: a test of the value at the run */

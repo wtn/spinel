@@ -12894,12 +12894,16 @@ static void emit_proc_result(Compiler *c, int body, Buf *pb) {
   int n = 0;
   const int *stmts = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
   int tail = n ? stmts[n - 1] : -1;
+  /* (a `redo` of the body's own runs it again after the parameters' setup) */
+  int redo = body >= 0 && vp_first_jump(nt, body, VJ_REDO) >= 0 ? redo_label_push(body) : 0;
+  g_redo.pending = redo;
   /* Destructuring spliced into an empty block has no Ruby result (#3679).
      A retained operator write is a store in a discarded position. A nil
      tail may be a void C call, which must run as a statement. */
   if (tail < 0 || nt_int(nt, tail, "destr_splice", 0) ||
       nt_kind(nt, tail) == NK_CallOperatorWriteNode || nt_kind(nt, tail) == NK_ReturnNode ||
       ty_is_nil_or_void(repr_as_ty(c, tail))) {
+    if (redo && block_of_body(c, body) < 0) { buf_printf(pb, "  _redo_%d: ;\n", redo); g_redo.pending = 0; }
     emit_stmts(c, body, pb, 1);
     buf_puts(pb, "  _sp_proc_poly_ret = sp_box_nil();\n");
   }
@@ -12908,6 +12912,7 @@ static void emit_proc_result(Compiler *c, int body, Buf *pb) {
     emit_stmts_tail(c, body, pb, 1);
     g_cg.fn.res.var = NULL; g_cg.fn.res.poly = 0;
   }
+  if (redo) g_cg.fn.redo_depth--;
   buf_puts(pb, "  return 0;\n");
 }
 
