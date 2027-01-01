@@ -19838,6 +19838,28 @@ static int obj_own_display_scope(Compiler *c, int site, int inspect) {
   return om >= 0 && c->scopes[om].class_id == oc && !c->scopes[om].yields && c->scopes[om].nparams == 0 &&
          c->scopes[om].reachable ? om : -1;
 }
+/* The inspect arm of blank slate k, which has no inspect: what its method_missing returns, or the NoMethodError. A pp
+   lays the object out itself. */
+static int emit_blank_slate_inspect_arm(Compiler *c, int k, Buf *b) {
+  int mm = 0, lacks = cplan_blank_slate_lacks(c, -1, k, "inspect", &mm);
+  CplanClassHook h = mm ? cplan_conv_mm_helper(c, k, "inspect") : (CplanClassHook){ -1, -1 };
+  if (!lacks && h.mi < 0) return 0;
+  buf_printf(b, "    case %d: ", k);
+  if (pp_prints_by_rt(c))
+    buf_printf(b, "if (sp_pp_printing) return sp_insp_walk_box(&sp_insp_u, sp_insp_tab, %d, cls_id, p); ", c->nclasses);
+  if (lacks) {
+    buf_printf(b, "sp_raise_poly_nomethod(\"inspect\", sp_box_obj(p, %d));\n", k);
+    return 1;
+  }
+  char self[480];
+  if (repr_self_boxed(c, h.mi)) snprintf(self, sizeof self, "sp_box_obj(p, %d)", k);
+  else snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(h.def_class)) ? "*" : "",
+                c->classes[h.def_class].c_name);
+  buf_puts(b, "return ");
+  emit_zero_arg_boxed_call(c, h.mi, self, b);
+  buf_puts(b, ";\n");
+  return 1;
+}
 static void emit_display_overrides(Compiler *c, Buf *b) {
   buf_puts(b, "static int sp_display_override(int k, void *p, int inspect, sp_RbVal *out) {\n");
   for (int inspect = 0; inspect < 2; inspect++) {
@@ -20046,6 +20068,10 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "  switch (cls_id) {\n");
   for (int i = 0; i < c->nclasses; i++) {
     if (!class_has_obj_arm(c, i)) continue;
+    if (emit_blank_slate_inspect_arm(c, i, b)) {
+      if (pp_prints_by_rt(c)) iwalk[i] |= 1;
+      continue;
+    }
     /* native classes with a bound #inspect, same as the to_s dispatcher */
     if (c->classes[i].is_native_class && c->classes[i].c_struct) {
       int nin = comp_native_method_find(c, i, "inspect", 0, 0);

@@ -2405,6 +2405,8 @@ const char *sp_poly_inspect(sp_RbVal v)
             if (found) return sp_poly_to_s(r);
           }
           if (v.cls_id == SP_BUILTIN_OBJECT && v.v.p && v.v.p == sp_main_obj) return SPL("main");
+          if (v.cls_id == SP_BUILTIN_BASIC_OBJECT && !sp_pp_printing &&
+              (!sp_blank_slate_fn || sp_blank_slate_fn(v.cls_id, "inspect"))) sp_raise_poly_nomethod("inspect", v);
           if ((v.cls_id >= 0 || v.cls_id == SP_BUILTIN_OBJECT) && v.v.p)
             return sp_sprintf("#<%s:0x%016llx>", sp_poly_obj_class_display(v),
                               (unsigned long long)(uintptr_t)v.v.p);
