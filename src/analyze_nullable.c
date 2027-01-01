@@ -601,21 +601,12 @@ static int struct_member_slot(Compiler *c, int cid, const char *name, ClassInfo 
    declares it. A method whose tail reads an ivar names that one too, so a
    mutation through `k.grab` marks the slot `k.grab` returns. -1 when no ivar
    is named. */
-static int object_call_ivar(Compiler *c, int call, ClassInfo **out, int *mi) {
+static int class_call_ivar(Compiler *c, int call, int cid, ClassInfo **out, int *mi) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, call, "name");
-  int rc = nt_ref(nt, call, "receiver");
+  int defc = -1;
   *mi = -1;
-  int cid = -1, defc = -1;
-  if (!nm) return -1;
-  if (rc >= 0 && ty_is_object(infer_type(c, rc))) cid = ty_object_class(infer_type(c, rc));
-  else if (rc < 0) {
-    /* a receiverless reader in an instance method: self's class (`bottom[x] = v`
-       inside the Struct's own method marks the member) */
-    Scope *cs = comp_scope_of(c, call);
-    if (cs && cs->class_id >= 0 && !cs->is_cmethod) cid = cs->class_id;
-  }
-  if (cid < 0) return -1;
+  if (!nm || cid < 0) return -1;
   MethodLookup ml = { .def_class = -1 };
   *mi = call_target(c, call, cid, nm, 0, &ml);
   if (*mi > 0) {
@@ -638,6 +629,60 @@ static int object_call_ivar(Compiler *c, int call, ClassInfo **out, int *mi) {
   const char *ivb = NULL;
   ivb = ivar_name_of(comp_resolve_alias(c, cid, nm));
   return nullable_elem_ivar_in(c, defc, ivb, out);
+}
+static int object_call_ivar(Compiler *c, int call, ClassInfo **out, int *mi) {
+  int rc = nt_ref(c->nt, call, "receiver"), cid = -1;
+  if (rc >= 0 && ty_is_object(infer_type(c, rc))) cid = ty_object_class(infer_type(c, rc));
+  else if (rc < 0) {
+    /* a receiverless reader in an instance method: self's class (`bottom[x] = v`
+       inside the Struct's own method marks the member) */
+    Scope *cs = comp_scope_of(c, call);
+    if (cs && cs->class_id >= 0 && !cs->is_cmethod) cid = cs->class_id;
+  }
+  return class_call_ivar(c, call, cid, out, mi);
+}
+/* The next class after k whose ivar, an Integer or Float Array, a call on a
+   boxed receiver can hand out (`[A.new, B.new].each { |o| o.list[2] = v }`),
+   or -1: the ivar is *iv of *out. */
+static int boxed_call_ivar_next(Compiler *c, int call, int k, ClassInfo **out, int *iv) {
+  int rc = nt_ref(c->nt, call, "receiver"), mi;
+  if (rc < 0 || infer_type(c, rc) != TY_POLY) return -1;
+  for (k++; k < c->nclasses; k++) {
+    if (cls_fact_excludes(c, rc, k)) continue;
+    *iv = class_call_ivar(c, call, k, out, &mi);
+    if (*iv >= 0 && ty_is_num_array((*out)->ivar_types[*iv])) return k;
+  }
+  return -1;
+}
+/* The constant a const_get call with a literal name reads, or NULL */
+static LocalVar *const_get_const(Compiler *c, int call) {
+  int cls, tg[CPT_MAX];
+  if (!nt_str(c->nt, call, "name") || !sp_streq(nt_str(c->nt, call, "name"), "const_get") ||
+      cplan_targets(c, call, tg, CPT_MAX) != 0) return NULL;
+  return const_get_literal_const(c, call, &cls);
+}
+/* The Proc literals and `method(:m)` calls whose value a call of a Proc or
+   Method answers, into ks; 0 where they are not known. */
+enum { CALLED_MAX = 16 };
+static int called_literals(Compiler *c, int call, int *ks) {
+  int rc = nt_ref(c->nt, call, "receiver");
+  const char *nm = nt_str(c->nt, call, "name");
+  if (rc < 0 || !nm || !is_call_alias(nm)) return 0;
+  TyKind rt = infer_type(c, rc);
+  if (rt != TY_PROC && rt != TY_METHOD) return 0;
+  if (is_method_obj_call(c, rc)) { ks[0] = rc; return method_obj_target_mi(c, rc) >= 0; }
+  int n = pivs_callables(c, call, ks, CALLED_MAX);
+  return n > 0 ? n : 0;
+}
+/* The method that literal `method(:m)` captures, or -1 for a Proc literal */
+static int called_method(Compiler *c, int lit) {
+  return is_proc_create(c, lit) ? -1 : method_obj_target_mi(c, lit);
+}
+/* The last expression of Proc literal lit's body, or -1 */
+static int proc_body_last(Compiler *c, int lit) {
+  int body = a_proc_body(c, lit), n = 0;
+  const int *st = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", &n) : NULL;
+  return st ? (n > 0 ? st[n - 1] : -1) : body;
 }
 
 /* An array mutator that answers its receiver, so `a.push(v)` is `a`. */
@@ -689,6 +734,13 @@ static int gap_named_writes(Compiler *c, NodeKind wk, const char *nm, long long 
     const char *wn = nt_str(nt, ws[i], "name");
     if (wn && sp_streq(wn, nm) && index_gap_past_len(c, nt_ref(nt, ws[i], "value"), k, depth + 1)) return 1;
   }
+  return 0;
+}
+/* ...by the writes of the constant keyed key */
+static int gap_const_writes(Compiler *c, const char *key, long long k, int depth) {
+  for (int pass = 0; key && pass < 2; pass++)
+    for (int w = pass ? const_path_writes_head(c, key) : const_writes_head(c, key); w >= 0; w = const_writes_next(c, w))
+      if (index_gap_past_len(c, nt_ref(c->nt, w, "value"), k, depth + 1)) return 1;
   return 0;
 }
 /* ...by what the constructor call id gives member m of Struct or Data class cid */
@@ -748,11 +800,7 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
   if (rk == NK_ClassVariableReadNode) return gap_named_writes(c, NK_ClassVariableWriteNode, nt_str(nt, recv, "name"), k, depth);
   if (rk == NK_LocalVariableWriteNode) return index_gap_past_len(c, nt_ref(nt, recv, "value"), k, depth + 1);
   if (nt_is_const_ref_kind(rk)) {
-    const char *key = const_key_at(c, recv);
-    for (int pass = 0; key && pass < 2; pass++)
-      for (int w = pass ? const_path_writes_head(c, key) : const_writes_head(c, key); w >= 0; w = const_writes_next(c, w))
-        if (index_gap_past_len(c, nt_ref(nt, w, "value"), k, depth + 1)) return 1;
-    return 0;
+    return gap_const_writes(c, const_key_at(c, recv), k, depth);
   }
   if (rk == NK_SuperNode || rk == NK_ForwardingSuperNode) {
     Scope *ss = comp_scope_of(c, recv);
@@ -761,6 +809,16 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
   }
   if (rk == NK_CallNode) {
     int rr = nt_ref(nt, recv, "receiver");
+    LocalVar *gk = const_get_const(c, recv);
+    if (gk) return gap_const_writes(c, gk->name, k, depth);
+    int ks[CALLED_MAX], nk = called_literals(c, recv, ks);
+    for (int q = 0; q < nk; q++) {
+      int m = called_method(c, ks[q]);
+      if (index_gap_past_len(c, m >= 0 ? scope_body_last(c, m) : proc_body_last(c, ks[q]), k, depth + 1)) return 1;
+    }
+    ClassInfo *bi = NULL;
+    for (int bv, b = boxed_call_ivar_next(c, recv, -1, &bi, &bv); b >= 0; b = boxed_call_ivar_next(c, recv, b, &bi, &bv))
+      if (gap_ivar_writes(c, bi, bi->ivars[bv], k, depth)) return 1;
     /* (a method of the program's that answers a positional parameter, the
        argument the call passes: `def id(a) = a; id(b)[2] = v`) */
     { int mi = cplan_user(c, recv).mi;
@@ -1298,6 +1356,17 @@ static int elem_method_slots(Compiler *c, int mi, int call, int tail, int depth,
   return r;
 }
 
+/* A call of Proc literal lit answers its body's tail or a jump's value: a
+   `next`'s, and in a lambda a `return`'s or `break`'s. */
+static int elem_proc_slots(Compiler *c, int lit, int tail, int depth, ElemSlotFn fn, void *ud) {
+  int fr = nt_kind(c->nt, lit) == NK_LambdaNode ? lit : nt_ref(c->nt, lit, "block");
+  int r = elem_slots_arms(c, a_proc_body(c, lit), -1, tail, depth, fn, ud);
+  r |= elem_slots_jumps(c, fr, NK_NextNode, tail, depth, fn, ud);
+  if (!is_lambda_create(c, lit)) return r;
+  r |= elem_slots_jumps(c, fr, NK_ReturnNode, tail, depth, fn, ud);
+  return r | elem_slots_jumps(c, fr, NK_BreakNode, tail, depth, fn, ud);
+}
+
 static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud);
 static int elem_slots_d(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud) {
   if (v < 0) return 0;
@@ -1464,6 +1533,18 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
     for (int k = 0; k < ntg; k++) {
       /* (the call is a name of what its method answers, as a reader is) */
       r |= elem_method_slots(c, tg[k], recv, tail, depth, fn, ud);
+    }
+    LocalVar *gk = const_get_const(c, recv);
+    if (gk && ty_is_num_array(gk->type)) return r | fn(c, &gk->nullable_int_elem, recv, tail, ud);
+    int ks[CALLED_MAX], nk = called_literals(c, recv, ks);
+    for (int k = 0; k < nk; k++) {
+      int m = called_method(c, ks[k]);
+      r |= m >= 0 ? elem_method_slots(c, m, -1, tail, depth, fn, ud) : elem_proc_slots(c, ks[k], tail, depth, fn, ud);
+    }
+    for (int bv, b = boxed_call_ivar_next(c, recv, -1, &ci, &bv); b >= 0; b = boxed_call_ivar_next(c, recv, b, &ci, &bv)) {
+      int bits = ci->ivar_nullable_int_elem[bv];
+      r |= fn(c, &bits, recv, tail, ud);
+      ci->ivar_nullable_int_elem[bv] = (unsigned char)bits;
     }
     return r;
   }
@@ -1664,6 +1745,23 @@ static int method_elem_nilable(Compiler *c, VoWalk *w, int mi, int depth) {
   return r;
 }
 
+/* ...or the Array a call of Proc literal lit answers? */
+static int proc_elem_nilable(Compiler *c, VoWalk *w, int lit, int depth) {
+  static const NodeKind jumps[] = { NK_NextNode, NK_ReturnNode, NK_BreakNode };
+  if (vo_walk_node(w, a_proc_body(c, lit), depth + 1)) return 1;
+  int nj = is_lambda_create(c, lit) ? 3 : 1, r = 0;
+  for (int q = 0; q < nj && !r; q++) {
+    int *jv = NULL, n = 0, cap = 0;
+    r = block_jumps_d(c->nt, a_proc_body(c, lit), jumps[q], &jv, &n, &cap, 0) < 0;
+    for (int i = 0; i < n && !r; i++) {
+      int an; const int *av = nt_call_args(c->nt, jv[i], &an);
+      r = an == 1 && vo_walk_node(w, av[0], depth + 1);
+    }
+    free(jv);
+  }
+  return r;
+}
+
 static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -1766,6 +1864,13 @@ static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
         return (an >= 2 && nullable_int_value(c, av[1])) ? VO_STOP_1 : VO_STOP_0;
       }
     }
+    /* a Proc's or Method's value, ahead of the rules by name (`f[1]`) */
+    int ks[CALLED_MAX], nk = called_literals(c, v, ks);
+    for (int i = 0; i < nk; i++) {
+      int m = called_method(c, ks[i]);
+      if (m >= 0 ? method_elem_nilable(c, w, m, depth) : proc_elem_nilable(c, w, ks[i], depth)) return VO_STOP_1;
+    }
+    if (nk) return VO_STOP_0;
     /* The array-method rules below go by name alone, so they hold only for a
        receiver that is not a user object: `Maker.new.fill` or `k.to_a` runs
        the class's own method, whose tail decides (the object-receiver case
@@ -1819,6 +1924,10 @@ static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
       int tg[CPT_MAX], ntg = cplan_targets(c, v, tg, CPT_MAX);
       for (int i = 0; i < ntg; i++)
         if (method_elem_nilable(c, w, tg[i], depth)) return VO_STOP_1;
+      LocalVar *gk = const_get_const(c, v);
+      if (gk) return ty_is_num_array(gk->type) && (gk->nullable_int_elem & NIE_MARKED) ? VO_STOP_1 : VO_STOP_0;
+      for (int bv, b = boxed_call_ivar_next(c, v, -1, &ci, &bv); b >= 0; b = boxed_call_ivar_next(c, v, b, &ci, &bv))
+        if (ci->ivar_nullable_int_elem[bv] & NIE_MARKED) return VO_STOP_1;
     }
     return VO_STOP_0;
   }
