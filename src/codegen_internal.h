@@ -3031,6 +3031,7 @@ int an_aliases_name(Compiler *c, const char *a, const char *b);
 int an_enum_own_find_index(Compiler *c, int id);
 /* Can no method of the program take `name`: no def of it or of method_missing, and no alias, define_method, attr_* or Struct / Data member that names it (or names a method only the run time knows)? */
 int an_name_binder_free(Compiler *c, const char *name);
+int an_name_unaliased(Compiler *c, const char *name);
 int an_scopes_named_first(Compiler *c, const char *nm);
 int an_scopes_named_next(Compiler *c, const char *nm, int s);
 int an_scopes_named_top_def(Compiler *c, const char *nm);

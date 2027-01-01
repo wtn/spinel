@@ -1,0 +1,25 @@
+true
+true
+true
+true
+true
+true
+false
+1
+true
+#<Method: K(Object)#who()>
+#<UnboundMethod: Object#who()>
+-2
+1
+[[:req, :a], [:opt, :b]]
+-1
+[:nothing, [3]]
+method 'who' for class '#<Class:#<Object:0x0>>' is private
+method 'who' for class '#<Class:#<Object:0x0>>' is private
+:who
+method 'five' for class '#<Class:#<Object:0x0>>' is private
+:five
+1
+:private
+:open
+"main"

@@ -6634,18 +6634,21 @@ static int tpo_word_makes(Compiler *c, const char *nm) {
     }
   return 0;
 }
-/* May `method(:m)` on a class be another method than Kernel's, or m one a class's method_missing answers? */
-static int tpo_method_taken(Compiler *c, const int *par) {
-  const NodeTable *nt = c->nt;
-  if (program_defines_name(nt, nt->count, "method") || tpo_word_makes(c, "method")) return 1;
+/* Does the program define a method_missing that runs on a class? */
+static int tpo_class_missing(const NodeTable *nt, const int *par) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    if (!is_method_missing_method(nt_str(nt, d, "name"))) continue;
+    if (!is_method_missing_method(nt_str(nt, d, "name")) || ext_def_in_builtins(nt, d)) continue;
     int p = par[d];
     while (p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_SingletonClassNode) p = par[p];
     const char *cn = p >= 0 && nt_kind(nt, p) == NK_ClassNode ? class_def_name(nt, p) : NULL;
     if (nt_ref(nt, d, "receiver") >= 0 || !cn || is_object_root(cn) || sp_streq(cn, "Class") || sp_streq(cn, "Module")) return 1;
   }
   return 0;
+}
+/* May `method(:m)` on a class be another method than Kernel's, or m one a class's method_missing answers? */
+static int tpo_method_taken(Compiler *c, const int *par) {
+  const NodeTable *nt = c->nt;
+  return program_defines_name(nt, nt->count, "method") || tpo_word_makes(c, "method") || tpo_class_missing(nt, par);
 }
 /* `method(:m)` where self is a class and m a top-level def: `method(:m).unbind.bind(self)`, whose Method holds the class */
 static int tpo_class_captures(Compiler *c, const TpoEntry *ents, int nent) {
@@ -6681,13 +6684,28 @@ static int tpo_class_captures(Compiler *c, const TpoEntry *ents, int nent) {
   free(at);
   return n;
 }
-/* `public_method(:m)`, on self, of a private top-level def m: CRuby's NameError. on_class: self is a class */
+/* Is self main where node id stands: outside each def and class, in no block that may run on another self? */
+static int tpo_self_is_main(Compiler *c, const int *par, int id) {
+  static const char *const rebinds[] = { "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval", "module_exec",
+                                         "define_method", "define_singleton_method", NULL };
+  const NodeTable *nt = c->nt;
+  int block = 0;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode) return 0;
+    if (k == NK_BlockNode || k == NK_LambdaNode) block = 1;
+    if (k == NK_BlockNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode && tpo_holds_defs(nt, par, p)) return 0;
+  }
+  for (int i = 0; block && rebinds[i]; i++) if (an_calls_named_first(c, rebinds[i]) >= 0) return 0;
+  return 1;
+}
+/* `public_method(:m)`, on self, of a private top-level def m: CRuby's NameError. on_class: self is a class (1) or main (2) */
 static void tpo_private_capture(Compiler *c, int id, const char *name, int on_class) {
   NodeTable *nt = (NodeTable *)c->nt;
   char head[300];
   int first = nt->count;
   snprintf(head, sizeof head, "method '%s' for class '%s", name, on_class ? "#<Class:" : "");
-  int self = nt_new_node(nt, "SelfNode"), of = on_class ? self : fwd_new_call(nt, self, "class", -1);
+  int self = on_class == 2 ? te_call(nt, te_const(nt, "Object"), "new", -1, -1) : nt_new_node(nt, "SelfNode"), of = on_class ? self : fwd_new_call(nt, self, "class", -1);
   int text = te_call(nt, nt_new_frozen_str_like(nt, id, head), "+", te_args1(nt, fwd_new_call(nt, of, "to_s", -1)), -1);
   text = te_call(nt, text, "+", te_args1(nt, nt_new_frozen_str_like(nt, id, on_class ? ">' is private" : "' is private")), -1);
   int sym = nt_new_node(nt, "SymbolNode");
@@ -6714,22 +6732,22 @@ static int tpo_in_instance_method(const NodeTable *nt, const int *par, int id) {
   }
   return 0;
 }
-/* Does the program define method_missing, which may answer nm, or nm itself in a block (`K.instance_eval { def nm }`)? */
+/* Does the program define a class's method_missing, or nm in a block (`K.instance_eval { def nm }`)? */
 static int tpo_block_defines(const NodeTable *nt, const int *par, const char *nm) {
+  if (tpo_class_missing(nt, par)) return 1;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    const char *dn = nt_str(nt, d, "name");
-    if (is_method_missing_method(dn) && !ext_def_in_builtins(nt, d)) return 1;
-    if (!sp_streq(dn, nm)) continue;
+    if (!sp_streq(nt_str(nt, d, "name"), nm)) continue;
     for (int p = par[d]; p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p)); p = par[p])
       if (nt_kind(nt, p) == NK_BlockNode) return 1;
   }
   return 0;
 }
-/* The captures of a top-level def on self: `self.method(:m)` is `method(:m)`, and public_method does not find a private one */
-static int tpo_self_captures(Compiler *c, const TpoEntry *ents, int nent) {
+/* The captures of a top-level def on self: `self.method(:m)` is `method(:m)`, and (public) public_method does not find a
+   private one */
+static int tpo_self_captures(Compiler *c, const TpoEntry *ents, int nent, int public) {
   NodeTable *nt = (NodeTable *)c->nt;
   const int *par = nt_parents(nt);
-  int n0 = nt->count, changed = 0, n = 0;
+  int n0 = nt->count, changed = 0, n = 0, *hits = NULL, nhits = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
@@ -6737,21 +6755,24 @@ static int tpo_self_captures(Compiler *c, const TpoEntry *ents, int nent) {
     int ei = tpo_find(ents, nent, method_sym_arg(c, id));
     nt_call_args(nt, id, &n);
     if (ei < 0 || !ents[ei].has_def || n != 1 || nt_ref(nt, id, "block") >= 0) continue;
-    if (sp_streq(nm, "method")) {
+    if (sp_streq(nm, "method") == public) continue;
+    if (!public) {
       if (recv >= 0 && !ents[ei].cmethod_named && !ents[ei].inst_named && !tpo_word_makes(c, ents[ei].name) &&
           !tpo_block_defines(nt, par, ents[ei].name)) { nt_node_set_ref(nt, id, "receiver", -1); changed = 1; }
       continue;
     }
     const TpoEntry *e = &ents[ei];
-    int cls = tpo_self_is_class(nt, par, id);
+    int cls = tpo_self_is_class(nt, par, id), main = cls < 0 && tpo_self_is_main(c, par, id);
     if (e->is_public || e->def_public || e->sub_public || e->late_public || e->cond_def || e->chosen || e->blocked || e->cmethod_named ||
-        e->inst_named || cls > 0 || (cls < 0 && !tpo_in_instance_method(nt, par, id)) ||
+        e->inst_named || cls > 0 || (cls < 0 && !main && !tpo_in_instance_method(nt, par, id)) ||
         program_defines_name(nt, n0, nm) || tpo_word_makes(c, nm) || tpo_word_makes(c, e->name)) continue;
-    tpo_private_capture(c, id, e->name, cls == 0);
-    par = nt_parents(nt);
-    changed = 1;
+    xc_push(&hits, &nhits, id);
+    xc_push(&hits, &nhits, main ? 2 : cls == 0);
   }
-  return changed;
+  /* (after the reads: the NameError names the def by a Symbol, which a question above would take for a word that makes one) */
+  for (int i = 0; i < nhits; i += 2) tpo_private_capture(c, hits[i], ents[tpo_find(ents, nent, method_sym_arg(c, hits[i]))].name, hits[i + 1]);
+  free(hits);
+  return changed || nhits;
 }
 int desugar_top_public_object(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -6804,7 +6825,9 @@ int desugar_top_public_object(Compiler *c) {
       else if (owner >= 0 && (nt_kind(nt, owner) == NK_ClassNode || nt_kind(nt, owner) == NK_ModuleNode)) ents[ei].inst_named = 1;
     }
   }
-  int held = tpo_self_captures(c, ents, nent) | tpo_class_captures(c, ents, nent);
+  int held = tpo_self_captures(c, ents, nent, 0);
+  if (tpo_class_captures(c, ents, nent)) held = 1;
+  if (tpo_self_captures(c, ents, nent, 1)) held = 1;
   if (held) { comp_grow_node_arrays(c); par = nt_parents(nt); }
   tpo_mark_rebinds(c, ents, nent);
   int need_ie_scan = 0;
@@ -48369,6 +48392,7 @@ static int value_block_name_free(Compiler *c, const char *name, unsigned how) {
   return name_makers_none(name_makers(c), name, how) && !comp_name_reader_any(c, name);
 }
 int an_name_binder_free(Compiler *c, const char *name) { return value_block_name_free(c, name, NB_MM); }
+int an_name_unaliased(Compiler *c, const char *name) { return value_block_name_free(c, name, NB_NO_DEFS); }
 int an_name_maker_free(Compiler *c, const char *name, unsigned how) { return value_block_name_free(c, name, how); }
 int desugar_value_form_drop_block(Compiler *c) {
   static const char *const names[] = { "count", "any?", "all?", "none?", "one?", NULL };
