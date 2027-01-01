@@ -27827,19 +27827,28 @@ static int hands_block_container(Compiler *c, const Scope *m, int id, int strict
   }
   return 0;
 }
+/* hands_block_container of method m's body; a version entry's, which passes on what each version hands the block, of
+   its versions' */
+static int method_hands_container(Compiler *c, Scope *m, int strict) {
+  if (!m->entry) return hands_block_container(c, m, m->body, strict);
+  int to[VER_MAX_ARMS + 1], n = ver_entry_targets(c, (int)(m - c->scopes), to, NULL);
+  for (int i = 0; i < n; i++)
+    if (to[i] >= 0 && hands_block_container(c, &c->scopes[to[i]], c->scopes[to[i]].body, strict)) return 1;
+  return 0;
+}
 /* A method that hands its block a container stays off the receiver-default
    route, whatever its defaults are: the proc form takes its arguments boxed
    and yields the container as a boxed value, which a block typed for the
    container reads back as an integer slot (also with explicit arguments). */
 int reopen_yields_container(Compiler *c, Scope *m) {
   if (!m->yields && !m->blk_param) return 0;
-  return hands_block_container(c, m, m->body, 0);
+  return method_hands_container(c, m, 0);
 }
 /* The same for the analysis, where a type may not be settled yet: only a
    value known to be a container counts. */
 int reopen_yields_known_container(Compiler *c, Scope *m) {
   if (!m->yields && !m->blk_param) return 0;
-  return hands_block_container(c, m, m->body, 1);
+  return method_hands_container(c, m, 1);
 }
 /* Random, Integer, Float, Symbol, Fiber, Thread, NilClass, Range and Time
    proc forms take their receiver as the raw value (a NilClass method's
