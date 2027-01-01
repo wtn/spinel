@@ -1,0 +1,23 @@
+"[1] *\n" (<unknown>): did not find expected alphabetic or numeric character while scanning an alias at line 1 column 5
+"[1] &a\n*\n" (<unknown>): did not find expected alphabetic or numeric character while scanning an alias at line 2 column 1
+"{a: 1} '\n" (<unknown>): found unexpected end of stream while scanning a quoted scalar at line 1 column 8
+"\"q\" @\n" (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 5
+"'q' -\n" (<unknown>): block sequence entries are not allowed in this context at line 1 column 5
+"[1]\n&a\n@\n" (<unknown>): found character that cannot start any token while scanning for the next token at line 3 column 1
+"--- [1] &\n" (<unknown>): did not find expected alphabetic or numeric character while scanning an anchor at line 1 column 9
+"[1] &a : 1\n" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"|\n x\n`\n" (<unknown>): found character that cannot start any token while scanning for the next token at line 3 column 1
+[1]
+[1]
+[1]
+[1]
+[1]
+[1]
+"x\n"
+"x"
+"1"
+1
+"x"
+[1]
+(<unknown>): did not find expected alphabetic or numeric character while scanning an alias at line 1 column 5
+[[1], "b"]
