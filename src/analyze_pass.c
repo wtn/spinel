@@ -29875,6 +29875,33 @@ static int *boxed_capture_targets(Compiler *c, const int *nodes, int count) {
   return targets;
 }
 
+/* The methods a Method of no known capture may run, ending in -1 (boxed_capture_targets says what the three hold) */
+static const int *program_capture_targets(Compiler *c, int **caps, int **ctmi, int *ncaps) {
+  const NodeTable *nt = c->nt;
+  if (*ncaps < 0) {
+    int cap = 0;
+    *ncaps = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, mn) {
+      /* A Method returned by super_method can escape through bind, too. */
+      if (!is_method_obj_call(c, mn) &&
+          !(is_super_method_name(nt_str(nt, mn, "name")) && method_recv_node(c, mn) == mn)) continue;
+      if (*ncaps == cap) {
+        cap = cap ? cap * 2 : 8;
+        *caps = sp_xrealloc(*caps, sizeof **caps * (size_t)cap);
+      }
+      (*caps)[(*ncaps)++] = mn;
+    }
+  }
+  if (!*ctmi) *ctmi = boxed_capture_targets(c, *caps, *ncaps);
+  return *ctmi;
+}
+
+/* What a parameter takes for an argument written `[]` or `{}`, which nothing types; TY_UNKNOWN for another argument */
+static TyKind untyped_empty_literal(const NodeTable *nt, int id) {
+  id = nt_paren_single(nt, id);
+  return is_empty_array_literal(nt, id, nt->count) ? TY_POLY_ARRAY : is_empty_hash_literal(nt, id, nt->count) ? TY_POLY : TY_UNKNOWN;
+}
+
 static int bind_values_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps,
                                    int val, TyKind vty) {
   const NodeTable *nt = c->nt;
@@ -29901,26 +29928,12 @@ static int bind_values_to_captures(Compiler *c, int id, int **caps, int **ctmi, 
       t = ty_is_array(arr) && ty_array_elem(arr) != TY_NIL ? ty_array_elem(arr) : TY_POLY;
     }
     boxed = ak == NK_KeywordHashNode || t == TY_POLY;
-    if (t != TY_UNKNOWN) typed = 1;
+    if (t != TY_UNKNOWN || untyped_empty_literal(nt, argv[k]) != TY_UNKNOWN) typed = 1;
   }
   if (!boxed && !typed) return 0;
-  if (*ncaps < 0) {
-    int cap = 0;
-    *ncaps = 0;
-    NT_FOREACH_KIND(nt, NK_CallNode, mn) {
-      /* A Method returned by super_method can escape through bind, too. */
-      if (!is_method_obj_call(c, mn) &&
-          !(is_super_method_name(nt_str(nt, mn, "name")) && method_recv_node(c, mn) == mn)) continue;
-      if (*ncaps == cap) {
-        cap = cap ? cap * 2 : 8;
-        *caps = sp_xrealloc(*caps, sizeof **caps * (size_t)cap);
-      }
-      (*caps)[(*ncaps)++] = mn;
-    }
-  }
-  if (!*ctmi) *ctmi = boxed_capture_targets(c, *caps, *ncaps);
-  for (int j = 0; (*ctmi)[j] >= 0; j++) {
-    int tmi = (*ctmi)[j];
+  const int *targets = program_capture_targets(c, caps, ctmi, ncaps);
+  for (int j = 0; targets[j] >= 0; j++) {
+    int tmi = targets[j];
     Scope *m = &c->scopes[tmi];
     if (!method_takes_args(c, m, argv, argc)) continue;
     ArgLayout L;
@@ -29959,6 +29972,7 @@ static int bind_values_to_captures(Compiler *c, int id, int **caps, int **ctmi, 
           if (p->type == TY_POLY) p->poly_dispatch_widened = 1;
         }
       }
+      if (at == TY_UNKNOWN && a >= 0) at = untyped_empty_literal(nt, a);
       if (at == TY_UNKNOWN) continue;
       /* A typed argument of another kind than the parameter holds is a
          value the method takes, as from a call naming it: the parameter
@@ -29986,6 +30000,30 @@ static int bind_values_to_captures(Compiler *c, int id, int **caps, int **ctmi, 
 
 static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps) {
   return bind_values_to_captures(c, id, caps, ctmi, ncaps, -1, TY_UNKNOWN);
+}
+
+/* `h[:m].curry`: the calls of the curry pass its Method boxed values, one place at a time, so each positional
+   parameter of the methods it may run takes the box. A Method the receiver names is a Proc's by now
+   (desugar_method_curry), and bind_proc_operation's. */
+static int bind_curry_to_captures(Compiler *c, int recv, int **caps, int **ctmi, int *ncaps) {
+  TyKind rt = infer_type(c, recv);
+  if (rt == TY_POLY ? !boxed_recv_may_be_callable(c, recv, "call")
+                    : rt != TY_PROC || proc_method_targets_known(c, recv) || sb_proc_only_literal(c, recv, 0)) return 0;
+  if (!an_program_builds_methods(c)) return 0;
+  const int *targets = program_capture_targets(c, caps, ctmi, ncaps);
+  int changed = 0;
+  for (int j = 0; targets[j] >= 0; j++) {
+    Scope *m = &c->scopes[targets[j]];
+    if (bam_is_wrapper(c, targets[j])) continue;
+    for (int i = 0; i < m->nparams; i++) {
+      LocalVar *p = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+      if (!p || p->rbs_seeded || ty_is_untyped(p->type) || p->type == TY_METHOD || i == m->rest_idx || i == m->kwrest_idx ||
+          (m->blk_param && sp_streq(m->pnames[i], m->blk_param)) || callee_param_is_declared_kwarg(c, m, m->pnames[i])) continue;
+      changed |= lv_widen(p, TY_POLY);
+      p->poly_dispatch_widened = 1;
+    }
+  }
+  return changed;
 }
 
 /* Do the nmn nodes method_recv_nodes answered for `recv` name every Method
@@ -31326,6 +31364,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
 
     if (recv >= 0 && name && (is_shift_op(name) || sp_streq(name, "curry")))
       changed |= bind_proc_operation(c, id, recv, name);
+    if (recv >= 0 && name && sp_streq(name, "curry")) changed |= bind_curry_to_captures(c, recv, &caps, &ctmi, &ncaps);
     /* (a Proc's Method, `pr.method(:call)`, calls the Proc from its wrapper with the Method's arguments boxed) */
     if (recv >= 0 && nt_name_has(nt, id, BN_METHOD_OBJECT_MAKER) && infer_type(c, recv) == TY_PROC)
       changed |= widen_proc_params_poly(c, recv) | widen_reaching_literals_poly(c, recv);

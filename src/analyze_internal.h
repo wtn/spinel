@@ -892,6 +892,11 @@ static inline int is_empty_array_literal(const NodeTable *nt, int id, int cap) {
   int en = 0; nt_arr(nt, id, "elements", &en);
   return en == 0;
 }
+static inline int is_empty_hash_literal(const NodeTable *nt, int id, int cap) {
+  if (id < 0 || id >= cap || !nt_is_hash_kind(nt_kind(nt, id))) return 0;
+  int en = 0; nt_arr(nt, id, "elements", &en);
+  return en == 0;
+}
 void sp_narrow_memo_bump(void);
 int infer_write_types(Compiler *c);
 void seed_unsupplied_nil_defaults(Compiler *c);
