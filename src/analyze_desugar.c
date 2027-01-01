@@ -17129,6 +17129,54 @@ int desugar_arith_seq_step(Compiler *c) {
   return changed;
 }
 
+/* May the typed Enumerator recv be an arithmetic sequence? Not one a call on an Array, a Hash or a String makes. */
+static int enum_may_be_aseq(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  int r = nt_paren_single(nt, recv), from = nt_kind(nt, r) == NK_CallNode ? nt_ref(nt, r, "receiver") : -1;
+  if (from < 0) return 1;
+  TyKind t = infer_type(c, from);
+  return !(ty_is_array(t) || ty_is_hash(t) || ty_is_string(t));
+}
+/* Is recv an arithmetic sequence by its own text, or a local written once with one? */
+static int enum_is_aseq(Compiler *c, int recv) {
+  int r = nt_paren_single(c->nt, recv), v = nt_kind(c->nt, r) == NK_LocalVariableReadNode ? local_sole_write(c, r) : -1;
+  if (v >= 0) r = nt_paren_single(c->nt, v);
+  return nt_kind(c->nt, r) == NK_CallNode && sp_streq(nt_str(c->nt, r, "name"), "__aseq_step");
+}
+/* `e.size` on a typed Enumerator, where the program's Enumerator has a size -> `__enum#boxed(e).size`: an
+   arithmetic sequence has its own, which a boxed receiver's dispatch tells at run time (aseq_own_name). */
+int desugar_aseq_own_recv(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (g_infer_optimistic || comp_core_class(c, CORE_ENUMERATOR) < 0) return 0;
+  static const char *const makers[] = { "step", "%", "__aseq_step", NULL };
+  /* (not `step`, which a boxed receiver has no arm for) */
+  static const char *const own[] = { "==", "===", "begin", "each", "end", "eql?", "exclude_end?", "first", "hash",
+                                     "inspect", "last", "size", NULL };
+  int *calls, n = an_calls_named_any(c, makers, nt->count, &calls), changed = 0;
+  free(calls);
+  if (!n) return 0;
+  n = an_calls_named_any(c, own, nt->count, &calls);
+  for (int i = 0; i < n; i++) {
+    int id = calls[i], recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || infer_type(c, recv) != TY_ENUMERATOR) continue;
+    /* (an included module's keeps its own route: a boxed receiver's dispatch puts it behind the builtin) */
+    int mi = an_reopen_owner(c, id, CORE_ENUMERATOR);
+    if (mi < 0 || (c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy) ||
+        !cplan_reopen_def_public(c, id, mi, nt_str(nt, id, "name")) || !enum_may_be_aseq(c, recv)) continue;
+    /* (nor does it run the program's each on another Enumerator) */
+    if (sp_streq(nt_str(nt, id, "name"), "each") && !enum_is_aseq(c, recv)) continue;
+    int base = nt->count, box = ast_call(nt, -1, "__enum#boxed", ast_args(nt, &recv, 1));
+    if (box < 0) continue;
+    nt_node_set_ref(nt, box, "block", -1);
+    nt_node_set_ref(nt, id, "receiver", box);
+    nt_node_set_int(nt, id, "aseq_box", 1);
+    comp_stamp_scope_from(c, base, id);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* A receiverless `instance_exec(&b)` at top level (or in a free function) has an
    implicit self, so instance_exec rebinds self to the current self -- i.e. it
    does not change self at all, and is exactly `<block>.call(<args>)`. Rewrite it
