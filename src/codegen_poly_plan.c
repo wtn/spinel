@@ -4778,9 +4778,21 @@ static void emit_poly_default_merge(Compiler *c, int id, int recv, const char *n
   else emit_kwh_pos_hash(c, kw, 1, &mb);
   buf_puts(b, " default:");
   int root_whole = emit_poly_root_default_kw(c, id, recv, name, T, kw, T->tr, b) == 2;
-  if (!root_whole && T->ret == TY_POLY)
-    buf_printf(b, " _t%d = sp_box_obj(sp_poly_hash_merge(_t%d, %s), SP_BUILTIN_POLY_POLY_HASH); break;",
+  if (!root_whole && T->ret == TY_POLY) {
+    buf_printf(b, " _t%d = sp_box_obj(sp_poly_hash_merge_m(_t%d, %s), SP_BUILTIN_POLY_POLY_HASH);",
                T->tr, T->tv, mb.p ? mb.p : "sp_box_nil()");
+    /* (a literal Array's splat is several, and the keywords come last) */
+    int n = T->pos_argc + (T->pos_argc && kw->kwh >= 0);
+    if (n > 1) buf_printf(b, " { SP_GC_ROOT_RBVAL(_t%d);", T->tr);
+    for (int i = 1; i < n; i++) {
+      Buf ob = {0};
+      if (i < T->pos_argc) poly_emit_boxed_temp_buf(c, T, i, &ob);
+      else emit_kwh_pos_hash(c, kw, 1, &ob);
+      buf_printf(b, " sp_poly_hash_merge_into(_t%d, sp_poly_hash_merge_arg(%s));", T->tr, ob.p ? ob.p : "sp_box_nil()");
+      free(ob.p);
+    }
+    buf_puts(b, n > 1 ? " } break;" : " break;");
+  }
   /* Never leave the switch without a default: with every user arm
      dropped as incompatible, an armless switch fell through and the
      call answered the result temp's zero initializer, silently. */

@@ -29,6 +29,8 @@ class IO
       raise ArgumentError, "wrong number of arguments (given #{a.size + (env0 ? 1 : 0)}, expected 1..3)"
     end
     cmd = a[0]
+    # (the keys of the options in the command Array come first, as in CRuby)
+    Process.__sp_popen_keys(cmd.last) if cmd.is_a?(Array) && cmd.last.is_a?(Hash)
     mode = a[1] || "r"
     mode = opts.delete(:mode) if opts.key?(:mode)
     if mode.is_a?(Integer)

@@ -1923,7 +1923,7 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
                                  int argc, const int *argv, Buf *b) {
   enum {
     PROCOP_FORK_RESULT = MOD_OP_BASE, PROCOP_SETPROCTITLE, PROCOP_GETSID,
-    PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX
+    PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX, PROCOP_POPEN_KEYS
   };
   static const ModArm k_process_mod_arms[] = {
     {"__sp_fork_pid",     MOD_LIT0,            0,  0, "((sp_int)sp_kernel_fork_pid())", 0},
@@ -1951,6 +1951,7 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
     {"daemon",            PROCOP_DAEMON,       0, -1, NULL,                             0},
     {"__sp_popen_attach", PROCOP_POPEN_ATTACH, 2,  2, NULL,                             0},
     {"__sp_popen_duplex", PROCOP_POPEN_DUPLEX, 0,  0, NULL,                             0},
+    {"__sp_popen_keys",   PROCOP_POPEN_KEYS,   1,  1, NULL,                             0},
     {"__sp_system_redir_err", MOD_LIT0,        0,  0, "sp_process_system_redir_err()",  0},
   };
   const ModArm *arm = MOD_ARM_FIND(k_process_mod_arms, name, argc);
@@ -1964,6 +1965,9 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
   case PROCOP_POPEN_ATTACH:
     buf_puts(b, "sp_io_popen_attach(sp_poly_as_io("); emit_boxed(c, argv[0], b);
     buf_puts(b, ", \"__sp_popen_attach\"), "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
+    return 1;
+  case PROCOP_POPEN_KEYS:
+    buf_puts(b, "sp_process_option_keys_check("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;
   case PROCOP_POPEN_DUPLEX: {
     int tf = ++g_tmp, ta = ++g_tmp, tb = ++g_tmp, tp = ++g_tmp;
@@ -2739,7 +2743,7 @@ static int spawn_splat_options(Compiler *c, const int *argv, int argc) {
     if (nt_kind(c->nt, argv[i]) != NK_SplatNode) {
       if (!i) return 0;
       TyKind t = repr_as_ty(c, argv[i]);
-      return ty_is_hash(t) || ty_is_untyped(t);
+      return ty_is_hash(t) || ty_is_untyped(t) || ty_is_object(t);
     }
     int se = nt_ref(c->nt, argv[i], "expression");
     TyKind t = se >= 0 ? repr_as_ty(c, se) : TY_NIL;
@@ -2757,7 +2761,7 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
   int last_is_opts = 0;
   if (extra >= 1 && nt_kind(nt, argv[argc - 1]) != NK_SplatNode) {
     TyKind ltk = repr_as_ty(c, argv[argc - 1]);
-    if (ty_is_hash(ltk) || ty_is_untyped(ltk)) last_is_opts = 1;
+    if (ty_is_hash(ltk) || ty_is_untyped(ltk) || ty_is_object(ltk)) last_is_opts = 1;
   }
   int n_args = extra - (last_is_opts ? 1 : 0);
   int has_splat = nt_argv_has_splat(nt, argv, n_args + 1);
@@ -2795,24 +2799,25 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
     tlast = ++g_tmp;
     buf_puts(b, " "); emit_root_boxed_node(c, argv[argc - 1], tlast, "", b);
     if (!ty_is_hash(repr_as_ty(c, argv[argc - 1])))
-      buf_printf(b, " if (sp_json_kind(_t%d) != 2) { sp_PolyArray_push(_t%d, _t%d);"
+      buf_printf(b, " _t%d = sp_process_hash_arg(_t%d); if (sp_json_kind(_t%d) != 2) { sp_PolyArray_push(_t%d, _t%d);"
                     " _t%d = sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH); }",
-                 tlast, targs, tlast, tlast);
+                 tlast, tlast, tlast, targs, tlast, tlast);
   }
   else if (nt_kind(nt, argv[argc - 1]) == NK_SplatNode && spawn_splat_options(c, argv, argc)) {
     last_is_opts = 1;
     tlast = ++g_tmp;
     buf_puts(b, " "); emit_root_rbval(b, tlast, NULL, "");
-    buf_printf(b, " if (_t%d->len > 0 && sp_json_kind(_t%d->data[_t%d->len - 1]) == 2)"
-                  " _t%d = sp_PolyArray_pop(_t%d);"
+    buf_printf(b, " if (_t%d->len > 0) _t%d = sp_process_hash_arg(_t%d->data[_t%d->len - 1]);"
+                  " if (_t%d->len > 0 && sp_json_kind(_t%d) == 2) (void)sp_PolyArray_pop(_t%d);"
                   "\nelse _t%d = sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);",
-               targs, targs, targs, tlast, targs, tlast);
+               targs, tlast, targs, targs, targs, tlast, targs, tlast);
   }
   int tenv = 0;
   TyKind tfirst = nt_kind(nt, argv[0]) == NK_SplatNode ? TY_POLY : repr_as_ty(c, argv[0]);
-  if (ty_is_hash(tfirst) || ty_is_untyped(tfirst)) {
+  if (ty_is_hash(tfirst) || ty_is_untyped(tfirst) || ty_is_object(tfirst)) {
     tenv = ++g_tmp;
     buf_puts(b, " "); emit_root_rbval(b, tenv, NULL, "");
+    if (!ty_is_hash(tfirst)) buf_printf(b, " _t%d = sp_process_hash_arg(_t%d);", tcmd, tcmd);
     buf_printf(b, " if (sp_json_kind(_t%d) == 2) { if (_t%d->len == 0) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 0, expected 1+)\");"
                   " _t%d = _t%d; _t%d = sp_PolyArray_shift(_t%d); }",
                tcmd, targs, tenv, tcmd, tcmd, targs);
