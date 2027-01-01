@@ -47709,6 +47709,30 @@ int desugar_builtin_splat_forward(Compiler *c) {
       }
     }
     int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
+    /* (an Enumerator's find takes the keywords as the Hash they make, as an Array's does) */
+    if (an == 1 && !g_infer_optimistic && is_find_alias(nm) && nt_kind(nt, av[0]) == NK_KeywordHashNode &&
+        nt_ref(nt, id, "block") >= 0 && infer_type(c, recv) == TY_ENUMERATOR) {
+      fwd_keywords_positional(c, id, TY_ENUMERATOR, nm);
+      if (nt_kind(nt, nt_call_args(nt, id, &an)[0]) != NK_KeywordHashNode) { changed = 1; continue; }
+      av = nt_arr(nt, args, "arguments", &an);
+    }
+    /* `find(a, *b)` is `find(*[a, *b])`, one splat, whose count is checked when the call runs
+       (without a block the Enumerator would not show the arguments) */
+    if (an > 1 && is_find_alias(nm) && nt_ref(nt, id, "block") >= 0 &&
+        nt_argv_has(nt, av, an, NT_ARG_SPLAT) && !nt_argv_has(nt, av, an, NT_ARG_KEYWORDS | NT_ARG_BLOCK)) {
+      TyKind ft = infer_type(c, recv);
+      if (an_scopes_named_first(c, nm) < 0 || nt_kind(nt, recv) == NK_ArrayNode ||
+          (ft != TY_UNKNOWN && ft != TY_CLASS && !ty_is_object(ft))) {
+        int base = nt->count, list = nt_new_node(nt, "ArrayNode"), one = nt_new_node(nt, "SplatNode");
+        nt_node_set_arr(nt, list, "elements", nt_arr(nt, args, "arguments", &an), an);
+        nt_node_set_ref(nt, one, "expression", list);
+        nt_node_set_arr(nt, args, "arguments", &one, 1);
+        comp_grow_node_arrays(c);
+        comp_stamp_nodes_from(c, base, id);
+        changed = 1;
+        continue;
+      }
+    }
     /* (Time.new's keywords after the splat, `Time.new(*fields, in: z)`: the
        arm desugar_builtin_kwsplat makes of `Time.new(*fields, **h)`) */
     int tkw = an == 2 && sp_streq(nm, "new") && spl_time_keywords(nt, av[1]) ? av[1] : -1;
