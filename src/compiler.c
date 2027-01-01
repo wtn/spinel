@@ -10414,6 +10414,54 @@ int cls_user_display_mi(Compiler *c, int site, int k, const char *nm) {
   if (site < 0 && sp_streq(nm, "name") && cplan_sg_cm_absent_at(c, -1, k, nm, 0) == 2) return -1;
   return cls_display_mi_ok(c, cplan_implied_target(c, ic_operand_host(c, site), site, k, nm, CT_CMETHOD, NULL), nm);
 }
+/* The def of the == the program gives Class (cls 1) or Module (cls 0), which a class value with no == of its own
+   answers through sp_class_eq_fn once the def has run (sp_class_eq_live): the one def of the name there, in the body
+   itself; -1 for none. *other: the class has a == this does not take, that stands in front of Module's. A class that
+   aliases its old == is not taken, and no Module#== with a super: neither finds the builtin's. */
+/* Does the program have a remove_method, an undef_method or an undef that may take a method called name away? */
+int comp_method_taken_away(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+    int n = 0; const int *v = nt_arr(nt, id, "names", &n);
+    for (int i = 0; i < n; i++) { const char *g = vis_arg_name(nt, v[i]); if (!g || sp_streq(g, name)) return 1; }
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int n = 0; const int *v = nt_call_args(nt, id, &n);
+    if (is_send_family(nm) && n) { nm = vis_arg_name(nt, v[0]); v++; n--; }
+    if (!is_method_removal_name(nm)) continue;
+    for (int i = 0; i < n; i++) { const char *g = vis_arg_name(nt, v[i]); if (!g || sp_streq(g, name)) return 1; }
+  }
+  return 0;
+}
+int comp_class_eq_def(Compiler *c, int cls, int *other) {
+  const NodeTable *nt = c->nt;
+  int k = cls ? comp_core_class(c, CORE_CLASS_REOPEN) : module_reopen_class(c), def = -1, n = 0, behind = 0;
+  if (other) *other = 0;
+  if (k < 0) return -1;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (s->class_id != k || !s->name || !sp_streq(comp_scope_user_name(s), "==") || (n && s->def_node == def)) continue;
+    if (cls && s->shadow && s->def_node >= 0 && c->node_cbody[s->def_node] == module_reopen_class(c)) { behind = 1; continue; }   /* (its super's) */
+    def = s->def_node;
+    n++;
+  }
+  if (!n) return -1;
+  int ok = n == 1 && def >= 0 && nt_kind(nt, def) == NK_DefNode && nt_ref(nt, def, "receiver") < 0 && c->node_cbody[def] == k;
+  for (int kind = 0; ok && !cls && kind < 2; kind++)
+    NT_FOREACH_KIND(nt, kind ? NK_SuperNode : NK_ForwardingSuperNode, id) if (c->nscope[id] >= 0 && c->scopes[c->nscope[id]].def_node == def) ok = 0;
+  if (behind && comp_class_eq_def(c, 0, NULL) < 0) ok = 0;
+  if (ok) {   /* (one under a condition, or one the program may take away) */
+    const int *par = comp_parent_map(c);
+    int st = par ? par[def] : -1;
+    if (st < 0 || par[st] < 0 || nt_ref(nt, par[st], "body") != st || !nt_is_class_or_mod_kind(nt_kind(nt, par[st])) || comp_method_taken_away(c, "==")) ok = 0;
+  }
+  const ClassInfo *ci = &c->classes[k];
+  for (int a = 0; ok && a < ci->naliases; a++)
+    if (sp_streq(ci->alias_old[a], "==")) ok = 0;
+  if (other) *other = !ok;
+  return ok ? def : -1;
+}
 /* ...the method a builtin class or module value displays by (sp_class_user_to_s and the like): the reopened Class's
    own instance method (cls 1), or the reopened Module's (cls 0), as their copies run on it (reopen_copy_cmethod) */
 int cls_reopen_display_mi(Compiler *c, int cls, const char *nm) {

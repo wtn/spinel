@@ -19927,6 +19927,8 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
         emit_stmt_or_defer(c, stmts[k], b, indent);
       /* (a def anew of a name a run-time edit may have changed, emit_dedit_redef) */
       else emit_dedit_redef(c, stmts[k], b, indent);
+      for (int cls = 1; cls >= 0; cls--)
+        if (comp_class_eq_def(c, cls, NULL) == stmts[k]) { emit_indent(b, indent); buf_printf(b, "sp_class_eq_live |= %d;\n", cls ? 1 : 2); }
       if (nil_eq_only_def(c, ci, stmts[k])) { emit_indent(b, indent); buf_puts(b, "sp_num_nil_eq = 1;\n"); }
       continue;
     }

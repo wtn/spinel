@@ -45830,6 +45830,7 @@ CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq) {
   if (core_eq_hook(c, id, CORE_INTEGER) || core_eq_hook(c, id, CORE_FLOAT) ||
       core_eq_hook(c, id, CORE_NUMERIC) || core_eq_hook(c, id, CORE_COMPARABLE) ||
       core_eq_hook(c, id, CORE_NILCLASS)) return CNE_NUMERIC;
+  if (comp_class_eq_def(c, 1, NULL) >= 0 || comp_class_eq_def(c, 0, NULL) >= 0) return CNE_NUMERIC;   /* (a class's, sp_class_eq_fn) */
   int md = comp_core_class(c, CORE_MATCHDATA);
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];

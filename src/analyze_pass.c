@@ -34477,6 +34477,22 @@ int widen_default_cmp_eq_params(Compiler *c) {
   return changed;
 }
 
+/* A == the program gives Class or Module is asked of a class value by the runtime (sp_class_eq_fn), with an operand of
+   any type: the parameter of each copy of it is boxed. */
+int widen_class_eq_params(Compiler *c) {
+  const int defs[] = { comp_class_eq_def(c, 1, NULL), comp_class_eq_def(c, 0, NULL) };
+  int changed = 0;
+  if (defs[0] < 0 && defs[1] < 0) return 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *m = &c->scopes[s];
+    if (!m->is_cmethod || m->def_node < 0 || m->nparams < 1 || (m->def_node != defs[0] && m->def_node != defs[1])) continue;
+    int api = arm_arg_param(c, m);
+    LocalVar *p = api >= 0 && m->pnames[api] ? scope_local(m, m->pnames[api]) : NULL;
+    if (p && !p->rbs_seeded && lv_widen(p, TY_POLY)) changed = 1;
+  }
+  return changed;
+}
+
 /* Does builtin `name` call `<=>` on the values its block answers with
    another of them as the argument (sort_by, min_by: the table's KEY role)?
    bsearch, sort, min and max ask an answer `<=>` or `>` a number of their
