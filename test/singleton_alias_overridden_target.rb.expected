@@ -1,0 +1,39 @@
+["Base", "base", :build]
+"low build"
+["Low", "low", :build]
+"low build"
+"both, low build"
+"low build"
+["Both", nil, :build]
+Base
+Low
+Under
+["low", "low", 1]
+["base", "base", 2]
+"low build"
+"low build"
+"low build"
+[["Base", "base", :build], "low build", "low build", "both, low build"]
+[["Base", "base", :build], ["Low", "low", :build], ["Under", nil, :build], ["Both", nil, :build]]
+["Low", "low", :build]
+"low build"
+:make
+1
+"both, low build"
+"low build"
+["low build", ["Low", "low", :build]]
+["Deep", "deep", :build]
+["Deep", "deep", :build]
+[["Low", "low", :build], ["Deep", "deep", :build]]
+"low build"
+[:build, :each_tag, :mk, :run]
+[:build, :each_tag, :mk, :run]
+[:mk]
+true
+#<Class:Base>
+#<Class:Base>
+#<Class:Low>
+[true, false]
+["Low", "low", :build]
+#<Class:Base>
+false
