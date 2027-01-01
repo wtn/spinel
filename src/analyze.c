@@ -36001,6 +36001,47 @@ static void super_clone_keyword(Compiler *c, int id) {
   comp_stamp_scope_from(c, n0, id);
   if (orphan >= 0) nt_subtree_blank((NodeTable *)c->nt, orphan);
 }
+/* Is the value of the super `id` the def's own or dropped, and not one that the method stores or hands on
+   (`r = super`, `r = begin; super; end`, `[super]`)? */
+static int super_value_unstored(const NodeTable *nt, const int *par, int id) {
+  for (int n = id, p = par[id]; p >= 0; n = p, p = par[p]) {
+    switch (nt_kind(nt, p)) {
+      case NK_DefNode: case NK_EnsureNode: case NK_WhileNode: case NK_UntilNode:
+        return nt_ref(nt, p, "predicate") != n;
+      case NK_StatementsNode: {
+        int k = 0;
+        const int *body = nt_arr(nt, p, "body", &k);
+        if (k > 0 && body[k - 1] != n) return 1;
+        break;
+      }
+      case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode:
+        if (nt_ref(nt, p, "predicate") == n) return 0;
+        break;
+      case NK_WhenNode: case NK_InNode: case NK_RescueNode:
+        if (nt_ref(nt, p, "statements") != n && nt_ref(nt, p, "subsequent") != n) return 0;
+        break;
+      case NK_ElseNode: case NK_BeginNode: case NK_ParenthesesNode:
+        break;
+      default:
+        return 0;
+    }
+  }
+  return 1;   /* (the body of a prepended copy has no def above it) */
+}
+/* Does a bare super from a module prepended to builtin rname hand the method's block to rname's mname? Not where the
+   block takes a container from an Integer, Float or Range: such a yielding method is refused at each call, one
+   with no block too (reopen_yields_known_container). tail: super_value_unstored. */
+static int prepended_super_hands_block(const char *rname, const char *mname, int tail, int blocks_read_match) {
+  static const char *const containers[] = { "bsearch", "chunk", "each_cons", "each_slice", "each_with_object",
+    "grep", "grep_v", "max", "min", "minmax", "minmax_by", "zip", NULL };
+  static const char *const stored[] = { "chunk_while", "cycle", "slice_when", NULL };
+  if (!rname) return 0;
+  if (sp_streq(rname, "Array") || sp_streq(rname, "Hash")) return 1;
+  if (sp_streq(rname, "Enumerator")) return !sp_streq(mname, "with_index") && !sp_streq(mname, "with_object");
+  if (sp_streq(rname, "String")) return !blocks_read_match;
+  return (sp_streq(rname, "Range") || sp_streq(rname, "Integer") || sp_streq(rname, "Float")) &&
+         !str_in(mname, containers) && (tail || !str_in(mname, stored));
+}
 static void lower_builtin_supers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -36124,12 +36165,11 @@ static void lower_builtin_supers(Compiler *c) {
       }
     }
     /* (an Object method that reads no block is handed none: the block a bare super passes reaches no one, and
-       passing it would make the method a yielding one, spliced at each call. A super from a module prepended to Array, Hash
-   or String hands the method's block on; one prepended to another builtin, whose reopened yielding methods are
-   refused, hands none) */
+       passing it would make the method a yielding one, spliced at each call. A super from a module prepended to a
+       builtin hands the method's block on where prepended_super_hands_block says so) */
     int pre = nt->count;
     int own_blk_only = prep_init ? (sp_streq(rname, "Time") || sp_streq(rname, "String"))
-                                 : ((path == BSP_PREPENDED && !(rname && (sp_streq(rname, "Array") || sp_streq(rname, "Hash") || (sp_streq(rname, "String") && !blocks_read_match)))) ||
+                                 : ((path == BSP_PREPENDED && !prepended_super_hands_block(rname, mn, super_value_unstored(nt, par0, id), blocks_read_match)) ||
                                     (path == BSP_OBJECT && !(elems && sp_streq(mn, "sum")) && !object_method_reads_block(mn)));
     lower_super_call(c, id, s, mn, prep_init ? 1 : 0, args, blk, kfn, own_blk_only);
     c->scopes[st->idx].super_lowered = 1;

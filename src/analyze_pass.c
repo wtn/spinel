@@ -39075,6 +39075,14 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       *out_changed |= block_params_box(c, block);
       return 1;
     }
+    /* (an Enumerator's method that yields a container: the block takes it boxed, as the proc form yields it) */
+    if (rt0 == TY_ENUMERATOR) {
+      const CallPlan rp = cplan_user_fresh(c, id);
+      if (rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields && reopen_yields_known_container(c, &c->scopes[rp.mi])) {
+        *out_changed |= block_params_box(c, block);
+        return 1;
+      }
+    }
     if (rt0 == TY_STRING || rt0 == TY_RANDOM || rt0 == TY_FLOAT || rt0 == TY_SYMBOL || rt0 == TY_NIL) {
       mi = cplan_user_fresh(c, id).mi;
       if (mi > 0 && !ty_is_string(rt0) && reopen_yields_known_container(c, &c->scopes[mi])) mi = -1;
