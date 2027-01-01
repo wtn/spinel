@@ -1288,6 +1288,7 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
     sp_String *owner = sp_poly_recv_strbuf(r, name);
     sp_int bl = (sp_int)sp_str_byte_len(s);
     sp_str_coderange_checked(s);
+    int ascii = sp_str_ascii_name(s);
     if (sp_str_scrub_copy_only(s)) {
       *out = FX_IS("scrub!") ? r : sp_box_str_new(sp_str_dup(s));
       return 1;
@@ -1295,14 +1296,15 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
     sp_String *o = sp_String_new("");
     SP_GC_ROOT(o);
     for (sp_int i = 0; i < bl;) {
-      sp_int len, bad = sp_str_scrub_bad(s, bl, i, &len);
+      sp_int len, bad = sp_str_scrub_bad_as(s, bl, i, &len, ascii);
       sp_fd_append_len(o, s + i, bad - i);
       if (bad >= bl) break;
       sp_RbVal y = fx_y1(blk, sp_box_str_new(sp_str_substr(s, bad, len)));
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
-      sp_String_append_bin(o, sp_scrub_yielded(owner, s, bl, y));
+      sp_String_append_bin(o, sp_scrub_yielded(owner, s, bl, y, ascii));
       i = bad + len;
     }
+    if (ascii) o->ascii_name = 1;
     if (FX_IS("scrub!")) {
       sp_poly_str_become(r, o->data);
       *out = r;
