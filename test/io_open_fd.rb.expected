@@ -1,0 +1,43 @@
+IO
+"one\n"
+"one\n"
+true
+IO
+:closed
+"out"
+true
+:broke
+true
+:thrown
+true
+"one\n"
+"one\n"
+true
+File
+"one\n"
+true
+"one\ntwo\n"
+File
+false
+true
+IO
+Errno::EBADF
+Errno::EBADF
+0
+"db:x"
+"one\n"
+"one\n"
+"one\n"
+"one\n"
+"one\n"
+"one\n"
+File
+"one\n"
+File
+"one\n"
+"one\n"
+"one\n"
+"one\n"
+"wrong number of arguments (given 0, expected 1..2)"
+"wrong number of arguments (given 3, expected 1..2)"
+"wrong number of arguments (given 3, expected 1..2)"

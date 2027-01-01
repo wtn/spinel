@@ -2981,6 +2981,13 @@ int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
 
 /* IO's own methods, its class-side rows' emitters (bop_class_find) */
 
+/* A mode argument boxed into the temporary t, rooted but for an object's and a Float's, an Integer by to_int */
+static void emit_fd_mode(Compiler *c, int node, int t, Buf *b) {
+  TyKind ty = repr_as_ty(c, node);
+  if (ty != TY_FLOAT && obj_conv_method(c, node, ty, "to_int", TY_INT, NULL) < 0) { emit_root_boxed_node(c, node, t, " ", b); return; }
+  buf_printf(b, "sp_RbVal _t%d = sp_box_int(", t); emit_int_expr(c, node, b); buf_puts(b, "); ");
+}
+
 /* IO.for_fd(fd [, mode] [, autoclose: bool]). IO.new takes the same
    descriptor form -- it is how CRuby spells "wrap this fd", and the way
    to reach a File::Stat from one. */
@@ -2990,18 +2997,27 @@ int emit_op_io_for_fd(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   int kwh = nt_argv_kwh(nt, argv, argc);
   int ac = kwh >= 0 ? kwh_lookup(nt, kwh, "autoclose") : -1;
+  int pos = argc >= 2 && argv[1] != kwh ? argv[1] : -1, kw = kwh >= 0 ? kwh_lookup(nt, kwh, "mode") : -1;
+  if (kw >= 0 || (pos >= 0 && repr_as_ty(c, pos) != TY_STRING)) {
+    /* an Integer mode, or one whose kind the run time knows: File.new's reading of it */
+    int fd = ++g_tmp, m = ++g_tmp, f = ++g_tmp;
+    buf_printf(b, "({ sp_int _t%d = ", fd); emit_int_expr(c, argv[0], b); buf_puts(b, "; ");
+    emit_fd_mode(c, pos >= 0 ? pos : kw, m, b);
+    if (pos >= 0 && kw >= 0) {
+      int k = ++g_tmp;
+      emit_fd_mode(c, kw, k, b);
+      buf_printf(b, "if (_t%d.tag != SP_TAG_NIL) { if (_t%d.tag != SP_TAG_NIL) sp_raise_cls(\"ArgumentError\", \"mode specified twice\"); _t%d = _t%d; } ",
+                 k, m, m, k);
+    }
+    buf_printf(b, "sp_File *_t%d = sp_File_open_arg(sp_box_int(_t%d), _t%d, ", f, fd, m);
+    if (ac >= 0) emit_kw_flag(c, ac, b); else buf_puts(b, "1");
+    buf_printf(b, ", NULL); _t%d->is_file = 0; _t%d; })", f, f);
+    return 1;
+  }
   buf_puts(b, "sp_io_for_fd(");
   emit_int_expr(c, argv[0], b);
   buf_puts(b, ", ");
-  /* the positional mode rides through whatever its inferred type: a
-     STRING as-is, a widened (poly) one unboxed -- the TY_STRING-only
-     guard dropped a mode variable that widened in a larger program
-     (PR #4209's observation). argv[1] may also BE the keyword hash. */
-  if (argc >= 2 && argv[1] != kwh && repr_as_ty(c, argv[1]) == TY_STRING)
-    emit_expr(c, argv[1], b);
-  else if (argc >= 2 && argv[1] != kwh && repr_of(c, argv[1]).kind == RK_BOXED) {
-    buf_puts(b, "sp_poly_to_s("); emit_expr(c, argv[1], b); buf_puts(b, ")");
-  }
+  if (pos >= 0) emit_expr(c, pos, b);
   /* no mode: the runtime derives it from the fd's own access mode
      (a fixed "r" made fdopen fail on a write-only fd, #4208) */
   else buf_puts(b, "\"\"");
@@ -3009,6 +3025,18 @@ int emit_op_io_for_fd(Compiler *c, const BopCtx *x, Buf *b) {
   if (ac >= 0) { buf_puts(b, "("); emit_expr(c, ac, b); buf_puts(b, ")"); }
   else buf_puts(b, "1");
   buf_puts(b, ")");
+  return 1;
+}
+
+/* File.for_fd: the handle IO.for_fd makes, marked as a File */
+int emit_op_file_for_fd(Compiler *c, const BopCtx *x, Buf *b) {
+  int io = comp_builtin_class_named(c, "IO");
+  if (io >= 0 && cplan_table_method(c, io, "for_fd", CT_CMETHOD) >= 0)
+    unsupported_feature(c, x->id, "File.for_fd where the program defines IO.for_fd");
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_File *_t%d = ", t);
+  emit_op_io_for_fd(c, x, b);
+  buf_printf(b, "; _t%d->is_file = 1; _t%d; })", t, t);
   return 1;
 }
 

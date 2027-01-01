@@ -3430,6 +3430,7 @@ int builtin_method_names(const char *cls, const char **out, int cap) {
    are proved with one only): 1 where the table proves a bounded range */
 int builtin_cmethod_span(const char *cls, const char *name, int with_block, int *lo, int *hi) {
   const SpAritySpec *r = bi_cspec_core(cls, name);
+  if (!r && cls && name && sp_streq(cls, "File") && sp_streq(name, "for_fd")) r = bi_cspec_core("IO", name);
   if (!r) return 0;
   *lo = with_block ? r->blk_min : r->min; *hi = with_block ? r->blk_max : r->max;
   return *lo >= 0 && *hi >= 0;
@@ -3744,6 +3745,9 @@ static const LowerRow lower_rows[] = {
      makes IO's, which desugar_dir_surface lowers by the class it names) */
   { LR_PIPE_BLOCK, "pipe", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
     "__sp_pipe", "builtins/io_pipe" },
+  /* IO.open(fd) { |io| ... }: IO.new's handle, closed after */
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "IO", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
   /* TCPSocket.open(host, port) { |s| ... }: the socket yielded, closed after */
   { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_socket_open", "builtins/socket_open" },

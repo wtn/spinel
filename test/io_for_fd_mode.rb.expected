@@ -1,0 +1,21 @@
+[IO, "not opened for reading", :written]
+[IO, "xbc", "not opened for writing"]
+[IO, "not opened for reading", :written]
+[File, "not opened for reading", :written]
+[File, "xbc", :written]
+[File, "not opened for reading", :written]
+[IO, "xbcx", "not opened for writing"]
+[IO, "xbcx", "not opened for writing"]
+[File, "xbcx", :written]
+[IO, "xbcxx", "not opened for writing"]
+[File, "xbcxx", "not opened for writing"]
+[IO, "xbcxx", "not opened for writing"]
+[File, "xbcxx", "not opened for writing"]
+[IO, "xbcxx", :written]
+[File, "xbcxxx", :written]
+[IO, "xbcxxxx", "not opened for writing"]
+"mode specified twice"
+true
+true
+"float\n"
+IOError
