@@ -25667,6 +25667,7 @@ static int emit_nil_compare(Compiler *c, int id, Buf *b) {
   if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || sn_guard_pending(c, id)) return 0;
   int same = is_case_eq(nm);
   if (!same && !is_eql_or_equal(nm)) return 0;
+  if (same && prim_reopened_eq(c, TY_NIL, -1)) return 0;   /* (emit_reopened_nil_case_eq) */
   const int *argv = call_args(nt, id, &argc);
   if (argc != 1 || nt_argv_has_splat(nt, argv, argc) || cplan_targets(c, id, tg, CPT_MAX) != 0) return 0;
   int node[2] = { recv, argv[0] };
