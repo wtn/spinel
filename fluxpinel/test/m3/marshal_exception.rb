@@ -80,3 +80,8 @@ refused(e)
 o = Object.new
 def o.own = 1
 refused(o)
+
+# a field that is nil, the order of two fields, and the message format of CRuby
+p Marshal.dump(NoMethodError.new("x", :n)), Marshal.dump(KeyError.new("x", receiver: 1, key: 2))
+p copy(NoMethodError.new("x", :n)).args, copy(SystemExit.new(3, "q")).status
+p "a\0\x7f\n".encode("US-ASCII"), "a\0"

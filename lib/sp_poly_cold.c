@@ -27410,6 +27410,42 @@ void sp_marv_plain_set(sp_RbVal o, sp_RbVal iv) {
     else sp_Object_ivar_set((sp_Object *)o.v.p, (sp_sym)k.v.i, sp_PolyArray_get(a, i + 1));
   }
 }
+sp_RbVal sp_marv_exc_new(const char *cls) {
+  sp_int num;
+  if (strcmp(cls, "Exception") && !sp_exc_parent_of_name(cls)) return sp_box_nil();
+  if (!strncmp(cls, "Errno::", 7) && (sp_syserr_kind(cls, &num) != SP_SYSERR_NUM || !num)) return sp_box_nil();
+  const char *n = sp_builtin_class_name_of(cls);
+  if (!n) n = cls;   /* (an Errno class: the symbol's own text) */
+  sp_Exception *e = sp_exc_new(n, NULL);
+  e->has_key = 0; e->has_recv = 0;
+  return sp_box_obj(e, SP_BUILTIN_EXCEPTION);
+}
+void sp_marv_exc_set(void *p, sp_RbVal iv, int own) {
+  sp_Exception *e = (sp_Exception *)p;
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(iv);
+  sp_PolyArray *a = (sp_PolyArray *)iv.v.p;
+  for (sp_int i = 0; i + 1 < a->len; i += 2) {
+    sp_RbVal k = sp_PolyArray_get(a, i), v = sp_PolyArray_get(a, i + 1);
+    if (k.tag != SP_TAG_SYM) continue;
+    const char *nm = sp_sym_to_s((sp_sym)k.v.i);
+    if (!strcmp(nm, "mesg")) {
+      if (v.tag == SP_TAG_NIL) continue;
+      if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF && v.v.p) sp_exc_attach_msg(e, v.v.p);
+      else sp_exc_set_msg(e, sp_exc_msg_given(sp_poly_to_s(v)));
+    }
+    else if (!strcmp(nm, "bt")) { if (v.tag != SP_TAG_NIL) sp_Exception_set_backtrace(e, sp_exc_backtrace_arg(v)); }
+    else if (!strcmp(nm, "cause")) { if (sp_exc_boxed_p(v)) { e->cause = (sp_Exception *)v.v.p; sp_gc_wb(e); } }
+    else if (nm[0] != '@') sp_mar_exc_field_set(e, nm, v);
+    else if (own) sp_bivar_put(e, (sp_sym)k.v.i, v, -1);
+  }
+  /* CRuby writes the format of an UncaughtThrowError's message, and makes the message of it when it is read */
+  const char *m = sp_exc_is_cls(e, SP_BCLS_UNCAUGHTTHROWERROR, "UncaughtThrowError") ? sp_exc_msg_text(e) : NULL;
+  if (m && strstr(m, "%p") && !strstr(m, sp_poly_inspect(e->xkey))) {
+    sp_PolyArray *t = sp_PolyArray_new(); SP_GC_ROOT(t);
+    sp_PolyArray_push(t, e->xkey);
+    sp_exc_set_msg(e, sp_str_format_polyarr(sp_exc_msg_text(e), t));
+  }
+}
 sp_RbVal sp_marv_str_ivars(void *h) {
   sp_SymPolyHash *t = h ? (sp_SymPolyHash *)sp_ivtbl_get(h) : NULL;
   return t ? sp_box_poly_array(sp_bivar_tbl_pairs(t)) : sp_box_nil();

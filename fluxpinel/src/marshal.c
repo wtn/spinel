@@ -165,62 +165,15 @@ static void fx_marshal_no_singleton(sp_RbVal v) {
   if (s && s->methods.n) sp_raise_cls("TypeError", "singleton can't be dumped");
 }
 
-/* The fields that a builtin exception class keeps beside the message and
-   the backtrace, by the ivar that CRuby writes for each. A receiver of a
-   NameError or a FrozenError is not written, as in CRuby. */
-enum { FX_XF_NAME, FX_XF_KEY, FX_XF_RECV, FX_XF_RESULT, FX_XF_PRIV };
-static const struct { const char *cls, *iv; int field; } fx_exc_fields[] = {
-  { "NameError", "name", FX_XF_NAME },
-  { "NoMethodError", "args", FX_XF_KEY },
-  { "NoMethodError", "private_call?", FX_XF_PRIV },
-  { "KeyError", "key", FX_XF_KEY },
-  { "KeyError", "receiver", FX_XF_RECV },
-  { "NoMatchingPatternKeyError", "matchee", FX_XF_RECV },
-  { "NoMatchingPatternKeyError", "key", FX_XF_KEY },
-  { "StopIteration", "result", FX_XF_RESULT },
-  { "SystemExit", "status", FX_XF_RESULT },
-  { "SignalException", "signo", FX_XF_KEY },
-  { "SystemCallError", "errno", FX_XF_KEY },
-  { "UncaughtThrowError", "tag", FX_XF_KEY },
-  { "UncaughtThrowError", "value", FX_XF_RESULT },
-};
-#define FX_NEXC_FIELDS (int)(sizeof fx_exc_fields / sizeof *fx_exc_fields)
-
-/* The field i of e into *out; 0 when the class of e has none, or it is
-   not set. */
-static int fx_marshal_exc_field(sp_RbVal v, int i, sp_RbVal *out) {
-  const sp_Exception *e = (const sp_Exception *)v.v.p;
-  if (!fx_exc_is(v, fx_exc_fields[i].cls)) return 0;
-  switch (fx_exc_fields[i].field) {
-  case FX_XF_NAME: *out = e->xname; return 1;
-  case FX_XF_KEY: *out = e->xkey; return e->has_key || e->xkey.tag != SP_TAG_NIL;
-  case FX_XF_RECV: *out = e->xrecv; return e->has_recv;
-  case FX_XF_RESULT: *out = e->result; return e->result.tag != SP_TAG_NIL;
-  default: *out = sp_box_bool(e->priv_call); return 1;
-  }
-}
-
 /* An exception: `o`, the class, the message and the backtrace, then the
    fields, the cause and the ivars. */
 static void fx_marshal_exc(sp_mar_buf *b, const FxClass *c, sp_RbVal v) {
   sp_Exception *e = (sp_Exception *)v.v.p;
-  sp_RbVal f = sp_box_nil();
   sp_SymPolyHash *table = sp_ivtbl_get(e);
   sp_PolyArray *pairs = table ? sp_bivar_tbl_pairs(table) : NULL;
   SP_GC_ROOT(pairs);
   long n = pairs ? (long)(pairs->len / 3) : 0;
-  long more = n + (e->cause != NULL);
-  for (int i = 0; i < FX_NEXC_FIELDS; i++) more += fx_marshal_exc_field(v, i, &f);
-  sp_mar_w_exc_head(b, c->name, e, more);
-  for (int i = 0; i < FX_NEXC_FIELDS; i++) {
-    if (!fx_marshal_exc_field(v, i, &f)) continue;
-    sp_mar_sym(b, fx_exc_fields[i].iv);
-    sp_mar_w(b, f);
-  }
-  if (e->cause) {
-    sp_mar_sym(b, "cause");
-    sp_mar_w(b, fx_exc_box(e->cause));
-  }
+  sp_mar_w_exc_head(b, c->name, e, n);
   for (long i = 0; i < n; i++) {
     sp_mar_sym(b, sp_sym_to_s((sp_sym)pairs->data[3 * i].v.i));
     sp_mar_w(b, pairs->data[3 * i + 1]);
@@ -236,19 +189,8 @@ static void fx_marshal_exc_set(sp_RbVal v, const sp_PolyArray *a) {
     if (iv[0] == '@') { fx_ivar_set(v, (sp_sym)a->data[i].v.i, x); continue; }
     if (!strcmp(iv, "mesg")) { fx_exc_set_msg(e, x); continue; }
     if (!strcmp(iv, "bt")) { if (x.tag != SP_TAG_NIL) fx_send(v, "set_backtrace", 1, &x); continue; }
-    sp_gc_wb(e);
-    if (!strcmp(iv, "cause")) { if (fx_is_exc(x)) e->cause = (sp_Exception *)x.v.p; continue; }
-    for (int j = 0; j < FX_NEXC_FIELDS; j++) {
-      if (strcmp(iv, fx_exc_fields[j].iv) || !fx_exc_is(v, fx_exc_fields[j].cls)) continue;
-      switch (fx_exc_fields[j].field) {
-      case FX_XF_NAME: e->xname = x; break;
-      case FX_XF_KEY: e->xkey = x; e->has_key = 1; break;
-      case FX_XF_RECV: e->xrecv = x; e->has_recv = 1; break;
-      case FX_XF_RESULT: e->result = x; break;
-      default: e->priv_call = sp_poly_truthy(x);
-      }
-      break;
-    }
+    if (!strcmp(iv, "cause")) { if (fx_is_exc(x)) { e->cause = (sp_Exception *)x.v.p; sp_gc_wb(e); } continue; }
+    sp_mar_exc_field_set(e, iv, x);
   }
 }
 

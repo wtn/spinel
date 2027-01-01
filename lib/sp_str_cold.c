@@ -343,7 +343,7 @@ static const char *sp_str_inspect_x(const char *s, int xctl) {
   if (ascii) sp_str_mark_ascii7(r);
   return r;
 }
-const char*sp_str_inspect(const char*s){return sp_str_inspect_x(s,s&&sp_str_is_binary(s));}
+const char*sp_str_inspect(const char*s){return sp_str_inspect_x(s,s&&(sp_str_is_binary(s)||sp_str_ascii_name(s)));}
 /* A Symbol with an ASCII name is US-ASCII in CRuby: :"a\x00" */
 static const char*sp_sym_name_quote(const char*n){return sp_str_inspect_x(n,n&&(sp_str_is_binary(n)||sp_str_ascii_only(n)));}
 
