@@ -11222,6 +11222,25 @@ static int node_builds_unnamed_object(Compiler *c, int n) {
   if (call_target(c, n, k, "new", CT_CMETHOD, NULL) >= 0) return 0;
   return !an_user_defines_method(c, "to_str");
 }
+/* The calls of method_missing whose first argument is no Symbol or String the program spells, once per version of the
+   node table: each helper of a class with one (desugar_conv_method_missing) spells its name, and each method_missing
+   asked about read them all. */
+static struct { const NodeTable *nt; unsigned ver; int count, n, cap, *ids; } g_mm_open;
+static const int *mm_unspelled_calls(Compiler *c, int *n) {
+  const NodeTable *nt = c->nt;
+  if (g_mm_open.nt != nt || g_mm_open.ver != nt->version || g_mm_open.count != nt->count) {
+    g_mm_open.nt = nt; g_mm_open.ver = nt->version; g_mm_open.count = nt->count; g_mm_open.n = 0;
+    for (int id = an_calls_named_first(c, "method_missing"); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      if (an > 0 && av && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) continue;
+      SP_VEC_ENSURE(g_mm_open.ids, g_mm_open.cap, g_mm_open.n + 1, 64);
+      g_mm_open.ids[g_mm_open.n++] = id;
+    }
+  }
+  *n = g_mm_open.n;
+  return g_mm_open.ids;
+}
 /* Is the parameter `vn` of the method owning `arg` handed a computed name by
    a caller (#8592)? `handle(name) = public_send(name)` called with
    `"on_#{ev}".to_sym` reaches names no literal spells, so its send takes the
@@ -11255,13 +11274,18 @@ static int param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const cha
   VoFrame fr;
   VoProbe pr = vo_pred_enter(m, vo_key_param(si, pi), depth, &fr);
   if (pr != VOR_EXPLORE) return (int)pr;
-  int res = 0;
+  const char *held_list = NULL;
+  unsigned char *held = NULL;
+  int res = 0, own = sc->class_id >= 0 && !comp_class_is_module(c, &c->classes[sc->class_id]) ? sc->class_id : -1;
   /* the calls of the method's name, off the calls-by-name index: every
      call of the program was read for each parameter asked about. An
      initialize's callers are the `new` calls, whose arguments it takes */
   const char *cnames[2] = { sc->name, sp_streq(sc->name, "initialize") ? "new" : NULL };
+  int mm = pi == 0 && sp_streq(sc->name, "method_missing"), nun = 0, ui = 0;
+  const int *un = mm ? mm_unspelled_calls(c, &nun) : NULL;
   for (int ci = 0; ci < 2 && cnames[ci] && !res; ci++)
-  for (int id = an_calls_named_first(c, cnames[ci]); id >= 0 && !res; id = an_calls_named_next(id)) {
+  for (int id = !mm ? an_calls_named_first(c, cnames[ci]) : nun ? un[0] : -1; id >= 0 && !res;
+       id = !mm ? an_calls_named_next(id) : ++ui < nun ? un[ui] : -1) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *cn = nt_str(nt, id, "name");
     if (!cn || !sp_streq(cn, cnames[ci])) continue;
@@ -11283,9 +11307,23 @@ static int param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const cha
     int mm_hop = 0;   /* x is the send's own name, read at this depth: the hop costs none */
     if (nt_pass_flag(nt, id, NT_PF_DSEND_MM)) {
       int ts = av[0], reaches = 0;
-      for (const char *p = nt_str(nt, ts, "dsend_mm_classes"); p && *p && !reaches; p = strchr(p, ',') ? strchr(p, ',') + 1 : "") {
-        int k = atoi(p);
-        if (k >= 0 && k < c->nclasses && call_target(c, id, k, cnames[ci], CT_METHODS, NULL) == si) reaches = 1;
+      const char *list = nt_str(nt, ts, "dsend_mm_classes");
+      /* (each of these sends lists each class with a hook: read once for a run of equal lists, and a class is looked up
+         where it is the method's own or below it) */
+      if (list && (!held_list || (list != held_list && !sp_streq(list, held_list)))) {
+        if (!held) held = sp_xmalloc((size_t)c->nclasses + 1);
+        memset(held, 0, (size_t)c->nclasses + 1);
+        for (const char *p = list; *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : "") {
+          int k = atoi(p);
+          if (k >= 0 && k < c->nclasses) held[k] = 1;
+        }
+      }
+      held_list = list;
+      int nd = 0;
+      const int *ds = own >= 0 ? comp_descendants(c, own, &nd) : NULL;
+      for (int i = own >= 0 ? -1 : 0, n = own >= 0 ? nd : c->nclasses; list && i < n && !reaches; i++) {
+        int k = own < 0 ? i : i < 0 ? own : ds[i];
+        reaches = held[k] && call_target(c, id, k, cnames[ci], CT_METHODS, NULL) == si;
       }
       /* (a class's own method_missing, on its class side) */
       { const char *p = nt_str(nt, ts, "dsend_mm_cclasses");
@@ -11298,6 +11336,7 @@ static int param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const cha
     if (nt_is_nonpos_arg_kind(xk)) continue;
     if (vo_walk_node(w, x, mm_hop ? depth : depth + 1)) res = 1;
   }
+  free(held);
   int r = vo_pred_leave(m, &fr, res);
   /* Cache only proven complete (non-capped, non-cycle-tainted) results so
      depth-capped or SCC-internal answers cannot poison future queries, nor
@@ -13881,6 +13920,7 @@ void analyze_util_caches_free(Compiler *c) {
     free(g_cn_first); free(g_cn_next); free(g_cn_prev); free(g_cn_last); free(g_cn_bucket);
     g_cn_first = g_cn_next = g_cn_prev = g_cn_last = g_cn_bucket = NULL;
     g_cn_cap = 0; g_cn_nt = NULL; g_cn_ver = 0;
+    free(g_mm_open.ids); memset(&g_mm_open, 0, sizeof g_mm_open);
     g_cn_cnt = -1;
   }
   if (g_lw.nt == c->nt) lw_free();

@@ -1860,7 +1860,9 @@ typedef struct {
                    ANameHash handed; int *by_name; int nby_name, by_name_cap, foreign;
                    /* the sends given the names their method's callers write, how many each has, and the bodies
                       taken back in by then (dsend_param_names_again) */
-                   struct { int id, n; } *by_param; int nby_param, by_param_cap, woken; } dsn;
+                   struct { int id, n; } *by_param; int nby_param, by_param_cap, woken;
+                   /* by scope, in a run: dsend_mm_scope_keeps_name and dsend_own_block, 1 no and 2 yes */
+                   unsigned char *mm_keeps, *own_blk; int nkeeps; } dsn;
   /* --ext-class: the ivars that a method of class cls reads and the program never sets (ext_ivar_read_unset) */
   struct { int cls; char *name; } *ext_unset_ivars; int n_ext_unset_ivars, ext_unset_ivars_cap;
   ANameHash enum_again;   /* the names of methods whose super with no block is an Enumerator that calls them again (lower_builtin_supers) */

@@ -307,8 +307,11 @@ fi
 # called (not spliced, which read more), 9.83x with the to_ary of desugar_missing_to_ary
 # beside them, 8.71x once dsend_mm_param_names passes a send of a method_missing's own
 # name without asking the callers. Linear in N either way, so no ratio at 2x N sees them.
-# (At N=10 the classes without helpers read more than at N=20.)
-: "${MM_CONVERSIONS_LIMIT:=10}"
+# (At N=10 the classes without helpers read more than at N=20.) Those figures left out
+# the classes past the sixteenth, whose method_missing no computed send called: 18.14x
+# with them, and 35.29x when each method_missing read each spelled call of one
+# (mm_unspelled_calls). From N=8 to N=16 the same row went from 15.10x to 12.76x.
+: "${MM_CONVERSIONS_LIMIT:=20}"
 # Splices into one class (test/scale/splices.sh), compiled to C at K=200 and
 # K=400: an included hook whose class_eval block runs K class_eval texts in
 # its includer, and K texts in the class's own body, K over a constant list
