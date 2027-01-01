@@ -310,6 +310,7 @@ void rb_set_errinfo(VALUE value) {
     if (!NIL_P(value)) (void)exception(value);
     sp_cext_set_errinfo(value);
 }
+static int exit_tag(int kind) { return kind == SP_UNWIND_THROW ? 7 : kind == SP_UNWIND_BREAK ? 2 : 1; }
 VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     sp_cext_exceptions_init();
     const int roots = sp_gc_nroots;
@@ -328,6 +329,14 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
         if (state) *state = 0;
         return result;
     }
+    if (sp_cext_unwinding()) {
+        sp_exc_disarm();
+        sp_cext_arena_restore(checkpoint);
+        sp_gc_nroots = roots;
+        sp_cext_stopped_exit = sp_unwind_pause();
+        if (state) *state = exit_tag(sp_cext_stopped_exit.kind);
+        return Qnil;
+    }
     const char *cls = sp_exc_cur_cls(), *message = sp_exc_cur_msg();
     sp_Exception *object = sp_exc_cur_obj();
     sp_exc_disarm();
@@ -341,10 +350,21 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     if (state) *state = !strcmp(cls, "fatal") ? 8 : 6; /* TAG_FATAL / TAG_RAISE */
     return Qnil;
 }
-void rb_jump_tag(int state) { if (state) rb_exc_raise(errinfo); }
+static int exit_state(int state) { return state && state != 6 && state != 8; }
+void rb_jump_tag(int state) {
+    if (exit_state(state)) { sp_unwind_restore(&sp_cext_stopped_exit); sp_cext_resume_unwind(); }
+    if (state) rb_exc_raise(errinfo);
+}
 VALUE rb_ensure(VALUE (*body)(VALUE), VALUE arg, VALUE (*ensure)(VALUE), VALUE ensure_arg) {
     int state;
     VALUE result = rb_protect(body, arg, &state);
+    if (exit_state(state)) {
+        sp_unwind_state left = sp_cext_stopped_exit;
+        SP_GC_ROOT_RBVAL(left.value);
+        ensure(ensure_arg);
+        sp_cext_stopped_exit = left;
+        rb_jump_tag(state);
+    }
     VALUE raised = errinfo;
     sp_RbVal saved = sp_cext_rbval(raised);
     SP_GC_ROOT_RBVAL(saved);
@@ -361,6 +381,7 @@ static VALUE rescue(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VAL
     int state;
     VALUE result = rb_protect(body, arg, &state);
     if (!state) { if (classes) va_end(*classes); return result; }
+    if (exit_state(state)) { if (classes) va_end(*classes); rb_jump_tag(state); }
     sp_Exception *e = exception(errinfo);
     int matches = 0;
     if (classes) {

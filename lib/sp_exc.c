@@ -1988,6 +1988,9 @@ SP_TLS void (*sp_re_unwind_to_hook)(void *top) = NULL;
 SP_TLS int sp_unwind_kind = SP_UNWIND_NONE;
 #endif
 SP_TLS int sp_unwind_target = -1;
+#ifdef SP_CEXT
+SP_TLS sp_unwind_state sp_cext_stopped_exit;
+#endif
 #ifndef SP_TLS_GROUP
 SP_TLS int sp_unwind_exc_top = 0;
 SP_TLS struct sp_proc_home *sp_unwind_home = NULL;
@@ -2049,6 +2052,7 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
   x->ef = (sp_exc_saved_frame *)sp_exc_grow(x->ef, &x->ecap, n, sizeof(*x->ef));
 #ifdef SP_CEXT
   sp_cext_arena_context_save(&x->cext_arena);
+  x->cext_exit = sp_cext_stopped_exit;
 #endif
   for (int i = 0; i < n; i++) {
     sp_exc_saved_frame *f = &x->ef[i];
@@ -2122,6 +2126,7 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
   x->live = 1;
 #ifdef SP_CEXT
   sp_cext_arena_context_load(&x->cext_arena);
+  sp_cext_stopped_exit = x->cext_exit;
 #endif
   for (int i = 0; i < x->en; i++) {
     const sp_exc_saved_frame *f = &x->ef[i];
