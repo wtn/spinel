@@ -1,0 +1,40 @@
+"undefined method 'up' for an instance of Integer"
+:up
+1180591620717411303424
+"undefined method 'up' for an instance of Integer"
+:up
+4
+"undefined method 'over' for an instance of Integer"
+:over
+1180591620717411303424
+"undefined method 'give' for an instance of Integer"
+:give
+1180591620717411303424
+"undefined method 'up' for an instance of Integer"
+:up
+1180591620717411303424
+"undefined method 'kept' for an instance of Integer"
+:kept
+1180591620717411303424
+"undefined method 'kept' for an instance of String"
+:kept
+"a"
+"undefined method 'kept' for an instance of Integer"
+:kept
+4
+1180591620717411303425
+5
+3541774862152233910274
+1180591620717411303425
+1180591620717411303425
+[1180591620717411303424, "x"]
+"undefined method 'kept' for an instance of String"
+:kept
+"a"
+"4"
+"undefined method 'rare' for an instance of Integer"
+:rare
+1180591620717411303424
+"undefined method 'rare' for an instance of Integer"
+:rare
+1180591620717411303424

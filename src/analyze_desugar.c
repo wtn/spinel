@@ -51915,6 +51915,51 @@ static int bx_args_fit_copy(const NodeTable *nt, int copy, const int *av, int an
   return 1;
 }
 
+static void undef_beside(NodeTable *nt, int list, int at, int after, int st);
+/* The copy of a reopening's def, called on a Bignum where the call may run ahead of the def: its body becomes
+     $f ? body : raise(NoMethodError, ...)
+   with $f a global set after the def, once for a copy. A program with a method_missing keeps the copy as it is. */
+static void bx_copy_waits(Compiler *c, int id, int copy, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int def = (int)nt_int(nt, copy, "bx_orig_def", 0) - 1;
+  int body = nt_ref(nt, copy, "body");
+  if (nt_int(nt, copy, "bx_waits", 0) || nt_kind(nt, def) != NK_DefNode || an_user_defines_method(c, METHOD_MISSING_NAME)) return;
+  /* (a builtin method of the name answers ahead of the def) */
+  static const char *const up[] = { "Integer", "Numeric", "Comparable", "Kernel", "Object" };
+  for (int k = 0; k < 5; k++) if (core_method_vis(up[k], name, 0, NULL) > 0) return;
+  if (!cplan_may_meet_none(c, id, comp_core_class(c, CORE_INTEGER), name)) return;
+  int list = nt_parents(nt)[def];
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return;
+  char g[48], msg[300];
+  snprintf(g, sizeof g, "$__spinel_bx_%d", def);
+  snprintf(msg, sizeof msg, "undefined method '%s' for an instance of Integer", name);
+  int base = nt->count;
+  undef_beside(nt, list, def, 1, ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode")));
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, base, def);
+  base = nt->count;
+  if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) body = ast_stmts(nt, &body, 1);
+  int pair = nt_new_node(nt, "AssocNode"), kw = nt_new_node(nt, "KeywordHashNode");
+  nt_node_set_ref(nt, pair, "key", ast_sym(nt, "receiver"));
+  nt_node_set_ref(nt, pair, "value", ast_lvar_read(nt, "__self"));
+  nt_node_set_arr(nt, kw, "elements", &pair, 1);
+  int ea[3] = { ast_str(nt, msg), ast_sym(nt, name), kw };
+  int err = ast_call(nt, ast_const_read(nt, "NoMethodError"), "new", ast_args(nt, ea, 3));
+  int no = ast_call(nt, -1, "raise", ast_args(nt, &err, 1));
+  nt_mark_builtin_call(nt, no);
+  int el = nt_new_node(nt, "ElseNode"), is = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &no, 1));
+  nt_node_set_ref(nt, is, "predicate", ast_gvar_read(nt, g));
+  nt_node_set_ref(nt, is, "statements", body);
+  nt_node_set_ref(nt, is, "subsequent", el);
+  int top = ast_stmts(nt, &is, 1);
+  nt_node_set_ref(nt, copy, "body", top);
+  int mi = comp_def_oldest(c, copy);
+  comp_stamp_new_scope(c, base, mi);
+  if (mi >= 0) { c->scopes[mi].body = top; comp_touch_scope(mi); }
+  comp_gvar_intern(c, g + 1);
+  nt_node_set_int(nt, copy, "bx_waits", 1);
+}
 /* A boxed receiver of a method the program's own Integer reopening
    defines may hold a Bignum at run time, which the dispatch's Integer arm
    (the class's method over a machine Integer) cannot take. The call keeps
@@ -51952,6 +51997,7 @@ static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) 
   nt_node_set_int(nt, call, "node_line", nt_int(nt, id, "node_line", 0));
   nt_node_set_int(nt, id, "bx_big_call", call);
   comp_stamp_new_scope(c, base, c->nscope[id]);
+  bx_copy_waits(c, id, copy, nt_str(nt, id, "name"));
   return 1;
 }
 
@@ -52280,6 +52326,7 @@ int desugar_builtin_scalar_calls(Compiler *c) {
        raises until the def has run; one whose receiver widens to a Bignum later takes the copy then) */
     if (nt_int(nt, copy, "bx_orig_def", 0) > 0 && (rt == TY_INT || rt == TY_FLOAT) &&
         cplan_may_meet_none(c, id, comp_core_class(c, rt == TY_INT ? CORE_INTEGER : CORE_FLOAT), name)) continue;
+    if (rt == TY_BIGINT && nt_int(nt, copy, "bx_orig_def", 0) > 0) bx_copy_waits(c, id, copy, name);
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     /* Integer#fdiv by an object is the Float of what its #coerce's pair
