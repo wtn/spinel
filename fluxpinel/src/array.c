@@ -507,7 +507,7 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
         sp_PolyArray_set(ops, i, sp_box_poly_array(w));
         continue;
       }
-      if (!fx_is_range(o) && !(o.tag == SP_TAG_OBJ && o.cls_id == SP_BUILTIN_ENUMERATOR && o.v.p)) continue;
+      if (!fx_is_range(o) && !fx_is_orange(o) && !(o.tag == SP_TAG_OBJ && o.cls_id == SP_BUILTIN_ENUMERATOR && o.v.p)) continue;
       w = sp_PolyArray_new();
       FxSeq s;
       sp_RbVal v;
