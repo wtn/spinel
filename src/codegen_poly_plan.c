@@ -4786,7 +4786,9 @@ static void emit_poly_default_merge(Compiler *c, int id, int recv, const char *n
   else emit_kwh_pos_hash(c, kw, 1, &mb);
   buf_puts(b, " default:");
   int root_whole = emit_poly_root_default_kw(c, id, recv, name, T, kw, T->tr, b) == 2;
-  if (!root_whole && T->ret == TY_POLY)
+  if (!root_whole && T->ret == TY_POLY && T->pos_argc + (kw->kwh >= 0) > 1)
+    emit_poly_merge_default(c, id, name, T, kw, -1, b);
+  else if (!root_whole && T->ret == TY_POLY)
     buf_printf(b, " _t%d = sp_box_obj(sp_poly_hash_merge(_t%d, %s), SP_BUILTIN_POLY_POLY_HASH); break;",
                T->tr, T->tv, mb.p ? mb.p : "sp_box_nil()");
   /* Never leave the switch without a default: with every user arm
