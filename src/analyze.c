@@ -42763,6 +42763,34 @@ static unsigned char *env_hosts_read(const Compiler *c) {
   return h;
 }
 
+/* The Methods that may be the default proc of a Hash (`Hash.new(&method(:m))`, `h.default_proc = b`): the Hash calls
+   one with itself and the key, whose kinds no call shows. A Method written in place has its name added to `named`;
+   returns 1 where one comes from elsewhere, so that each method the program takes as a Method may be it. */
+static int an_hash_default_methods(Compiler *c, int meth_procs, ANameHash *named) {
+  const NodeTable *nt = c->nt;
+  static const char *const by[] = { "new", "default_proc=" };
+  int any = 0;
+  for (int k = 0; k < 2; k++)
+    for (int id = an_calls_named_first(c, by[k]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      int v = -1, an = 0;
+      if (k == 0) {
+        int ba = nt_ref(nt, id, "block");
+        if (ba >= 0 && nt_kind(nt, ba) == NK_BlockArgumentNode && ty_is_hash(comp_ntype(c, id))) v = nt_ref(nt, ba, "expression");
+      }
+      else {
+        const int *av = nt_call_args(nt, id, &an);
+        if (an == 1) v = av[0];
+      }
+      if (v < 0) continue;
+      TyKind t = comp_ntype(c, v);
+      const char *sym = t == TY_METHOD && nt_kind(nt, v) == NK_CallNode && nt_name_is(nt, v, SYM_METHOD) ? method_sym_arg(c, v) : NULL;
+      if (sym) { if (!anh_has(named, sym)) anh_add(named, sym); }
+      else if (t == TY_METHOD || t == TY_POLY || (t == TY_PROC && meth_procs && !sb_proc_only_literal(c, v, 0))) any = 1;
+    }
+  return any;
+}
+
 /* Gather per-position argument type evidence across dynamic Method invocations
    (`.call` / `.()` / `[]` / `===` on Method/Proc/boxed receivers, plus `&m`
    block arguments) for pinning untyped parameters of `method(:sym)` targets. */
@@ -42837,12 +42865,21 @@ static void an_backstop_pin_method_syms(Compiler *c) {
   TyKind *dyn_arg = sp_xcalloc((size_t)ndyn + 1, sizeof *dyn_arg);
   int *dyn_seen = sp_xcalloc((size_t)ndyn + 1, sizeof *dyn_seen);   /* (zeroed: TY_UNKNOWN, unseen) */
   an_backstop_collect_dyn_evidence(c, dyn_arg, dyn_seen, ndyn);
+  AnMethodHolders mh = {0};
+  an_method_holders_build(c, &mh);
+  ANameHash dflt = {0};
+  int dflt_any = an_hash_default_methods(c, an_program_makes_method_procs(c, &mh), &dflt);
+  free(mh.scope); free(mh.name); free(mh.memo[0]); free(mh.memo[1]);
   int msym_pinned = 0;
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     if (!sc->reachable || !sc->name || !anh_has(&msym_set, sc->name)) continue;
     int is_bam_wrap = bam_is_wrapper(c, sc->idx);
     int ev_shift = is_bam_wrap && !bam_kernel_wrapper(c, sc->idx) ? 1 : 0;
+    for (int i = 0; !is_bam_wrap && (dflt_any || anh_has(&dflt, sc->name)) && i < 2 && i < sc->nparams; i++) {
+      LocalVar *p = sc->pnames[i] && i != sc->rest_idx && !(sc->blk_param && sp_streq(sc->pnames[i], sc->blk_param)) ? scope_local(sc, sc->pnames[i]) : NULL;
+      if (p && p->type != TY_POLY && !p->rbs_seeded) { lv_set_type(p, TY_POLY); msym_pinned = 1; }
+    }
     for (int i = 0; i < sc->nparams; i++) {
       LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
       if (!p || p->type != TY_UNKNOWN) continue;
@@ -42858,7 +42895,7 @@ static void an_backstop_pin_method_syms(Compiler *c) {
     }
     if (sc->ret == TY_UNKNOWN) { scope_set_ret(sc, TY_INT); msym_pinned = 1; }
   }
-  anh_free(&msym_set); free(dyn_arg); free(dyn_seen);
+  anh_free(&msym_set); anh_free(&dflt); free(dyn_arg); free(dyn_seen);
   /* Settle writes, globals, and returns driven by newly pinned parameters. */
   if (msym_pinned)
     for (int k = 0; k < 8; k++) {

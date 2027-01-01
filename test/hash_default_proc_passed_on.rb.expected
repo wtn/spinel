@@ -1,0 +1,22 @@
+3
+["a"]
+"b"
+8
+{1 => 2}
+true
+nil
+5
+7
+TypeError: default_proc takes two arguments (2 for 1)
+TypeError: default_proc takes two arguments (2 for 1)
+TypeError: default_proc takes two arguments (2 for 3)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+TypeError: default_proc takes two arguments (2 for 1)
+4
+"k"
+{a: [:a, 0], "b" => ["b", 1]}
+2
+"a"
+"b"
+"c"
+:d

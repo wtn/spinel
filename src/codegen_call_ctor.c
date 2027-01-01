@@ -5354,7 +5354,7 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
       Buf pb, pp; memset(&pb, 0, sizeof pb); memset(&pp, 0, sizeof pp);
       Buf *sv_pre = g_pre; g_pre = &pp;
       int ex_ok = fwd == blk && ex >= 0 && emit_block_arg_proc(c, ex, &pb);
-      if (fwd < 0) { buf_puts(&pb, "NULL"); ex_ok = 1; }
+      if (fwd < 0) { const char *real = forwarded_real_proc(blk, fwd); buf_puts(&pb, real ? real : "NULL"); ex_ok = 1; }
       g_pre = sv_pre;
       if (ex_ok) {
         int tp = ++g_tmp, tv = ++g_tmp, thw = -1;
@@ -5399,16 +5399,18 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
   }
   if (argc != 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   /* an inlined method's `&b` forwards its caller's block, a literal the arm
-     below takes, or none */
+     below takes, a proc, or none */
   int fwd = resolve_forwarded_block(c, blk);
-  if (fwd != blk) {
+  const char *real = forwarded_real_proc(blk, fwd);
+  if (fwd != blk && !real) {
     if (fwd >= 0) return 0;
     buf_puts(b, "sp_PolyPolyHash_new()");
     return 1;
   }
   int ex = nt_ref(nt, blk, "expression");
   Buf pb; memset(&pb, 0, sizeof pb);
-  if (ex < 0 || !emit_block_arg_proc(c, ex, &pb)) { free(pb.p); return 0; }
+  if (real) buf_puts(&pb, real);
+  else if (ex < 0 || !emit_block_arg_proc(c, ex, &pb)) { free(pb.p); return 0; }
   int tp = ++g_tmp;
   buf_printf(b, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); _t%d ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)sp_default_proc_chk(_t%d)) : sp_PolyPolyHash_new(); })",
              tp, pb.p, tp, tp, tp);
