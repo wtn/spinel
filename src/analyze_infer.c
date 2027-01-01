@@ -17962,7 +17962,10 @@ static TyKind infer_hash_literal(Compiler *c, const NodeTable *nt, int id, NodeK
     if (pc >= 0 && nt_kind(nt, pc) == NK_CallNode && nt_ref(nt, pc, "arguments") == pa &&
         !is_writer_name(nt_str(nt, pc, "name"))) {
       int rv = nt_ref(nt, pc, "receiver");
-      if (rv >= 0 && infer_type(c, rv) == TY_POLY) return TY_POLY_POLY_HASH;
+      TyKind rvt = rv >= 0 ? infer_type(c, rv) : TY_UNKNOWN;
+      /* (so does one of a Method no `method(:m)` names: `h[:m].call({})`) */
+      if (rvt == TY_POLY || (rvt == TY_METHOD && is_method_invoke(nt_str(nt, pc, "name")) && method_recv_node(c, rv) < 0))
+        return TY_POLY_POLY_HASH;
     }
     return hash_is_replacement(c, id) ? TY_POLY_POLY_HASH : TY_UNKNOWN;
   }

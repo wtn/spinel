@@ -88,10 +88,10 @@ void mark_empty_array_operands(Compiler *c) {
         /* the same for `{}`: the proc-call argument emitter asks the node's
            type to decide whether the value is storable, and an untyped empty
            literal made it declare an sp_int temp and box nil, while the
-           literal itself still built a hash */
+           literal itself still built a hash (the general one: the callee may store any key) */
         else if (c->hash_want && av[k] >= 0 && av[k] < c->node_cap && c->hash_want[av[k]] == TY_UNKNOWN &&
                  is_empty_hash_literal(nt, av[k], c->node_cap))
-          comp_set_hash_want(c, av[k], TY_STR_POLY_HASH);
+          comp_set_hash_want(c, av[k], TY_POLY_POLY_HASH);
       }
     }
     if (an > 0 && nm && !recv_empty) {

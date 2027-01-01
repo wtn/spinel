@@ -1092,15 +1092,17 @@ static int emit_poly_callable_method(Compiler *c, int id, const char *name, int 
     int tv = ++g_tmp, tn = ++g_tmp;
     buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, 0, tv, 1, " ", b);
     tn = hold_operand(c, argv[0], TY_POLY, 1, tn, 1, " ", b);
+    int tp = ++g_tmp;
+    buf_printf(b, "sp_Proc *_t%d = _t%d.tag != SP_TAG_OBJ ? NULL : _t%d.cls_id == SP_BUILTIN_PROC ? (sp_Proc *)_t%d.v.p"
+                  " : _t%d.cls_id == SP_BUILTIN_METHOD ? sp_method_to_proc((sp_BoundMethod *)_t%d.v.p) : NULL; SP_GC_ROOT(_t%d); ",
+               tp, tv, tv, tv, tv, tv, tp);
     buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_CURRY"
                   " ? (_t%d.tag == SP_TAG_NIL ? sp_curry_copy((sp_Curry *)_t%d.v.p) : sp_curry_new_v(sp_curry_to_proc((sp_Curry *)_t%d.v.p), _t%d, -1)) : ",
                tv, tv, tn, tv, tv, tn);
-    buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC"
-                  " ? sp_curry_new_v((sp_Proc *)_t%d.v.p, _t%d,"
-                  " sp_proc_curry_max((sp_Proc *)_t%d.v.p, (sp_sym)%d, (sp_sym)%d, (sp_sym)%d,"
+    buf_printf(b, "_t%d ? sp_curry_new_v(_t%d, _t%d, sp_proc_curry_max(_t%d, (sp_sym)%d, (sp_sym)%d, (sp_sym)%d,"
                   " (sp_sym)%d, (sp_sym)%d, (sp_sym)%d))"
                   " : (sp_Curry *)(sp_raise_nomethod(sp_nomethod_msg(\"curry\", _t%d)), (void *)0); })",
-               tv, tv, tv, tn, tv, comp_sym_intern(c, "req"), comp_sym_intern(c, "opt"),
+               tp, tp, tn, tp, comp_sym_intern(c, "req"), comp_sym_intern(c, "opt"),
                comp_sym_intern(c, "rest"), comp_sym_intern(c, "key"), comp_sym_intern(c, "keyreq"),
                comp_sym_intern(c, "keyrest"), tv);
     c->args_in_call = recv;

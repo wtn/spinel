@@ -24258,8 +24258,20 @@ sp_Proc *sp_proc_compose(sp_Proc *outer, sp_Proc *inner) { SP_GC_ROOT(outer); SP
 
 sp_int sp_proc_curry_max(sp_Proc *p, sp_sym req_id, sp_sym opt_id, sp_sym rest_id,
                                 sp_sym key_id, sp_sym keyreq_id, sp_sym keyrest_id) {
-  if (!p || p->param_count <= 0 || !p->param_kinds) return -1;
   sp_int n = 0, kw = 0;
+  const sp_BoundMethod *m = p && p->cap_scan == sp_method_proc_scan ? (const sp_BoundMethod *)p->cap : NULL;
+  if (m) {   /* (a Method's Proc: the kinds are in the Method's text, "req:a opt:b") */
+    if (!m->params) return -1;
+    for (const char *t = m->params; *t; ) {
+      if (!strncmp(t, "rest", 4)) return -1;
+      if (!strncmp(t, "key", 3)) kw = 1;
+      else if (!strncmp(t, "req", 3) || !strncmp(t, "opt", 3)) n++;
+      while (*t && *t != ' ') t++;
+      if (*t) t++;
+    }
+    return n + kw;
+  }
+  if (!p || p->param_count <= 0 || !p->param_kinds) return -1;
   for (sp_int i = 0; i < p->param_count; i++) {
     sp_sym k = p->param_kinds[i];
     if (k == rest_id) return -1;
