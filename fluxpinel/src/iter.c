@@ -1576,24 +1576,43 @@ static int fx_range_via_array(sp_RbVal r, const char *name, int argc, sp_RbVal *
   return 1;
 }
 
-/* any?(pattern), all?, none? and one? of a sequence: pattern === each
-   value, in place of a block. */
-static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (argc != 1 || !(FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?"))) return 0;
+/* rb_warn("given block not used"): a pattern wins over the block. */
+static void fx_warn_block_unused(const char *name) {
+  if (fx_gvar_get("$VERBOSE").tag == SP_TAG_NIL) return;
+  FxFrameStack *fs = fx_fs();
+  int line = -1;
+  const char *path = fx_bt_site(fs, fs->depth, fx_bt_top_builtin(fs, fs->depth, name), &line);
+  sp_RbVal msg = sp_box_str_new(path ? sp_sprintf("%s:%d: warning: given block not used\n", path, line)
+                                     : "warning: given block not used\n"), warning;
+  SP_GC_ROOT_RBVAL(msg);
+  if (fx_const_lookup(L.object, sp_sym_intern("Warning"), &warning)) fx_send(warning, "warn", 1, &msg);
+  else fx_send(fx_gvar_get("$stderr"), "write", 1, &msg);
+}
+
+/* any?, all?, none? and one? of a sequence with no block: pattern === each
+   value, or the value itself. */
+static int fx_seq_predicate(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if ((argc == 0 && (blk || fx_is_hash(r))) || !(FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?"))) return 0;
+  const int enumerator = r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p;
+  if (!enumerator && !fx_is_array(r) && !fx_is_hash(r) && !(r.tag == SP_TAG_OBJ && sp_poly_is_range_kind(r.cls_id))) return 0;
+  if (argc > 1) fx_arity_error(argc, 0, 1, 0);
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal pat = argc ? argv[0] : sp_box_nil(), v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(pat);
+  SP_GC_ROOT_RBVAL(v);
+  if (blk) fx_warn_block_unused(name);
   FxSeq s;
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
-  sp_RbVal pat = argv[0], v = sp_box_nil();
-  SP_GC_ROOT_RBVAL(pat);
-  SP_GC_ROOT_RBVAL(v);
   sp_int n = 0, total = 0;
   while (fx_seq_next(&s, &v)) {
     total++;
-    if (sp_poly_truthy(fx_send(pat, "===", 1, &v))) n++;
+    if (sp_poly_truthy(argc ? fx_send(pat, "===", 1, &v) : v)) n++;
     if ((FX_IS("any?") || FX_IS("none?")) && n) break;
     if (FX_IS("all?") && n < total) break;
     if (FX_IS("one?") && n > 1) break;
   }
+  sp_poly_walk_close(s.src);   /* (the ensure of a generator that is left early runs) */
   *out = sp_box_bool(FX_IS("any?") ? n > 0 : FX_IS("all?") ? n == total : FX_IS("none?") ? n == 0 : n == 1);
   return 1;
 }
@@ -2741,7 +2760,7 @@ static int fx_str_upto(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   const int range = r.tag == SP_TAG_OBJ && sp_poly_is_range_kind(r.cls_id);
   if (range && (fx_range_to_set(r, name, argc, blk, out) || fx_orange_core(r, name, argc, argv, blk, out))) return 1;
-  if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
+  if (fx_str_upto(r, name, argc, argv, blk, out) || fx_seq_predicate(r, name, argc, argv, blk, out)) return 1;
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR) {
     /* each { } and with_index { } of an Enumerator of to_enum or slice_* run in caller context */
     if (blk && argc == 0 && FX_IS("each") &&
@@ -2776,7 +2795,7 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
     return fx_inject_sym(r, name, argc, argv, out) || fx_num_step(r, name, argc, argv, out) ||
            fx_seq_collector(r, name, argc, argv, out) || fx_int_iter(r, name, argc, argv, NULL, out) ||
            (range && (fx_range_step(r, name, argc, argv, NULL, out) || fx_range_find_index(r, name, argc, argv, out) ||
-                      fx_range_via_array(r, name, argc, argv, NULL, out))) || fx_seq_pattern(r, name, argc, argv, out);
+                      fx_range_via_array(r, name, argc, argv, NULL, out)));
   if (range && (fx_range_step(r, name, argc, argv, blk, out) || fx_range_via_array(r, name, argc, argv, blk, out))) return 1;
   if (argc == 0 && FX_IS("tap")) {
     fx_y1(blk, r);

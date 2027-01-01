@@ -1320,16 +1320,13 @@ static int fx_enumerable_name(const char *name);
 /* A method of Enumerable with no block, on an Enumerator that no builtin
    of Fluxpinel takes it for: the Array of the elements takes it. */
 static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  static const char *const names[] = { "max", "min", "minmax", "sort", "tally", "uniq", "zip", "drop", "none?",
-                                       "one?", "all?", "any?", "reverse_each", NULL };
+  static const char *const names[] = { "max", "min", "minmax", "sort", "tally", "uniq", "zip", "drop",
+                                       "reverse_each", NULL };
   if (recv.tag != SP_TAG_OBJ || recv.cls_id != SP_BUILTIN_ENUMERATOR || !recv.v.p) return 0;
   int i = 0;
   while (names[i] && strcmp(name, names[i])) i++;
   if (!names[i]) return 0;
   SP_GC_ROOT_RBVAL(recv);
-  /* a predicate can stop early, so one of an Enumerator with no size
-     stays a gap; the other methods read each element in CRuby too */
-  if (name[strlen(name) - 1] == '?' && !fx_is_integer(fx_send(recv, "size", 0, NULL))) return 0;
   sp_RbVal a = fx_send(recv, "to_a", 0, NULL);
   SP_GC_ROOT_RBVAL(a);
   if (!fx_is_array(a)) return 0;
