@@ -3662,6 +3662,30 @@ int emit_root_builtin_test(Compiler *c, const char *name, int mi, const char *v,
   return 1;
 }
 
+/* A builtin that answers the name ahead of Object and takes another count of arguments raises CRuby's ArgumentError:
+   the builtin default after the root method's has no form for the count, and would run the root method. */
+static void emit_root_ahead_arity(Compiler *c, int id, const char *name, int argc, const int *argv, const int *atmp, int mi,
+                                  const char *const *ahead, const int *ahead_ci, int nahead, const char *v, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block") >= 0;
+  int splat = argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_SplatNode;
+  if (!argc || nt_argv_has(nt, argv, argc, NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
+      nt_argv_has(nt, argv, argc - 1, NT_ARG_SPLAT)) return;
+  for (int i = 0; i < nahead; i++) {
+    const SpAritySpec *r = ahead_ci[i] < 0 ? builtin_arity_spec_find(ahead[i], name, 0, 0) : NULL;
+    if (!r || builtin_counts_when_walked(ahead[i], name) || (blk && sp_streq(name, "slice_after"))) continue;
+    int min = blk ? r->blk_min : r->min, max = blk ? r->blk_max : r->max;
+    if (min < 0 || (!min && max < 0) || (!splat && argc >= min && (max < 0 || argc <= max))) continue;
+    int k = comp_builtin_class_named(c, ahead[i]), own = k >= 0 ? call_target(c, id, k, name, 0, NULL) : -1;
+    if (own >= 0 && own != mi) continue;
+    char n[48];
+    if (splat) snprintf(n, sizeof n, "%d + _t%d->len", argc - 1, atmp[argc - 1]);
+    else snprintf(n, sizeof n, "%d", argc);
+    buf_puts(b, " if (");
+    emit_poly_isa_test(c, ahead[i], -1, v, 0, b);
+    buf_printf(b, ") { sp_arity_check(%s, %d, %d, NULL); }", n, min, max);
+  }
+}
 /* The root default of a boxed receiver's dispatch with arguments, as the
    plan decides it (cplan_root_default): the program's root method,
    re-entered with the receiver and the arguments the dispatch holds, for
@@ -3725,7 +3749,10 @@ int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int 
     *nb = w;
   }
   g_root_body = strlen(nb->p) + strlen(asg) + (arm_pre ? strlen(arm_pre) : 0);
-  if (nahead) buf_printf(b, ") { %s %s%s; break; }", arm_pre ? arm_pre : "", asg, nb->p);
+  if (nahead) {
+    buf_printf(b, ") { %s %s%s; break; }", arm_pre ? arm_pre : "", asg, nb->p);
+    emit_root_ahead_arity(c, id, name, argc, argv, atmp, mi, ahead, ahead_ci, nahead, v, b);
+  }
   else if (arm_pre) buf_printf(b, "{ %s %s%s; } break;", arm_pre, asg, nb->p);
   else buf_printf(b, "%s%s; break;", asg, nb->p);
   Scope *ms = &c->scopes[mi];
