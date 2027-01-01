@@ -916,6 +916,35 @@ done:
   free(ctx.stk);
   return hit;
 }
+/* Does a visibility word's argument name op (`private :+`, `private def +(o)`, `private [:+]`)? */
+static int ow_names(const NodeTable *nt, int arg, const char *op) {
+  const char *n = nt_kind(nt, arg) == NK_DefNode ? nt_str(nt, arg, "name") : an_literal_name(nt, arg);
+  if (n) return sp_streq(n, op);
+  int en = 0;
+  const int *el = nt_kind(nt, arg) == NK_ArrayNode ? nt_arr(nt, arg, "elements", &en) : NULL;
+  for (int i = 0; i < en; i++)
+    if ((n = an_literal_name(nt, el[i])) && sp_streq(n, op)) return 1;
+  return 0;
+}
+/* May a class of the program keep op private (1) or protected (2, or 3 for both), by a word that names it or a bare one
+   in a body that defines op? An operator write or an inject by name asks the visibility as the call written out does. */
+static int ow_hidden(Compiler *c, const char *op) {
+  static const char *const words[] = { "private", "protected" };
+  int hid = 0;
+  const NodeTable *nt = c->nt;
+  for (int w = 0; w < 2; w++)
+    for (int q = an_calls_named_first(c, words[w]); q >= 0; q = an_calls_named_next(q)) {
+      int an = 0;
+      const int *av = nt_call_args(nt, q, &an);
+      for (int i = 0; i < an; i++) if (ow_names(nt, av[i], op)) hid |= 1 << w;
+      if (an) continue;
+      int up = comp_parent_map(c)[q], bn = 0;
+      const int *bv = up >= 0 && nt_kind(nt, up) == NK_StatementsNode ? nt_arr(nt, up, "body", &bn) : NULL;
+      for (int i = 0; i < bn; i++)
+        if (nt_kind(nt, bv[i]) == NK_DefNode && nt_str_is(nt, bv[i], "name", op)) hid |= 1 << w;
+    }
+  return hid;
+}
 /* n read twice: n and a clone when it is pure, else two reads of a local
    `__ow<role>_N` that a write appended to pre[] assigns n to */
 static void ow_twice(Compiler *c, NodeTable *nt, int id, int n, char role, int *pre, int *npre,
@@ -1058,7 +1087,7 @@ int desugar_reopened_op_write(Compiler *c) {
     if (m == nmemo) {
       if (nmemo == 24) continue;
       snprintf(memo_op[m], sizeof memo_op[0], "%s", bop);
-      memo_ans[m] = ow_reopened(nt, bop);
+      memo_ans[m] = ow_reopened(nt, bop) || ow_hidden(c, bop);
       nmemo++;
     }
     if (!memo_ans[m]) continue;
@@ -1160,5 +1189,99 @@ int desugar_array_op_write_to_ary(Compiler *c) {
       comp_stamp_scope_from(c, base, id);
       changed = 1;
     }
+  return changed;
+}
+
+/* The block `{ |a, b| a.op(b) }` a fold by name runs, op a binary operator; -1 where it does not parse. */
+static int ow_fold_block(Compiler *c, int id, const char *op) {
+  char text[200];
+  const char *t = comp_node_tag(c, id);
+  snprintf(text, sizeof text, "x { |__owa_%s, __owb_%s| __owa_%s %s __owb_%s }\n", t, t, t, op, t);
+  SnipFrame sf = { NULL, 0, 1, NULL, nt_int(c->nt, id, "node_line", 1), (int)nt_int(c->nt, id, "node_file", -1) };
+  NodeTable *tmp = sp_parse_snippet_in(text, &sf);
+  int sn = 0, st = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1;
+  const int *sv = st >= 0 ? nt_arr(tmp, st, "body", &sn) : NULL;
+  int b = sn == 1 ? nt_ref(tmp, sv[0], "block") : -1;
+  if (b >= 0) b = comp_import_subtree(c, tmp, b);
+  if (tmp) nt_free(tmp);
+  int bn = 0;
+  const int *bv = b >= 0 ? nt_arr(c->nt, nt_ref(c->nt, b, "body"), "body", &bn) : NULL;
+  if (bn == 1) nt_set_vis_enforce((NodeTable *)c->nt, bv[0], 1);   /* (as public_send: a protected op too, in its own class) */
+  return b;
+}
+/* The calls inside a `defined?`, which asks how a call is written and runs none of it */
+static void ow_mark_asked(const NodeTable *nt, int id, unsigned char *asked) {
+  if (id < 0) return;
+  if (nt_kind(nt, id) == NK_CallNode) asked[id] = 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) ow_mark_asked(nt, ch, asked);
+}
+/* With a class that may keep op private or protected (ow_hidden), a fold by op's name and a `&.` call of it are written
+   out, so that the operator's own call asks the visibility:
+     a.inject(:+), a.inject(i, :+), a.inject(&:+)  ->  a.inject { |x, y| x + y }, a.inject(i) { .. }
+     x&.+(v)                                        ->  x.nil? ? nil : x + v */
+int desugar_hidden_operator_calls(Compiler *c) {
+  static const char *const ops[] = { "+", "-", "*", "/", "%", "**", "<<", ">>", "&", "|", "^", "<", "<=", ">", ">=", "<=>" };
+  static const char *const folds[] = { "inject", "reduce" };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, hid[sizeof ops / sizeof ops[0]], any = 0;
+  const int nops = (int)(sizeof ops / sizeof ops[0]);
+  for (int i = 0; i < nops; i++) any |= hid[i] = ow_hidden(c, ops[i]);
+  if (!any) return 0;
+  int n0 = nt->count;
+  unsigned char *asked = sp_xcalloc((size_t)n0 + 1, 1);
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) ow_mark_asked(nt, nt_ref(nt, d, "value"), asked);
+  for (int w = 0; w < 2; w++) {
+    int own = 0;   /* (no method is registered yet) */
+    NT_FOREACH_KIND(nt, NK_DefNode, d) own |= nt_str_is(nt, d, "name", folds[w]);
+    if (own) continue;
+    for (int q = an_calls_named_first(c, folds[w]); q >= 0; q = an_calls_named_next(q)) {
+      int an = 0, blk = nt_ref(nt, q, "block"), args = nt_ref(nt, q, "arguments");
+      const int *av = nt_call_args(nt, q, &an);
+      if (q >= n0 || asked[q] || an > 2 || nt_ref(nt, q, "receiver") < 0 || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING)) continue;
+      int by = blk >= 0 ? (an < 2 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1)
+                        : an ? av[an - 1] : -1;
+      const char *n = by >= 0 ? an_literal_name(nt, by) : NULL;
+      int o = 0;
+      while (n && o < nops && !sp_streq(ops[o], n)) o++;
+      if (!n || o == nops || !hid[o]) continue;
+      int first = an == 2 || blk >= 0 ? (an ? av[0] : -1) : -1, made = ow_fold_block(c, q, ops[o]);
+      if (made < 0) continue;
+      if (first < 0) nt_node_set_ref(nt, q, "arguments", -1);
+      else nt_node_set_arr(nt, args, "arguments", &first, 1);
+      nt_node_set_ref(nt, q, "block", made);
+      changed = 1;
+    }
+  }
+  for (int i = 0; i < nops; i++) {
+    for (int q = hid[i] ? an_calls_named_first(c, ops[i]) : -1, next; q >= 0; q = next) {
+      next = an_calls_named_next(q);
+      int an = 0, recv = nt_ref(nt, q, "receiver"), pre[2], npre = 0, r1, r2;
+      const int *av = nt_call_args(nt, q, &an);
+      if (q >= n0 || asked[q] || !nt_safe_nav(nt, q) || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || an != 1 || nt_ref(nt, q, "block") >= 0 ||
+          nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS | NT_ARG_FORWARDING)) continue;
+      int v = av[0];
+      ow_twice(c, nt, q, recv, 'r', pre, &npre, &r1, &r2);
+      if (r1 < 0 || r2 < 0) continue;
+      int ask = ca_attr_call(nt, r1, "nil?", -1, 0), call = ca_attr_call(nt, r2, ops[i], v, 0);
+      int nil = nt_new_node(nt, "NilNode"), th = nt_new_node(nt, "StatementsNode"), el = nt_new_node(nt, "ElseNode");
+      int es = nt_new_node(nt, "StatementsNode"), iff = nt_new_node(nt, "IfNode"), st = nt_new_node(nt, "StatementsNode");
+      if (ask < 0 || call < 0 || st < 0) continue;
+      nt_mark_builtin_call(nt, ask);
+      nt_node_set_arr(nt, th, "body", &nil, 1);
+      nt_node_set_arr(nt, es, "body", &call, 1);
+      nt_node_set_ref(nt, el, "statements", es);
+      nt_node_set_ref(nt, iff, "predicate", ask);
+      nt_node_set_ref(nt, iff, "statements", th);
+      nt_node_set_ref(nt, iff, "subsequent", el);
+      pre[npre++] = iff;
+      nt_node_set_arr(nt, st, "body", pre, npre);
+      nt_node_reset_keep_loc(nt, q, "ParenthesesNode");
+      nt_node_set_ref(nt, q, "body", st);
+      changed = 1;
+    }
+  }
+  free(asked);
+  if (changed) comp_grow_node_arrays(c);
   return changed;
 }

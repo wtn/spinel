@@ -2025,6 +2025,7 @@ int desugar_enum_no_each_call(Compiler *c);
 int an_range_size_args(NodeTable *nt, int recv);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
+int desugar_hidden_operator_calls(Compiler *c);
 int desugar_array_empty_brackets(Compiler *c);
 int desugar_const_op_write_value(Compiler *c);
 int desugar_rescue_eqq(Compiler *c);
