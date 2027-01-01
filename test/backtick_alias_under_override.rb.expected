@@ -1,0 +1,14 @@
+"stub"
+"r:a\n"
+"sent\n"
+"held\n"
+"sub\n"
+false
+true
+private method 'old' called for an instance of R
+"b\n"
+3
+"p\n"
+[:p, "echo p"]
+"m:c\n"
+"t:d\n"
