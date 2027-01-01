@@ -83100,10 +83100,11 @@ static void sgiv_sclasses(SgivConsts *t, NodeTable *nt, int id, const SgivCref *
   NodeKind k = nt_kind(nt, id);
   if (k == NK_ClassNode || k == NK_ModuleNode) { cr = sgiv_open(t, nt, id, cr); in_def = 0; }
   else if (k == NK_DefNode) in_def = 1;
-  else if (k == NK_SingletonClassNode && !in_def) {
+  else if (nt_is_block_kind(k) && !in_def) in_def = 2;   /* (a block's self may be another object) */
+  else if (k == NK_SingletonClassNode && in_def != 1) {
     int x = nt_ref(nt, id, "expression"), rooted = 0;
     const char *owner = NULL, *nm = sgiv_path(t, nt, x, &rooted);
-    if (x >= 0 && nt_kind(nt, x) == NK_SelfNode) owner = cr->up ? cr->path : NULL;
+    if (x >= 0 && nt_kind(nt, x) == NK_SelfNode) owner = cr->up ? cr->path : in_def ? NULL : "main";   /* (main's: no constant has the name) */
     else if (nm) {
       owner = sgiv_resolve(t, nm, cr, rooted, 0);
       /* (at the top level a name of no constant here is a builtin's) */
