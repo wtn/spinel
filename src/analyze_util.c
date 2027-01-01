@@ -6617,6 +6617,8 @@ int yield_boxed_site(Compiler *c, int mi) {
    nil question asks for them (nullable_int_value). Set to 2, its `break`s
    too, for a block spliced where the break leaves with the value (instance_exec). */
 int yield_block_tails_next = 0;
+/* Counts the block arguments yield_block_tails could not read, a proc value with no literal in sight (`m(&b)`). */
+int yield_block_tails_unread = 0;
 typedef struct { int *out; int n, max; } BlockNexts;
 static int block_nexts_add(const NodeTable *nt, int jump, void *ud) {
   (void)nt;
@@ -6658,6 +6660,7 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
       if (!call_forwards_own_block(c, cid)) {
         int pbody = yvt_proc_arg_body(c, blk);
         int pn = 0; const int *pd = pbody >= 0 ? nt_arr(nt, pbody, "body", &pn) : NULL;
+        if (pbody < 0) yield_block_tails_unread++;
         if (pd && pn > 0) out[n++] = pd[pn - 1];
         if (yield_block_tails_next && pd && n < max) n += an_block_nexts(nt, pbody, out + n, max - n);
         continue;

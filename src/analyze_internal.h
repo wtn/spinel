@@ -470,6 +470,7 @@ int an_block_nexts(const NodeTable *nt, int body, int *out, int max);
 int yield_block_calls(Compiler *c, int mi, int *out, int max);
 /* Set: yield_block_tails answers a literal block's `next v` too. */
 extern int yield_block_tails_next;
+extern int yield_block_tails_unread;
 /* The block value reaching `mi` from a child's `super` (see analyze_util.c). */
 TyKind yield_value_type_via_super(Compiler *c, int mi);
 int method_hands_block_tail(Compiler *c, int mi);   /* mi ends in a super handing its block to a yield-tailed chain */
@@ -479,11 +480,12 @@ int method_may_lack_block(Compiler *c, int mi);   /* may some call enter mi with
    (`...`, `&` of the block parameter) rather than a proc value of its own. */
 int call_forwards_own_block(Compiler *c, int cid);
 int yield_value_diverges(Compiler *c, int mi);
+int array_conv_sites_differ(Compiler *c, int conv);
 /* A question of method mi's yield put to the tails of its sites' blocks. A
    recursive call's block can end in that very yield (`r(n - 1) { yield }`):
    asked again on the way, it adds no answer of its own. yield_ask_enter
    answers 0 there; after a 1, yield_ask_leave ends the question. */
-typedef enum { YA_DIVERGES, YA_NIL, YA_OPERAND, YA_RECEIVER, YA_ELEMS, YA_BOXED, YA_WIDEN } YieldAskKind;
+typedef enum { YA_DIVERGES, YA_NIL, YA_OPERAND, YA_RECEIVER, YA_ELEMS, YA_BOXED, YA_WIDEN, YA_ARRAY } YieldAskKind;
 typedef struct YieldAsk { int mi; YieldAskKind kind; const struct YieldAsk *up; } YieldAsk;
 int yield_ask_enter(YieldAsk *a, int mi, YieldAskKind kind);
 void yield_ask_leave(const YieldAsk *a);
