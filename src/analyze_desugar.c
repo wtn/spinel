@@ -84713,6 +84713,20 @@ static void rng_ivar_gather(const NodeTable *nt) {
     biv_names_add(&g_rng_ivar.read, iv);
   }
 }
+/* Does the program read the instance variables of a value and call Marshal.load, which gives a String those its dump has? */
+static int biv_reads_loaded(Compiler *c) {
+  static const char *const loads[] = { "load", "restore" };
+  static const char *const reads[] = { "instance_variable_get", "instance_variable_defined?", "instance_variables" };
+  const NodeTable *nt = c->nt;
+  int found = 0;
+  for (int k = 0; k < 2 && !found; k++)
+    for (int id = an_calls_named_first(c, loads[k]); id >= 0 && !found; id = an_calls_named_next(id)) {
+      int r = nt_ref(nt, id, "receiver");
+      found = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && nt_str_is(nt, r, "name", "Marshal");
+    }
+  for (int k = 0; k < 3 && found; k++) if (an_name_reached(c, reads[k], -1)) return 1;
+  return 0;
+}
 int an_range_ivar_read(const char *iv) { return g_rng_ivar.all || biv_names_has(&g_rng_ivar.read, iv); }
 
 int desugar_builtin_ivars(Compiler *c) {
@@ -84725,6 +84739,7 @@ int desugar_builtin_ivars(Compiler *c) {
     if (nt_kind(nt, id) == NK_CallNode && biv_is_reflective_set(nt, id) && !biv_is_self_or_implicit(nt, id) &&
         !biv_frozen_literal(nt, nt_ref(nt, id, "receiver")))
       c->bivar_table = 1;
+  if (!c->bivar_table && biv_reads_loaded(c)) c->bivar_table = 1;
   BivHosts hosts;
   biv_hosts_build(c, nt, n0, &hosts);
   for (int m = 0; m < n0; m++) {
