@@ -61231,8 +61231,17 @@ static int up_holds(const NodeTable *nt, int n, int sup) {
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (up_holds(nt, ch, sup)) return 1;
   return 0;
 }
-/* Does each place that opens or changes ancestor up, of the nodes below end, stand in the collected openings, each body
-   holding defs alone? */
+/* Does the subtree at n read what another module would answer differently: a constant, the method's name, a lambda's self? */
+static int up_bound(const NodeTable *nt, int n) {
+  static const char *const names[] = { "__method__", "__callee__", "binding", "lambda", "proc", "caller", "caller_locations", NULL };
+  NodeKind k = nt_kind(nt, n);
+  int ch;
+  if (nt_is_const_ref_kind(k) || k == NK_LambdaNode || (k == NK_CallNode && str_in(nt_str(nt, n, "name"), names))) return 1;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (up_bound(nt, ch)) return 1;
+  return 0;
+}
+/* Does each place that opens or changes class or ancestor up, of the nodes below end, stand in the collected openings,
+   each body holding defs alone? */
 static int up_plain(const NodeTable *nt, const UpOpen *o, int no, const char *up, int end) {
   int seen = 0, all = 0, bn;
   for (int i = 0; i < no; i++) {
@@ -61245,7 +61254,7 @@ static int up_plain(const NodeTable *nt, const UpOpen *o, int no, const char *up
   NT_FOREACH_KIND(nt, NK_ClassNode, k) all += k < end && sp_streq(nt_str(nt, nt_ref(nt, k, "constant_path"), "name"), up);
   NT_FOREACH_KIND(nt, NK_ModuleNode, k) all += k < end && sp_streq(nt_str(nt, nt_ref(nt, k, "constant_path"), "name"), up);
   if (!seen || all != seen) return 0;
-  static const char *const reads[] = { "new", "exception", "===", "==", "name", "to_s", "inspect", NULL };
+  static const char *const reads[] = { "new", "exception", "===", "==", "name", "to_s", "inspect", "[]", "try_convert", "sqrt", NULL };
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int r = nt_ref(nt, id, "receiver");
     if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && sp_streq(nt_str(nt, r, "name"), up) && !str_in(nt_str(nt, id, "name"), reads)) return 0;
@@ -61346,6 +61355,59 @@ static int up_shared(const NodeTable *nt, const UpOpen *o, int no, const char *u
   }
   return found;
 }
+/* Does statement n only define methods, in classes and modules too? */
+static int up_quiet(const NodeTable *nt, int n) {
+  int bn;
+  if (nt_kind(nt, n) == NK_DefNode) return 1;
+  if (!nt_is_class_or_mod_kind(nt_kind(nt, n))) return 0;
+  const int *b = up_body(nt, n, &bn);
+  if (!b && nt_ref(nt, n, "body") >= 0) return 0;
+  for (int i = 0; i < bn; i++) if (!up_quiet(nt, b[i])) return 0;
+  return 1;
+}
+/* Does top-level statement n define nm for each object: a def there, or one in Object, Kernel or Comparable? */
+static int up_defines_above(const NodeTable *nt, int n, const char *nm) {
+  static const char *const tops[] = { "Object", "Kernel", "Comparable", NULL };
+  int bn;
+  if (up_inst_def(nt, n)) return sp_streq(nt_str(nt, n, "name"), nm);
+  if (!nt_is_class_or_mod_kind(nt_kind(nt, n)) || !str_in(nt_str(nt, nt_ref(nt, n, "constant_path"), "name"), tops)) return 0;
+  const int *b = up_body(nt, n, &bn);
+  for (int i = 0; i < bn; i++) if (up_inst_def(nt, b[i]) && sp_streq(nt_str(nt, b[i], "name"), nm)) return 1;
+  return 0;
+}
+/* Can the ancestor's defs of nm stand in another module, and can no call reach a super in class cls's nm ahead of the
+   first of them? (Such a super raises by its own route.) */
+static int up_movable(Compiler *c, const UpOpen *o, int no, const char *up, const char *cls, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int bn, n, first = -1, sup = -1;
+  for (int i = 0; i < no; i++) {
+    int is_up = sp_streq(o[i].name, up);
+    if (!is_up && !sp_streq(o[i].name, cls)) continue;
+    const int *b = up_body(nt, o[i].node, &bn);
+    for (int j = 0; j < bn; j++) {
+      if (!up_inst_def(nt, b[j]) || !sp_streq(nt_str(nt, b[j], "name"), nm)) continue;
+      if (is_up && up_bound(nt, b[j])) return 0;
+      if (is_up && first < 0) first = i;
+      if (!is_up && first < 0 && sup < 0 && up_holds(nt, b[j], 1)) sup = i;
+    }
+  }
+  /* (nor a call ahead of them a def of nm at the top level or in Object, Kernel or Comparable) */
+  for (int r = 0; r < nt_nroots(nt); r++) {
+    const int *ts = nt_arr(nt, prog_root_stmts(c, r), "body", &n);
+    for (int i = 0, in = 0; i < n && (first < 0 || ts[i] != o[first].node); i++) {
+      in |= up_defines_above(nt, ts[i], nm);
+      if (in && !up_quiet(nt, ts[i])) return 0;
+    }
+  }
+  if (sup < 0) return 1;
+  if (first < 0 || o[sup].root != o[first].root) return 0;
+  const int *st = nt_arr(nt, prog_root_stmts(c, o[sup].root), "body", &n);
+  for (int i = 0, in = 0; i < n && st[i] != o[first].node; i++) {
+    in |= st[i] == o[sup].node;
+    if (in && !up_quiet(nt, st[i])) return 0;
+  }
+  return 1;
+}
 /* `class Numeric; def m; end; class Integer; def m; end`: the chain of a reopened builtin class goes from the class
    to Object, past the reopened ancestors between them. For a method both define, the ancestor's defs are copied into
    a module after the ancestor's body, which the class includes from the program's start. */
@@ -61370,6 +61432,7 @@ int desugar_builtin_ancestor_defs(Compiler *c) {
     const char *cls = o[i].name, *up;
     int dup = nt_kind(nt, o[i].node) != NK_ClassNode || sp_streq(cls, "Object") || sp_streq(cls, "BasicObject") || sp_streq(cls, "Struct");
     for (int j = 0; j < i && !dup; j++) dup = sp_streq(o[j].name, cls);
+    if (!dup) dup = !up_plain(nt, o, no, cls, at);
     int incs[8], ni = 0;
     for (int a = 0; !dup && ni < 8 && (up = builtin_ancestor_above_at(cls, a)); a++) {
       char mod[160];
@@ -61381,7 +61444,7 @@ int desugar_builtin_ancestor_defs(Compiler *c) {
         const int *b = up_body(nt, o[k].node, &bn);
         int *ds = sp_xmalloc(sizeof(int) * (size_t)(bn + 1)), nd = 0;
         for (int j = 0; j < bn; j++) if (up_inst_def(nt, b[j]) && up_shared(nt, o, no, up, cls, nt_str(nt, b[j], "name")) &&
-                                        !up_helper_hidden(c, o, no, nt_str(nt, b[j], "name"))) ds[nd++] = b[j];
+                                        !up_helper_hidden(c, o, no, nt_str(nt, b[j], "name")) && up_movable(c, o, no, up, cls, nt_str(nt, b[j], "name"))) ds[nd++] = b[j];
         for (int j = 0; j < nd; j++) ds[j] = nt_clone_subtree(nt, ds[j]);
         if (nd) {
           int m = kmx_opening(nt, o[k].node, NK_ModuleNode, mod, ds, nd);
