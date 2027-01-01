@@ -101,6 +101,7 @@ end
 
 # (Enumerable's zip of nothing gives its block each value itself, where an Array's gives it [x])
 def __enumw_zip0(recv)
+  return recv.to_a.zip unless block_given?
   recv.each_entry { |x| yield x }
   nil
 end
