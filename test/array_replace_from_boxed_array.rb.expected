@@ -1,0 +1,14 @@
+[1, 2]
+[1, 2]
+["s", 2, nil]
+3
+[1180591620717411303424]
+[1, 2]
+true
+["s", 2, nil]
+[1, 2]
+[6, "t"]
+["s", 2, nil]
+[[1, 2], [1.5]]
+no implicit conversion of Integer into Array
+[0.5]
