@@ -663,41 +663,58 @@ static const char *fx_exc_detailed(sp_RbVal r, sp_Exception *e, int hl) {
   return sp_str_concat(d, mark);
 }
 
-/* #full_message from the detailed message d: the first frame of the
-   backtrace, the message, then the other frames as "\tfrom" lines; with
-   order: :bottom, the frames first, as a traceback. An exception with no
-   backtrace names the line of the call, as CRuby does. */
-static const char *fx_exc_full(sp_Exception *e, const char *d, int bottom) {
+/* The detailed message of e in a full_message with the keywords opts: that of
+   the program, where the class of e or a module ahead of it defines one
+   (did_you_mean), called with the keywords and highlight, as CRuby's
+   rb_error_write does. */
+static const char *fx_exc_detail_hook(sp_Exception *e, int hl, sp_RbVal opts) {
+  if (L.ctl != FX_CTL_NONE) return sp_str_empty;
   SP_GC_ROOT(e);
+  SP_GC_ROOT_RBVAL(opts);
+  sp_RbVal r = fx_exc_box(e);
+  SP_GC_ROOT_RBVAL(r);
+  FxMethod *dm = fx_find_method(fx_lookup_class(r), sp_sym_intern("detailed_message"));
+  if (!dm || dm->kind == FX_M_BUILTIN) return fx_exc_detailed(r, e, hl);
+  sp_PolyPolyHash *h = opts.tag == SP_TAG_NIL ? sp_PolyPolyHash_new() : sp_PolyPolyHash_dup(sp_poly_as_poly_poly_hash(opts));
+  sp_RbVal hv = sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+  SP_GC_ROOT_RBVAL(hv);
+  sp_PolyPolyHash_set(h, sp_box_sym(sp_sym_intern("highlight")), sp_box_bool(hl));
+  L.kwhash = h;
+  sp_RbVal v = fx_invoke_b(dm, r, 1, &hv, NULL);
+  SP_GC_ROOT_RBVAL(v);
+  const char *d = fx_is_string(v) ? sp_poly_to_s(v) : NULL;
   SP_GC_ROOT_STR(d);
-  sp_StrArray *bt = e->backtrace && e->backtrace->len ? e->backtrace : NULL;
-  const char *first;
-  if (bt) {
-    first = sp_StrArray_get(bt, 0);
-  } else {
-    const FxFrameStack *s = fx_fs();
-    const pm_node_t *n = s->depth ? s->tr[s->depth - 1].at : NULL;
-    first = n ? sp_sprintf("%s:%d:in 'full_message'", fx_source_of(n)->path, fx_line(n))
-              : sp_sprintf("%s:in 'full_message'", L.path);
+  if (d && sp_str_byte_len(d)) return sp_exc_cat(1, d);
+  /* no String, or an empty one: the name of the class */
+  const char *cn = sp_poly_to_s(fx_send(fx_send(r, "class", 0, NULL), "to_s", 0, NULL));
+  SP_GC_ROOT_STR(cn);
+  return hl ? sp_exc_cat(3, SPL("\033[1;4m"), cn, SPL("\033[m")) : cn;
+}
+
+/* #full_message with the keywords kw (or nil), written by the runtime with
+   the causes. The hook is set for this call alone: the runtime's report of an
+   uncaught exception reads it too. */
+static const char *fx_exc_full(sp_Exception *e, sp_RbVal kw) {
+  SP_GC_ROOT(e);
+  SP_GC_ROOT_RBVAL(kw);
+  const FxFrameStack *s = fx_fs();
+  const int depth = s->depth;
+  const pm_node_t *n = depth ? s->tr[depth - 1].at : NULL;
+  const sp_raise_site_t site = { n ? fx_source_of(n)->path : L.path, n ? fx_line(n) : 0, NULL };
+  const char *(*const before)(sp_Exception *, int, sp_RbVal) = sp_user_exc_detailed_fn;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    sp_user_exc_detailed_fn = fx_exc_detail_hook;
+    const char *r = sp_exc_full_message_kw(e, &site, kw);
+    sp_user_exc_detailed_fn = before;
+    sp_exc_top--;
+    return r;
   }
-  SP_GC_ROOT_STR(first);
-  const char *s = sp_sprintf("%s: %s\n", first, d);
-  SP_GC_ROOT_STR(s);
-  if (!bt) return s;
-  if (bottom) {
-    const char *t = sp_sprintf("Traceback (most recent call last):\n");
-    SP_GC_ROOT_STR(t);
-    for (sp_int i = bt->len - 1; i >= 1; i--) {
-      t = sp_sprintf("%s\t%d: from %s\n", t, (int)i, sp_StrArray_get(bt, i));
-      SP_GC_ROOT_STR(t);
-    }
-    return sp_sprintf("%s%s", t, s);
-  }
-  for (sp_int i = 1; i < bt->len; i++) {
-    s = sp_sprintf("%s\tfrom %s\n", s, sp_StrArray_get(bt, i));
-    SP_GC_ROOT_STR(s);
-  }
-  return s;
+  FX_TRY_LANDED(depth);
+  sp_user_exc_detailed_fn = before;
+  L.ctl = FX_CTL_NONE;
+  if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+  fx_reraise(fx_caught());
 }
 
 static int fx_exc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
@@ -734,31 +751,15 @@ static int fx_exc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   }
   /* full_message(highlight:, order:) and detailed_message(highlight:) */
   int kw = argc == 1 && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
-  if ((argc == 0 || kw) && (FX_IS("full_message") || FX_IS("detailed_message"))) {
-    int hl = 0, bottom = 0;
-    if (kw) {
-      sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[0]);
-      hl = sp_poly_truthy(sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("highlight"))));
-      sp_RbVal order = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("order")));
-      bottom = order.tag == SP_TAG_SYM && !strcmp(sp_sym_to_s((sp_sym)order.v.i), "bottom");
+  if (FX_IS("full_message") || FX_IS("detailed_message")) {
+    if (argc && !kw) fx_arity_error(argc - (fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash), 0, 0, 0);
+    if (name[0] == 'f') {
+      *out = sp_box_str_new(fx_exc_full(e, kw ? argv[0] : sp_box_nil()));
+      return 1;
     }
-    const char *d = NULL;
-    SP_GC_ROOT_STR(d);
-    /* full_message asks the detailed_message of the program, when the
-       class or a module ahead of it defines one (did_you_mean), with
-       highlight: as CRuby's rb_error_write does */
-    FxMethod *dm = name[0] == 'f' ? fx_find_method(fx_lookup_class(r), sp_sym_intern("detailed_message")) : NULL;
-    if (dm && dm->kind != FX_M_BUILTIN) {
-      sp_PolyPolyHash *h = sp_PolyPolyHash_new();
-      sp_RbVal hv = sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
-      SP_GC_ROOT_RBVAL(hv);
-      sp_PolyPolyHash_set(h, sp_box_sym(sp_sym_intern("highlight")), sp_box_bool(hl));
-      L.kwhash = h;
-      d = sp_poly_to_s(fx_invoke_b(dm, r, 1, &hv, NULL));
-    } else {
-      d = fx_exc_detailed(r, e, hl);
-    }
-    *out = sp_box_str_new(name[0] == 'd' ? d : fx_exc_full(e, d, bottom));
+    sp_PolyPolyHash *h = kw ? sp_poly_as_poly_poly_hash(argv[0]) : NULL;
+    const int hl = h && sp_exc_highlight_check(sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("highlight"))));
+    *out = sp_box_str_new(fx_exc_detailed(r, e, hl));
     return 1;
   }
   /* clone and dup: a copy with the ivars, as irb clones an exception to

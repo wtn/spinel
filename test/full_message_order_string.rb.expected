@@ -1,0 +1,7 @@
+["Traceback", "in (", "out ("]
+["Traceback", "in (", "out ("]
+["out (", "in ("]
+ArgumentError: expected :top or :bottom as order: "side"
+ArgumentError: expected :top or :bottom as order: :side
+TypeError: 5 is not a symbol nor a string
+TypeError: [1] is not a symbol nor a string
