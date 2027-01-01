@@ -275,6 +275,16 @@ expect_reject test/reject/setter_symbol_block_builtin.rb \
   "a setter Symbol as a builtin's block compiled" \
   "a setter Symbol as a builtin's block refused without saying why"
 
+expect_reject test/reject/singleton_class_made_by_alias.rb \
+  "the method table of a singleton class are not modeled" \
+  "instance_method on the answer of an aliased singleton_class compiled" \
+  "instance_method on the answer of an aliased singleton_class refused without saying why"
+
+expect_reject test/reject/module_own_instance_method.rb \
+  "the method table of a singleton class are not modeled" \
+  "a program's own Module#instance_method compiled" \
+  "a program's own Module#instance_method refused without saying why"
+
 expect_reject test/reject/io_popen.rb \
   "IO.popen is not supported" \
   "IO.popen compiled into a run-time NoMethodError" \
