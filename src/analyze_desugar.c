@@ -73127,6 +73127,37 @@ static void bare_kernel_on_self(NodeTable *nt, int id) {
   nt_set_vcall(nt, id, 0);   /* the call now has an explicit self */
   nt_node_set_int(nt, id, "bare_kernel_split", 1);
 }
+/* Does the subtree at id hold a super or a call of nm? */
+static int subtree_hands_on(const NodeTable *nt, int id, const char *nm) {
+  if (id < 0 || id >= nt->count) return 0;
+  if (nt_is_super_kind(nt_kind(nt, id)) || (nt_kind(nt, id) == NK_CallNode && sp_streq(nt_str(nt, id, "name"), nm))) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if (subtree_hands_on(nt, ch, nm)) return 1;
+  return 0;
+}
+/* Does a method nm of a class below k hand the name on (super, or a call of nm)? Kernel's function then gets a name
+   computed at the run, and refuses a file compiled at its literal require */
+static int bare_require_passed_on(Compiler *c, int k, const char *nm) {
+  const NodeTable *nt = c->nt;
+  for (int s = an_scopes_named_first(c, nm); s >= 0; s = an_scopes_named_next(c, nm, s)) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id < 0 || !is_descendant(c, sc->class_id, k)) continue;
+    if (subtree_hands_on(nt, sc->body, nm)) return 1;
+  }
+  return 0;
+}
+/* The call nm(path) a require's LoadNode was made from */
+static int bare_require_call(NodeTable *nt, int id, const char *nm) {
+  int arg = nt_ref(nt, id, "argument");
+  if (arg >= 0) arg = nt_clone_subtree(nt, arg);
+  else {
+    arg = fwd_new_node_like(nt, id, "StringNode");
+    nt_put_str(nt, arg, "content", nt_str(nt, id, "path"), nt_str_len(nt, id, "path"));
+    if (nt_int(nt, id, "path_fzl", 0)) nt_node_set_int(nt, arg, "fzl", 1);
+  }
+  return fwd_new_call(nt, -1, nm, arg);
+}
 /* f(a) -> (self.is_a?(D) ? self.f(a) : f(a)): a bare call of a Kernel function (`format`, `puts`) in an
    instance method of a program class whose chain does not define it, while a subclass does. CRuby's lookup of
    self's class finds the subclass's def on its instances and Kernel's function on the others; the plan bound
@@ -73156,12 +73187,23 @@ int desugar_bare_kernel_split(Compiler *c) {
     ks = sp_xrealloc(ks, sizeof *ks * (size_t)(ns + 1));
     split[ns] = id; ks[ns++] = k;
   }
+  /* (a bare require, which the parse made a LoadNode) */
+  NT_FOREACH_KIND(nt, NK_LoadNode, id) {
+    const char *nm = nt_str(nt, id, "method");
+    const Scope *sc = comp_scope_of(c, id);
+    int k = nm && sc && !sc->is_cmethod ? bare_kernel_split_class(c, id, nm) : -1;
+    if (k < 0 || cplan_undef_first(c, id, k, nm) || bare_require_passed_on(c, k, nm)) continue;
+    split = sp_xrealloc(split, sizeof *split * (size_t)(ns + 1));
+    ks = sp_xrealloc(ks, sizeof *ks * (size_t)(ns + 1));
+    split[ns] = id; ks[ns++] = k;
+  }
   int changed = changed_cm;
   /* (once the walk is done: they add nodes) */
   for (int i = 0; i < ns; i++) {
     int id = split[i], base = nt->count;
-    const char *nm = nt_str(nt, id, "name");
-    if (cplan_undef_first(c, id, ks[i], nm)) {
+    int load = nt_kind(nt, id) == NK_LoadNode;
+    const char *nm = nt_str(nt, id, load ? "method" : "name");
+    if (!load && cplan_undef_first(c, id, ks[i], nm)) {
       /* (with no class below that has the name, the bare call finds no function, and raises) */
       if (!bare_kernel_below(c, id, ks[i], nm)) continue;
       bare_kernel_on_self(nt, id);
@@ -73172,11 +73214,11 @@ int desugar_bare_kernel_split(Compiler *c) {
     int guard = bare_kernel_guard(c, nt, id, ks[i], nm);
     if (guard < 0) continue;
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-    int on = nt_clone_subtree(nt, id), off = nt_clone_subtree(nt, id);
+    int on = load ? bare_require_call(nt, id, nm) : nt_clone_subtree(nt, id), off = nt_clone_subtree(nt, id);
     bare_kernel_on_self(nt, on);
     nt_node_set_int(nt, off, "kernel_recv", 1);
     nt_node_set_int(nt, off, "bare_kernel_split", 1);
-    nt_mark_builtin_call(nt, off);
+    if (!load) nt_mark_builtin_call(nt, off);
     int ys = fwd_new_node_like(nt, id, "StatementsNode"), no = fwd_new_node_like(nt, id, "StatementsNode");
     int el = fwd_new_node_like(nt, id, "ElseNode"), ifn = fwd_new_node_like(nt, id, "IfNode");
     int body = fwd_new_node_like(nt, id, "StatementsNode");
