@@ -9695,7 +9695,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     buf_puts(b, ")");
   }
   else if (is_substitution(name) && argc == 2 &&
-           nt_kind(nt, argv[0]) == NK_InterpolatedRegularExpressionNode) {
+           nt_kind(nt, argv[0]) == NK_InterpolatedRegularExpressionNode && !arg_ran_first(argv[0], 0)) {
     /* a Hash replacement takes the Hash overload, as with a literal pattern */
     const char *hs = repl_hash_suffix(c, argv[1]);
     const char *suf = hs ? hs : view_own_match(c, id) ? "_own" : "";
@@ -22220,6 +22220,15 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
         (pty == TY_POLY && (!repr_hash_is(repr_of(c, argv[1]), TY_STRING, TY_STRING) ||
                             repr_of(c, argv[1]).kind != RK_BOXED))) {
       Buf rb; memset(&rb, 0, sizeof rb);
+      int mark = g_argov.n;
+      /* (the pattern and a replacement that runs code go ahead of the receiver's NoMethodError) */
+      if (pnk == NK_InterpolatedRegularExpressionNode && g_pre && mark + 3 <= MAX_ARG_OVERRIDE && order_runs_code(c, argv[1])) {
+        view_bind_temp(recv, hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1));
+        view_bind_temp(argv[0], hold_operand_pre(c, argv[0], TY_REGEX, 0, ++g_tmp, 1));
+        Repr replacement = repr_of(c, argv[1]);
+        int ta = hold_operand_pre_repr(c, argv[1], replacement, ++g_tmp, 1);
+        view_bind_temp_form(argv[1], ta, replacement.kind == RK_OPT && oint_kind(replacement.as_ty));
+      }
       buf_puts(&rb, "sp_poly_recv_s(");
       emit_expr(c, recv, &rb);
       buf_printf(&rb, ", \"%s\")", name);
@@ -22227,6 +22236,7 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
       if (boxed) buf_puts(b, "sp_box_str_new(");
       str_arms_pattern(c, id, b, nt, name, argc, argv, rb.p);
       if (boxed) buf_puts(b, ")");
+      view_unbind(mark);
       free(rb.p);
       return 1;
     }

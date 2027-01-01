@@ -2085,6 +2085,11 @@ static int emit_gsub_block_split(Compiler *c, int id, int recv, Buf *b) {
   return ok;
 }
 
+/* The NoMethodError of a nil receiver held in _t<t>, once the pattern has run */
+static void emit_scan_nil_test(int t, const char *name) {
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\");\n", t, name);
+}
 /* "str".gsub(/re/) { |m| repl } / sub as an expression: iterate the matches
    of a regex literal, binding the block param to each matched substring and
    appending its return value as the replacement. sub replaces only the first
@@ -2145,6 +2150,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
      CRuby's NoMethodError, where its #to_s rendering was substituted */
   Buf rb; memset(&rb, 0, sizeof rb);
   int trv = (polypat || dynre || strpat) ? ++g_tmp : 0;
+  /* (a boxed receiver's NoMethodError is raised where it is read: a Regexp that runs code goes ahead of it) */
+  int mark = g_argov.n;
+  if (dynre && recv_r.kind == RK_BOXED && !transform && mark + 2 <= MAX_ARG_OVERRIDE && order_runs_code(c, argv[0])) {
+    view_bind_temp(recv, hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1));
+    view_bind_temp(argv[0], hold_operand_pre(c, argv[0], TY_REGEX, 0, ++g_tmp, 1));
+  }
   if (trv) {
     if (recv_r.kind == RK_BOXED) {
       buf_puts(&rb, "sp_poly_recv_strbuf(");
@@ -2162,14 +2173,22 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     if (recv_r.kind == RK_BOXED) buf_printf(&rb, ", \"%s\")", name);
   }
   int tnd = 0, tnl = 0, tre = 0;
+  /* (a bang's receiver is tested by the bang, a boxed one where it is read) */
+  int nil_due = !transform && recv_r.kind != RK_BOXED && !view_nil_tested(c, recv) &&
+                !recv_never_nil(c, recv);
   if (polypat) {
     int tp = ++g_tmp;
     tre = ++g_tmp; tnd = ++g_tmp; tnl = ++g_tmp;
     Buf pb; memset(&pb, 0, sizeof pb); emit_boxed(c, argv[0], &pb);
     emit_indent(g_pre, g_indent);
     /* (an object of the program is the String its #to_str answers) */
-    buf_printf(g_pre, "sp_RbVal _t%d = sp_poly_pattern_conv(%s);\n", tp, pb.p ? pb.p : "sp_box_nil()");
+    buf_printf(g_pre, nil_due ? "sp_RbVal _t%d = %s;\n" : "sp_RbVal _t%d = sp_poly_pattern_conv(%s);\n", tp, pb.p ? pb.p : "sp_box_nil()");
     free(pb.p);
+    if (nil_due) {
+      emit_scan_nil_test(trv, name); nil_due = 0;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "_t%d = sp_poly_pattern_conv(_t%d);\n", tp, tp);
+    }
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (mrb_regexp_pattern *)_t%d.v.p : NULL;\n",
                tre, tp, tp, tp);
@@ -2197,6 +2216,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "const char *_t%d = sp_strface_bc_bytes(%s);\n", tnd, ab.p ? ab.p : "sp_str_empty");
     free(ab.p);
+    if (nil_due) { emit_scan_nil_test(trv, name); nil_due = 0; }
     /* (a nil in a String slot is no pattern) */
     if (nt_kind(nt, argv[0]) != NK_StringNode) {
       emit_indent(g_pre, g_indent);
@@ -2265,6 +2285,8 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "const char *_t%d = sp_strface_bc_bytes(%s);\n", ts, rb.p ? rb.p : "sp_str_empty");
     free(rb.p);
   }
+  if (nil_due) emit_scan_nil_test(trv ? trv : ts, name);
+  view_unbind(mark);
   /* The SUBJECT is walked across every turn of the loop below, and every turn
      allocates: the substring before the match, the block's own value, the
      append into the accumulator. A receiver built by this same statement --
