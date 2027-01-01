@@ -44542,7 +44542,15 @@ static int rto_check_builtin(Compiler *c, int id, int recv, TyKind rt, const cha
   }
   {
     int bv = rt == TY_BOOL, rv = -1;
-    const int cores[2] = { bv ? CORE_TRUECLASS : builtin_class_of_type(rt) ? core_of_type(rt) : -1, bv ? CORE_FALSECLASS : -1 };
+    /* (a Proc, a Mutex, a Rational and kin, where the class has no method of the name; an exception's class is the
+       run's, rto_exc_by_cls) */
+    int core = rt == TY_EXCEPTION ? -1 : core_of_type(rt);
+    if (core >= 0 && !builtin_class_of_type(rt) && builtin_answers_ahead_of(core_class_name(core), qm, "Object")) core = -1;
+    const int cores[2] = { bv ? CORE_TRUECLASS : core, bv ? CORE_FALSECLASS : -1 };
+    /* (a Method or an UnboundMethod, whose classes are no core ones) */
+    if (rt == TY_METHOD && !builtin_answers_ahead_of("Method", qm, "Object") && !builtin_answers_ahead_of("UnboundMethod", qm, "Object") &&
+        comp_builtin_class_named(c, "Method") < 0 && comp_builtin_class_named(c, "UnboundMethod") < 0)
+      rv = root_reopen_method_vis(c, id, -1, qm, "Method");
     if (cores[0] >= 0) rv = root_reopen_method_vis(c, id, -1, qm, core_class_name(cores[0]));
     if (cores[0] >= 0 && rv < 0 && !builtin_method_known(core_class_name(cores[0]), qm)) rv = cplan_top_def_vis(c, id, qm);
     for (int i = 0; i < 2 && rv >= 0 && cores[i] >= 0; i++) {

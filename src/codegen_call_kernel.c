@@ -1243,7 +1243,7 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
        own name, which no call site writes: the scope's) */
     if (mn && mn[0] && op == KINT_CALLEE) {
       const char *base = s->def_node >= 0 && !s->alias_of ? nt_str(c->nt, s->def_node, "cond_base") : NULL;
-      buf_printf(b, "(_sp_cal ? sp_sym_intern(_sp_cal) : (sp_sym)%d)", comp_sym_intern(c, base ? base : comp_scope_user_name(s)));
+      buf_printf(b, "(_sp_cal ? sp_sym_intern(_sp_cal) : (sp_sym)%d)", comp_sym_intern(c, base ? base : mn == pfb ? pfb : comp_scope_user_name(s)));
     } else if (mn && mn[0]) buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, mn));
     else buf_puts(b, "sp_box_nil()");
     return 1;

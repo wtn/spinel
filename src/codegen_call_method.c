@@ -476,7 +476,7 @@ static char *method_desc_run_marks(Compiler *c, const char *text, int sgci) {
   free(o.p);
   return r;
 }
-typedef struct { int mn, from; const char *sym; int unbound; } DescFact;
+typedef struct { int mn, from; const char *sym; int unbound; const char *from_name; } DescFact;
 static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud);
 /* The line of kernel.rb a public Kernel method CRuby 4.0.10 writes in Ruby is at, which its Method's rendering ends
    with (`<internal:kernel>:18`), or 0 */
@@ -489,7 +489,7 @@ static int kernel_rb_line(const char *name) {
   return 0;
 }
 static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, const char *sym, int unbound, Buf *b) {
-  DescFact x = { mn, from, sym, unbound };
+  DescFact x = { mn, from, sym, unbound, NULL };
   emit_def_fact(c, mi, method_desc_fact, &x, b);
 }
 static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
@@ -626,13 +626,17 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
   else if (ali && !unbound && rc >= 0 && rc != owci && (!m->is_cmethod || alias_orig_replaced(c, m, owci, orig)))
     buf_printf(&d, "%s(%s)", method_desc_inspect_name(c, rc), ow);
   /* ...and so does a bound Method of a def its receiver's class inherits (`K(B)#x`; a class method's `K(B).x`) */
-  else if (!unbound && rc >= 0 && owci >= 0 && rc != owci && is_descendant(c, rc, owci))
+  else if (!unbound && rc >= 0 && owci >= 0 && rc != owci &&
+           (is_descendant(c, rc, owci) || (owci == comp_core_class(c, CORE_OBJECT) && !comp_class_is_module(c, &c->classes[rc]))))
     buf_printf(&d, "%s(%s)", method_desc_inspect_name(c, rc), ow);
   /* ...as does one bound to a subclass instance of the owner its wrapper
      stands for (`S(String)`; the receiver's own class alone when it is the
      owner's) */
   else if (bam && !unbound && rc >= 0 && (owci < 0 || rc != owci))
     buf_printf(&d, "%s(%s)", method_desc_inspect_name(c, rc), ow);
+  /* ...and one of Object's bound to a builtin's value or a class (`Integer(Object)`, `#<Class:K>(Object)`) */
+  else if (x->from_name && !unbound && from < 0 && owci >= 0 && owci == comp_core_class(c, CORE_OBJECT))
+    buf_printf(&d, "%s(%s)", x->from_name, ow);
   else buf_puts(&d, owci >= 0 ? method_desc_inspect_name(c, owci) : ow);
   buf_printf(&d, "%c%s", sep, nm);
   /* a Method named apart from its def (an alias's) writes the def's name
@@ -1713,6 +1717,7 @@ typedef struct {
   int unbound;
   int source;   /* bind and unbind carry the original source position */
   int recv, desc;  /* held receiver and rendering, zero for either one absent */
+  const char *from_name;   /* bind's: the class of a value that is no object of the program's, or NULL */
 } MethodDescArgs;
 
 static void source_file_fact(Compiler *c, int mi, Buf *b, void *ud) {
@@ -1732,7 +1737,10 @@ static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const c
   int tbr = args.recv, unbound = args.unbound, source = args.source;
   if (args.desc) buf_printf(b, "_t%d", args.desc);
   else if (tbr > 0) emit_method_desc_by_recv(c, mn, mi, sym, unbound, tbr, b);
-  else emit_method_desc_literal(c, mn, mi, from, sym, unbound, b);
+  else {
+    DescFact x = { mn, from, sym, unbound, args.from_name };
+    emit_def_fact(c, mi, method_desc_fact, &x, b);
+  }
   buf_puts(b, ", ");
   if (tbr > 0) emit_method_params_by_recv(c, mi, sym, tbr, b);
   else emit_method_params_literal(c, mi, b);
@@ -2609,14 +2617,14 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   int strbuf_self = !bam_poly && (method_call_param_shift(c, x->id, t2) ?
     repr_of_slot(c, scope_local(&c->scopes[t2], c->scopes[t2].pnames[0])).handle :
     repr_self_handle(c, t2));
-  /* A builtin value the self slot has no kind for (a bignum, a Rational, a Range, a Float, a Time), bound to a method
+  /* A builtin value the self slot has no kind for (a bignum, a Rational, a Range, a Float, a Time, nil, an Integer that may be nil), bound to a method
      that takes its self boxed (Object's, Numeric's): the Method keeps the whole box, as a boxed Float's is kept */
   int tc2 = c->scopes[t2].class_id;
   int cell_self = !unproven && !bam_poly && !strbuf_self && tc2 >= 0 && c->classes[tc2].is_builtin_const &&
                   !method_call_param_shift(c, x->id, t2) && infer_builtin_self(c, tc2) == TY_POLY &&
                   rr.as_ty != TY_STRING && !ty_is_object(ot) && !ty_is_array(rr.as_ty) && !ty_is_hash(rr.as_ty) &&
-                  rr.as_ty != TY_NIL && rr.as_ty != TY_POLY && rr.as_ty != TY_UNKNOWN &&
-                  (rr.kind == RK_BOXED || (rr.as_ty != TY_BOOL && rr.as_ty != TY_SYMBOL && rr.as_ty != TY_INT));
+                  rr.as_ty != TY_POLY && rr.as_ty != TY_UNKNOWN &&
+                  (rr.kind == RK_BOXED || rr.may_nil || (rr.as_ty != TY_BOOL && rr.as_ty != TY_SYMBOL && rr.as_ty != TY_INT));
   if (unproven && !bam_poly) {
     /* the boxed obj answers the instance test; the self it keeps is the
        same value in the ABI's own form -- a scalar kind's payload, an
@@ -2641,10 +2649,10 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
     self_kind = "SP_BM_SELF_OBJ"; self_rooted = 1;
     if (ty_is_array(rr.as_ty) || ty_is_hash(rr.as_ty)) self_box_ty = rr.as_ty;
   }
+  else if (cell_self) self_kind = "SP_BM_SELF_RBVAL";
   else if (rr.as_ty == TY_BOOL && rr.kind != RK_BOXED) self_kind = "SP_BM_SELF_BOOL";
   else if (rr.as_ty == TY_SYMBOL && rr.kind != RK_BOXED) self_kind = "SP_BM_SELF_SYM";
   else if (rr.as_ty == TY_INT && rr.kind != RK_BOXED) self_kind = "SP_BM_SELF_INT";
-  else if (cell_self) self_kind = "SP_BM_SELF_RBVAL";
   else return 0;
   /* The constructor allocates: hold the fresh `obj` (`...bind(C.new)`)
      in a rooted C temporary across it, or the only reference can be
@@ -2800,7 +2808,17 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   emit_str_literal(b, osym);
   emit_scope_arity_arg(c, t2, b);
   buf_puts(b, ", ");
-  emit_method_desc_args(c, mn2, t2, bind_from, osym, (MethodDescArgs){ .source = source, .desc = ddesc }, b);
+  char from_name[256] = "";
+  int from_cls = ot == TY_CLASS ? class_recv_static_ci(c, argv[0]) : -1;
+  if (from_cls < 0 && ot == TY_CLASS && nt_kind(nt, argv[0]) == NK_SelfNode) from_cls = self_class_body(c, argv[0]);
+  const Scope *bsc = from_cls < 0 && ot == TY_CLASS && nt_kind(nt, argv[0]) == NK_SelfNode ? comp_scope_of(c, argv[0]) : NULL;
+  if (bsc && bsc->is_cmethod && bsc->class_id >= 0 && !class_has_subclass(c, bsc->class_id)) from_cls = bsc->class_id;
+  if (from_cls >= 0) snprintf(from_name, sizeof from_name, "#<Class:%s>", method_desc_class_name(c, from_cls));
+  else if (nt_kind(nt, argv[0]) == NK_TrueNode || nt_kind(nt, argv[0]) == NK_FalseNode)
+    snprintf(from_name, sizeof from_name, "%s", nt_kind(nt, argv[0]) == NK_TrueNode ? "TrueClass" : "FalseClass");
+  else if (ot != TY_CLASS && gcls && !rr.may_nil && !sp_streq(gcls, "Object")) snprintf(from_name, sizeof from_name, "%s", gcls);
+  emit_method_desc_args(c, mn2, t2, bind_from, osym,
+                        (MethodDescArgs){ .source = source, .desc = ddesc, .from_name = from_name[0] ? from_name : NULL }, b);
   buf_puts(b, ")");
   { char _s[8 * 64 + 1]; int _fx = 0, _rs = 0, _rt = 0, _pf = 0, _prt = 0;
     int _ab = method_legacy_int_abi(c, t2, 1, _s, sizeof _s, &_fx, &_rs, &_rt);
