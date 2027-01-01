@@ -3813,6 +3813,7 @@ int desugar_file_constants(Compiler *c) {
     int root = nt_ref(nt, mid, "parent");
     if (!const_read_is(nt, root, "File") || (written[x] & 2)) continue;
     nt_node_set_ref(nt, id, "parent", root);
+    nt_node_set_int(nt, id, "of_file_constants", 1);   /* (no module the program mixes into File is asked) */
     changed = 1;
   }
   free(is_target);

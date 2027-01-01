@@ -1717,13 +1717,49 @@ static int builtin_class_sees_object_const(Compiler *c, const char *pn, const ch
     if (class_may_have_const(c, c->classes[obj].prepended_mods[i], nm, &sub, 1)) return 1;
   return ker >= 0 && class_may_have_const(c, ker, nm, &sub, 1);
 }
+/* Does each include and prepend of a module with the constant NM into the class PN, IO or File, run before the path `id` is read: a statement of the
+   top level or of a class body there, on an earlier line of the file? */
+static int io_mixed_before(Compiler *c, const char *pn, const char *nm, int id) {
+  static const char *const words[] = { "include", "prepend", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int seen = 0;
+  for (int w = 0; words[w]; w++)
+    for (int m = an_calls_named_first(c, words[w]); m >= 0; m = an_calls_named_next(m)) {
+      int r = nt_ref(nt, m, "receiver"), up = par[m], in = -1;
+      if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = par[up];
+      if (up >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, up))) {
+        in = up;
+        up = par[up] >= 0 ? par[par[up]] : -1;
+      }
+      int top = up >= 0 && nt_kind(nt, up) == NK_ProgramNode;
+      const char *on = r >= 0 && nt_kind(nt, r) != NK_SelfNode ? nt_str(nt, r, "name") : in >= 0 ? class_def_bare_name(nt, in) : NULL;
+      if ((top || on) && !sp_streq(on ? on : "Object", pn)) continue;
+      int an = 0, holds = 0, sub = -1;
+      const int *av = nt_call_args(nt, m, &an);
+      for (int i = 0; i < an && !holds; i++) {
+        int k = nt_is_const_ref_kind(nt_kind(nt, av[i])) ? const_node_class_index(c, av[i]) : -1;
+        holds = k < 0 || class_may_have_const(c, k, nm, &sub, 1);
+      }
+      if (!holds) continue;
+      if (!top || nt_int(nt, m, "node_file", 0) != nt_int(nt, id, "node_file", 0) ||
+          nt_int(nt, m, "node_line", 0) >= nt_int(nt, id, "node_line", 0)) return 0;
+      seen = 1;
+    }
+  return seen;
+}
 /* Does a module the program mixes into builtin PN (`class Range; include Mixed; end`) hold constant NM, where PN has
-   none of its own, which comes first (Float::MAX)? (One mixed into a class above it is not asked: the read of
+   none of its own, which comes first (Float::MAX)? What IO and File have of File::Constants comes after. (One mixed into a class above it is not asked: the read of
    Integer::X does not find what Numeric includes.) */
-static int builtin_mixin_has_const(Compiler *c, const char *pn, const char *nm) {
+static int builtin_mixin_has_const(Compiler *c, const char *pn, const char *nm, int id) {
+  if (nt_int(c->nt, id, "of_file_constants", 0)) return 0;
   int k = comp_class_at_ruby_path(c, pn), sub = -1;
+  if (builtin_has_const(c, pn, nm)) {
+    if (!is_io_class_name(pn) || builtin_scoped_const_type(c, -1, pn, nm) == TY_UNKNOWN || builtin_io_const_own_name(c, pn, nm)) return 0;
+    if (sp_streq(pn, "File") && builtin_mixin_has_const(c, "IO", nm, id)) return 1;
+    if (!io_mixed_before(c, pn, nm, id)) return 0;
+  }
   if (k < 0 || c->classes[k].nincluded_mods + c->classes[k].nprepended_mods == 0) return 0;
-  if (builtin_has_const(c, pn, nm)) return 0;
   for (int i = 0; k >= 0 && i < c->classes[k].nincluded_mods; i++)
     if (class_may_have_const(c, c->classes[k].included_mods[i], nm, &sub, 1)) return 1;
   for (int i = 0; k >= 0 && i < c->classes[k].nprepended_mods; i++)
@@ -1766,8 +1802,8 @@ int const_path_in_closed_builtin(Compiler *c, int id) {
     int writes = !top ? program_writes_const_in(c, pn, nm)
                  : ci >= 0 ? elab_const_owned_key(c, ci, nm) != NULL
                  : core >= 0 ? program_writes_core_const(c, core, nm) : program_writes_const_in(c, pn, nm);
-    memo[id] = (signed char)(top && !writes && !builtin_class_sees_object_const(c, pn, nm) &&
-                             !builtin_mixin_has_const(c, pn, nm));
+    memo[id] = (signed char)(top && !writes && (builtin_has_const(c, pn, nm) || !builtin_class_sees_object_const(c, pn, nm)) &&
+                             !builtin_mixin_has_const(c, pn, nm, id));
   }
   return memo[id];
 }

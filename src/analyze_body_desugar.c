@@ -835,8 +835,8 @@ static void lower_module_nesting(Compiler *c, int id) {
 }
 /* What the program binds, for lcg_builtin_read: `in` the constants written in a class or module body or by a path,
    "Owner::N" and "N"; `names` what a write anywhere, or a header in a body, names; `mods` the constants of
-   modules. `off`: a const_get of the program's own, or a call that binds or takes constants by name. `mix`: the program
-   may mix a module into Object (2), or into another builtin (1). */
+   modules. `off`: a const_get of the program's own, or a call that binds or takes constants by name. `mix`: a module
+   may be mixed into File, IO or Object where the class table does not show it. */
 typedef struct { SpStrSet in, names, mods; int off, mix; } LcgFacts;
 static void lcg_add_in(LcgFacts *f, const char *owner, const char *nm) {
   char q[256];
@@ -844,21 +844,15 @@ static void lcg_add_in(LcgFacts *f, const char *owner, const char *nm) {
   sp_strset_add_copy(&f->in, nm, 16);
   sp_strset_add_copy(&f->names, nm, 16);
 }
-static int lcg_mix_of(const char *cls) {
-  return !is_builtin_toplevel_const(cls) ? 0 : is_object_root(cls) || sp_streq(cls, "Kernel") ? 2 : 1;
-}
-/* What the include or prepend call `id` may mix its module into: LcgFacts.mix */
+/* May the include or prepend call `id` mix its module into a builtin the class table does not show it in? */
 static int lcg_mixes(const NodeTable *nt, const int *par, int id) {
   int r = nt_ref(nt, id, "receiver");
-  const char *on = r >= 0 ? nt_str(nt, r, "name") : NULL;
-  if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode) return lcg_mix_of(on);
-  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return 2;
+  if (r >= 0 && nt_kind(nt, r) != NK_ConstantReadNode && nt_kind(nt, r) != NK_SelfNode) return 1;
   for (int p = par[id]; p >= 0; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode) return 2;
-    if (nt_is_class_or_mod_kind(k)) return lcg_mix_of(class_def_bare_name(nt, p));
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode) return 1;
   }
-  return 2;
+  return 0;
 }
 static void lcg_facts(const NodeTable *nt, const int *par, int n0, LcgFacts *f) {
   static const char *const binds[] = { "const_set", "remove_const", "private_constant", NULL };
@@ -876,7 +870,7 @@ static void lcg_facts(const NodeTable *nt, const int *par, int n0, LcgFacts *f) 
     }
     if (k == NK_SymbolNode || k == NK_StringNode) {
       const char *t = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
-      if (sp_streq(t, "include") || sp_streq(t, "prepend")) f->mix |= 2;
+      if (sp_streq(t, "include") || sp_streq(t, "prepend")) f->mix = 1;
       continue;
     }
     int header = nt_is_class_or_mod_kind(k), cp = header ? nt_ref(nt, id, "constant_path") : -1;
@@ -966,7 +960,7 @@ static int lcg_builtin_read(Compiler *c, const int *par, const LcgFacts *f, int 
   snprintf(q, sizeof q, "%s::%s", pn, lit);
   if (!builtin_has_const(c, pn, lit) && !lcg_listed(q, !self)) return 0;
   int io = sp_streq(pn, "IO") || sp_streq(pn, "File");
-  if ((f->mix & 2 || (io && f->mix)) && !is_builtin_module_name(pn) && sp_strset_has(&f->mods, lit)) return 0;
+  if (io && f->mix && sp_strset_has(&f->mods, lit) && !builtin_io_const_own_name(c, pn, lit)) return 0;
   if (sp_strset_has(&f->in, q) || (cm && sp_strset_has(&f->in, lit))) return 0;
   if (fk != NK_TrueNode && io && !is_builtin_class_name(q) && !is_builtin_module_name(q) &&
       !is_builtin_exception_name(q) && !lcg_listed(q, 1) && !builtin_io_const_own_name(c, pn, lit)) return 0;
