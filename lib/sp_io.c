@@ -787,6 +787,17 @@ static int sp_io_read_locks(sp_File *f) {
   return holds;
 }
 
+static void sp_io_offset_moved(FILE *fp);
+/* A partial read that drained the pend bytes of the stream into r, under its lock: where CRuby's buffer is empty
+   (sp_io_direct_begin) and the file holds more, the rest of the n comes from the descriptor. Answers the bytes in r. */
+static ssize_t sp_io_read_on(sp_File *f, FILE *fp, size_t pend, char *r, ssize_t got, size_t n) {
+  if (f->ahead != pend + 1 || (size_t)got != pend || pend >= n || sp_io_pending(f)) return got;
+  ssize_t more;
+  do { more = read(fileno(fp), r + got, n - (size_t)got); } while (more < 0 && errno == EINTR);
+  sp_io_offset_moved(fp);
+  return more > 0 ? got + more : got;
+}
+
 #define SP_IO_TIMED_OUT "Blocking operation timed out!"
 #define SP_SOCK_TIMED_OUT "Timed out waiting for IO to become readable!"
 static void sp_io_wait_deadline_as(sp_File *f, short events, double deadline, const char *timed_out) {
@@ -7363,6 +7374,7 @@ static const char *sp_File_readpartial_held(sp_File *f, sp_int n) {SP_GC_ROOT(f)
     got = 0;
     for (int c; (size_t)got < want && (c = getc_unlocked(fp)) != EOF; ) r[got++] = (char)c;
     if ((size_t)got < want) fe = sp_io_read_errno(f);
+    else if (locks) got = sp_io_read_on(f, fp, (size_t)pend, r, got, (size_t)n);
     funlockfile(fp);
   }
   else if (locks) {
@@ -7516,6 +7528,7 @@ static const char *sp_File_readpartial_into_held(sp_File *f, sp_int n, sp_String
     got = 0;
     for (int c; (size_t)got < want && (c = getc_unlocked(fp)) != EOF; ) tmp[got++] = (char)c;
     if ((size_t)got < want) fe = sp_io_read_errno(f);
+    else if (locks) got = sp_io_read_on(f, fp, (size_t)pend, tmp, got, (size_t)n);
     funlockfile(fp);
   }
   else if (locks) {
@@ -7658,12 +7671,28 @@ static const char *sp_sock_read_nb_held(sp_File *f, sp_int len, sp_bool exc, sp_
     sp_raise_cls("IOError", "stream closed in another thread");
   }
   long pend = (long)sp_io_pending(f);
+  int locks = !f->own_buf && !f->is_sock && sp_io_read_locks(f);
   n = 0;
-  if (pend > 0) {   /* serve what stdio already holds, as CRuby does */
+  if (locks) {   /* (a regular file: the read does not wait, and no other thread's comes in between) */
+    flockfile(fp);
+    pend = (long)sp_io_pending(f);
+    size_t want = (size_t)len < (size_t)pend ? (size_t)len : (size_t)pend;
+    if (pend > 0) n = sp_io_read_on(f, fp, (size_t)pend, buf, (ssize_t)sp_io_take(f, buf, want), (size_t)len);
+    if (n == 0) {
+      do { n = read(fileno(fp), buf, (size_t)len); } while (n < 0 && errno == EINTR);
+      int e = errno;
+      sp_io_offset_moved(fp);
+      errno = e;
+    }
+    int e = errno;
+    funlockfile(fp);
+    errno = e;
+  }
+  else if (pend > 0) {   /* serve what stdio already holds, as CRuby does */
     size_t want = (size_t)len < (size_t)pend ? (size_t)len : (size_t)pend;
     n = (ssize_t)sp_io_take(f, buf, want);
   }
-  if (n == 0) {   /* nothing held, or another reader took it first */
+  if (n == 0 && !locks) {   /* nothing held, or another reader took it first */
     int fd = fileno(fp);
     int did_nb = 0;
 #if defined(MSG_DONTWAIT) && !defined(_WIN32)

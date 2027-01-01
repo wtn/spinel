@@ -1,0 +1,23 @@
+"readpartial"
+[[20000, "def", "i"], [70000, "jkl", "q"], [13997, "rst", "z"]]
+104000
+EOFError
+"sysread"
+[[20000, "def", "i"], [70000, "jkl", "q"], [13997, "rst", "z"]]
+104000
+EOFError
+"read_nonblock"
+[[20000, "def", "i"], [70000, "jkl", "q"], [13997, "rst", "z"]]
+104000
+EOFError
+"buffer"
+[[20000, "def", "i"], [70000, "jkl", "q"], [13997, "rst", "z"]]
+104000
+EOFError
+"hijk"
+9007
+"l"
+0
+"klm"
+20000
+true
