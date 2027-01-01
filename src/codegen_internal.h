@@ -2893,6 +2893,9 @@ void emit_args_before_raising(Compiler *c, const int *argv, int argc, const int 
 /* A yield's values ahead of the block's `$~` frame: where one matches or reads the registers, those that do
    something or read them run first, and so does each ahead of one that does something */
 void emit_args_before_match_regs(Compiler *c, const int *argv, int argc, Buf *b);
+/* A yield's values ahead of the block's parameters, where one past the first runs the block itself
+   (`yield(1, yield(2))`), whose run sets the parameters; 1 when they are written to b */
+int emit_args_before_block_runs(Compiler *c, const int *argv, int argc, Buf *b);
 /* emit_args_before, where a lone Range literal argument runs its ends
    into temps and stays a literal over them, for the arms that read a
    literal's ends: a `&.` call's value arm. Elsewhere, and beside other

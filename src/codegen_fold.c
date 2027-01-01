@@ -10791,6 +10791,29 @@ void emit_args_before_match_regs(Compiler *c, const int *argv, int argc, Buf *b)
   free(vals); free(ds);
 }
 
+/* May a value run the block its method was given: by a yield or a call of `&blk`, or in a method it hands the block
+   to (`f(&blk)`, `f(&)`, a super)? */
+static int value_may_run_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = id < 0 ? NK_NONE : nt_kind(nt, id);
+  if (k == NK_NONE || k == NK_DefNode) return 0;
+  if (k == NK_YieldNode || k == NK_BlockArgumentNode || k == NK_SuperNode || k == NK_ForwardingSuperNode ||
+      (k == NK_CallNode && is_yield_or_blk_param_call(c, id))) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (value_may_run_block(c, _ch)) return 1; }
+  return 0;
+}
+/* See codegen_internal.h. */
+int emit_args_before_block_runs(Compiler *c, const int *argv, int argc, Buf *b) {
+  int nv = 0, runs = 0; char *ds = NULL;
+  int *vals = source_values(c->nt, argv, argc, &nv, &ds);
+  for (int i = 1; i < nv && !runs; i++) runs = value_may_run_block(c, vals[i]);
+  Buf *sv_pre = g_pre; g_pre = b;
+  for (int i = 0; runs && i < nv; i++) emit_arg_first(c, vals[i], 1, b);
+  g_pre = sv_pre;
+  free(vals); free(ds);
+  return runs;
+}
+
 /* See codegen_internal.h. */
 void emit_args_before_range_ends(Compiler *c, const int *argv, int argc, Buf *b) {
   int sv = g_arg_range_ends;

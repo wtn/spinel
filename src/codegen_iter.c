@@ -3426,9 +3426,14 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
     emit_args_before_match_regs(c, yargs, yc, g_pre);
     buf_puts(b, frame);
   }
+  /* (what the binding hoists reads the values taken, and stands behind them) */
+  Buf binds = {0}, *out = b, *sv_pre = g_pre;
+  int taken = emit_args_before_block_runs(c, yargs, yc, b);
+  if (taken) { g_pre = b; b = &binds; }
   const char *sv_step = g_cg.loop.step_param; int sv_stept = g_cg.loop.step_tmp;
   emit_block_bind_block_param(c, site, blk, yargs, yc, as_expr, indent, &bi, b);
   emit_block_binds(c, blk, yargs, yc, b, indent, as_expr, &bi);
+  if (taken) { b = out; g_pre = sv_pre; buf_puts(b, binds.p ? binds.p : ""); free(binds.p); }
   if (frame && !frame_first) buf_puts(b, frame);
 
   int hcv_amark = hcv_alias_mark(), hcv_idx[4], hcv_nidx = 0;
