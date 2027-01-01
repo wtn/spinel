@@ -19105,6 +19105,18 @@ static int demr_attach_self_recv(Compiler *c, NodeTable *nt, int id) {
   return 1;
 }
 
+/* `o.map(&:m)`, or `o.map(&s)` of a Symbol, where the each of the program hands the block several values: the block is
+   made ahead of the walk that packs them, here or by desugar_symbol_var_block_arg (-1: in a later round) */
+static int enum_sym_arg_block(Compiler *c, int id, int blk) {
+  const NodeTable *nt = c->nt;
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) return sym_proc_block_name(nt, blk) ? open_sym_block_at(c, id) : 0;
+  int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  NodeKind k = ex >= 0 ? nt_kind(nt, ex) : NK_NONE;
+  int any = 0;
+  if (k != NK_SymbolNode && (k != NK_LocalVariableReadNode || infer_type(c, ex) != TY_SYMBOL)) return 0;
+  if (sym_block_open(c, id, &any) < 2 && !(any & SYM_OPEN_SPLAT)) return 0;
+  return k == NK_SymbolNode ? open_sym_block_at(c, id) : -1;
+}
 static int demr_desugar_implicit_self(Compiler *c, NodeTable *nt, int id,
                                       const char *nm, const char *qn, DemrPass *ctx) {
   /* `count` with no receiver inside another method of the same class: the
@@ -19142,6 +19154,8 @@ static int demr_desugar_implicit_self(Compiler *c, NodeTable *nt, int id,
   if (demr_call_argc(nt, id) > 0 && enum_each_args_name(qn) &&
       call_target(c, id, ocid, "__enum_to_a_args", CT_METHODS, NULL) >= 0)
     return demr_attach_self_recv(c, nt, id);
+  int made = enum_sym_arg_block(c, id, nt_ref(nt, id, "block"));
+  if (made) return made > 0;
   if (!c->classes[ocid].is_struct && enum_stream_rename(c, id, ocid)) return 1;
   /* (the walk of builtins/enumerable.rb takes self for its receiver) */
   if (enum_stream_builtin_walk(c, id, ocid)) return demr_attach_self_recv(c, nt, id);
@@ -19535,6 +19549,8 @@ static int demr_desugar_object_recv(Compiler *c, NodeTable *nt, int id, const ch
     nt_node_set_int(nt, ew, "made_to_a", 1);
     return 1;
   }
+  int made = enum_sym_arg_block(c, id, blk);
+  if (made) return made > 0;
   if (enum_stream_rename(c, id, cid)) return 1;
   if (enum_stream_builtin_walk(c, id, cid)) return 0;
   if (blk >= 0 && (is_each_window(nm) || ewi_mm))
