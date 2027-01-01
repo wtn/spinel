@@ -22220,7 +22220,7 @@ int cplan_class_hooked(Compiler *c, int k) {
     if (call_target(c, -1, k, hooks[i], CT_METHODS | CT_SHARED, NULL) < 0 && (i || !cplan_capture_uses_default_missing(c, k))) return 0;
   return 1;
 }
-static int ct_capture_hooked(Compiler *c, int k, const char *sym) {
+static int ct_capture_hooked(Compiler *c, int k, const char *sym, int exact) {
   /* (the hooks first: few classes have them, and what answers the name is a walk of the class's chain) */
   if (k < 0 || !sym || !cplan_class_hooked(c, k) || capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
       ct_accessor_class(c, k, sym) >= 0)
@@ -22231,9 +22231,11 @@ static int ct_capture_hooked(Compiler *c, int k, const char *sym) {
   int mi = comp_method_in_chain(c, k, sym, NULL), nd = 0;
   mtab_leave(c);
   if (mi >= 0 && !c->scopes[mi].mixin_guarded && c->scopes[mi].entry == ENTRY_NONE) return 0;
-  /* a class under k that has one: the receiver may be of it */
+  /* a class under k that has one: the receiver may be of it; behind an
+     instance_of? test of k, of an object's singleton class alone */
   const int *ds = comp_descendants(c, k, &nd);
   for (int i = 0; i < nd; i++) {
+    if (exact && !c->classes[ds[i]].is_singleton_of) continue;
     mtab_enter(c);
     int d = ds[i], dm = comp_method_in_chain(c, d, sym, NULL);
     mtab_leave(c);
@@ -22264,14 +22266,14 @@ static int ct_object_hook_def(Compiler *c, int id, int k, const char *name) {
   return s->class_id == k || ct_def_sure(c, ct_met_version(c, id, s->class_id, name, 0, &none));
 }
 /* See call_plan.h. */
-int cplan_capture_misses(Compiler *c, int id, int k, const char *sym) {
+int cplan_capture_misses(Compiler *c, int id, int k, const char *sym, int exact) {
   static const char *const hooks[] = { METHOD_MISSING_NAME, RESPOND_TO_MISSING_NAME };
   if (ct_versioned_string_reader(c, k, 0, sym) && conditional_guard_method(c, k, sym) >= 0) {
     ElabVersion versions[VER_MAX_ARMS];
     int n = elab_history_versions(c, k, 0, sym, versions, VER_MAX_ARMS), undef = 0;
     for (int i = 0; i < n; i++) undef |= versions[i].v->kind == LR_UNDEF;
     if (!undef) return 0;
-  } else if (!ct_capture_hooked(c, k, sym)) return 0;
+  } else if (!ct_capture_hooked(c, k, sym, exact)) return 0;
   /* method_missing a def surely live where the capture runs, or none in the program that k may reach, and respond_to_missing? one the capture's test asks
      there (ct_rtm_asked_live), or either a def on the object (`def o.m`, not an extend's copy), which answers once a
      def on the object has run, as its other methods do (a singleton's stand-in class with neither hook its own has no

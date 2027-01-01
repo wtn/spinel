@@ -29989,16 +29989,7 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
    local? A write that names none (a factory's result) may hold any captured
    method. */
 static int method_recv_all_named(Compiler *c, int recv, int nmn) {
-  const NodeTable *nt = c->nt;
-  if (nmn == 0) return 0;
-  if (method_recv_node(c, recv) >= 0) return 1;
-  const char *vn = nt_str(nt, recv, "name");
-  Scope *sc = comp_scope_of(c, recv);
-  for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
-    const char *wn = nt_str(nt, w, "name");
-    if (comp_scope_of(c, w) == sc && wn && sp_streq(wn, vn)) nmn--;
-  }
-  return nmn == 0 && !local_takes_unwritten_value(c, sc, vn);
+  return nmn > 0 && method_recv_known(c, recv);
 }
 
 static int method_recv_all_named(Compiler *c, int recv, int nmn);

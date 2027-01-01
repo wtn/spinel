@@ -4313,18 +4313,24 @@ static int mm_capture_wrapper(Compiler *c, int id, int k, const char *sym, int s
   return ws;
 }
 
-/* A capture on a value known only at run time of a name a class of the program answers through method_missing (a
-   delegator beside the object it hands calls to): an instance of the class takes the class's wrapper, anything else
-   the capture as written, `recv.instance_of?(K) ? recv.method(:m) [the wrapper] : recv.method(:m)`. The receiver is
-   read again, so one without a side effect only. The class whose wrapper it is, -1 where id stays as it is.
-   hooked: the nh classes that may be one (missing_hooked_classes). */
-static int missing_poly_method_class(Compiler *c, int id, int recv, const char *sym, const int *hooked, int nh) {
+/* A capture on a value known only at run time of a name classes of the program answer through method_missing
+   (a delegator beside the object it hands calls to): an instance of such a class takes the class's wrapper,
+   anything else the capture as written, `recv.instance_of?(K) ? recv.method(:m) [K's wrapper] : ... :
+   recv.method(:m)`. The receiver is read again, so one without a side effect only. The classes whose wrappers
+   they are, into ks (nh long), of class top and those under it where the receiver is one of them (top >= 0); 0
+   where id stays as it is. hooked: the nh classes that may be one (missing_hooked_classes). */
+static int missing_poly_method_classes(Compiler *c, int id, int recv, const char *sym, int top, const int *hooked,
+                                       int nh, int *ks) {
   const NodeTable *nt = c->nt;
+  int n = 0;
   if (recv < 0 || nt_int(nt, id, "mm_poly", 0) || nt_ref(nt, id, "block") >= 0 || subtree_has_side_effect(c, recv))
-    return -1;
-  for (int i = 0; i < nh; i++)
-    if (!cls_fact_excludes(c, recv, hooked[i]) && cplan_capture_misses(c, id, hooked[i], sym)) return hooked[i];
-  return -1;
+    return 0;
+  for (int i = 0; i < nh; i++) {
+    int k = hooked[i];
+    if (top >= 0 ? k != top && !is_descendant(c, k, top) : cls_fact_excludes(c, recv, k)) continue;
+    if (cplan_capture_misses(c, id, k, sym, 1)) ks[n++] = k;
+  }
+  return n;
 }
 /* The classes of the program whose instances answer a name they have no method of (cplan_class_hooked), into *out (the
    caller frees it), their count. Read once for all the captures: each asked every class. */
@@ -4340,36 +4346,49 @@ static int missing_hooked_classes(Compiler *c, int **out) {
   }
   return n;
 }
-/* The rewrite, for the class k missing_poly_method_class gave */
-static void missing_poly_method_obj(Compiler *c, int id, int recv, int k, const char *sym, int sc) {
+/* The rewrite, for the classes missing_poly_method_classes gave */
+static void missing_poly_method_obj(Compiler *c, int id, int recv, const int *ks, int nk, const char *sym, int sc) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int ws = mm_capture_wrapper(c, id, k, sym, sc);
+  int *ws = sp_xmalloc(sizeof *ws * (size_t)nk);
+  for (int i = 0; i < nk; i++) ws[i] = mm_capture_wrapper(c, id, ks[i], sym, sc);
   int base = nt->count;
-  int cap = nt_clone_subtree(nt, id), orig = nt_clone_subtree(nt, id);
-  nt_node_set_int(nt, cap, "mm_target", ws + 1);
-  nt_node_set_int(nt, cap, "mm_poly", 1);
-  /* (the capture of the name as written, not of the builtin's wrapper a pass before put in its place) */
-  { int ca = nt_new_node(nt, "ArgumentsNode"), cs = nt_new_node(nt, "SymbolNode");
+  int *caps = sp_xmalloc(sizeof *caps * (size_t)nk), orig = nt_clone_subtree(nt, id);
+  for (int i = 0; i < nk; i++) {
+    int cap = caps[i] = nt_clone_subtree(nt, id);
+    nt_node_set_int(nt, cap, "mm_target", ws[i] + 1);
+    nt_node_set_int(nt, cap, "mm_poly", 1);
+    /* (the capture of the name as written, not of the builtin's wrapper a pass before put in its place) */
+    int ca = nt_new_node(nt, "ArgumentsNode"), cs = nt_new_node(nt, "SymbolNode");
     nt_node_set_str(nt, cs, "value", sym);
     comp_sym_intern(c, sym);
     nt_node_set_arr(nt, ca, "arguments", &cs, 1);
-    nt_node_set_ref(nt, cap, "arguments", ca); }
+    nt_node_set_ref(nt, cap, "arguments", ca);
+  }
   nt_node_set_int(nt, orig, "mm_poly", 1);
-  int qa = nt_new_node(nt, "ArgumentsNode");
-  int qv = te_class_test(nt, c->classes[k].name);
-  comp_node_set_class(c, qv, k);
-  nt_node_set_arr(nt, qa, "arguments", &qv, 1);
-  int ask = te_call(nt, nt_clone_subtree(nt, recv), "instance_of?", qa, -1);
-  int el = nt_new_node(nt, "ElseNode");
-  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, orig));
-  int ifn = nt_new_node(nt, "IfNode");
-  nt_node_set_ref(nt, ifn, "predicate", ask);
-  nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, cap));
-  nt_node_set_ref(nt, ifn, "subsequent", el);
+  int rest = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, rest, "statements", te_stmts1(nt, orig));
+  for (int i = nk - 1; i >= 0; i--) {
+    int qa = nt_new_node(nt, "ArgumentsNode");
+    int qv = te_class_test(nt, c->classes[ks[i]].name);
+    comp_node_set_class(c, qv, ks[i]);
+    nt_node_set_arr(nt, qa, "arguments", &qv, 1);
+    int ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, ifn, "predicate", te_call(nt, nt_clone_subtree(nt, recv), "instance_of?", qa, -1));
+    nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, caps[i]));
+    nt_node_set_ref(nt, ifn, "subsequent", rest);
+    if (i == 0) rest = ifn;
+    else {
+      rest = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, rest, "statements", te_stmts1(nt, ifn));
+    }
+  }
   sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
-  nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
+  nt_node_set_int(nt, id, "mm_arms", 1);   /* (append_written_nodes) */
+  nt_node_set_ref(nt, id, "body", te_stmts1(nt, rest));
   comp_stamp_scope_from(c, base, id);
   comp_grow_node_arrays(c);
+  free(caps);
+  free(ws);
 }
 
 /* Every capture is asked about before the first is rewritten: the question reads the load record, which each rewrite
@@ -4378,7 +4397,7 @@ int desugar_missing_method_obj(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count, nhits = 0;
   int *calls, ncalls = an_calls_named_if(c, is_bound_method_maker, n0, &calls);
-  struct { int id, recv, k, sc, poly; char *sym; } *hits = sp_xmalloc(sizeof *hits * (size_t)(ncalls + 1));
+  struct { int id, recv, k, sc, nk, *ks; char *sym; } *hits = sp_xmalloc(sizeof *hits * (size_t)(ncalls + 1));
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || !is_bound_method_maker(nt_str(nt, id, "name")) ||
@@ -4400,11 +4419,19 @@ int desugar_missing_method_obj(Compiler *c) {
     const int *av = call_args(nt, id, &an);
     const char *captured = an == 1 ? nt_str(nt, av[0], "bam_sym") : NULL;   /* (a Method wrapper's symbol names the builtin) */
     /* (a boxed receiver's: the builtin's wrapper, or the class's of the program that answers through method_missing) */
-    int pk = rt == TY_POLY ? missing_poly_method_class(c, id, recv, captured ? captured : sym, hooked, nh) : -1;
-    if (pk >= 0) {
-      hits[nhits].id = id; hits[nhits].recv = recv; hits[nhits].k = pk; hits[nhits].sc = sc; hits[nhits].poly = 1;
-      hits[nhits++].sym = sp_xstrdup(captured ? captured : sym);
-      continue;
+    /* (an object whose class does not miss the name for all of its
+       subclasses: the classes that do, each behind its test) */
+    int top = !captured && ty_is_object(rt) ? ty_object_class(rt) : -1;
+    if (top >= 0 && (is_builtin_reopen(c->classes[top].name) || cplan_capture_misses(c, id, top, sym, 0))) top = -1;
+    if ((rt == TY_POLY || top >= 0) && nh) {
+      int *ks = sp_xmalloc(sizeof *ks * (size_t)nh);
+      int nk = missing_poly_method_classes(c, id, recv, captured ? captured : sym, top, hooked, nh, ks);
+      if (nk) {
+        hits[nhits].id = id; hits[nhits].recv = recv; hits[nhits].sc = sc; hits[nhits].ks = ks; hits[nhits].nk = nk;
+        hits[nhits++].sym = sp_xstrdup(captured ? captured : sym);
+        continue;
+      }
+      free(ks);
     }
     if (captured) {
       sym = captured;
@@ -4414,12 +4441,15 @@ int desugar_missing_method_obj(Compiler *c) {
       int cls = ty_object_class(rt);
       if (cls >= 0 && !is_builtin_reopen(c->classes[cls].name)) k = cls;
     }
-    if (k < 0 || !cplan_capture_misses(c, id, k, sym)) continue;
-    hits[nhits].id = id; hits[nhits].recv = recv; hits[nhits].k = k; hits[nhits].sc = sc; hits[nhits].poly = 0;
+    if (k < 0 || !cplan_capture_misses(c, id, k, sym, 0)) continue;
+    hits[nhits].id = id; hits[nhits].recv = recv; hits[nhits].k = k; hits[nhits].sc = sc; hits[nhits].nk = 0;
     hits[nhits++].sym = sp_xstrdup(sym);
   }
   for (int q = 0; q < nhits; q++) {
-    if (hits[q].poly) missing_poly_method_obj(c, hits[q].id, hits[q].recv, hits[q].k, hits[q].sym, hits[q].sc);
+    if (hits[q].nk) {
+      missing_poly_method_obj(c, hits[q].id, hits[q].recv, hits[q].ks, hits[q].nk, hits[q].sym, hits[q].sc);
+      free(hits[q].ks);
+    }
     else nt_node_set_int(nt, hits[q].id, "mm_target", mm_capture_wrapper(c, hits[q].id, hits[q].k, hits[q].sym, hits[q].sc) + 1);
     free(hits[q].sym);
     changed = 1;

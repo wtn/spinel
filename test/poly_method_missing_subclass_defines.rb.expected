@@ -1,0 +1,9 @@
+Base: base 1 greet_me -1
+Own: own 1 greet_me -1
+Plain: base 1 greet_me -1
+Leaf: own 1 greet_me -1
+Base: base 1 greet_me -1
+Own: own 1 greet_me -1
+Plain: base 1 greet_me -1
+Leaf: own 1 greet_me -1
+Other: other 1 greet_me -1
