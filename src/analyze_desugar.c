@@ -54770,7 +54770,8 @@ int sym_block_values(Compiler *c, int id) {
 /* The most values the body under `node` passes its method's block, by a
    `yield` or a call of the `&b` named `bpn`, 0 for none. A splat's count is
    not known, and is left out. *open gets SYM_OPEN_BARE where one passes no
-   value, SYM_OPEN_SPLAT where one passes a splat.
+   value, SYM_OPEN_SPLAT where one passes a splat (and, in method_block_most,
+   SYM_OPEN_HANDED where b is handed on).
    `*hand` gets each call or super b is handed on to. */
 static int block_values_most(const NodeTable *nt, int node, const char *bpn, BvHanded *hand, int *open) {
   if (node < 0 || node >= nt->count) return 0;
@@ -54812,6 +54813,7 @@ static int method_block_most(Compiler *c, int mi, int depth, int *open) {
   Scope *ms = &c->scopes[mi];
   BvHanded hand = {0};
   int most = block_values_most(c->nt, nt_ref(c->nt, ms->def_node, "body"), ms->blk_param, &hand, open);
+  if (hand.n) *open |= SYM_OPEN_HANDED;
   for (int i = 0; i < hand.n; i++) {
     int hm = nt_is_super_kind(nt_kind(c->nt, hand.ids[i])) ? cplan_super_target(c, hand.ids[i], ms, NULL)
                                                            : backprop_call_target(c, hand.ids[i]);
@@ -54836,6 +54838,34 @@ int sym_block_override_counts(Compiler *c, int id, int *lo, int *hi) {
   return 1;
 }
 
+/* Does a splat, or a call with no value, leave the block for a builtin's mn as it is: one refused with an argument, or
+   not found on the boxed receiver that a block of any count has? */
+static int sym_block_stays(const char *mn) {
+  static const char *const names[] = { "extend", "define_singleton_method", "set_trace_func", "tally", "lazy", "to_proc",
+    "map!", "collect!", "sort_by!", "rfind", "find", "detect", "max_by", "min_by", "minmax", "chunk", "each", "each_entry",
+    "each_with_index", "reverse_each", "to_a", "entries", "to_ary", "deconstruct", "to_h", "compare_by_identity", "curry",
+    "scrub", "step", "to_enum", "enum_for", "const_get", "constants", "class_variables", NULL };
+  return mn && str_in(mn, names);
+}
+/* The Symbol of `&:m`, or of a block made from one, NULL for another block. */
+static const char *sym_block_name(const NodeTable *nt, int blk) {
+  if (blk < 0) return NULL;
+  if (nt_kind(nt, blk) == NK_BlockNode) return sym_proc_block_name(nt, blk);
+  int ex = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  return ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode ? nt_str(nt, ex, "value") : NULL;
+}
+/* The program's `each` whose values the Enumerable method call `id` makes on class k hands its block as they come
+   (map, count), -1 for none, and for take_while, whose lowering takes no rest parameter. */
+static int sym_block_each(Compiler *c, int id, int k) {
+  const char *nm = nt_str(c->nt, id, "name");
+  int argc = 0;
+  nt_call_args(c->nt, id, &argc);
+  if (k < 0 || argc || !nm || is_each_name(nm) || sp_streq(nm, "take_while") || !enum_pair_spread_iter(nm) ||
+      sym_block_stays(sym_block_name(c->nt, nt_ref(c->nt, id, "block"))) || !comp_enum_reaches(c, k) ||
+      !comp_enum_answers_first(c, id, k, nm)) return -1;
+  return call_target(c, id, k, "each", CT_METHODS, NULL);
+}
+
 /* The most values a method of the program that call `id` reaches passes its
    block, where no fixed count of block parameters serves it
    (sym_block_values); -1 where one does, or the call reaches none. *open
@@ -54845,14 +54875,35 @@ int sym_block_open(Compiler *c, int id, int *open) {
   const char *nm = nt_str(nt, id, "name");
   int n = user_block_values(c, id), recv = nt_ref(nt, id, "receiver"), most = -1;
   if (n >= 2) return -1;
-  if (n == 0)
-    return method_block_most(c, nt_kind(nt, id) == NK_SuperNode ? cplan_super_target(c, id, comp_scope_of(c, id), NULL)
+  if (n == 0) {
+    most = method_block_most(c, nt_kind(nt, id) == NK_SuperNode ? cplan_super_target(c, id, comp_scope_of(c, id), NULL)
                                                                 : backprop_call_target(c, id), 0, open);
+    *open &= ~SYM_OPEN_HANDED;
+    return most;
+  }
+  if (nt_kind(nt, id) == NK_CallNode) {
+    /* (an Enumerable method of a class with its own each: its helper, which yields as that each does, or the each) */
+    TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+    Scope *in = recv < 0 ? comp_scope_of(c, id) : NULL;
+    int helper = nm && strncmp(nm, "__enum_", 7) == 0, stays = helper && sym_block_stays(sym_block_name(nt, nt_ref(nt, id, "block")));
+    int mi = stays ? -1 : helper ? backprop_call_target(c, id)
+           : sym_block_each(c, id, ty_is_object(rt) ? ty_object_class(rt) : in && !in->is_cmethod ? in->class_id : -1);
+    if (mi >= 0) {
+      /* (the walk of an each that hands its block on packs the values) */
+      int got = 0, m = method_block_most(c, mi, 0, &got);
+      if (got & SYM_OPEN_HANDED) return -1;
+      *open |= got;
+      return m >= 2 || got ? m : -1;
+    }
+  }
   if (recv < 0 || !nm || is_reduce_alias(nm) || infer_type(c, recv) != TY_POLY) return -1;
   for (int k = 0; k < c->nclasses; k++) {
-    int mi = call_target(c, id, k, nm, CT_METHODS, NULL);
+    int mi = call_target(c, id, k, nm, CT_METHODS, NULL), got = 0, own = mi >= 0;
+    if (!own) mi = sym_block_each(c, id, k);
     if (mi < 0 || (!c->scopes[mi].yields && !c->scopes[mi].blk_param)) continue;
-    int m = method_block_most(c, mi, 0, open);
+    int m = method_block_most(c, mi, 0, &got);
+    if (!own && (got & SYM_OPEN_HANDED)) continue;
+    *open |= got & ~SYM_OPEN_HANDED;
     if (m > most) most = m;
   }
   return most;
@@ -54931,15 +54982,6 @@ int sym_block_arms(Compiler *c, int id, const char *name, int by, int lo, int hi
   return 1;
 }
 
-/* Does a splat, or a call with no value, leave the block for a builtin's mn as it is: one refused with an argument, or
-   not found on the boxed receiver that a block of any count has? */
-static int sym_block_stays(const char *mn) {
-  static const char *const names[] = { "extend", "define_singleton_method", "set_trace_func", "tally", "lazy", "to_proc",
-    "map!", "collect!", "sort_by!", "rfind", "find", "detect", "max_by", "min_by", "minmax", "chunk", "each", "each_entry",
-    "each_with_index", "reverse_each", "to_a", "entries", "to_ary", "deconstruct", "to_h", "compare_by_identity", "curry",
-    "scrub", "step", "to_enum", "enum_for", "const_get", "constants", "class_variables", NULL };
-  return str_in(mn, names);
-}
 /* The most values, the receiver among them, that the defs of operator mn take, `most` at the most */
 static int sym_defs_most(const NodeTable *nt, const char *mn, int most) {
   int takes = -1;
@@ -54956,43 +54998,43 @@ static int sym_defs_most(const NodeTable *nt, const char *mn, int most) {
 /* `m(&:+)`, or `m(&:gcd)` spelled a block, of such a method. An operator has
    no block yet; a name's one-parameter block is kept unless a call in the
    method's body passes it none, or two values or more. */
+int open_sym_block_at(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int sup = nt_kind(nt, id) == NK_SuperNode, blk = nt_ref(nt, id, "block");
+  if (blk < 0) return 0;
+  int lit = nt_kind(nt, blk) == NK_BlockArgumentNode;
+  const char *mn = sym_block_name(nt, blk);
+  if (!mn || !*mn) return 0;
+  /* (desugar_enum_pair_lone_param serves a settled count, a super's and an operator's three or more aside) */
+  int n = sup || lit ? user_block_values(c, id) : 0;
+  int open = 0, most = n >= (sup ? 2 : 3) ? n : sym_block_open(c, id, &open);
+  if (sym_block_stays(mn)) open = 0;
+  if (most < (lit ? 0 : 2) && !(open && most >= 0)) return 0;
+  int lo = 1, hi = most > 0 ? most : 1, splat = open & SYM_OPEN_SPLAT, a, z;
+  const char *le, *he;
+  if (splat && !lit) {
+    hi = 8;
+    /* (a method of Object's raises for a count it does not take; Integer's to_s and inspect take a base) */
+    if (most < 2 && !is_to_s_name(mn) && !is_inspect_name(mn) && builtin_object_method_known(mn) && !an_user_defines_method(c, mn) &&
+        builtin_class_arity_spec("Object", mn, &a, &z, &le, &he) && z < 8) { lo = a + 1; hi = z + 1; }
+  }
+  if (lit) {
+    int set = sp_streq(mn, "[]="), un = sp_streq(mn, "!");
+    lo = un ? 1 : set ? 3 : 2;
+    hi = un ? 1 : set ? 4 : sp_streq(mn, "[]") ? 3 : 2;
+    /* (the program's own may take as many as are yielded) */
+    if (!un && an_user_defines_method(c, mn)) {
+      int takes = splat ? sym_defs_most(nt, mn, 8) : 0;
+      if (most > hi) hi = most;
+      if (takes > hi) hi = takes;
+    }
+  }
+  return sym_block_arms(c, id, mn, -1, lo, hi);
+}
 int desugar_open_sym_block(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   for (int sup = 0; sup < 2; sup++)
-  NT_FOREACH_KIND(nt, sup ? NK_SuperNode : NK_CallNode, id) {
-    int blk = nt_ref(nt, id, "block");
-    if (blk < 0) continue;
-    int lit = nt_kind(nt, blk) == NK_BlockArgumentNode, ex = lit ? nt_ref(nt, blk, "expression") : -1;
-    const char *mn = !lit ? (nt_kind(nt, blk) == NK_BlockNode ? sym_proc_block_name(nt, blk) : NULL)
-                   : ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode ? nt_str(nt, ex, "value") : NULL;
-    if (!mn || !*mn) continue;
-    /* (desugar_enum_pair_lone_param serves a settled count, a super's and an operator's three or more aside) */
-    int n = sup || lit ? user_block_values(c, id) : 0;
-    int open = 0, most = n >= (sup ? 2 : 3) ? n : sym_block_open(c, id, &open);
-    if (sym_block_stays(mn)) open = 0;
-    if (most < (lit ? 0 : 2) && !(open && most >= 0)) continue;
-    int lo = 1, hi = most > 0 ? most : 1, splat = open & SYM_OPEN_SPLAT, a, z;
-    const char *le, *he;
-    if (splat && !lit) {
-      hi = 8;
-      /* (a method of Object's raises for a count it does not take; Integer's to_s and inspect take a base) */
-      if (most < 2 && !is_to_s_name(mn) && !is_inspect_name(mn) && builtin_object_method_known(mn) && !an_user_defines_method(c, mn) &&
-          builtin_class_arity_spec("Object", mn, &a, &z, &le, &he) && z < 8) { lo = a + 1; hi = z + 1; }
-    }
-    if (lit) {
-      int set = sp_streq(mn, "[]="), un = sp_streq(mn, "!");
-      lo = un ? 1 : set ? 3 : 2;
-      hi = un ? 1 : set ? 4 : sp_streq(mn, "[]") ? 3 : 2;
-      /* (the program's own may take as many as are yielded) */
-      if (!un && an_user_defines_method(c, mn)) {
-        int takes = splat ? sym_defs_most(nt, mn, 8) : 0;
-        if (most > hi) hi = most;
-        if (takes > hi) hi = takes;
-      }
-    }
-    changed |= sym_block_arms(c, id, mn, -1, lo, hi);
-  }
+    NT_FOREACH_KIND(c->nt, sup ? NK_SuperNode : NK_CallNode, id) changed |= open_sym_block_at(c, id);
   return changed;
 }
 
