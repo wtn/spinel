@@ -1,3 +1,7 @@
-== test/promote_rational_bignum.rb [default] rc=1
-spinel: test/promote_rational_bignum.rb:21: unsupported arithmetic: node N (CallNode `*`) recv=CallNode/ty14 argc=1 arg0ty4
+== test/promote_declared_hash_arguments.rb [default] rc=1
+spinel: test/promote_declared_hash_arguments.rb:15: a typed Hash is passed to `value`'s parameter `h`, which the method stores keys or values of other types into: the caller's hash cannot hold them, and a converted copy would not see the stores. Build the argument where the call can follow it (a hash literal or `Hash.new`, through locals and method values), so it is widened with the parameter.
+spinel: test/promote_declared_hash_arguments.rb:36: a typed Hash is passed to `direct`'s parameter `h`, which the method stores keys or values of other types into: the caller's hash cannot hold them, and a converted copy would not see the stores. Build the argument where the call can follow it (a hash literal or `Hash.new`, through locals and method values), so it is widened with the parameter.
+spinel: 2 refusals, nothing written
+== test/promote_declared_hash_boundary.rb [default] rc=1
+spinel: test/promote_declared_hash_boundary.rb:29: a typed Hash is passed to `wide_value`'s parameter `h`, which the method stores keys or values of other types into: the caller's hash cannot hold them, and a converted copy would not see the stores. Build the argument where the call can follow it (a hash literal or `Hash.new`, through locals and method values), so it is widened with the parameter.
 spinel: 1 refusal, nothing written
