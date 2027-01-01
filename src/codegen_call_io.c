@@ -2981,7 +2981,7 @@ int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
 
 /* IO's own methods, its class-side rows' emitters (bop_class_find) */
 
-/* IO.for_fd(fd [, mode] [, autoclose: bool]). IO.new takes the same
+/* IO.for_fd(fd [, mode] [, mode:, autoclose:, external_encoding:]). IO.new takes the same
    descriptor form -- it is how CRuby spells "wrap this fd", and the way
    to reach a File::Stat from one. */
 int emit_op_io_for_fd(Compiler *c, const BopCtx *x, Buf *b) {
@@ -2990,25 +2990,24 @@ int emit_op_io_for_fd(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   int kwh = nt_argv_kwh(nt, argv, argc);
   int ac = kwh >= 0 ? kwh_lookup(nt, kwh, "autoclose") : -1;
+  int mode = kwh >= 0 ? struct_kwarg_value(c, kwh, "mode") : -1, rt = -1, enc = kwh >= 0 ? kwh_ext_encoding(nt, kwh, &rt) : 0;
+  if (mode < 0 && argc >= 2 && argv[1] != kwh) mode = argv[1];
+  if (rt >= 0) buf_puts(b, "sp_File_with_enc_val(");
+  else if (enc) buf_puts(b, "sp_File_with_enc(");
   buf_puts(b, "sp_io_for_fd(");
   emit_int_expr(c, argv[0], b);
   buf_puts(b, ", ");
-  /* the positional mode rides through whatever its inferred type: a
-     STRING as-is, a widened (poly) one unboxed -- the TY_STRING-only
-     guard dropped a mode variable that widened in a larger program
-     (PR #4209's observation). argv[1] may also BE the keyword hash. */
-  if (argc >= 2 && argv[1] != kwh && repr_as_ty(c, argv[1]) == TY_STRING)
-    emit_expr(c, argv[1], b);
-  else if (argc >= 2 && argv[1] != kwh && repr_of(c, argv[1]).kind == RK_BOXED) {
-    buf_puts(b, "sp_poly_to_s("); emit_expr(c, argv[1], b); buf_puts(b, ")");
-  }
   /* no mode: the runtime derives it from the fd's own access mode
      (a fixed "r" made fdopen fail on a write-only fd, #4208) */
-  else buf_puts(b, "\"\"");
+  if (mode < 0) buf_puts(b, "\"\"");
+  else if (repr_as_ty(c, mode) == TY_STRING) emit_expr(c, mode, b);
+  else { buf_puts(b, "sp_io_fd_mode_arg("); emit_boxed(c, mode, b); buf_puts(b, ")"); }
   buf_puts(b, ", ");
   if (ac >= 0) { buf_puts(b, "("); emit_expr(c, ac, b); buf_puts(b, ")"); }
   else buf_puts(b, "1");
   buf_puts(b, ")");
+  if (rt >= 0) { buf_puts(b, ", "); emit_boxed(c, rt, b); buf_puts(b, ")"); }
+  else if (enc) buf_printf(b, ", %d)", enc);
   return 1;
 }
 

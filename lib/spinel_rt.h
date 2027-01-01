@@ -12794,6 +12794,7 @@ sp_bool sp_file_writable_real(const char *path);
 sp_bool sp_file_executable_real(const char *path);
 const char *sp_file_realdirpath(const char *path);
 sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
+const char *sp_io_fd_mode_arg(sp_RbVal mode);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
 /* Addrinfo.tcp / .udp / .ip: a host name resolved (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype);

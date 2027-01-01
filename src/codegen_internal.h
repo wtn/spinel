@@ -2621,6 +2621,7 @@ const char *forwarded_real_proc(int blk0, int blk);
 int emit_block_arg_proc(Compiler *c, int fe, Buf *b);
 void emit_obj_dispatch_key(Compiler *c, int cid, const char *selfptr, Buf *b);
 int struct_kwarg_value(Compiler *c, int kwh, const char *name);
+int kwh_ext_encoding(const NodeTable *nt, int kwh, int *rt);
 /* Value-equality family: operands in the same nonzero family compare by value;
    different nonzero families are never == (Ruby does no cross-type coercion,
    except int/float which share family 1). 0 = not a simple comparable type. */

@@ -849,6 +849,16 @@ static void emit_file_open_block(Compiler *c, int id, const NodeTable *nt, const
   else buf_puts(b, "0; })");
 }
 
+/* The external encoding in an open's keyword hash: a literal one (KWH_ENC_*), or in *rt the node read at run time */
+int kwh_ext_encoding(const NodeTable *nt, int kwh, int *rt) {
+  int ev = kwh_lookup(nt, kwh, "external_encoding");
+  if (ev < 0 && kwh_lookup(nt, kwh, "internal_encoding") < 0) ev = kwh_lookup(nt, kwh, "encoding");
+  int lit = kwh_enc_value(nt, ev);
+  NodeKind k = ev >= 0 ? nt_kind(nt, ev) : NK_ProgramNode;
+  *rt = !lit && (repr_var_read_kind(k) || k == NK_StringNode) ? ev : -1;
+  return lit;
+}
+
 static void emit_file_open_new_arm(Compiler *c, int id, const NodeTable *nt, const char *name,
                                    int argc, const int *argv, Buf *b) {
   int block = nt_ref(nt, id, "block");
@@ -856,11 +866,7 @@ static void emit_file_open_new_arm(Compiler *c, int id, const NodeTable *nt, con
   FileOpenSite fo = { .flags = -1, .path = argv[0], .enc_lit = KWH_ENC_NONE, .enc_rt = -1 };
   int kw_mode = -1;
   if (argc >= 2 && kwh >= 0) {
-    int ev = kwh_lookup(nt, kwh, "external_encoding");
-    if (ev < 0 && kwh_lookup(nt, kwh, "internal_encoding") < 0) ev = kwh_lookup(nt, kwh, "encoding");
-    fo.enc_lit = kwh_enc_value(nt, ev);
-    NodeKind evk = ev >= 0 ? nt_kind(nt, ev) : NK_ProgramNode;
-    if (!fo.enc_lit && (repr_var_read_kind(evk) || evk == NK_StringNode)) fo.enc_rt = ev;
+    fo.enc_lit = kwh_ext_encoding(nt, kwh, &fo.enc_rt);
     kw_mode = struct_kwarg_value(c, kwh, "mode");
     fo.flags = struct_kwarg_value(c, kwh, "flags");
   }

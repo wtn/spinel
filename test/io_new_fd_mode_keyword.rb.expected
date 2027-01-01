@@ -1,0 +1,18 @@
+Errno::EINVAL: Invalid argument
+Errno::EINVAL: Invalid argument
+Errno::EINVAL: Invalid argument
+Errno::EINVAL: Invalid argument
+Errno::EINVAL: Invalid argument
+ArgumentError: invalid access mode z
+Errno::EINVAL: Invalid argument
+Errno::EINVAL: Invalid argument
+Errno::EINVAL: Invalid argument
+true
+true
+true
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+"text\n"
