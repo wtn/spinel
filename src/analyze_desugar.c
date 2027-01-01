@@ -90083,9 +90083,44 @@ static int bce_definition_in_place(const NodeTable *nt, int st) {
   }
   return 1;
 }
+/* `Enumerator.prepend(M)` (include, and a send of either) as `class Enumerator; prepend M; end`, else -1: these two
+   classes take a module's methods on a boxed value and for `method` from a class body alone. */
+static int bce_mixin_body(NodeTable *nt, int st) {
+  int sg = 0, an = 0;
+  const char *leaf = builtin_explicit_mixin_name(nt, st, &sg), *nm = nt_str(nt, st, "name");
+  if (!leaf || sg || !(sp_streq(leaf, "Enumerator") || sp_streq(leaf, "Random"))) return -1;
+  /* (a module with a hook is missed there too) */
+  static const char *const hooks[] = { "included", "prepended", "append_features", "prepend_features", NULL };
+  for (int i = 0; hooks[i]; i++) if (ct_method_defined(nt, hooks[i])) return -1;
+  const int *av = nt_call_args(nt, st, &an);
+  int first = is_send_family(nm) ? 1 : 0;
+  for (int i = first; i < an; i++) {
+    /* (a name of the class's own, Random::Formatter, is another module in its body) */
+    const char *mn = nt_kind(nt, av[i]) == NK_ConstantReadNode ? nt_str(nt, av[i], "name") : "";
+    char path[256];
+    snprintf(path, sizeof path, "%s::%s", leaf, mn ? mn : "");
+    if (!mn || (*mn && is_builtin_class_name(path)) || sp_streq(path, "Random::Formatter")) return -1;
+  }
+  int args = nt_ref(nt, st, "arguments"), recv = nt_ref(nt, st, "receiver"), body = nt_new_node(nt, "StatementsNode");
+  if (body < 0) return -1;
+  if (first) {
+    char word[16];
+    snprintf(word, sizeof word, "%s", nt_str(nt, av[0], "value"));
+    int *rest = sp_xmalloc(sizeof(int) * (size_t)an);
+    for (int i = 1; i < an; i++) rest[i - 1] = av[i];
+    nt_node_set_arr(nt, args, "arguments", rest, an - 1);
+    free(rest);
+    nt_node_set_str(nt, st, "name", word);
+  }
+  nt_node_set_ref(nt, st, "receiver", -1);
+  nt_node_set_arr(nt, body, "body", &st, 1);
+  return bce_reopening(nt, st, recv, 0, body);
+}
 /* top-level statement st as a reopening, else st */
 static int bce_rewrite_stmt(NodeTable *nt, int st) {
   if (nt_kind(nt, st) != NK_CallNode || nt_safe_nav(nt, st)) return st;
+  int mixed = bce_mixin_body(nt, st);
+  if (mixed >= 0) return mixed;
   const char *nm = nt_str(nt, st, "name");
   int recv = nt_ref(nt, st, "receiver"), is_mod = 0, an = 0, blk = nt_ref(nt, st, "block");
   const int *av = nt_call_args(nt, st, &an);

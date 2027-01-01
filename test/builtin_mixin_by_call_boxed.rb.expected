@@ -1,0 +1,27 @@
+[:plus, [:size, 2], [3]]
+[:plus, [:size, 2], [3]]
+[:size, 2]
+[:size, 2]
+1
+:next
+:next
+:peek
+[:label, Enumerator, 1, [], 2, nil]
+[:label, Enumerator, 5, [6], 7, 8]
+[:label, Random, 1, [], 2, nil]
+[:plus, [:size, 2], [4]]
+[:size, 2]
+UnboundMethod
+[:size, 2]
+[:plus, [:size, 2], [5]]
+true
+[:rand, []]
+[:rand, [3]]
+5
+[[:size, 2], [:size, 2]]
+[true, false, true]
+[Peeked, Plus, Enumerator]
+true
+[:size, 2]
+:next
+undefined method 'label' for an instance of String
