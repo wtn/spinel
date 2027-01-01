@@ -4372,6 +4372,16 @@ const char *sp_File_readline_sep(sp_File *f, const char *sep, sp_int limit, sp_b
   if (!r) sp_raise_cls("EOFError", "end of file reached");
   return r;
 }
+/* Give the n bytes at s, the last ones read from f, back to its reads. C
+   promises room for one; a file seeks back over those its stream refuses. */
+static void sp_io_unread(sp_File *f, const char *s, size_t n) {
+  for (; n > 0; n--)
+    if (!sp_io_ungetc(f, (unsigned char)s[n - 1])) {
+      (void)!fseeko(sp_io_enter(f), -(off_t)n, SEEK_CUR);
+      sp_io_leave(f);
+      return;
+    }
+}
 const char *sp_File_getc(sp_File *f) {SP_GC_ROOT(f);
   sp_io_check_readable(f);
   if (!sp_io_wait_readable(f)) return NULL;
@@ -4382,7 +4392,7 @@ const char *sp_File_getc(sp_File *f) {SP_GC_ROOT(f);
      lead took the next bytes with it, and on a socket waited for bytes the
      peer had not sent (#7312). */
   int bin = sp_File_reads_binary(f);
-  int extra = bin ? 0 : ((ch & 0xE0) == 0xC0) ? 1 : ((ch & 0xF0) == 0xE0) ? 2 : ((ch & 0xF8) == 0xF0) ? 3 : 0;
+  int extra = bin || ch < 0xC2 || ch > 0xF4 ? 0 : ch < 0xE0 ? 1 : ch < 0xF0 ? 2 : 3;
   char *r = sp_str_alloc((size_t)(1 + extra));
   SP_GC_ROOT_STR(r);   /* the next bytes' read can park (own_buf) */
   size_t n = 0;
@@ -4390,6 +4400,14 @@ const char *sp_File_getc(sp_File *f) {SP_GC_ROOT(f);
   for (int i = 0; i < extra; i++) {
     int c2 = sp_io_getc(f);
     if (c2 == EOF) break;
+    /* bytes that begin no character: the first alone, the others read again */
+    if ((c2 & 0xC0) != 0x80 || (i == 0 && ((ch == 0xE0 && c2 < 0xA0) || (ch == 0xED && c2 >= 0xA0) ||
+                                           (ch == 0xF0 && c2 < 0x90) || (ch == 0xF4 && c2 >= 0x90)))) {
+      r[n] = (char)c2;
+      sp_io_unread(f, r + 1, n);
+      n = 1;
+      break;
+    }
     r[n++] = (char)c2;
   }
   r[n] = 0;
@@ -4411,7 +4429,7 @@ sp_oint sp_File_getbyte(sp_File *f) {
 sp_RbVal sp_File_ungetc(sp_File *f, sp_RbVal v) {
   sp_io_check_readable(f);
   const char *bytes = sp_rbval_string_bytes(v);
-  if (bytes && bytes[0]) {
+  if (bytes) {
     size_t n = sp_str_byte_len(bytes);
     for (size_t i = n; i > 0; i--) sp_io_ungetc(f, (unsigned char)bytes[i - 1]);
   }
