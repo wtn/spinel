@@ -20148,6 +20148,13 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
         continue;
       }
       if (!executable) {
+        const char *lw = nt_str(nt, stmts[k], "load_why");
+        static int warned = -1;   /* (a body is emitted more than once) */
+        if (lw && warned != stmts[k]) {
+          const char *file = nt_file_path(nt, (int)nt_int(nt, stmts[k], "node_file", 0));
+          fprintf(stderr, "warning: %s:%lld: the load does nothing: %s\n", file ? file : "-", nt_int(nt, stmts[k], "node_line", 0), lw);
+          warned = stmts[k];
+        }
         /* In `private def m`, the def runs before the visibility word.
            Retire any runtime edits just as for a standalone def. */
         if (cn && visibility_of_name(cn) && dedit_on(c)) {

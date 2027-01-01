@@ -624,12 +624,13 @@ static void sp_lower_rows_note(const pm_node_t *node, int id);   /* SPINEL_LOWER
 static int sp_load_call(const pm_call_node_t *n);
 /* Each `load` of the program: a load that runs at most once, of a file no
    other call loads, is a LoadNode as a require is; `why` says why not. */
-typedef struct { const pm_node_t *call; const char *why; char *path, **roots; int nroots, f, edge, deferred, at; char *name, *found; } SpLoadOnce;   /* at: the sites of its file ahead of it; name: the path, and found: the file it gave */
+typedef struct { const pm_node_t *call; const char *why; char *path, **roots; int nroots, f, edge, deferred, at, body; char *name, *found; } SpLoadOnce;   /* at: the sites of its file ahead of it; body: it stands in a class or module body; name: the path, and found: the file it gave */
 /* path: a file found, not in the graph yet; roots: the load path at the call, which the file starts with.
    A directory the program puts on $LOAD_PATH: NULL for one the compiler does not know, "" for one that is not there. f and at are the file and the
    statement that puts it there, f -1 for a write the compiler does not follow (under a condition, in a method). */
 typedef struct { char *dir, *home; const uint8_t *at, *call, *arg; int f, first; } SpLoadDir;   /* home: a directory under `~`; call, arg: where the write's call ends and the argument starts; first: added at the front */
-static struct { SpLoadOnce *v; int n, cap, own, au; SpLoadDir *d; int nd, dcap; } g_lo;
+static struct { SpLoadOnce *v; int n, cap, own, own_class, own_dir, dir_word, dir_name, au; SpLoadDir *d; int nd, dcap; } g_lo;
+static int g_lo_no_body;   /* the graph is built with no file that a class or module body loads (sp_load_body_spoils) */
 #define SP_ROOT_UNKNOWN "\1"   /* the place of such a directory in sp_feature_roots: no file is found there */
 static const char sp_load_dir_why[] = "the program changes $LOAD_PATH where the compiler does not follow it: after the load, "
   "under a condition, in a method, in another file, or by a directory that is relative or computed when the program runs";
@@ -7634,11 +7635,106 @@ static int sp_load_shared_class(const pm_node_t *n) {
   pm_constant_id_t id = sp_req_const_name(n);
   return id && (sp_pm_name_is(g_parser, id, "Object") || sp_pm_name_is(g_parser, id, "Kernel") || sp_pm_name_is(g_parser, id, "BasicObject"));
 }
+/* Is `def`, in the class body at w's depth `at`, a method of a class object: the class's own, one of a module or class in
+   its body, or an instance method of Class or Module? */
+static int sp_load_class_own(const SpSiteWalk *w, int at, const pm_def_node_t *def) {
+  pm_constant_id_t id = sp_req_const_name(((const pm_class_node_t *)w->stack[at])->constant_path);
+  int own = def->receiver || !id || sp_pm_name_is(g_parser, id, "Class") || sp_pm_name_is(g_parser, id, "Module");
+  for (int i = at + 1; i < w->depth && !own; i++) {
+    int t = PM_NODE_TYPE(w->stack[i]);
+    own = t == PM_SINGLETON_CLASS_NODE || t == PM_CLASS_NODE || t == PM_MODULE_NODE;
+  }
+  return own;
+}
+/* The constant that the write or target `n` gives a value, 0 for another node */
+static pm_constant_id_t sp_load_const_written(const pm_node_t *n) {
+  switch (PM_NODE_TYPE(n)) {
+    case PM_CONSTANT_WRITE_NODE: return ((const pm_constant_write_node_t *)n)->name;
+    case PM_CONSTANT_OPERATOR_WRITE_NODE: return ((const pm_constant_operator_write_node_t *)n)->name;
+    case PM_CONSTANT_OR_WRITE_NODE: return ((const pm_constant_or_write_node_t *)n)->name;
+    case PM_CONSTANT_AND_WRITE_NODE: return ((const pm_constant_and_write_node_t *)n)->name;
+    case PM_CONSTANT_TARGET_NODE: return ((const pm_constant_target_node_t *)n)->name;
+    case PM_CONSTANT_PATH_WRITE_NODE: return ((const pm_constant_path_write_node_t *)n)->target->name;
+    case PM_CONSTANT_PATH_OPERATOR_WRITE_NODE: return ((const pm_constant_path_operator_write_node_t *)n)->target->name;
+    case PM_CONSTANT_PATH_OR_WRITE_NODE: return ((const pm_constant_path_or_write_node_t *)n)->target->name;
+    case PM_CONSTANT_PATH_AND_WRITE_NODE: return ((const pm_constant_path_and_write_node_t *)n)->target->name;
+    case PM_CONSTANT_PATH_TARGET_NODE: return ((const pm_constant_path_target_node_t *)n)->name;
+    default: return 0;
+  }
+}
+enum { SP_LOAD_DEFS = 1, SP_LOAD_SETS = 2, SP_LOAD_FIRST = 4 };
+/* The calls that give, or take away, a method (DEFS) or a constant (SETS) named by an argument, the first alone (FIRST) */
+static const struct { const char *name; int does; } sp_load_namers[] = {
+  { "define_method", SP_LOAD_DEFS | SP_LOAD_FIRST }, { "define_singleton_method", SP_LOAD_DEFS | SP_LOAD_FIRST },
+  { "alias_method", SP_LOAD_DEFS | SP_LOAD_FIRST }, { "undef_method", SP_LOAD_DEFS }, { "remove_method", SP_LOAD_DEFS },
+  { "attr", SP_LOAD_DEFS }, { "attr_reader", SP_LOAD_DEFS }, { "attr_accessor", SP_LOAD_DEFS },
+  { "delegate", SP_LOAD_DEFS }, { "instance_delegate", SP_LOAD_DEFS }, { "single_delegate", SP_LOAD_DEFS },
+  { "def_delegator", SP_LOAD_DEFS }, { "def_instance_delegator", SP_LOAD_DEFS }, { "def_single_delegator", SP_LOAD_DEFS },
+  { "def_delegators", SP_LOAD_DEFS }, { "def_instance_delegators", SP_LOAD_DEFS }, { "def_single_delegators", SP_LOAD_DEFS },
+  { "ffi_func", SP_LOAD_DEFS }, { "attach_function", SP_LOAD_DEFS },
+  { "new", SP_LOAD_DEFS }, { "define", SP_LOAD_DEFS },   /* (Struct's and Data's) */
+  { "const_set", SP_LOAD_SETS | SP_LOAD_FIRST }, { "remove_const", SP_LOAD_SETS | SP_LOAD_FIRST }, { "autoload", SP_LOAD_SETS | SP_LOAD_FIRST },
+  { "send", SP_LOAD_DEFS | SP_LOAD_SETS | SP_LOAD_FIRST }, { "__send__", SP_LOAD_DEFS | SP_LOAD_SETS | SP_LOAD_FIRST },
+  { "public_send", SP_LOAD_DEFS | SP_LOAD_SETS | SP_LOAD_FIRST },
+};
+/* Note whether `node` may name a method `__dir__` or a constant `File` for such a call: an argument that spells it does.
+   The word elsewhere (dir_word) does only in a program where a name is computed, or the call itself is named by a
+   Symbol or String (dir_name). */
+static void sp_load_name_note(const pm_node_t *node) {
+  g_lo.dir_word |= (sp_load_word(node, "__dir__") ? SP_LOAD_DEFS : 0) | (sp_load_word(node, "File") ? SP_LOAD_SETS : 0);
+  const pm_call_node_t *c = PM_NODE_TYPE(node) == PM_CALL_NODE ? (const pm_call_node_t *)node : NULL;
+  if (PM_NODE_TYPE(node) == PM_ALIAS_METHOD_NODE) g_lo.own_dir |= sp_load_word(((const pm_alias_method_node_t *)node)->new_name, "__dir__");
+  if (PM_NODE_TYPE(node) == PM_UNDEF_NODE) {
+    const pm_node_list_t *l = &((const pm_undef_node_t *)node)->names;
+    for (size_t i = 0; i < l->size; i++) g_lo.own_dir |= sp_load_word(l->nodes[i], "__dir__");
+  }
+  for (size_t k = 0; k < sizeof sp_load_namers / sizeof *sp_load_namers; k++) {
+    int does = sp_load_namers[k].does, kinds = does & (SP_LOAD_DEFS | SP_LOAD_SETS);
+    if (sp_load_word(node, sp_load_namers[k].name)) g_lo.dir_name |= kinds;
+    if (!c || !c->arguments || !sp_pm_name_is(g_parser, c->name, sp_load_namers[k].name)) continue;
+    const pm_node_list_t *l = &c->arguments->arguments;
+    for (size_t i = 0; i < l->size && !(i && does & SP_LOAD_FIRST); i++) {
+      const pm_node_t *a = l->nodes[i];
+      int lit = PM_NODE_TYPE(a) == PM_SYMBOL_NODE || PM_NODE_TYPE(a) == PM_STRING_NODE;
+      if (kinds & SP_LOAD_DEFS) g_lo.own_dir |= sp_load_word(a, "__dir__");
+      if (kinds & SP_LOAD_SETS) g_lo.own_dir |= sp_load_word(a, "File");
+      if (!lit) g_lo.dir_name |= kinds;
+    }
+  }
+}
+/* Does `node` define a `__dir__`, or a `File` other than the top level's, which the path of a load in a class body may be made by? */
+static int sp_load_own_dir(const SpSiteWalk *w, const pm_node_t *node) {
+  int t = PM_NODE_TYPE(node);
+  if (t == PM_DEF_NODE) return sp_pm_name_is(g_parser, ((const pm_def_node_t *)node)->name, "__dir__");
+  pm_constant_id_t set = sp_load_const_written(node);
+  if (set) return sp_pm_name_is(g_parser, set, "File");
+  if (t != PM_CLASS_NODE && t != PM_MODULE_NODE) return 0;
+  const pm_node_t *path = t == PM_CLASS_NODE ? ((const pm_class_node_t *)node)->constant_path : ((const pm_module_node_t *)node)->constant_path;
+  if (PM_NODE_TYPE(path) == PM_CONSTANT_PATH_NODE)
+    return ((const pm_constant_path_node_t *)path)->parent && sp_pm_name_is(g_parser, ((const pm_constant_path_node_t *)path)->name, "File");
+  for (int i = 0; i < w->depth; i++)
+    if (w->stack[i] != node && (PM_NODE_TYPE(w->stack[i]) == PM_CLASS_NODE || PM_NODE_TYPE(w->stack[i]) == PM_MODULE_NODE)) return sp_pm_const_is(g_parser, path, "File");
+  return 0;
+}
+/* Is `n` a `self.load` that runs as a class or module body does? */
+static int sp_load_self_body(const SpSiteWalk *w, const pm_call_node_t *n) {
+  int body = 0;
+  for (int i = 0; i < w->depth; i++) {
+    int t = PM_NODE_TYPE(w->stack[i]);
+    if (t == PM_DEF_NODE || t == PM_BLOCK_NODE || t == PM_LAMBDA_NODE || t == PM_SINGLETON_CLASS_NODE) return 0;
+    body |= t == PM_CLASS_NODE || t == PM_MODULE_NODE;
+  }
+  return body && PM_NODE_TYPE(n->receiver) == PM_SELF_NODE;
+}
 /* Does `node` give the program a `load` of its own that a receiverless call
    may reach: a def other than a class's, or the name written as a Symbol or
-   String (alias, define_method, attr_*, send and the like take it so)? An
+   String (alias, define_method, attr_*, send and the like take it so)? A
+   class's own, which a call in its body may reach, is own_class, and a
+   `__dir__`, or a `File` in a class or module, is own_dir. An
    `autoload` is noted too, called or named so. */
 static void sp_load_own_note(const SpSiteWalk *w, const pm_node_t *node) {
+  g_lo.own_dir |= sp_load_own_dir(w, node);
+  sp_load_name_note(node);
   g_lo.au |= sp_load_word(node, "autoload") || (PM_NODE_TYPE(node) == PM_CALL_NODE && sp_pm_name_is(g_parser, ((const pm_call_node_t *)node)->name, "autoload"));
   if (PM_NODE_TYPE(node) != PM_DEF_NODE) {
     g_lo.own |= sp_load_word(node, "load");
@@ -7646,16 +7742,22 @@ static void sp_load_own_note(const SpSiteWalk *w, const pm_node_t *node) {
   }
   const pm_def_node_t *def = (const pm_def_node_t *)node;
   if (!sp_pm_name_is(g_parser, def->name, "load")) return;
-  if (def->receiver && sp_req_const_name(def->receiver) && !sp_load_shared_class(def->receiver)) return;
+  if (def->receiver && sp_req_const_name(def->receiver) && !sp_load_shared_class(def->receiver)) { g_lo.own_class = 1; return; }
   int inside = 0;   /* (in a class or module body) */
   for (int i = 0; i < w->depth; i++) {
     int t = PM_NODE_TYPE(w->stack[i]);
-    if (t == PM_SINGLETON_CLASS_NODE && inside) return;
-    if (t == PM_CLASS_NODE && !sp_load_shared_class(((const pm_class_node_t *)w->stack[i])->constant_path)) return;
-    if (t == PM_MODULE_NODE && def->receiver) return;
+    if (t == PM_SINGLETON_CLASS_NODE && inside) { g_lo.own_class = 1; return; }
+    if (t == PM_CLASS_NODE && !sp_load_shared_class(((const pm_class_node_t *)w->stack[i])->constant_path)) { g_lo.own_class |= sp_load_class_own(w, i, def); return; }
+    if (t == PM_MODULE_NODE && def->receiver) { g_lo.own_class = 1; return; }
     inside |= t == PM_CLASS_NODE || t == PM_MODULE_NODE;
   }
   g_lo.own = 1;
+}
+static const char sp_load_own_why[] = "a load in a class or module body is not compiled in a program where a class has a method `load` of its own, which the call may reach";
+static const char sp_load_path_why[] = "the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__";
+/* Why is load `o` of a class or module body not compiled in this program? NULL for a load elsewhere. */
+static const char *sp_load_body_why(const SpLoadOnce *o) {
+  return !o->body ? NULL : g_lo.own_class ? sp_load_own_why : g_lo.own_dir || (g_lo.dir_word & g_lo.dir_name) ? sp_load_path_why : NULL;
 }
 /* (the compiler's own libraries are not the program's: what they define and add is not looked at) */
 static int sp_load_of_program(SpLoadGraph *g, int f) {
@@ -7838,10 +7940,11 @@ static bool sp_load_begin_visit(const pm_node_t *n, void *data) {
   return true;
 }
 /* Does load `n`, whose path is `o->name`, surely name another file with the program's own methods than with the builtin
-   ones? Asked of a statement of the entry file that only defs are ahead of: they surely run, and nothing else does. */
+   ones? Asked of a statement of the entry file that only defs are ahead of: they surely run, and nothing else does.
+   (And of a load in such a class or module body.) */
 static int sp_load_own_path(const SpSiteWalk *w, const pm_call_node_t *n, const SpLoadOnce *o, const PevCtx *known) {
   static const char *const hooks[] = { "method_added", "singleton_method_added", "method_missing", "to_s", "to_str", "to_path", "inspect", "freeze", "dirname" };
-  if (w->f || w->top != (const pm_node_t *)n || w->depth < 1 || PM_NODE_TYPE(w->stack[0]) != PM_PROGRAM_NODE || !w->stmt) return 0;
+  if (w->f || (w->top != (const pm_node_t *)n && !o->body) || w->depth < 1 || PM_NODE_TYPE(w->stack[0]) != PM_PROGRAM_NODE || !w->stmt) return 0;
   const pm_node_list_t *l = &((const pm_program_node_t *)w->stack[0])->statements->body;
   SpLoadAhead a = { l, (size_t)w->stmt, 0 };
   for (size_t i = 0; i < a.n; i++) {
@@ -7873,14 +7976,15 @@ static void sp_load_once_note(SpSiteWalk *w, const pm_call_node_t *n) {
   for (int i = 0; i < g_lo.n; i++) if (g_lo.v[i].call == node) return;
   SP_VEC_ENSURE(g_lo.v, g_lo.cap, g_lo.n + 1, 8);
   SpLoadOnce *o = &g_lo.v[g_lo.n++];
-  *o = (SpLoadOnce){ node, NULL, NULL, NULL, 0, w->f, -1, 0, sp_graph_rec(w->g, w->f)->nsite, NULL, NULL };
+  *o = (SpLoadOnce){ node, NULL, NULL, NULL, 0, w->f, -1, 0, sp_graph_rec(w->g, w->f)->nsite, 0, NULL, NULL };
   for (int i = 0; i < w->depth; i++) {
     int t = PM_NODE_TYPE(w->stack[i]), again = 0;
+    o->body |= t == PM_CLASS_NODE || t == PM_MODULE_NODE;
     if (t == PM_BEGIN_NODE && ((const pm_begin_node_t *)w->stack[i])->rescue_clause)
       pm_visit_node((const pm_node_t *)((const pm_begin_node_t *)w->stack[i])->rescue_clause, sp_retry_visit, &again);
     if (again || t == PM_DEF_NODE || t == PM_BLOCK_NODE || t == PM_LAMBDA_NODE || t == PM_WHILE_NODE || t == PM_UNTIL_NODE ||
-        t == PM_FOR_NODE || t == PM_CLASS_NODE || t == PM_MODULE_NODE || t == PM_SINGLETON_CLASS_NODE) {
-      o->why = "only a load that runs at most once is compiled: in top-level code, outside a loop, block, method or class body";
+        t == PM_FOR_NODE || t == PM_SINGLETON_CLASS_NODE) {
+      o->why = "only a load that runs at most once is compiled: in top-level code or a class or module body, outside a loop, block, method or `class << self` body";
       return;
     }
   }
@@ -7914,6 +8018,7 @@ static void sp_load_once_note(SpSiteWalk *w, const pm_call_node_t *n) {
     snprintf(lib, sizeof lib, "%.*s", (int)len - 3, v.s);
     if (sp_lib_lookup(w->g->lib_dir, lib, full, sizeof full, 1)) o->why = "loading a library of the compiler's is not compiled";
   }
+  if (!o->why && o->body && g_lo_no_body) o->why = "the file of such a load would keep another load of the program from being compiled";
   if (o->why) { free(dir); return; }
   o->name = sp_xstrdup(v.s);
   char cwd[1024];
@@ -7927,7 +8032,7 @@ static void sp_load_once_note(SpSiteWalk *w, const pm_call_node_t *n) {
   int own = sp_load_own_path(w, n, o, &ev);
   free(dir);
   if (own || (found && strlen(o->path) >= 1024)) {   /* (sp_load_target's) */
-    o->why = own ? "the program defines a method that makes the path itself, in String, Array, Symbol, Integer or File, or as __dir__"
+    o->why = own ? sp_load_path_why
                  : "a path of 1,024 bytes or more is not compiled";
     free(o->path);
     o->path = NULL;
@@ -7949,8 +8054,9 @@ static int sp_load_once_next(SpLoadGraph *g) {
   for (int i = 0; i < g_lo.n && !g_lo.own; i++) {
     SpLoadOnce *o = &g_lo.v[i];
     if (!o->path) continue;
-    if (sp_load_dir_hides(g, o)) {
-      o->why = sp_load_dir_why;
+    const char *own = sp_load_body_why(o);
+    if (own || sp_load_dir_hides(g, o)) {
+      o->why = own ? own : sp_load_dir_why;
       free(o->path);
       o->path = NULL;
       continue;
@@ -7971,14 +8077,15 @@ static void sp_load_once_reset(void) {
     free(g_lo.v[i].path); free(g_lo.v[i].roots); free(g_lo.v[i].name); free(g_lo.v[i].found);
   }
   for (int i = 0; i < g_lo.nd; i++) { free(g_lo.d[i].dir); free(g_lo.d[i].home); }
-  g_lo.n = g_lo.own = g_lo.au = g_lo.nd = 0;
+  g_lo.n = g_lo.own = g_lo.own_class = g_lo.own_dir = g_lo.dir_word = g_lo.dir_name = g_lo.au = g_lo.nd = 0;
 }
 /* Once every file is read: a `load` of a file another call loads or
    requires would run it again, and stays a call. */
-static void sp_load_once_settle(SpLoadGraph *g) {
+static void sp_load_once_ask(SpLoadGraph *g, int body) {
   for (int i = 0; i < g_lo.n; i++) {
     SpLoadOnce *o = &g_lo.v[i];
-    if (o->why || g_lo.own) continue;
+    if (o->why || g_lo.own || o->body != body) continue;
+    if ((o->why = sp_load_body_why(o))) continue;
     if (sp_load_dir_hides(g, o)) o->why = sp_load_dir_why;
     else if (g_lo.au) o->why = "a load in a program that calls autoload is not compiled: the file may be what reaches the constant first";
     else if (!sp_load_file_once(g, o->f)) o->why = "the file of the call may run again: only the entry file's, or one's that a single statement of the top level requires, is compiled";
@@ -7990,7 +8097,16 @@ static void sp_load_once_settle(SpLoadGraph *g) {
       for (int k = 0; k < x->ncand; k++) hit |= x->cand[k] == to;
       if (hit) o->why = "the file may be loaded or required by another call too, and a file that runs again is not compiled";
     }
-    if (o->why) continue;
+  }
+}
+static void sp_load_once_settle(SpLoadGraph *g) {
+  sp_load_once_ask(g, 1);
+  /* (a load of a class body that stays a call does nothing, and keeps no other from its file) */
+  for (int i = 0; i < g_lo.n; i++) if (g_lo.v[i].body && g_lo.v[i].why && g_lo.v[i].edge >= 0) g->edge[g_lo.v[i].edge].to = -1;
+  sp_load_once_ask(g, 0);
+  for (int i = 0; i < g_lo.n; i++) {
+    SpLoadOnce *o = &g_lo.v[i];
+    if (o->why || g_lo.own) continue;
     SpGraphFile *r = sp_graph_rec(g, o->f);
     SP_VEC_ENSURE(r->site, r->sitecap, r->nsite + 1, 8);
     int at = o->at;   /* (the sites are in the order of the walk, as the program runs them) */
@@ -7999,6 +8115,16 @@ static void sp_load_once_settle(SpLoadGraph *g) {
     r->site[at] = (SpGraphSite){ o->edge, o->call, 0, o->deferred, 0 };
     r->nsite++;
   }
+}
+/* Is a load outside class and module bodies refused in a graph that has a file such a body loads, which may be what
+   changes the load path, calls autoload, defines `load` or has that load? */
+static int sp_load_body_spoils(void) {
+  int has = 0, bad = g_lo.own;
+  for (int i = 0; i < g_lo.n; i++) {
+    has |= g_lo.v[i].body && g_lo.v[i].found;
+    bad |= !g_lo.v[i].body && g_lo.v[i].why;
+  }
+  return has && bad;
 }
 
 static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
@@ -8010,7 +8136,7 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
   }
   if (!w->builtin && PM_NODE_TYPE(node) == PM_CALL_NODE) {
     const pm_call_node_t *n = (const pm_call_node_t *)node;
-    if (!n->receiver && n->arguments && sp_pm_name_is(g_parser, n->name, "load")) sp_load_once_note(w, n);
+    if (n->arguments && sp_pm_name_is(g_parser, n->name, "load") && (!n->receiver || sp_load_self_body(w, n))) sp_load_once_note(w, n);
   }
   if (!w->builtin) sp_au_note(w->f, w->stack, w->depth, node);
   if (!w->builtin && (PM_NODE_TYPE(node) == PM_MODULE_NODE || PM_NODE_TYPE(node) == PM_CLASS_NODE)) {
@@ -10944,6 +11070,15 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   sp_names_free(&facts);
   if (ok) sp_autoload_settle(&g);
   if (ok) sp_load_once_settle(&g);
+  if (ok && !g_lo_no_body && sp_load_body_spoils()) {
+    sp_roots_set(&g, NULL, 0);
+    sp_load_graph_free(&g);
+    nt_free(out_nt);
+    g_lo_no_body = 1;
+    NodeTable *nt = sp_parse_graph(source_file, argv0);
+    g_lo_no_body = 0;
+    return nt;
+  }
   if (ok) sp_load_order_build(&g);
   /* inline RBS resolves a type name against every declaration of the
      program, as RBS does, whichever file declares it: each file's classes
