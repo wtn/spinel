@@ -1,0 +1,51 @@
+<< 65: [97, 98, 65] US-ASCII
+concat 65: [97, 98, 65] US-ASCII
+<< 127: [97, 98, 127] US-ASCII
+concat 127: [97, 98, 127] US-ASCII
+<< 128: [97, 98, 128] ASCII-8BIT
+concat 128: [97, 98, 128] ASCII-8BIT
+<< 233: [97, 98, 233] ASCII-8BIT
+concat 233: [97, 98, 233] ASCII-8BIT
+<< 255: [97, 98, 255] ASCII-8BIT
+concat 255: [97, 98, 255] ASCII-8BIT
+<< 256: RangeError: 256 out of char range
+concat 256: RangeError: 256 out of char range
+<< 12354: RangeError: 12354 out of char range
+concat 12354: RangeError: 12354 out of char range
+<< 55296: RangeError: 55296 out of char range
+concat 55296: RangeError: 55296 out of char range
+<< 1114112: RangeError: 1114112 out of char range
+concat 1114112: RangeError: 1114112 out of char range
+<< -1: RangeError: -1 out of char range
+concat -1: RangeError: -1 out of char range
+empty: [233] ASCII-8BIT
+chain: [97, 98, 233, 99, 234] ASCII-8BIT
+each: [97, 98, 233, 99, 65] ASCII-8BIT
+then text: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+true
+3
+same bytes: [97, 98, 233] ASCII-8BIT
+256 out of char range
+"ab"
+#<Encoding:US-ASCII>
+frozen << 233: FrozenError: can't modify frozen String: "ab"
+frozen concat 233: FrozenError: can't modify frozen String: "ab"
+frozen concat two 233: FrozenError: can't modify frozen String: "ab"
+frozen << 256: FrozenError: can't modify frozen String: "ab"
+frozen concat 256: FrozenError: can't modify frozen String: "ab"
+frozen concat two 256: FrozenError: can't modify frozen String: "ab"
+frozen << -1: FrozenError: can't modify frozen String: "ab"
+frozen concat -1: FrozenError: can't modify frozen String: "ab"
+frozen concat two -1: FrozenError: can't modify frozen String: "ab"
+two: [97, 98, 233, 234, 99] ASCII-8BIT
+late: RangeError: 256 out of char range
+after text: [97, 98, 195, 169, 195, 169] UTF-8
+before text: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+splat: [97, 98, 233, 99] ASCII-8BIT
+splat after text: [97, 98, 195, 169, 195, 169] UTF-8
+boxed US-ASCII: [97, 98, 195, 169, 195, 169] UTF-8
+boxed integer US-ASCII: [97, 98, 195, 169, 195, 169] UTF-8
+boxed BINARY: [97, 98, 195, 169, 195, 169] UTF-8
+boxed integer BINARY: [97, 98, 195, 169, 195, 169] UTF-8
+boxed UTF-8: [97, 98, 195, 169, 195, 169] UTF-8
+boxed integer UTF-8: [97, 98, 195, 169, 195, 169] UTF-8
