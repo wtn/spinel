@@ -488,6 +488,7 @@ static int dispatch_answers_nil(Compiler *c, int call, int cid, const char *name
   int nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++) {
+    if (c->classes[ds[i]].unreferenced) continue;   /* (no instance: as the call is typed) */
     int kmi = call_target(c, call, ds[i], name, cmeth ? CT_CMETHOD : 0, NULL);
     if (kmi >= 0 && kmi != mi && method_answers_nil(&c->scopes[kmi])) return 1;
   }

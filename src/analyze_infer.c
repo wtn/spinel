@@ -11045,6 +11045,8 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
         int nd = 0; const int *ds = comp_descendants(c, self->class_id, &nd);
         for (int di = 0; di < nd; di++) {
           int k = ds[di];
+          /* (a subclass no reached code names has no instance, as is_descendant says) */
+          if (c->classes[k].unreferenced) continue;
           int dmi = call_target(c, id, k, name, CT_OWN | (self->is_cmethod ? CT_CMETHOD : 0), NULL);
           if (dmi < 0) continue;
           if (!found) an_user_call_record(c, id, dmi, self->is_cmethod ? UC_CMETH : UC_INST, self->class_id);
@@ -14229,7 +14231,16 @@ static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const c
     *out = TY_NIL;
     if (send) return 1;
     const CallPlan p = cplan_user_fresh(c, id);
-    if (p.mi >= 0) *out = an_user_call(c, id, p.mi, p.via, p.owner_ci);
+    if (p.mi >= 0) {
+      *out = an_user_call(c, id, p.mi, p.via, p.owner_ci);
+      /* an override below self's class alone: Kernel's nil is the other
+         answer, and an early pass does not know yet whether the subclass
+         has an instance, so the value is boxed */
+      int k = c->scopes[p.mi].class_id, own = comp_scope_of(c, id) ? comp_scope_of(c, id)->class_id : -1;
+      if (own >= 0 && k != own)
+        for (int up = k; up >= 0; up = c->classes[up].parent)
+          if (up == own) { *out = TY_POLY; break; }
+    }
     return 1;
   }
   /* a warn's messages rendered as one String, for $stderr's own write
