@@ -1,0 +1,13 @@
+"one\n"
+nil
+"two"
+"\n"
+"thr"
+TypeError
+"ee\n"
+"four\nfive"
+"EE\n"
+"FOUR\nFIVE"
+["\n", "SIX\n", "SEVE", "N\n"]
+[]
+EOFError

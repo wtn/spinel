@@ -59685,7 +59685,7 @@ static int kmx_calls_super(const NodeTable *nt, int n) {
    Object's in front of the builtin, and `Kernel.puts` is the builtin still, which a super in that def reaches */
 static int kmx_function(const char *n) {
   static const char *const fns[] = { "puts", "print", "p", "putc", "printf", "format", "sprintf", "Integer", "Float", "String", "Array",
-    "Rational", "Complex", "rand", "srand", "sleep", "warn", "raise", "fail", "loop", "catch", NULL };
+    "Rational", "Complex", "rand", "srand", "sleep", "warn", "raise", "fail", "loop", "catch", "gets", "readline", "readlines", NULL };
   return str_in(n, fns);
 }
 static int mvis_if(NodeTable *nt, int pred, int then_v, int else_v);
@@ -59726,7 +59726,8 @@ static int kmx_runs(const NodeTable *nt, int n) {
    super of a def with parameters it cannot spell again, nor one that hands on a block it does not write or a splat to a
    function whose call on Kernel takes none */
 static int kmx_super_calls(NodeTable *nt, int n, int def, const char *name, int write) {
-  static const char *const spread[] = { "puts", "print", "p", "format", "sprintf", "warn", "Integer", "Float", "raise", "fail", "rand", NULL };
+  static const char *const spread[] = { "puts", "print", "p", "format", "sprintf", "warn", "Integer", "Float", "raise", "fail", "rand",
+    "gets", "readline", "readlines", NULL };
   NodeKind k = nt_kind(nt, n);
   int ch, blk = nt_ref(nt, n, "block");
   if (n != def && (nt_is_scope_owner_kind(k))) return !kmx_calls_super(nt, n);
@@ -59743,7 +59744,8 @@ static int kmx_super_calls(NodeTable *nt, int n, int def, const char *name, int 
       if (blk >= 0) kmx_super_calls(nt, blk, def, name, 1);
       nt_node_reset_keep_loc(nt, n, "CallNode");
       nt_node_set_str(nt, n, "name", name);
-      nt_node_set_ref(nt, n, "receiver", ast_const_read(nt, "Kernel"));
+      /* (Kernel#gets and its kin are ARGF's, whose call takes the separator, limit and chomp:) */
+      nt_node_set_ref(nt, n, "receiver", ast_const_read(nt, is_line_read(name) || sp_streq(name, "readlines") ? "ARGF" : "Kernel"));
       if (args >= 0) nt_node_set_ref(nt, n, "arguments", args);
       if (blk >= 0) nt_node_set_ref(nt, n, "block", blk);
       return 1;
@@ -60488,6 +60490,22 @@ static int oks_spreads(const NodeTable *nt, int n, int def) {
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (oks_spreads(nt, ch, def)) return 1;
   return 0;
 }
+/* Does a super in def d, named dn of gets and its kin, in the body ct of a class of the program's with no superclass but
+   Object, reach Kernel's: the program's other defs of the name are in other classes' bodies, and nothing else names it? */
+static int oks_line_read_alone(NodeTable *nt, int d, int ct, const char *dn) {
+  const char *cn = ct >= 0 && nt_kind(nt, ct) == NK_ClassNode && mo_def_is_toplevel(nt, ct) ? class_def_bare_name(nt, ct) : NULL;
+  if (!cn || !(is_line_read(dn) || sp_streq(dn, "readlines")) || is_builtin_reopen(cn)) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k)
+    if (nt_ref(nt, k, "superclass") >= 0 && sp_streq(class_def_bare_name(nt, k), cn)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, o) {
+    if (o == d || !sp_streq(nt_str(nt, o, "name"), dn)) continue;
+    int ot = fwd_lex_parent(nt, o);
+    if (ot < 0 || nt_kind(nt, ot) != NK_ClassNode || sp_streq(class_def_bare_name(nt, ot), cn) || sp_streq(class_def_bare_name(nt, ot), "Object")) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (sp_streq(nt_str(nt, y, "value"), dn)) return 0;
+  NT_FOREACH_KIND(nt, NK_StringNode, y) if (sp_streq(nt_str(nt, y, "content"), dn)) return 0;
+  return 1;
+}
 int desugar_object_kernel_def_supers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -60496,7 +60514,7 @@ int desugar_object_kernel_def_supers(Compiler *c) {
     if (!dn || !kmx_function(dn) || nt_ref(nt, d, "receiver") >= 0 || nt_int(nt, d, "node_bi", 0) || !kmx_calls_super(nt, d)) continue;
     int ct = fwd_lex_parent(nt, d), top = ct < 0 && def_at_top_level(nt, nt->count, d), between = 0;
     if (!top && (ct < 0 || nt_kind(nt, ct) != NK_ClassNode || !mo_def_is_toplevel(nt, ct) ||
-                 !sp_streq(class_def_bare_name(nt, ct), "Object") || !oks_spreads(nt, d, d))) continue;
+                 !(sp_streq(class_def_bare_name(nt, ct), "Object") || oks_line_read_alone(nt, d, ct, dn)) || !oks_spreads(nt, d, d))) continue;
     NT_FOREACH_KIND(nt, NK_DefNode, o) {
       int ot = o != d && sp_streq(nt_str(nt, o, "name"), dn) ? fwd_lex_parent(nt, o) : -1;
       if (ot >= 0 && nt_kind(nt, ot) != NK_ClassNode) { between = 1; break; }
