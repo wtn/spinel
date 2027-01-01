@@ -1,0 +1,27 @@
+Malformed version number string abc!
+Malformed version number string 1..2
+Malformed version number string -1
+Malformed version number string 1.
+Malformed version number string 1_0
+Malformed version number string 1.0
+2.0
+Malformed version number string x y
+"0"
+"0"
+"1.2"
+"1.0"
+"1.0.rc.pre.1"
+Malformed version number string [1]
+Malformed version number string x
+[0]
+Malformed version number string 1,2
+true
+true
+false
+true
+1
+nil
+nil
+nil
+comparison of Gem::Version with String failed
+true
