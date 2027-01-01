@@ -151,7 +151,7 @@ end
 
 graph = Hash.new { |h, k| h[k] = Set.new }
 Dir[File.join(SPINEL, "lib", "*.{c,h}")].sort.each do |path|
-  each_function(File.read(path)) { |name, body, _| graph[name].merge(calls(body)) }
+  each_function(File.read(path, encoding: "UTF-8")) { |name, body, _| graph[name].merge(calls(body)) }
 end
 
 stops = ->(name) { STOP.keys.any? { |re| name.match?(re) } }
@@ -166,7 +166,7 @@ end
 
 findings = []
 FILES.each do |path|
-  text = File.read(path)
+  text = File.read(path, encoding: "UTF-8")
   each_function(text) do |name, body, line0|
     next if ALLOW.key?(name) || name.start_with?("FX_UNLOCKED")
     depth = 0   # of FX_UNLOCKED( ... ) or FX_UNLOCKED_ROOT( ... ) around the current position

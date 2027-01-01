@@ -24,6 +24,7 @@
 
 require "tmpdir"
 require_relative "../tools/run_limited"
+require_relative "utf8_locale"
 
 fluxpinel, dir, libs = ARGV
 abort "usage: ruby test/irb.rb FLUXPINEL DIR LIBS" unless libs
