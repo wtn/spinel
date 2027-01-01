@@ -1,0 +1,21 @@
+nil <: private method '<' called for nil [1]
+nil < nil: private method '<' called for nil [nil]
+box <: private method '<' called for an instance of Box [1]
+int <: true
+nil under: :less
+nil send: :less
+argument
+box +: private method '+' called for an instance of Box [3]
+box &: private method '&' called for an instance of Box [1]
+box <<: private method '<<' called for an instance of Box ["a"]
+box <=>: private method '<=>' called for an instance of Box [1]
+box ==: private method '==' called for an instance of Box [1]
+box *: protected method '*' called for an instance of Box [2]
+box own: [:plus, :and, :push, true]
+box times: :times
+box send: :plus
+sort: 2
+include: true
+int +: 4
+str <<: "abcde"
+str ==: true
