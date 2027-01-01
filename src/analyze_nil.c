@@ -1,7 +1,7 @@
 /* analyze_nil.c -- whether an object-typed value may be nil (#7444).
 
    The fact covers an object and a builtin held as a pointer that is NULL
-   for nil (a Symbol, a String, an Array, a Hash, an IO, a Regexp: nil_fact_tracked). One fact,
+   for nil (a Symbol, a String, an Array, a Hash, an IO, a Regexp, a MatchData: nil_fact_tracked). One fact,
    decided once by the analysis: for every node, and for every
    slot a value is read back from (a local, a parameter, a block parameter,
    a global, a constant, an ivar, a method's value), whether the value may
@@ -1139,6 +1139,8 @@ static int nf_call(NF *f, int v) {
   NfArgCtx actx = { c, av, pan };
   TyKind res_t = comp_ntype_settled(c, v);
   BopNilKind nk = bop_nil_kind(r >= 0 ? rt : BOP_KERNEL, nm, pan, blk >= 0, nf_arg_kind, &actx);
+  /* (a match that failed: match, Regexp.last_match) */
+  if (nk != BOPN_RECV && vt == TY_MATCHDATA) return NFW_OPAQUE;
   switch (nk) {
   case BOPN_RECV:
     return r >= 0 ? nf_expr(f, r) : NFW_NONE;
@@ -2682,7 +2684,7 @@ void an_nil_facts(Compiler *c) {
 
 int nil_fact_tracked(TyKind t) {
   return ty_is_object(t) || t == TY_STRING || t == TY_SYMBOL || ty_is_array(t) || ty_is_obj_array(t) ||
-         ty_is_hash(t) || t == TY_IO || t == TY_METHOD || t == TY_REGEX;
+         ty_is_hash(t) || t == TY_IO || t == TY_METHOD || t == TY_REGEX || t == TY_MATCHDATA;
 }
 
 int nil_fact_node(const Compiler *c, int node) {
