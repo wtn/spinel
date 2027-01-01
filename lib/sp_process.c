@@ -469,6 +469,7 @@ static int slot_to_fd(sp_RbVal v) {
    those sp_process_redirect_past_std writes (lib/sp_poly_cold.c). */
 #define SP_SPAWN_X_DUP 0
 #define SP_SPAWN_X_CLOSE 1
+#define SP_SPAWN_CLOSE_NEAR 16
 #define SP_SPAWN_X_CHILD 2
 #define SP_SPAWN_X_OPEN 3
 #define SP_SPAWN_X_MAX 32
@@ -643,6 +644,19 @@ static void spawn_opts_read(sp_RbVal opts_box, sp_spawn_opts *o, int *owned) {
   for (int i = 0; i < o->nx; i++)
     if (o->xkind[i] == SP_SPAWN_X_DUP && fcntl(o->xsrc[i], F_GETFD) < 0)
       sp_process_spawn_fail(owned, "Errno::EBADF", "Bad file descriptor");
+  /* A close of a descriptor that is not open fails in CRuby's child. CRuby
+     itself has a few low descriptors open, which are numbers of their own
+     and push the program's up: a number less than SP_SPAWN_CLOSE_NEAR above
+     one that is open here may be open there, so its close is left to the
+     child. */
+  for (int i = 0; i < o->nx; i++) {
+    int given = o->xkind[i] != SP_SPAWN_X_CLOSE || o->xdst[i] < 3 + SP_SPAWN_CLOSE_NEAR;
+    for (int n = 0; n < SP_SPAWN_CLOSE_NEAR && !given; n++) given = fcntl(o->xdst[i] - n, F_GETFD) >= 0;
+    for (int k = 0; k < o->nx && !given; k++) given = k != i && o->xdst[k] == o->xdst[i];
+    if (given) continue;
+    sp_last_status = 127 << 8;
+    sp_process_spawn_fail(owned, "Errno::EBADF", "Bad file descriptor - close");
+  }
   /* [:child, n] names a descriptor that the options redirect, and no loop
      of them, as CRuby checks both before it starts a child */
   for (int i = 0; i < o->nx; i++) {

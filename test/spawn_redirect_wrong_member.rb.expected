@@ -1,0 +1,11 @@
+group: 0
+Symbol: ArgumentError wrong exec redirect 0
+String: ArgumentError wrong exec redirect 0
+nil: ArgumentError wrong exec redirect 0
+Array: ArgumentError wrong exec redirect 0
+popen: ArgumentError wrong exec redirect 0
+open: 0
+not open: Errno::EBADF Bad file descriptor - close 127
+group not open: Errno::EBADF Bad file descriptor - close 127
+popen not open: Errno::EBADF Bad file descriptor - close 127
+given: 0

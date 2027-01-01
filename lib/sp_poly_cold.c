@@ -4831,6 +4831,12 @@ const char *sp_process_option_keys_error(sp_RbVal opts) {
   }
   return NULL;
 }
+/* A member of a redirect's Array key that is no descriptor: a Symbol but :in, :out and :err, or a value that is no
+   Integer, IO or object of the program's. */
+static int sp_process_wrong_member(sp_RbVal m) {
+  if (m.tag == SP_TAG_SYM) return sp_process_redirect_slot(m) < 0;
+  return m.tag == SP_TAG_NIL || m.tag == SP_TAG_FLT || m.tag == SP_TAG_BOOL || sp_rbval_is_string(m) || sp_rbval_is_array(m);
+}
 /* Process.spawn's redirections of the descriptors past 2, as slot 10 of the
    options array of lib/sp_process.c reads them: six values for each
    (the kinds are its SP_SPAWN_X_*: 0 a dup of a descriptor of this
@@ -4871,6 +4877,8 @@ sp_RbVal sp_process_redirect_past_std(sp_RbVal opts) {
       if (sp_rbval_is_array(value) && sp_poly_length(value) == 2 && sp_poly_arr_get(value, 0).tag == SP_TAG_SYM &&
           sp_poly_arr_get(value, 0).v.i == sp_sym_intern("child"))
         sp_process_fd_past_check(sp_poly_arr_get(value, 1), NULL, "wrong exec redirect");
+      for (sp_int i = 0; group && i < members; i++)
+        if (sp_process_wrong_member(sp_poly_arr_get(key, i))) sp_raise_cls("ArgumentError", "wrong exec redirect");
     }
     int first = -1;   /* the descriptor of the child the later members dup */
     if (group)
