@@ -3279,6 +3279,18 @@ static void fx_time_copy_super(sp_RbVal self, sp_RbVal from) {
   fx_time_fresh[i] = NULL;
 }
 
+/* Whether super from the hook m of the class or module k comes to the builtin one of Class or Module ahead of the
+   entry at. */
+static int fx_super_builtin_hook(FxFrame *f, FxClass *k, const FxMethod *m, const FxEntry *at) {
+  const char *name = sp_sym_to_s(m->orig != FX_NO_SYM ? m->orig : m->name);
+  if (!fx_class_hook_name(k, name) && strcmp(name, "const_added")) return 0;
+  const int inherited = !strcmp(name, "inherited");
+  const FxClass *home = fx_builtin(inherited ? "Class" : "Module");
+  for (const FxEntry *e = fx_super_start(fx_meta_of(k), m, f->entry, f->gen); e && e != at; e = fx_entry_up(e))
+    if (!e->bare && (e->mod == home || (inherited && e->mod->attached && fx_core_set(e->mod->attached)))) return 1;
+  return 0;
+}
+
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
                                 const pm_node_t *bnode, FxBlock *lit, sp_RbVal *holder) {
   SP_GC_SAVE();
@@ -3319,6 +3331,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
   const FxEntry *at = NULL;
   FxMethod *s = fx_find_super(sk ? fx_meta_of(sk) : fx_lookup_class(f->self), m, f->entry, f->gen, &at);
+  if (at && sk && fx_super_builtin_hook(f, sk, m, at)) s = NULL, at = NULL;
   if (s) return fx_invoke_at(s, at, f->self, argc, argv, blk);
   /* an undef at the entry at: no method after it answers, a builtin one
      neither */
@@ -4646,10 +4659,11 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
     fx_const_set(scope, name, fx_class_box(k));
     fx_const_added(scope, name, fx_class_box(k));
     /* the hook of the superclass: inherited(subclass), before the body */
-    FxMethod *hook = super ? fx_find_smethod(super, sp_sym_intern("inherited")) : NULL;
+    FxClass *up = super ? super : L.object;
+    FxMethod *hook = is_module ? NULL : fx_module_hook(up, "inherited");
     if (hook) {
       sp_RbVal sub = fx_class_box(k);
-      fx_invoke(hook, fx_class_box(super), 1, &sub);
+      fx_invoke(hook, fx_class_box(up), 1, &sub);
     }
   }
   if (!body) return sp_box_nil();
