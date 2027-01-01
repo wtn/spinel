@@ -1068,6 +1068,10 @@ static int emit_splat_keys(Compiler *c, int argc, const int *argv, Buf *b) {
       buf_printf(b, "for (sp_int _i = 0; _i < _t%d->len; _i++)"
                     " sp_PolyArray_push(_t%d, _t%d->data[_i]); }", ts, tk, ts);
     }
+    else if (arg_may_be_no_keywords(c, argv[a])) {
+      int h = ++g_tmp;
+      buf_printf(b, " { sp_RbVal _t%d = %s; if (sp_poly_length(_t%d)) sp_PolyArray_push(_t%d, _t%d); }", h, value.p, h, tk, h);
+    }
     else buf_printf(b, " sp_PolyArray_push(_t%d, %s);", tk, value.p);
     free(pre.p); free(value.p);
   }

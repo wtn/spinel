@@ -1330,11 +1330,12 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          slots cannot hold: the literal is built as the general Array */
       if ((is_prepend_alias(name) || sp_streq(name, "insert") || sp_streq(name, "fill")) && argc && block < 0 &&
           nt_kind(nt, recv) == NK_ArrayNode && recv < c->node_cap && c->arr_want && ty_is_prim_array(rt) &&
-          !nt_argv_has_splat(nt, argv, argc)) {
+          (!nt_argv_has_splat(nt, argv, argc) || (!sp_streq(name, "fill") && nt_kind(nt, argv[0]) != NK_SplatNode))) {
         int from = sp_streq(name, "insert") ? 1 : 0, to = sp_streq(name, "fill") ? 1 : argc;
         for (int i = from; i < to; i++) {
-          TyKind at = infer_type(c, argv[i]);
-          if (at == TY_UNKNOWN || (at == TY_NIL && rt != TY_STR_ARRAY) || at == ty_array_elem(rt)) continue;
+          int sx = nt_kind(nt, argv[i]) == NK_SplatNode ? nt_ref(nt, argv[i], "expression") : -1;
+          TyKind at = infer_type(c, sx >= 0 ? sx : argv[i]);
+          if (at == TY_UNKNOWN || (at == TY_NIL && rt != TY_STR_ARRAY) || at == (sx >= 0 ? rt : ty_array_elem(rt))) continue;
           if (!an_read_only_inference()) comp_set_arr_want(c, recv, TY_POLY_ARRAY);
           *out = TY_POLY_ARRAY;
           return 1;

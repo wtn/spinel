@@ -5006,13 +5006,37 @@ static int sp_pm_block_breaks(const pm_node_t *body) {
   return hit;
 }
 
+/* How many operands the literal lists of call `c` add where the analysis spreads them, `m(a, *[b, c], **h)`
+   (kwsplat_spread_literals in analyze.c): -1 for a call it leaves as it is. */
+static int sp_pm_literal_spread(const pm_call_node_t *c) {
+  const pm_node_list_t *args = c->arguments ? &c->arguments->arguments : NULL;
+  if (!args || args->size < 2 || PM_NODE_TYPE(args->nodes[args->size - 1]) != PM_KEYWORD_HASH_NODE) return -1;
+  const pm_node_list_t *el = &((const pm_keyword_hash_node_t *)args->nodes[args->size - 1])->elements;
+  int more = 0, lists = 0, kw = 0;
+  for (size_t k = 0; k < el->size; k++) kw |= PM_NODE_TYPE(el->nodes[k]) == PM_ASSOC_SPLAT_NODE;
+  if (!kw) return -1;
+  for (size_t k = 0; k < args->size - 1; k++) {
+    if (PM_NODE_TYPE(args->nodes[k]) != PM_SPLAT_NODE) continue;
+    const pm_node_t *x = ((const pm_splat_node_t *)args->nodes[k])->expression;
+    if (!x || PM_NODE_TYPE(x) != PM_ARRAY_NODE) return -1;
+    const pm_node_list_t *ae = &((const pm_array_node_t *)x)->elements;
+    for (size_t i = 0; i < ae->size; i++)
+      if (PM_NODE_TYPE(ae->nodes[i]) == PM_SPLAT_NODE || PM_NODE_TYPE(ae->nodes[i]) == PM_KEYWORD_HASH_NODE) return -1;
+    more += (int)ae->size;
+    lists++;
+  }
+  return lists ? more : -1;
+}
+
 /* Whether call `c` passes lo..hi arguments of the kinds `flags` allows and
    has the block and the receiver they ask for (lower_row_nt's test, of a
    parsed call) */
 static int sp_pm_args_fit(const pm_call_node_t *c, int lo, int hi, unsigned flags, int drop) {
   const pm_node_list_t *args = c->arguments ? &c->arguments->arguments : NULL;
-  int an = (args ? (int)args->size : 0) - drop;
-  if (an < lo || (hi >= 0 && an > hi)) return 0;
+  int an = (args ? (int)args->size : 0) - drop, added = sp_pm_literal_spread(c), nsp = 0;
+  for (int i = 0; added >= 0 && i < an; i++) nsp += PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE;
+  int given = added >= 0 ? an - nsp + added : an;
+  if (given < lo || (hi >= 0 && given > hi)) return 0;
   const pm_node_t *blk = c->block;
   if ((flags & LR_NO_BLOCK) && blk) return 0;
   if ((flags & LR_BLOCK) && !blk) return 0;
@@ -5022,11 +5046,12 @@ static int sp_pm_args_fit(const pm_call_node_t *c, int lo, int hi, unsigned flag
   if ((flags & LR_BLOCK_LITERAL) && !made && (!blk || PM_NODE_TYPE(blk) != PM_BLOCK_NODE)) return 0;
   if ((flags & LR_BREAKS) && (!blk || PM_NODE_TYPE(blk) != PM_BLOCK_NODE)) return 0;
   if ((flags & LR_HAS_RECV) && !c->receiver) return 0;
-  if ((flags & LR_NO_ARGS) && an > 0) return 0;
+  if ((flags & LR_NO_ARGS) && given > 0) return 0;
   int kwh = an >= 2 && PM_NODE_TYPE(args->nodes[an - 1]) == PM_HASH_NODE;
   for (int i = 0; i < an; i++) {
     pm_node_type_t k = PM_NODE_TYPE(args->nodes[i]);
     if (k == PM_KEYWORD_HASH_NODE) kwh = 1;
+    if (added >= 0 && k == PM_SPLAT_NODE) continue;
     if ((flags & (LR_NO_SPLAT | LR_PLAIN_ARGS)) && k == PM_SPLAT_NODE) return 0;
     if ((flags & LR_SPLATS) && k != PM_SPLAT_NODE) return 0;
     if ((flags & LR_PLAIN_ARGS) && (k == PM_KEYWORD_HASH_NODE || k == PM_BLOCK_ARGUMENT_NODE)) return 0;
@@ -5066,8 +5091,8 @@ static int sp_pm_row_shape(const pm_parser_t *p, const pm_call_node_t *c, const 
    without (split_kwsplat_calls in analyze.c, whose rule this one repeats:
    not the operand of `defined?` (`defined`, the node the walk is at, or
    NULL where it is not known: that call is never split, so the shape this
-   notes for it is never looked for), no splat beside the `**` but a lone
-   one of a local after a send's method name, beside operands that run no
+   notes for it is never looked for), no splat beside the `**` but literal
+   lists (sp_pm_literal_spread) and a lone one of a local after a send's method name, beside operands that run no
    code, no pair-only
    hash literal among the operands, which is never empty); the one without
    takes the rows of its own shape. */
@@ -5089,7 +5114,7 @@ static int sp_pm_kwsplat_may_drop(const pm_call_node_t *c, const pm_node_t *defi
   }
   /* (a lone splat of a local after a send's method name is split too
      where the `**` operands and the `&` operand run no code) */
-  if (nsplat > 0) {
+  if (nsplat > 0 && sp_pm_literal_spread(c) < 0) {
     if (nsplat > 1 || !lvar_splat || PM_NODE_TYPE(args->nodes[0]) == PM_SPLAT_NODE ||
         !(sp_pm_name_is(g_parser, c->name, "__send__") || sp_pm_name_is(g_parser, c->name, "send") ||
           sp_pm_name_is(g_parser, c->name, "public_send")))

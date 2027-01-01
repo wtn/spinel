@@ -61505,13 +61505,26 @@ static int kks_defined(const NodeTable *nt, const char *nm) {
   }
   return 0;
 }
+/* May a method the names of the program do not show answer a call: a method_missing, or a define_method of a name made at
+   run time? */
+static int kks_unseen(const NodeTable *nt) {
+  if (kks_defined(nt, "method_missing")) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!sp_streq(nt_str(nt, id, "name"), "define_method")) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    if (!ac || !vis_arg_name(nt, av[0])) return 1;
+  }
+  return 0;
+}
 /* `p(*r, **k)`, of a Kernel function that takes any arguments and no keywords: the hash is its last argument, and none
-   where it is empty, as an Array literal's `**k` is. So it is written as one, `p(*[*r, **k])`. */
+   where it is empty, as an Array literal's `**k` is. So it is written as one, `p(*[*r, **k])`. `a.zip(*r, **k)`, of a
+   builtin method that takes a list of any length, is too, from its first splat on: `a.insert(i, *[*r, **k])`. */
 int desugar_kernel_kwsplat(Compiler *c) {
-  static const char *const fns[] = { "p", "pp", "puts", "print", "printf", "format", "sprintf" };
-  enum { NFNS = sizeof fns / sizeof *fns };
+  static const char *const fns[] = { "p", "pp", "puts", "print", "printf", "format", "sprintf", "values_at", "zip", "product",
+                                     "union", "difference", "intersection", "insert" };
+  enum { NFNS = sizeof fns / sizeof *fns, KERNEL_FNS = 7 };
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, n0 = nt->count;
+  int changed = 0, n0 = nt->count, unseen = -1;
   signed char own[NFNS];
   memset(own, -1, sizeof own);
   NT_FOREACH_KIND(nt, NK_AssocSplatNode, probe) { changed = 1; break; }
@@ -61522,7 +61535,7 @@ int desugar_kernel_kwsplat(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int f = 0, ac = 0, en = 0, rv = nt_ref(nt, id, "receiver");
     while (f < NFNS && !sp_streq(nm, fns[f])) f++;
-    if (f == NFNS || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode)) continue;
+    if (f == NFNS || (f < KERNEL_FNS ? rv >= 0 && nt_kind(nt, rv) != NK_SelfNode : rv < 0)) continue;
     const int *av = nt_call_args(nt, id, &ac);
     if (!ac || nt_kind(nt, av[ac - 1]) != NK_KeywordHashNode) continue;
     const int *el = nt_arr(nt, av[ac - 1], "elements", &en);
@@ -61531,12 +61544,22 @@ int desugar_kernel_kwsplat(Compiler *c) {
     if (!spread) continue;
     if (own[f] < 0) own[f] = (signed char)kks_defined(nt, nm);
     if (own[f]) continue;
+    int at = 0, lit = 1;
+    if (f >= KERNEL_FNS) {
+      while (at < ac && nt_kind(nt, av[at]) != NK_SplatNode) at++;
+      /* (a list of literals alone is spread by split_kwsplat_calls) */
+      for (int i = at; i < ac; i++) lit &= nt_kind(nt, av[i]) != NK_SplatNode || nt_kind(nt, nt_ref(nt, av[i], "expression")) == NK_ArrayNode;
+      if (lit) continue;
+      if (unseen < 0) unseen = kks_unseen(nt);
+      if (unseen) continue;
+    }
     int *v = sp_xmalloc(sizeof(int) * (size_t)ac);
     memcpy(v, av, sizeof(int) * (size_t)ac);
     int list = fwd_new_node_like(nt, id, "ArrayNode"), sp = fwd_new_node_like(nt, id, "SplatNode");
-    nt_node_set_arr(nt, list, "elements", v, ac);
+    nt_node_set_arr(nt, list, "elements", v + at, ac - at);
     nt_node_set_ref(nt, sp, "expression", list);
-    nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", &sp, 1);
+    v[at] = sp;
+    nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", v, at + 1);
     free(v);
     changed = 1;
   }

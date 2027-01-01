@@ -29690,6 +29690,28 @@ static int kernel_const_call(const NodeTable *nt, int id, const char *name) {
   int r = nt_ref(nt, id, "receiver");
   return r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && nt_name_is(nt, r, SYM_KERNEL) && is_kernel_module_function(name);
 }
+/* `m(a, *[b, c], **h)` of a name the split takes: the elements of the literal are positional operands, `m(a, b, c, **h)`.
+   An element that is a splat or keywords leaves the call as it is. Returns the count of operands in args. */
+static int kwsplat_spread_literals(NodeTable *nt, KwAliases *al, int id, int *args, int n) {
+  int out[24], m = 0, spread = 0;
+  for (int i = 0; i < n; i++) {
+    int x = nt_kind(nt, args[i]) == NK_SplatNode ? nt_ref(nt, args[i], "expression") : -1, ne = 0;
+    const int *el = x >= 0 && nt_kind(nt, x) == NK_ArrayNode ? nt_arr(nt, x, "elements", &ne) : NULL;
+    if (x >= 0 && nt_kind(nt, x) != NK_ArrayNode) return n;
+    if (x < 0) { el = &args[i]; ne = 1; }
+    else spread = 1;
+    if (m + ne > 24) return n;
+    for (int k = 0; k < ne; k++) {
+      if (x >= 0 && (nt_kind(nt, el[k]) == NK_SplatNode || nt_kind(nt, el[k]) == NK_KeywordHashNode)) return n;
+      out[m++] = el[k];
+    }
+  }
+  const char *taken;
+  if (!spread || !kwsplat_gated(nt, al, id, out, m, &taken)) return n;
+  memcpy(args, out, sizeof(int) * (size_t)m);
+  nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", args, m);
+  return m;
+}
 void split_kwsplat_calls(Compiler *c, int from) {
   NodeTable *nt = (NodeTable *)c->nt;
   KwAliases al;
@@ -29737,6 +29759,7 @@ void split_kwsplat_calls(Compiler *c, int from) {
     int args[24], kh = nt_argv_kwh(nt, av, n);
     for (int i = 0; i < n; i++) args[i] = av[i];
     if (kh < 0) continue;
+    if (nt_hash_has_splat(nt, kh)) n = kwsplat_spread_literals(nt, &al, id, args, n);
     /* (a spread list is the splat dispatch's, except the method's own rest
        parameter beside a name in kwrest, with the method's own `**` and
        block parameters as the other operands: none runs code, so the splat
