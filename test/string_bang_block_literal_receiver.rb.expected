@@ -1,0 +1,14 @@
+FrozenError: can't modify frozen String: "abcb"
+TypeError: wrong argument type nil (expected Regexp)
+FrozenError: can't modify frozen String: "abcb"
+FrozenError: can't modify frozen String: "abcb"
+FrozenError: can't modify frozen String: "abcb"
+FrozenError: can't modify frozen String: "abcb"
+FrozenError
+"aBcB"
+"aBcb"
+"abcb"
+nil
+TypeError: wrong argument type nil (expected Regexp)
+"a4c4"
+"a4c4"
