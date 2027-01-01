@@ -3355,6 +3355,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (!m->single && !m->owner->is_module && m->owner->cls_id < FX_CLS_BASE && !m->owner->singleton &&
       m->owner != L.object && !fx_super_has(f, name) && !fx_builtin_above(m->owner->name, name))
     return fx_super_missing(f->self, name, argc, argv, blk);
+  if (m->owner == fx_builtin("Kernel") && fx_argf_kernel(name)) return fx_super_missing(f->self, name, argc, argv, blk);
   /* Kernel#require_relative goes by the file that holds the super */
   if ((!strcmp(name, "to_enum") || !strcmp(name, "enum_for")) && fx_super_has(f, name))
     return fx_to_enum_b(f->self, argc, argv, blk);
@@ -5560,7 +5561,7 @@ static pm_constant_id_t fx_gvar_node_name(const pm_node_t *n) {
 static int fx_gvar_builtin(const char *g) {
   static const char *const names[] = { "$!", "$~", "$_", "$stdout", "$stderr", "$stdin", "$/", "$?", "$$",
                                        "$0", "$PROGRAM_NAME", "$*", "$LOAD_PATH", "$LOADED_FEATURES",
-                                       "$VERBOSE", "$DEBUG", "$,", "$;", "$\\", "$@", "$&", "$`", "$'", "$+",
+                                       "$VERBOSE", "$DEBUG", "$,", "$;", "$\\", "$@", "$&", "$`", "$'", "$+", "$FILENAME",
                                        NULL };
   for (int i = 0; names[i]; i++) if (!strcmp(g, names[i])) return 1;
   return 0;

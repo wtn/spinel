@@ -2501,6 +2501,14 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
      handler: the module functions of the names (the block form of trap is
      in fx_class_core) */
   if (fx_exc_kernel(name, argc, argv, out)) return 1;
+  /* gets, readline and readlines: those of ARGF, and a program's only from the singleton class of ARGF */
+  if (fx_argf_kernel(name)) {
+    const sp_RbVal argf = sp_box_obj(&sp_argf_obj, SP_BUILTIN_ARGF);
+    const FxMethod *m = fx_find_method(fx_lookup_class(argf), sp_sym_intern(name));
+    if (!m || m == fx_find_method(L.object, sp_sym_intern(name))) return fx_argf_core(argf, name, argc, argv, NULL, out);
+    *out = fx_send(argf, name, argc, argv);
+    return 1;
+  }
   if (!strcmp(name, "trap")) {
     *out = fx_trap(argc, argv, NULL);
     return 1;

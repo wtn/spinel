@@ -36,6 +36,12 @@ CLI_CASES = [
   { args: ["-"], stdin: "p STDIN.gets, STDIN.read\n__END__\none\ntwo\nthree\n" },
   { args: [], stdin: "puts <<A\n__END__\nA\np $stdin.gets\n__END__\r\nrest" },
   { args: ["-"], stdin: "p STDIN.read\n__END__" },
+  # gets reads the files of the arguments, then stdin
+  { args: ["-"], stdin: "p gets, $_, readlines, gets\n__END__\none\ntwo\nthree\n" },
+  { args: ["-e", "while l = gets; p l; end; p gets"], stdin: "a\nb" },
+  { args: ["-e", "p gets, $FILENAME, readlines.size, gets", "lib/greet.rb", "args.rb"], stdin: "a\nb" },
+  { args: ["-e", "p gets, $FILENAME, gets(nil), gets", "-", "args.rb"], stdin: "a\nb" },
+  { args: ["-e", "p((gets rescue $!)); readline", "/nonexistent/file"], stdin: "" },
   { args: ["-"], stdin: "p 1\n__END__ \np 2\n" },
   { args: ["-"], stdin: "p 'no newline at the end'" },
   { args: ["-"], stdin: "" },
