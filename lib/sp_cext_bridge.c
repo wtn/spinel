@@ -1350,36 +1350,25 @@ static int conversion_there(VALUE value,ID method) {
     for(long i=0;!NIL_P(own) && i<RARRAY_LEN(own);i++)if(rb_ary_entry(own,i)==sym)return 1;
     return 0;
 }
+/* How many arguments the program's respond_to? that the object meets is asked
+ * with, 0 where it is Kernel's or none (the compiler knows) */
+static int respond_takes(VALUE value) {
+    int takes=NUM2INT(dispatch(4,"__cext_respond_arity(r)",value,0,NULL,NULL));
+    if(takes>2)rb_raise(rb_eArgError,"respond_to? must accept 1 or 2 arguments (requires %d)",takes);
+    return takes;
+}
 /* A to_str or to_s as CRuby converts with it: a respond_to? of the class's own
  * that answers false stops it, and so does such a respond_to_missing? where
  * there is no method; else the method, private too, or method_missing */
 static VALUE checked_conversion(VALUE value,ID method) {
-    VALUE sym=ID2SYM(method), hook=Qnil;
-    struct checked_send ask={value,rb_intern("respond_to?"),2,{sym,Qtrue}};
-    int object=rb_obj_is_kind_of(value,rb_cObject)==Qtrue;
-    if(object)hook=own_hook(value,"respond_to?");
-    else {
-        /* a BasicObject has a respond_to? only where its class defines one,
-         * and no `method` to ask the arity of: a hook that takes one argument
-         * says so when handed two */
-        VALUE klass=rb_obj_class(value), name=ID2SYM(ask.method);
-        if(RTEST(rb_funcall(klass,rb_intern("method_defined?"),1,name)) ||
-           RTEST(rb_funcall(klass,rb_intern("private_method_defined?"),1,name))) {
-            VALUE answer=rb_rescue2(checked_call,(VALUE)&ask,one_argument,(VALUE)&ask,rb_eArgError,(VALUE)0);
-            if(!RTEST(answer))return Qundef;
-        }
-    }
-    /* the arity says how many to hand it: an ArgumentError from inside the
-     * hook goes on */
-    if(!NIL_P(hook)) {
-        if(rb_funcall(hook,rb_intern("arity"),0)==INT2FIX(1))ask.argc=1;
-        if(!RTEST(checked_send(&ask)))return Qundef;
-    }
+    VALUE sym=ID2SYM(method), query[]={sym,Qtrue};
+    int object=rb_obj_is_kind_of(value,rb_cObject)==Qtrue, takes=respond_takes(value);
+    if(takes && !RTEST(rb_funcallv(value,rb_intern("respond_to?"),takes,query)))return Qundef;
     /* a respond_to_missing? of the class's own is asked only where there is no
      * method, and its no stops the conversion. Kernel's respond_to? does both;
      * past a respond_to? of the class's own, the class is asked. */
     if(object && !NIL_P(own_hook(value,"respond_to_missing?"))) {
-        if(NIL_P(hook)) {
+        if(!takes) {
             if(!RTEST(rb_funcall(value,rb_intern("respond_to?"),2,sym,Qtrue)) &&
              !RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue)))return Qundef;
         } else if(!conversion_there(value,method) &&
@@ -2254,37 +2243,17 @@ int rb_range_values(VALUE range,VALUE *first,VALUE *last,int *excl) {
     *excl=RTEST(rb_funcall(range,rb_intern("exclude_end?"),0));
     return 1;
 }
-/* Does obj say it has to_int? The arity of its respond_to? says how many
- * arguments to hand it, so an ArgumentError from inside goes on. A
- * BasicObject has no `method` to ask: a hook that takes one argument says so
- * when handed two. */
-static VALUE ask_to_int(VALUE obj) {
-    return rb_funcall(obj, rb_intern("respond_to?"), 2, ID2SYM(rb_intern("to_int")), Qtrue);
-}
-static VALUE ask_to_int_again(VALUE obj, VALUE error) {
-    VALUE said = rb_funcall(error, rb_intern("message"), 0);
-    if (!strstr(StringValueCStr(said), "(given 2, expected 1)")) rb_exc_raise(error);
-    return rb_funcall(obj, rb_intern("respond_to?"), 1, ID2SYM(rb_intern("to_int")));
-}
-static VALUE hook_arity(VALUE obj) {
-    VALUE hook = rb_funcall(obj, rb_intern("method"), 1, ID2SYM(rb_intern("respond_to?")));
-    return rb_funcall(hook, rb_intern("arity"), 0);
-}
-static VALUE no_arity(VALUE obj, VALUE error) { (void)obj; (void)error; return Qnil; }
 static int method_in_class(VALUE obj, const char *name) {
     VALUE klass = rb_obj_class(obj), sym = ID2SYM(rb_intern(name));
     return RTEST(rb_funcall(klass, rb_intern("method_defined?"), 1, sym)) ||
            RTEST(rb_funcall(klass, rb_intern("private_method_defined?"), 1, sym));
 }
+/* Does obj say it has to_int? */
 static int has_to_int(VALUE obj) {
-    if (rb_obj_is_kind_of(obj, rb_cObject) != Qtrue) {
-        if (!method_in_class(obj, "respond_to?")) return method_in_class(obj, "to_int");
-        return RTEST(rb_rescue2(ask_to_int, obj, ask_to_int_again, obj, rb_eArgError, (VALUE)0));
-    }
-    /* (a `method` of the program's own fails the lookup: ask with two) */
-    if (rb_rescue2(hook_arity, obj, no_arity, obj, rb_eStandardError, (VALUE)0) == INT2FIX(1))
-        return RTEST(rb_funcall(obj, rb_intern("respond_to?"), 1, ID2SYM(rb_intern("to_int"))));
-    return RTEST(ask_to_int(obj));
+    VALUE query[] = {ID2SYM(rb_intern("to_int")), Qtrue};
+    int takes = respond_takes(obj);
+    if (!takes && rb_obj_is_kind_of(obj, rb_cObject) != Qtrue) return method_in_class(obj, "to_int");
+    return RTEST(rb_funcallv(obj, rb_intern("respond_to?"), takes ? takes : 2, query));
 }
 VALUE rb_hash(VALUE obj) {
     VALUE code = rb_funcall(obj, rb_intern("hash"), 0);

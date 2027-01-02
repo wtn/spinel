@@ -124,6 +124,10 @@ module CextRecord
     "r.method(:respond_to?).arity" => 0,
   }.freeze
 
+  # the functions whose conversions read how many arguments a respond_to? of the program takes
+  RESPOND_ASKED = %w[rb_hash rb_String rb_str_to_str rb_str_format].freeze
+  RESPOND_ARITY_STUB = '__cext_stub(4, "__cext_respond_arity(r)", 0)'
+
   # What the C of an extension can hand back to Ruby (the manifest's "host"):
   # what it was handed, what it makes, what it looks up. The host is closed
   # (a value from the C is one of those) only where every function of Ruby's
@@ -409,11 +413,11 @@ module CextRecord
         arities.concat([0, 1])
         pairs.concat(%w[respond_to? to_str].product([0, 1]))
       when "rb_str_format"   # (its format converts as rb_str_to_str does, its arguments as String#%'s)
-        names.concat(%w[% to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
+        names.concat(%w[% to_str name receiver method method_defined? private_method_defined? owner respond_to? respond_to_missing?])
         names << "singleton_methods"
         pairs << ["singleton_methods", 0]
         arities.concat([0, 1, 2])
-        pairs.concat(%w[% to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?].product([0, 1, 2]))
+        pairs.concat(%w[% to_str name receiver method method_defined? private_method_defined? owner respond_to? respond_to_missing?].product([0, 1, 2]))
       when "rb_str_scrub"
         names.concat(%w[respond_to? to_str])
         arities.concat([0, 1])
@@ -534,9 +538,9 @@ module CextRecord
         arities << 1
         pairs << ["[]", 1]
       when "rb_hash"
-        names.concat(%w[hash respond_to? to_int message method_defined? private_method_defined? method arity])
+        names.concat(%w[hash respond_to? to_int method_defined? private_method_defined?])
         arities.concat([0, 1, 2])
-        pairs.concat(%w[hash respond_to? to_int message method_defined? private_method_defined? method arity].product([0, 1, 2]))
+        pairs.concat(%w[hash respond_to? to_int method_defined? private_method_defined?].product([0, 1, 2]))
       when "rb_apply"
         Array(args[1]).filter_map { |token| operator_id(token) }.each { |id| names << id }
         raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
@@ -552,12 +556,12 @@ module CextRecord
           raise Refusal, "rb_ivar_defined: only a literal hidden instance variable (rb_intern(\"-name\")) is supported"
         end
       when "rb_String", "rb_str_to_str"
-        names.concat(%w[to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
+        names.concat(%w[to_str name receiver method method_defined? private_method_defined? owner respond_to? respond_to_missing?])
         names << "singleton_methods"
         pairs << ["singleton_methods", 0]
         names << "to_s" if t == "rb_String"
         arities.concat([0, 1, 2])
-        conversion = %w[to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?]
+        conversion = %w[to_str name receiver method method_defined? private_method_defined? owner respond_to? respond_to_missing?]
         conversion << "to_s" if t == "rb_String"
         pairs.concat(conversion.product([0, 1, 2]))
       when "rb_eval_string", "rb_eval_string_protect"
@@ -1129,6 +1133,7 @@ module CextRecord
       manifest["ivar_list"] = true if undefined.include?("rb_obj_instance_variables")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       manifest["checked_sends"] = true if undefined.include?("rb_check_funcall")
+      manifest["respond_arity"] = true if undefined.intersect?(RESPOND_ASKED)
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
         manifest["definitions"] = name_structs(events)
@@ -1262,6 +1267,7 @@ module CextRecord
     # Keep the class-value allocation path reachable even for a class only C builds.
     lines << '__cext_stub(4, "at_exit(&block)", 0)' if manifest["end_proc"]
     CHECKED_STUBS.each { |code, argc| lines << "__cext_stub(4, #{code.dump}, #{argc})" } if manifest["checked_sends"]
+    lines << RESPOND_ARITY_STUB if manifest["respond_arity"] && !lines.include?(RESPOND_ARITY_STUB)
     lines << '__cext_stub(9, "allocate", 0)' if manifest["object_allocation"]
     manifest.fetch("ivars", []).each do |name|
       lines << "__cext_stub(1, #{name.dump}, 0)"

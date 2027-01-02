@@ -314,3 +314,38 @@ end
     p e.class
   end
 end
+
+# a BasicObject's hook is asked once, with as many arguments as it takes
+class BareRaises < BasicObject
+  def to_str = "raises"
+  def to_s = "raises"
+  def respond_to?(name, all = false)
+    ::Kernel.raise ::ArgumentError, "wrong number of arguments (given 2, expected 1)" if all
+    true
+  end
+end
+class BareOnce < BasicObject
+  def to_str = "once"
+  def respond_to?(*args)
+    ::Kernel.p args
+    true
+  end
+end
+class BareThree < BasicObject
+  def to_str = "three"
+  def respond_to?(name, all, more) = true
+end
+class Three
+  def to_str = "three"
+  def respond_to?(name, all, more) = true
+end
+barred = Bare.new
+def barred.respond_to?(name) = false
+[BareRaises.new, BareOnce.new, BareThree.new, Three.new, barred, Bare.new].each do |value|
+  %i[convert implicit].each do |name|
+    text = StrCoerce.public_send(name, value)
+    p text.start_with?("#<") ? "default" : text
+  rescue TypeError, ArgumentError => e
+    puts e.message
+  end
+end

@@ -86,3 +86,46 @@ end
     puts e.message
   end
 end
+# the arity of the hook is read before the call, and the hook is asked once: an
+# ArgumentError of its own goes on, also on a BasicObject
+class BareRaises < BasicObject
+  def to_int = 43
+  def respond_to?(name, all = false)
+    ::Kernel.raise ::ArgumentError, "wrong number of arguments (given 2, expected 1)" if all
+    true
+  end
+end
+class BareOnce < BasicObject
+  def to_int = 44
+  def respond_to?(*args)
+    ::Kernel.p args
+    true
+  end
+end
+class BareThree < BasicObject
+  def to_int = 45
+  def respond_to?(name, all, more) = true
+end
+class Three
+  def to_int = 46
+  def respond_to?(name, all, more) = true
+end
+class OwnMethod
+  def to_int = 47
+  def method(name) = raise("method")
+  def respond_to?(name) = name == :to_int
+end
+module Hooked
+  def respond_to?(name) = false
+end
+class BareHooked < BasicObject
+  include ::Hooked
+  def to_int = 48
+end
+lone = BareCode.new
+def lone.respond_to?(name) = false
+[BareRaises.new, BareOnce.new, BareThree.new, Three.new, OwnMethod.new, BareHooked.new, lone, BareCode.new].each do |value|
+  p ObjHash.code(Key.new(value))
+rescue TypeError, ArgumentError => e
+  puts e.message
+end
