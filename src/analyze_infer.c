@@ -6149,6 +6149,71 @@ static TyKind an_root_reopen_call(Compiler *c, int id, const CallPlan *p) {
          ? TY_POLY : an_user_call(c, id, p->mi, UC_REOPEN, p->owner_ci);
 }
 
+/* The last statement of method mi as written (a module's copy has its super lowered), and the count of them in *n. */
+static int def_last_statement(Compiler *c, int mi, int *n) {
+  int def = c->scopes[mi].def_node, body = def >= 0 ? nt_ref(c->nt, def, "body") : -1;
+  const int *bb = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", n) : NULL;
+  return bb && *n > 0 ? bb[*n - 1] : -1;
+}
+/* Does with_index mi answer the value the builtin's has for its super: as its last statement, or through a local that
+   holds nothing else? */
+static int enum_with_index_answers_super(Compiler *c, int mi, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int def = c->scopes[mi].def_node, n = 0, sup = def_last_statement(c, mi, &n);
+  if (depth > 8 || sup < 0 || nt_subtree_has_kind(nt, def, NK_ReturnNode)) return 0;
+  if (nt_kind(nt, sup) == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, sup, "name");
+    int uses = 0;
+    int *ids = nt_subtree_ids(nt, &def, 1, &n);
+    sup = -1;
+    for (int i = 0; i < n; i++) {
+      const char *un = nt_str(nt, ids[i], "name");
+      if (!un || !nm || !sp_streq(un, nm)) continue;
+      uses++;
+      if (nt_kind(nt, ids[i]) == NK_LocalVariableWriteNode) sup = nt_ref(nt, ids[i], "value");
+    }
+    free(ids);
+    if (uses != 2) return 0;
+  }
+  NodeKind k = nt_kind(nt, sup);
+  if ((k != NK_SuperNode && k != NK_ForwardingSuperNode) || nt_kind(nt, nt_ref(nt, sup, "block")) == NK_BlockNode) return 0;
+  int next = cplan_super_target(c, -1, &c->scopes[mi], NULL);
+  return next < 0 || (next != mi && enum_with_index_answers_super(c, next, depth + 1));
+}
+/* Is such a method its super and no more, which hands call id's offset on as it came? */
+static int enum_with_index_only_super(Compiler *c, int id, int mi, int depth) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[mi];
+  int n = 0, argc = 0, sup = def_last_statement(c, mi, &n);
+  if (depth > 8 || n != 1 || m->nparams != 1) return 0;
+  nt_call_args(nt, id, &argc);
+  if (argc == 0 && m->rest_idx != 0) {
+    int dflt = m->pdefault ? m->pdefault[0] : -1;
+    if (nt_kind(nt, dflt) != NK_NilNode && !(nt_kind(nt, dflt) == NK_IntegerNode && nt_int(nt, dflt, "value", -1) == 0)) return 0;
+  }
+  if (nt_kind(nt, sup) == NK_SuperNode) {
+    int sc = 0; const int *sv = nt_call_args(nt, sup, &sc);
+    if (sc != 1 || nt_kind(nt, sv[0]) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, sv[0], "name"), m->pnames[0])) return 0;
+  }
+  int next = cplan_super_target(c, -1, m, NULL);
+  return next < 0 || enum_with_index_only_super(c, id, next, depth + 1);
+}
+/* Is call id an Enumerator's with_index whose block the builtin's loop runs, where the program's own method of the name
+   (a prepended module's) answers its super? The call has the loop's value. Where the method does more than its super,
+   only for a stored Enumerator over a Hash, an Array, a Range or a String: another (3.times) keeps the method's type. */
+static int enum_with_index_loops(Compiler *c, int id, TyKind rt, const char *name) {
+  const NodeTable *nt = c->nt;
+  if (rt != TY_ENUMERATOR || !sp_streq(name, "with_index") || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode ||
+      cplan_handle_reopen_mi(c, id, rt, name) >= 0) return 0;
+  int ci = comp_core_class(c, CORE_ENUMERATOR), mi = ci >= 0 ? call_target(c, id, ci, name, 0, NULL) : -1;
+  if (mi < 0 || !enum_with_index_answers_super(c, mi, 0)) return 0;
+  if (enum_with_index_only_super(c, id, mi, 0)) return 1;
+  int recv = nt_ref(nt, id, "receiver"), stored = nt_kind(nt, recv) == NK_LocalVariableReadNode;
+  if (stored) recv = local_sole_write(c, recv);
+  int src = nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0 ? nt_ref(nt, recv, "receiver") : -1;
+  TyKind st = src >= 0 ? infer_type(c, src) : TY_UNKNOWN;
+  return ty_is_hash(st) || st == TY_STRING || (stored && (ty_is_array(st) || st == TY_RANGE));
+}
 /* The type of call id, on a typed receiver recv, where a method of the
    program's the plan binds answers it ahead of the builtin rules: one on
    Enumerator, or on a root class (an_root_reopen_call). 0 for any other. */
@@ -6185,6 +6250,7 @@ static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
   if (p.mi < 0) return 0;
   /* (a method closed to the call binds none: the call raises) */
   if (cplan_root_closed(c, id, NULL) >= 0) return 0;
+  if (p.via == UC_REOPEN && enum_with_index_loops(c, id, hrt, name)) return 0;
   if (p.mi >= 0 && p.via == UC_REOPEN && (hrt == TY_ENUMERATOR || hrt == TY_MATCHDATA)) {
     *out = an_user_call(c, id, p.mi, p.via, p.owner_ci);
     if (!c->an.infer_ignore_brk && call_breaks(c, id)) *out = TY_POLY;
@@ -15496,7 +15562,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_int(nt, id, "tf_wait", 0) == 2 &&
       (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!")))
     return TY_POLY;
-  { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) {
+  { TyKind r; if (!ksend && !(recv >= 0 && enum_with_index_loops(c, id, rt, name)) &&
+                  infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) {
       if (r != TY_BOOL && r != TY_POLY && ty_is_int_or_float(rt) && is_eq_or_ne(name) && argc == 1 &&
           !comp_safe_nav(c, id) && blk < 0 && nullable_int_value(c, recv))
         return TY_POLY;
