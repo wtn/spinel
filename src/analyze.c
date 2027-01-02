@@ -38706,6 +38706,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_super_method_missing, ANPF_MM_MARK),  /* super no method above answers -> method_missing(:name, args, &blk) */
   FP_MUT(desugar_self_kernel_call, ANPF_NONE),  /* self.puts(a) Kernel answers on every self -> puts(a) */
   FP_MUT(desugar_bare_main_split, ANPF_NONE),  /* m(a) in Object's method -> (self.equal?(main) ? m(a) : m(a)) */
+  FP_MUT(desugar_main_module_self, ANPF_NONE),  /* self in a module only main extends is main */
   FP_MUT(desugar_missing_cmethod_calls, ANPF_MM_MARK),  /* K.m(a) no class method answers, K's own method_missing -> K.method_missing(:m, a) */
   FP_MUT(desugar_missing_method_calls, ANPF_MM_MARK),  /* proxy.m(a) no method answers -> proxy.method_missing(:m, a) */
   FP_MUT(desugar_missing_cvalue_calls, ANPF_MM_MARK),  /* v.m(a) on Class values none answers, one with a class-side hook -> v.method_missing(:m, a) */

@@ -77251,6 +77251,100 @@ int desugar_self_kernel_call(Compiler *c) {
   free(guard);
   return changed;
 }
+/* Is the `self` under node `par`, itself under `up`, one that goes nowhere: its text, class or nil? is asked, or
+   puts, print or a String takes it, by no method of the program's? */
+static int main_self_stays(Compiler *c, const NodeTable *nt, int id, int par, int up) {
+  static const char *const asks[] = { "to_s", "inspect", "class", "nil?", NULL };
+  NodeKind k = nt_kind(nt, par);
+  const char *nm = k == NK_CallNode ? nt_str(nt, par, "name") : k == NK_ArgumentsNode && nt_kind(nt, up) == NK_CallNode ? nt_str(nt, up, "name") : NULL;
+  if (k == NK_CallNode)
+    return nm && nt_ref(nt, par, "receiver") == id && str_in(nm, asks) && nt_ref(nt, par, "arguments") < 0 && !an_user_defines_method(c, nm);
+  if (an_user_defines_method(c, "to_s")) return 0;
+  if (k == NK_StatementsNode) { int n = 0; nt_arr(nt, par, "body", &n); return n == 1 && nt_kind(nt, up) == NK_EmbeddedStatementsNode; }
+  return nm && nt_ref(nt, up, "receiver") < 0 && (sp_streq(nm, "puts") || sp_streq(nm, "print")) && !an_user_defines_method(c, nm);
+}
+/* Does each `self` under `id`, in a def of a module that only main extends, stay so, outside a block? With `mark`,
+   type them as main. (One that goes elsewhere keeps the module's type, by which a call finds the module's methods.) */
+static int main_module_self(Compiler *c, NodeTable *nt, int id, int par, int up, int in_block, int mark, int *changed) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 1;
+  if (k == NK_SelfNode) {
+    if (mark && !nt_int(nt, id, "main_self", 0)) { nt_node_set_int(nt, id, "main_self", 1); *changed = 1; }
+    return mark || (!in_block && main_self_stays(c, nt, id, par, up));
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);)
+    if (!main_module_self(c, nt, ch, id, par, in_block || k == NK_BlockNode || k == NK_LambdaNode, mark, changed)) return 0;
+  return 1;
+}
+/* May the module's own statements give its methods another self: a module_function, or a self they pass on
+   (`extend self`)? */
+static int main_module_other_self(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_SelfNode) return 1;
+  if (k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "module_function")) return 1;
+  if (k == NK_DefNode && nt_ref(nt, id, "receiver") < 0) return 0;
+  int skip = k == NK_DefNode ? nt_ref(nt, id, "receiver") : k == NK_SingletonClassNode ? nt_ref(nt, id, "expression") : -1, ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);)
+    if (ch != skip && main_module_other_self(nt, ch)) return 1;
+  return 0;
+}
+/* The name of the constant of a top-level `extend M`, else NULL (a top-level `include` is Object's: any
+   object runs the method) */
+static const char *main_mixin_name(const NodeTable *nt, int stmt, int *arg) {
+  if (nt_kind(nt, stmt) != NK_CallNode || nt_ref(nt, stmt, "receiver") >= 0) return NULL;
+  const char *nm = nt_str(nt, stmt, "name");
+  if (!nm || !sp_streq(nm, "extend")) return NULL;
+  int args = nt_ref(nt, stmt, "arguments"), n = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+  if (n != 1 || nt_kind(nt, av[0]) != NK_ConstantReadNode) return NULL;
+  *arg = av[0];
+  return nt_str(nt, av[0], "name");
+}
+/* A module that the program names only to extend main with it (and to define it) has main as the self of its
+   methods: they were typed as the module's own instance, a NULL one. */
+int desugar_main_module_self(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int r = 0; r < nt_nroots(nt); r++) {
+    int top = nt_ref(nt, nt_root(nt, r), "statements"), tn = 0;
+    const int *tv = top >= 0 ? nt_arr(nt, top, "body", &tn) : NULL;
+    for (int t = 0; t < tn; t++) {
+      int arg = -1;
+      const char *name = main_mixin_name(nt, tv[t], &arg);
+      if (!name) continue;
+      /* (the mention in the statement itself, and one in each `module M` that defines it) */
+      int own = 1, other = 0;
+      for (int id = 0; id < nt->count; id++) {
+        if (nt_kind(nt, id) != NK_ModuleNode) continue;
+        int path = nt_ref(nt, id, "constant_path");
+        if (path >= 0 && nt_str(nt, path, "name") && sp_streq(nt_str(nt, path, "name"), name)) {
+          own++;
+          if (nt_ref(nt, id, "body") >= 0) other |= main_module_other_self(nt, nt_ref(nt, id, "body"));
+        }
+      }
+      int total = 0;
+      for (int id = 0; id < nt->count; id++) {
+        NodeKind k = nt_kind(nt, id);
+        const char *nm = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? nt_str(nt, id, "name") : NULL;
+        if (nm && sp_streq(nm, name)) total++;
+      }
+      if (other || total != own) continue;
+      for (int id = 0; id < nt->count; id++) {
+        if (nt_kind(nt, id) != NK_ModuleNode) continue;
+        int path = nt_ref(nt, id, "constant_path"), body = nt_ref(nt, id, "body"), bn = 0;
+        if (path < 0 || !nt_str(nt, path, "name") || !sp_streq(nt_str(nt, path, "name"), name)) continue;
+        const int *bv = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+        for (int b = 0; b < bn; b++) {
+          if (nt_kind(nt, bv[b]) != NK_DefNode || nt_ref(nt, bv[b], "receiver") >= 0) continue;
+          int inner = nt_ref(nt, bv[b], "body");
+          if (inner >= 0 && main_module_self(c, nt, inner, bv[b], -1, 0, 0, &changed)) main_module_self(c, nt, inner, bv[b], -1, 0, 1, &changed);
+        }
+      }
+    }
+  }
+  return changed;
+}
 /* m(a) -> (self.equal?(main) ? m(a) : m(a)): a bare call in an Object method, whose self may be main,
    where main's singleton method answers it on main and Object's chain, or the raise, on any other self
    (cplan_main_split). The first arm looks on main's chain, the other never meets main's singleton; the If joins

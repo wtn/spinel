@@ -1411,6 +1411,7 @@ int desugar_nilable_object_nil_methods(Compiler *c);
 int desugar_method_missing_why(Compiler *c);
 int desugar_self_kernel_call(Compiler *c);
 int desugar_bare_main_split(Compiler *c);
+int desugar_main_module_self(Compiler *c);
 int desugar_bare_kernel_split(Compiler *c);
 int desugar_core_kernel_name_split(Compiler *c);
 int ie_receiverless_self_class_of(Compiler *c, int id);
