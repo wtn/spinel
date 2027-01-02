@@ -22806,9 +22806,9 @@ static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, i
                    : wbs_reopen_self(c, comp_scope_of(c, v), bk, depth);
     return ch;
   }
-  int n = method_value_leaves(c, mi, lv, 16);
+  int n = method_value_leaves_or_nil(c, mi, lv, 16);
   for (int i = 0; i < n; i++) {
-    if (nt_kind(nt, nt_paren_single(nt, lv[i])) != NK_YieldNode) {
+    if (!is_yield_or_blk_param_call(c, nt_paren_single(nt, lv[i]))) {
       ch |= wbs_walk(c, lv[i], bk, depth + 1);
       continue;
     }

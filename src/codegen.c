@@ -2538,6 +2538,14 @@ static int emit_boxed_yield(Compiler *c, int node, TyKind t, const Repr *tr, Buf
     RC(RF_YIELD, RW_YIELD);
     return 1;
   }
+  /* (a new Array the analysis marked, the block's whole value: boxed as the general Array, which a later push reaches) */
+  if (nx == TY_UNKNOWN && ttail >= 0 && repr_array_box_lift(c, ttail, bt)) {
+    buf_puts(b, "sp_box_nullable_obj((void *)(");
+    emit_array_lifted(c, node, bt, b);
+    buf_puts(b, "), SP_BUILTIN_POLY_ARRAY)");
+    RC(RF_NULLABLE, RW_YIELD);
+    return 1;
+  }
   if ((bt != t || plain) && bt != TY_UNKNOWN) {
     if (bt == TY_POLY) { emit_expr(c, node, b); RC(RF_PASS, RW_YIELD); return 1; }
     Buf yb = {0};
