@@ -2564,7 +2564,18 @@ int emit_sum_of_map_expr(Compiler *c, int id, Buf *b) {
   int recv = nt_ref(nt, map, "receiver");
   int block = resolve_forwarded_block(c, nt_ref(nt, map, "block"));
   if (recv < 0 || block < 0) return 0;
-  return emit_sum_block_over(c, id, recv, block, b);
+  NodeKind rk = nt_kind(nt, recv);
+  /* (the map is not emitted, nor the test of its receiver) */
+  if (cplan_nil(c, map) != CN_RAISE || (rk != NK_InstanceVariableReadNode && rk != NK_GlobalVariableReadNode && rk != NK_LocalVariableReadNode))
+    return emit_sum_block_over(c, id, recv, block, b);
+  Buf sb = {0};
+  int ok = emit_sum_block_over(c, id, recv, block, &sb);
+  if (ok) {
+    buf_puts(b, "({ if (SP_UNLIKELY(("); emit_expr(c, recv, b);
+    buf_printf(b, ") == NULL)) sp_nil_recv(\"sum\"); %s; })", sb.p);
+  }
+  free(sb.p);
+  return ok;
 }
 /* The sum of `block`'s values over the elements of `recv`, the call `id`
    answering it (its arguments the seed). */

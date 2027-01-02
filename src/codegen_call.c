@@ -24492,6 +24492,20 @@ static int emit_enum_given_arg(Compiler *c, int id, Buf *b) {
   buf_printf(b, at == TY_POLY ? ", SPL(\"%s\"), _t%d); })" : ", SPL(\"%s\"), sp_box_float(_t%d)); })", nm, t);
   return 1;
 }
+/* nil.to_h is {}, with a block too: the empty Hash or Array that call id, a to_h of a Hash or the map of the block form
+   (desugar_to_h_block), reads for a nil receiver. 0 for another call, or a receiver that is never nil. */
+static int nil_to_h_empty(Compiler *c, int id, char *out, size_t n) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, id, "receiver"), an = 0;
+  nt_call_args(nt, id, &an);
+  if (r < 0 || an || comp_safe_nav(c, id) || (!nt_int(nt, id, "to_h_map", 0) && (!nt_name_is(nt, id, SYM_TO_H) || nt_ref(nt, id, "block") >= 0))) return 0;
+  Repr rr = repr_of(c, r);
+  const char *hk = ty_is_hash(rr.as_ty) ? ty_hash_cname(rr.as_ty) : NULL;
+  const char *ak = ty_is_array(rr.as_ty) && nt_int(nt, id, "to_h_map", 0) ? array_kind(rr.as_ty) : NULL;
+  if (rr.kind != RK_PTR || !rr.may_nil || (!hk && !ak) || cplan_nil_lookup(c, id, "to_h").mi >= 0) return 0;
+  snprintf(out, n, hk ? "sp_%sHash_new()" : "sp_%sArray_new()", hk ? hk : ak);
+  return 1;
+}
 static void emit_call_asked(Compiler *c, int id, Buf *b);
 void emit_call(Compiler *c, int id, Buf *b) {
   CgKwCall outer = g_cg.arm.kwc;
@@ -25508,14 +25522,19 @@ static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
   /* (not for a call whose emitter tests its receiver itself: the bang's
      held route, g_ivar_nil_guarded_id) */
   int guard = id != g_cg.fn.ivar_nil_guarded_id && nil_recv_guard(c, id, &grecv);
-  if (guard && nil_guard_reads_once(c->nt, grecv)) {
+  char empty[96];
+  int as_empty = nil_to_h_empty(c, id, empty, sizeof empty);
+  if (as_empty) grecv = nt_ref(c->nt, id, "receiver");
+  if (as_empty || (guard && nil_guard_reads_once(c->nt, grecv))) {
     /* a call's result is read once, into a rooted temp the call reads */
     int tg = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb);
     emit_expr(c, grecv, &rb);
     Buf decl; memset(&decl, 0, sizeof decl);
     emit_ctype(c, repr_as_ty(c, grecv), &decl);
-    char nr[512]; nil_recv_raise_text(c, id, nr, sizeof nr);
+    char nr[512];
+    if (as_empty) snprintf(nr, sizeof nr, "_t%d = %s", tg, empty);
+    else nil_recv_raise_text(c, id, nr, sizeof nr);
     buf_printf(&decl, " _t%d = %s; SP_GC_ROOT(_t%d); if (_t%d == NULL) %s; ",
                tg, rb.p ? rb.p : "NULL", tg, tg, nr);
     int slot = view_bind_temp(grecv, tg);

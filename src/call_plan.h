@@ -2853,6 +2853,9 @@ typedef enum {
                   call's type (cplan_nil_program_served) */
 } CplanNil;
 const char *cplan_call_name(const NodeTable *nt, int id);
+/* The name a nil receiver of call id is asked: cplan_call_name's, or for a step the compiler put between a call and its
+   receiver (recv_hop: the to_a of `h.each_slice(2) { }` on a Hash) that call's, where nil has no method of the name */
+const char *cplan_nil_name(const NodeTable *nt, int id);
 int cplan_nil(Compiler *c, int id);
 /* Is t a Queue, a Mutex, a ConditionVariable, a Thread, a Fiber or a Random,
    whose nil slot a call tests? */

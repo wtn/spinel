@@ -36006,6 +36006,16 @@ const char *cplan_call_name(const NodeTable *nt, int id) {
   const char *wn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "written_name") : NULL;
   return wn ? wn : nt_str(nt, id, "name");
 }
+const char *cplan_nil_name(const NodeTable *nt, int id) {
+  const char *nm = cplan_call_name(nt, id);
+  /* (a step that has the written name takes it: the call above it may be renamed, `first` to `[]`) */
+  if (nt_kind(nt, id) != NK_CallNode || !nt_int(nt, id, "recv_hop", 0) || nt_str(nt, id, "written_name")) return nm;
+  const int *par = nt_parents((NodeTable *)nt);
+  int up = par ? par[id] : -1;
+  if (up < 0 || nt_kind(nt, up) != NK_CallNode || nt_ref(nt, up, "receiver") != id || nt_safe_nav(nt, up)) return nm;
+  const char *un = cplan_nil_name(nt, up);
+  return un && strncmp(un, "__", 2) != 0 && !is_nil_method(un) ? un : nm;
+}
 
 /* Does an argument of call id (a keyword's value too) hold an Integer or a
    Float that can be nil, or a boxed value? A String method converts it as
@@ -36056,9 +36066,12 @@ static int cplan_nil_unset_object(Compiler *c, int id, int r, TyKind rt, const c
   return nl.owner != CNL_NILCLASS || cplan_class_answers_name(c, id, ty_object_class(rt), nm);
 }
 
+static int cplan_nil_container(TyKind t) { return ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t); }
+
 /* An ivar read the plan tests, where the release build's policy leaves
-   the others to their arms: an Array in one that no class's initialize
-   sets first (NFW_IVAR), or a String there that call `nm` changes. The
+   the others to their arms: an Array or a Hash in one that no class's initialize
+   sets first (NFW_IVAR) or in one of main's that nothing has written yet
+   (NFW_GLOBAL), or a String there that call `nm` changes. The
    Array arms read a NULL receiver as an empty Array or read through it
    (`@stops[1]` answered nil, `@stops.first(2)` crashed), and a String
    mutator's frozen check read it as a frozen String (FrozenError, "can't
@@ -36089,8 +36102,8 @@ static int cplan_nil_ivar_tested(Compiler *c, int id, int r, TyKind rt, const ch
        slot ahead of them) */
     return an > 0 || (cplan_nil_thread_kind(rt) && ncid >= 0 && call_target(c, id, ncid, nm, 0, NULL) >= 0);
   }
-  return (ty_is_array(rt) || ty_is_obj_array(rt) || (rt == TY_STRING && an_str_mutator_name(nm))) &&
-         nil_fact_why(c, r) == NFW_IVAR;
+  int why = nil_fact_why(c, r);
+  return (cplan_nil_container(rt) || (rt == TY_STRING && an_str_mutator_name(nm))) && (why == NFW_IVAR || why == NFW_GLOBAL);
 }
 
 /* Do only the builtins convert a `&` value: no to_proc of the program's
@@ -36264,8 +36277,10 @@ int cplan_nil(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || id >= nt->count || nt_kind(nt, id) != NK_CallNode) return CN_NONE;
   int r = nt_ref(nt, id, "receiver");
-  const char *nm = cplan_call_name(nt, id);
+  const char *nm = cplan_nil_name(nt, id);
   if (r < 0 || !nm || comp_safe_nav(c, id)) return CN_NONE;
+  /* (the map of a `to_h { }`, which reads nil as no pairs: nil.to_h is {}, whatever its block) */
+  if (nt_int(nt, id, "to_h_map", 0)) return CN_NONE;
   /* the receiver's stored type, which an open type view on it writes (so
      under one this is the view's), tested below against its type here: a
      receiver the two differ on (a yield typed by its site, a String and
@@ -36350,13 +36365,17 @@ int cplan_nil(Compiler *c, int id) {
     rl = in;
   }
   NodeKind rlk = nt_kind(nt, rl);
-  int reader_tested = ((rlk == NK_CallNode || rlk == NK_LocalVariableReadNode) && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt))) ||
+  int reader_tested = ((rlk == NK_CallNode || rlk == NK_LocalVariableReadNode) && why == NFW_IVAR && cplan_nil_container(rt)) ||
                       cplan_nil_unset_object(c, id, r, rt, nm);
+  /* (and an Array, a Hash or a String a mutator changes in a global read where no write of it has run) */
+  int global_tested = rk == NK_GlobalVariableReadNode && why == NFW_GLOBAL &&
+                      (cplan_nil_container(rt) || (rt == TY_STRING && an_str_mutator_name(nm)));
   op_write = op_write && (rk == NK_GlobalVariableReadNode || rk == NK_LocalVariableReadNode);
   /* (a Method in a local a define_method block reads from around it, a global of the compiler's: its call goes to the
      method the writes name (method_recv_node), which a write that did not run leaves unread) */
   int captured_method = rk == NK_GlobalVariableReadNode && rt == TY_METHOD && nt_int(nt, r, "was_local", 0);
-  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested && !op_write && !captured_method) return CN_NONE;
+  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested && !global_tested && !op_write && !captured_method)
+    return CN_NONE;
   /* an element read the facts keep within its array reads an element: it is
      nil only where the array holds one (NFW_ELEM_NIL), not past the end */
   if (why == NFW_ELEM && !conv && !ivar_tested && an_elem_read_in_bounds(c, r)) return CN_NONE;

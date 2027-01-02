@@ -1,0 +1,66 @@
+undefined method 'merge' for nil
+undefined method 'default' for nil
+undefined method 'any?' for nil
+undefined method 'uniq' for nil
+undefined method 'each_slice' for nil
+undefined method 'chunk_while' for nil
+undefined method 'sum' for nil
+undefined method 'sum' for nil
+undefined method 'reject!' for nil
+undefined method 'first' for nil
+undefined method 'detect' for nil
+undefined method 'find' for nil
+undefined method 'collect_concat' for nil
+undefined method 'flat_map' for nil
+{}
+{}
+nil
+{1 => 2, 2 => "s"}
+nil
+true
+[["a", "b"]]
+{"a" => "b"}
+[[["a", "b"]]]
+2
+walked
+2
+nil
+["a", "b"]
+[1, 2]
+[1, 2]
+[:a]
+[:a]
+{"a" => "b"}
+{"b" => "a"}
+{1 => 2, 2 => "s"}
+undefined method 'map' for nil
+undefined method 'first' for nil
+undefined method 'any?' for nil
+{}
+undefined method 'merge' for nil
+undefined method 'zip' for nil
+{}
+undefined method 'each_slice' for nil
+undefined method 'sum' for nil
+undefined method '[]' for nil
+undefined method 'sort_by' for nil
+[]
+{}
+undefined method 'default=' for nil
+undefined method 'any?' for nil
+["1", "x"]
+1
+true
+{1 => 1, "x" => 1}
+{a: 1, b: 2}
+[[[:a, 1], 1]]
+{1 => :a}
+[[:a, 1]]
+{a: 1}
+2
+1
+[2, 1]
+[1, 2]
+{1 => 1, 2 => 1}
+2
+true

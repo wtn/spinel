@@ -29,13 +29,13 @@ void nil_recv_raise_text(Compiler *c, int id, char *out, size_t n) {
   }
   /* (with the call's plain arguments, NoMethodError#args, when the text fits) */
   Buf ab; memset(&ab, 0, sizeof ab);
-  if (emit_nil_recv_args_raise(c, id, cplan_call_name(c->nt, id), &ab) && ab.p && strlen(ab.p) < n) {
+  if (emit_nil_recv_args_raise(c, id, cplan_nil_name(c->nt, id), &ab) && ab.p && strlen(ab.p) < n) {
     snprintf(out, n, "%s", ab.p);
     free(ab.p);
     return;
   }
   free(ab.p);
-  snprintf(out, n, "sp_nil_recv_raise(\"%s\")", cplan_call_name(c->nt, id));
+  snprintf(out, n, "sp_nil_recv_raise(\"%s\")", cplan_nil_name(c->nt, id));
 }
 /* An Array call that always raises for its operand (the operand is no Array:
    emit_array_operand_type_error, emit_array_operand_misfit) still dispatches
@@ -608,14 +608,14 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
      message is "private method 'puts' called for nil") */
   /* (a call with plain arguments names them, NoMethodError#args: the raise
      does not return either) */
-  else if (emit_nil_recv_args_raise(c, id, enum_walk_name(c, id, r, cplan_call_name(nt, id)), b))
+  else if (emit_nil_recv_args_raise(c, id, enum_walk_name(c, id, r, cplan_nil_name(nt, id)), b))
     buf_printf(b, ";%s", rb.p ? " }" : "");
   else if (!rtext[0] && nt_kind(nt, r) == NK_InstanceVariableReadNode &&
-           !kernel_private_method(enum_walk_name(c, id, r, cplan_call_name(nt, id))))
-    buf_printf(b, "sp_nil_recv(\"%s\");%s", c_lit_text(enum_walk_name(c, id, r, cplan_call_name(nt, id))), rb.p ? " }" : "");
+           !kernel_private_method(enum_walk_name(c, id, r, cplan_nil_name(nt, id))))
+    buf_printf(b, "sp_nil_recv(\"%s\");%s", c_lit_text(enum_walk_name(c, id, r, cplan_nil_name(nt, id))), rb.p ? " }" : "");
   else
     buf_printf(b, "sp_nil_recv_raise(\"%s\");%s",
-               c_lit_text(enum_walk_name(c, id, r, cplan_call_name(nt, id))), rb.p ? " }" : "");
+               c_lit_text(enum_walk_name(c, id, r, cplan_nil_name(nt, id))), rb.p ? " }" : "");
   free(rb.p);
   buf_puts(b, *lead ? "\n" : " ");
   nil_operands_free(&ops);
@@ -649,10 +649,10 @@ void emit_nil_cold_test(Compiler *c, int id, int r, Buf *b) {
   }
   else {
     buf_puts(b, ") == NULL)) ");
-    if (emit_nil_recv_args_raise(c, id, enum_walk_name(c, id, r, cplan_call_name(c->nt, id)), b)) buf_puts(b, ";");
+    if (emit_nil_recv_args_raise(c, id, enum_walk_name(c, id, r, cplan_nil_name(c->nt, id)), b)) buf_puts(b, ";");
     else
       buf_printf(b, "sp_nil_recv_raise(\"%s\");",
-                 c_lit_text(enum_walk_name(c, id, r, cplan_call_name(c->nt, id))));
+                 c_lit_text(enum_walk_name(c, id, r, cplan_nil_name(c->nt, id))));
   }
 }
 
@@ -803,7 +803,7 @@ static int nil_enum_walk(const NodeTable *nt, int id) {
 }
 /* The name nil answers call id by. An Enumerable to_h reads that walk's elements, none for nil. */
 static const char *nil_answer_name(const NodeTable *nt, int id) {
-  const char *nm = cplan_call_name(nt, id);
+  const char *nm = cplan_nil_name(nt, id);
   return nm && sp_streq(nm, "to_h") && nil_enum_walk(nt, id) ? "to_a" : nm;
 }
 /* ---- nil's answer (CN_ANSWER, #7444) ----
@@ -934,7 +934,7 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
     if (!cplan_nil_answer_served(c, id)) return 0;
   }
   else if (sk >= 0) {
-    if (!cplan_has_method(c, id, sk, cplan_call_name(nt, id), 0) || !cplan_nil_answer_served(c, id)) return 0;
+    if (!cplan_has_method(c, id, sk, cplan_nil_name(nt, id), 0) || !cplan_nil_answer_served(c, id)) return 0;
   }
   else {
   int walk = nil_enum_walk(nt, id);
@@ -943,7 +943,7 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
   /* only where the class answers the name itself: Object's own == (an
      identity), nil? and to_s take a NULL receiver as nil in their emitters
      already (`cur != nil` is the pointer test) */
-  if (!walk && !cplan_class_answers_name(c, id, ty_object_class(rt), cplan_call_name(nt, id))) return 0;
+  if (!walk && !cplan_class_answers_name(c, id, ty_object_class(rt), cplan_nil_name(nt, id))) return 0;
   }
   Buf hb; memset(&hb, 0, sizeof hb);
   int mark, held;
@@ -1005,16 +1005,16 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
   int r = nt_ref(nt, id, "receiver");
   int nilcls = 0;
   /* (the non-nil arm of a nil split: no choice on the receiver, whose two == may differ in type) */
-  if (nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT) && sp_streq(cplan_call_name(nt, id), "==")) return 0;
+  if (nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT) && sp_streq(cplan_nil_name(nt, id), "==")) return 0;
   /* a private or protected method of nil's that is closed to the call (one
      at the top level, on Kernel or on BasicObject too) is no answer for a
      call with an explicit receiver (this one has a variable's): CRuby's
      NoMethodError, as for `nil.m` written out */
   int cvis = SP_VIS_PUBLIC;
-  int cmi = cplan_nil_closed_method(c, id, cplan_call_name(nt, id), &cvis);
+  int cmi = cplan_nil_closed_method(c, id, cplan_nil_name(nt, id), &cvis);
   int mi = cmi;
   if (mi < 0) {
-    CplanNilLookup nl = cplan_nil_lookup(c, id, cplan_call_name(nt, id));
+    CplanNilLookup nl = cplan_nil_lookup(c, id, cplan_nil_name(nt, id));
     nilcls = nl.owner == CNL_NILCLASS;
     if (nilcls || nl.owner == CNL_OBJECT) mi = nl.mi;
   }
@@ -1154,7 +1154,7 @@ static int onum_nil_program_method(Compiler *c, int id, int *rn, const char **nm
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
   const char *name = NULL;
   int bx = (int)nt_int(nt, id, "bx_container", -1);
-  if (r >= 0 && an == 0) name = cplan_call_name(nt, id);
+  if (r >= 0 && an == 0) name = cplan_nil_name(nt, id);
   else if (r < 0 && nt_pass_flag(nt, id, NT_PF_BX_DONE) && (bx == 0 || bx == 1) && an == 1 &&
            (int)nt_int(nt, id, "bx_args", -1) < 0) {
     r = av[0];

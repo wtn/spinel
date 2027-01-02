@@ -1263,6 +1263,10 @@ const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
   /* a block index runs find_index's copy, and its walk raises with index */
   const char *wa = s->def_node >= 0 ? nt_str(c->nt, s->def_node, "enum_walk_as") : NULL;
   if (wa) return wa;
+  /* (detect runs find's copy, made for that call) */
+  int site = s->def_node >= 0 ? (int)nt_int(c->nt, s->def_node, "enum_site", -1) : -1;
+  const char *on = site >= 0 ? nt_str(c->nt, site, "orig_name") : NULL;
+  if (on && lower_row_named(LR_ENUM_NAME, on)) return on;
   static char buf[4][96];
   static int k;
   char *o = buf[k++ & 3];

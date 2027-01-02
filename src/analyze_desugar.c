@@ -27352,6 +27352,7 @@ int desugar_to_h_block(Compiler *c) {
     nt_node_set_arr(nt, mapargs, "arguments", NULL, 0); /* map takes no positional args */
     int mapcall = an_interpose_recv_call(c, id, "map", mapargs);   /* to_h now consumes the mapped pairs */
     if (mapcall < 0) continue;
+    nt_node_set_int(nt, mapcall, "to_h_map", 1);      /* (nil has a to_h and no map, cplan_nil) */
     nt_node_set_ref(nt, mapcall, "block", blk);
     nt_node_set_ref(nt, id, "block", -1);              /* and no longer carries the block */
     /* a pair that is no pair is refused with Enumerable#to_h's words, which
