@@ -3784,6 +3784,199 @@ static int desugar_class_to_enum(Compiler *c) {
   return changed;
 }
 
+/* Is n the constant Enumerator? */
+static int reads_enumerator(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  return (k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, n, "parent") < 0)) &&
+         sp_streq(nt_str(nt, n, "name"), "Enumerator");
+}
+/* Is node n in the body of Enumerator: its class, or the block of an Enumerator.class_eval? */
+static int in_enumerator_body(const NodeTable *nt, const int *par, int n) {
+  for (n = par[n]; n >= 0; n = par[n]) {
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_ClassNode) return reads_enumerator(nt, nt_ref(nt, n, "constant_path"));
+    if (k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefNode) return 0;
+    const char *nm = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+    if (nm && (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "class_exec") || sp_streq(nm, "module_exec")))
+      return reads_enumerator(nt, nt_ref(nt, n, "receiver"));
+  }
+  return 0;
+}
+/* The place of the program's top-level statement that node n is in, or -1 (in a BEGIN { }, which runs first) */
+static int top_statement_at(const NodeTable *nt, const int *par, int n) {
+  for (; n >= 0 && par[n] >= 0; n = par[n]) {
+    if (nt_kind(nt, n) == NK_PreExecutionNode) return -1;
+    if (par[par[n]] < 0 || nt_kind(nt, par[par[n]]) != NK_ProgramNode) continue;
+    int bn = 0;
+    const int *bv = nt_arr(nt, par[n], "body", &bn);
+    for (int i = 0; bv && i < bn; i++) if (bv[i] == n) return i;
+    return -1;
+  }
+  return -1;
+}
+/* Does n, a statement of a top-level class, module or class_eval block or itself a top-level statement, run once and
+   ahead of node id? */
+static int runs_ahead_of(const NodeTable *nt, const int *par, int n, int id) {
+  int a = top_statement_at(nt, par, n), b = top_statement_at(nt, par, id), p = par[n];
+  if (a < 0 || b <= a || p < 0 || nt_kind(nt, p) != NK_StatementsNode) return 0;
+  p = par[p];
+  if (p >= 0 && nt_kind(nt, p) == NK_BlockNode) p = par[p];
+  else if (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode) return nt_kind(nt, p) == NK_ProgramNode;
+  return p >= 0 && par[p] >= 0 && par[par[p]] >= 0 && nt_kind(nt, par[par[p]]) == NK_ProgramNode;
+}
+/* How a module named mn answers for an Enumerator: 2 ahead of its methods (prepended), 1 behind them (included, or
+   Enumerable itself), 0 not at all, -1 where the mixin may not have run at node at */
+static int module_over_enumerator(const NodeTable *nt, const int *par, const char *mn, int at) {
+  int how = is_enumerable_module_name(mn);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int pre = nm && sp_streq(nm, "prepend");
+    if (!nm || !(pre || sp_streq(nm, "include"))) continue;
+    int recv = nt_ref(nt, id, "receiver"), ac = 0;
+    if (!(recv >= 0 ? reads_enumerator(nt, recv) : in_enumerator_body(nt, par, id))) continue;
+    const int *av = nt_call_args(nt, id, &ac);
+    for (int i = 0; i < ac; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      if ((k == NK_ConstantReadNode || k == NK_ConstantPathNode) && sp_streq(nt_str(nt, av[i], "name"), mn)) {
+        if (!runs_ahead_of(nt, par, id, at)) return -1;
+        if (how < 2) how = pre ? 2 : 1;
+      }
+    }
+  }
+  return how;
+}
+/* Does def d hand on a block or reach the builtin it stands over: a super, a yield, a block parameter or block_given?
+   in it? The builtin's answer may be its own then, and a block handed to an Enumerator's reopened method is refused. */
+static int def_hands_on(const NodeTable *nt, const int *par, int d) {
+  int pn = nt_ref(nt, d, "parameters");
+  if (pn >= 0 && (nt_ref(nt, pn, "block") >= 0 || nt_kind(nt, nt_ref(nt, pn, "keyword_rest")) == NK_ForwardingParameterNode)) return 1;
+  for (int n = 0; n < nt->count; n++) {
+    NodeKind k = nt_kind(nt, n);
+    const char *nm = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+    if (k != NK_SuperNode && k != NK_ForwardingSuperNode && k != NK_YieldNode && !(nm && (sp_streq(nm, "block_given?") || sp_streq(nm, "binding")))) continue;
+    for (int q = n; q >= 0; q = par[q]) if (q == d) return 1;
+  }
+  return 0;
+}
+/* Does call at of nm, on an Enumerator, reach a method of the program's that the builtin has no part in: a def in
+   Enumerator or in a module over it, which ran ahead of the call? */
+static int enumerator_has_own(const NodeTable *nt, const int *par, const char *nm, int at) {
+  static const char *const enums[] = { "each", "each_with_index", "each_with_object", "with_index", "with_object", "next",
+    "next_values", "peek", "peek_values", "rewind", "size", "+", "inspect", NULL };
+  int found = 0;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    for (int w = 0; w < 2; w++) {
+      int y = nt_ref(nt, al, w ? "new_name" : "old_name");
+      if (!nt_int(nt, al, "node_bi", 0) && y >= 0 && nt_kind(nt, y) == NK_SymbolNode && sp_streq(nt_str(nt, y, "value"), nm)) return 0;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!sp_streq(nt_str(nt, d, "name"), nm) || nt_ref(nt, d, "receiver") >= 0 || nt_int(nt, d, "node_bi", 0)) continue;
+    int over = in_enumerator_body(nt, par, d);
+    if (!over) {
+      int m = def_enclosing(nt, par, d);
+      const char *mn = m >= 0 && nt_kind(nt, m) == NK_ModuleNode ? class_def_bare_name(nt, m) : NULL;
+      int how = mn ? module_over_enumerator(nt, par, mn, at) : 0;
+      if (how < 0) return 0;
+      over = how == 2 || (how == 1 && !str_in(nm, enums));
+    }
+    if (!over) continue;
+    if (def_hands_on(nt, par, d) || !runs_ahead_of(nt, par, d, at)) return 0;
+    found = 1;
+  }
+  return found;
+}
+/* Is e a blockless call of one of names on a literal Array, Hash, Range or String, whose method is the builtin's? */
+static int literal_enumerator(const NodeTable *nt, const int *par, int e, const char *const *names) {
+  const char *nm = e >= 0 && nt_kind(nt, e) == NK_CallNode ? nt_str(nt, e, "name") : NULL;
+  if (!nm || nt_ref(nt, e, "block") >= 0 || !str_in(nm, names)) return 0;
+  int r = nt_ref(nt, e, "receiver"), sn = 0;
+  if (r >= 0 && nt_kind(nt, r) == NK_ParenthesesNode) {
+    int b = nt_ref(nt, r, "body");
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &sn) : NULL;
+    r = st && sn == 1 ? st[0] : -1;
+  }
+  NodeKind k = r >= 0 ? nt_kind(nt, r) : NK_NilNode;
+  if (k != NK_ArrayNode && k != NK_HashNode && k != NK_RangeNode && k != NK_StringNode) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (sp_streq(nt_str(nt, d, "name"), nm) && !nt_int(nt, d, "node_bi", 0) && !in_enumerator_body(nt, par, d)) return 0;
+  return 1;
+}
+/* Give call id the block { |params| value } */
+static void oec_block(NodeTable *nt, int id, int params, int value) {
+  int bp = nt_new_node(nt, "BlockParametersNode"), bl = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, bp, "parameters", params);
+  nt_node_set_ref(nt, bl, "parameters", bp);
+  nt_node_set_ref(nt, bl, "body", te_stmts1(nt, value));
+  nt_node_set_ref(nt, id, "block", bl);
+}
+/* [e, f].inject(:+) -> [e, f].inject { |a, b| a + b }, the program's own Enumerator#+ */
+static int oec_inject_plus(NodeTable *nt, const int *par, int id, const char *const *makes) {
+  int recv = nt_ref(nt, id, "receiver"), ac = 0, en = 0, made = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  if (!is_reduce_alias(nt_str(nt, id, "name")) || recv < 0 || nt_kind(nt, recv) != NK_ArrayNode || nt_ref(nt, id, "block") >= 0 ||
+      ac != 1 || nt_kind(nt, av[0]) != NK_SymbolNode || !sp_streq(nt_str(nt, av[0], "value"), "+")) return 0;
+  const int *ev = nt_arr(nt, recv, "elements", &en);
+  for (int i = 0; i < en; i++) {
+    if (nt_kind(nt, ev[i]) == NK_SplatNode) return 0;
+    made |= literal_enumerator(nt, par, ev[i], makes);
+  }
+  if (en < 2 || !made || !enumerator_has_own(nt, par, "+", id)) return 0;
+  int ps = nt_new_node(nt, "ParametersNode"), req[2] = { te_req_param(nt, "__eoa"), te_req_param(nt, "__eob") }, b = ast_lvar_read(nt, "__eob");
+  nt_node_set_arr(nt, ps, "requireds", req, 2);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  oec_block(nt, id, ps, te_call(nt, ast_lvar_read(nt, "__eoa"), "+", te_args1(nt, b), -1));
+  return 1;
+}
+/* A method of the program's own on Enumerator, called on an Enumerator written there, which the folds of a builtin
+   chain read past:
+     xs.each.with_object(m) { }  ->  (__eo = xs.each).with_object(m) { } */
+static int desugar_own_enumerator_calls(Compiler *c) {
+  static const char *const makes[] = { "each", "each_with_index", "each_with_object", "each_entry", "each_slice", "each_cons",
+    "each_index", "each_char", "each_byte", "each_line", "each_codepoint", "each_grapheme_cluster", "each_pair", "each_key",
+    "each_value", "reverse_each", "times", "upto", "downto", "step", "cycle", "map", "collect", "flat_map", "collect_concat",
+    "select", "filter", "filter_map", "reject", "find_all", "partition", "group_by", "sort_by", "min_by", "max_by",
+    "minmax_by", "find_index", "take_while", "drop_while", "with_index", "with_object", "to_enum", "enum_for", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count, *par = NULL, any = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, k) if (k < n0 && !nt_int(nt, k, "node_bi", 0) && (reads_enumerator(nt, k) || is_enumerable_module_name(nt_str(nt, k, "name")))) { any = 1; break; }
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, k) if (!any && k < n0 && reads_enumerator(nt, k)) any = 1;
+  if (!any) return 0;
+  /* (a method taken back or given another's name later is not followed) */
+  for (int k = 0; k < n0; k++) {
+    const char *cn = nt_kind(nt, k) == NK_CallNode && !nt_int(nt, k, "node_bi", 0) ? nt_str(nt, k, "name") : NULL;
+    if (nt_kind(nt, k) == NK_UndefNode ||
+        (cn && str_in(cn, (const char *const[]){ "remove_method", "undef_method", "alias_method", "define_method", NULL }))) return 0;
+  }
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "node_bi", 0)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), e = recv, sn = 0;
+    while (e >= 0 && nt_kind(nt, e) == NK_ParenthesesNode) {
+      int b = nt_ref(nt, e, "body");
+      const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &sn) : NULL;
+      e = st && sn == 1 ? st[0] : -1;
+    }
+    if (nm && is_reduce_alias(nm)) {
+      if (!par) par = an_parent_map(nt);
+      if (!par) break;
+      if (oec_inject_plus(nt, par, id, makes)) { changed = 1; continue; }
+    }
+    if (!nm || e < 0 || nt_kind(nt, e) != NK_CallNode) continue;
+    if (!par) par = an_parent_map(nt);
+    if (!par) break;
+    if (!literal_enumerator(nt, par, e, makes) || !enumerator_has_own(nt, par, nm, id)) continue;
+    char tmp[32];
+    snprintf(tmp, sizeof tmp, "__eo%d", id);
+    int line = nt_int(nt, id, "node_line", 0), w = ast_lvar_write(nt, tmp, e), pn = nt_new_node(nt, "ParenthesesNode");
+    nt_node_set_ref(nt, pn, "body", te_stmts1(nt, w));
+    nt_node_set_ref(nt, id, "receiver", pn);
+    for (int j = w; j < nt->count; j++) if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    changed = 1;
+  }
+  free(par);
+  return changed;
+}
 /* `return enum_for(__method__, a, *rest) unless block_given?` in a method m
    that takes arguments, or in a class method (ruby/rdoc's
    RDoc::RI::Paths.each). The generator helper desugar_to_enum retargets to
@@ -35434,6 +35627,7 @@ static void an_phase_desugar_register(Compiler *c) {
      block, which opens no scope for a constant */
   AN_STEP_V("desugar_reopened_builtin_constants", desugar_reopened_builtin_constants(c));
   AN_STEP_V("desugar_enum_method_aliases", desugar_enum_method_aliases(c));   /* module Enumerable; alias m2 map; end; a.m2 { } -> a.map { } */
+  AN_STEP_V("desugar_own_enumerator_calls", desugar_own_enumerator_calls(c));   /* class Enumerator; def map; end; xs.each.map { } -> (__eo = xs.each).map { } */
   /* Enumerable.module_eval { defs } -> module Enumerable; defs; end, read as the program's reopening by every pass below */
   AN_STEP_V("desugar_called_class_lambda", desugar_called_class_lambda(c));   /* -> { class String ... end }.call -> tap { class String ... end } */
   AN_STEP_V("desugar_superclass_races", desugar_superclass_races(c));   /* f = -> { class F < A; end }; f.call; class F < B; end -> TypeError there */

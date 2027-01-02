@@ -1,0 +1,16 @@
+2
+[:own, 7]
+:counted
+:counted
+:counted
+:flat
+:flat
+3
+5
+[:own, 1]
+:counted
+[:plus, Enumerator]
+[:plus, Enumerator]
+6
+"ab"
+[1, 2]
