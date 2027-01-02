@@ -7132,6 +7132,13 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
    poly slot takes it boxed. */
 static void emit_boxed_src_h(Compiler *c, TyKind t, int h, const char *src, Buf *b);
 
+/* Is arm value v a new empty container: node_is_empty_container's, or a `Hash.new` with a default? */
+static int arm_value_is_new_container(Compiler *c, int v) {
+  if (node_is_empty_container(c, v)) return 1;
+  v = nt_paren_single(c->nt, v);
+  return v >= 0 && cplan_hash_new(c, v, 0) && nt_ref(c->nt, v, "block") < 0;
+}
+
 /* The value of a `when` or an `in` arm that ends in an empty container v (`[]`, `{}`, `Array.new`, `Hash.new`), for
    the case's result type rt. It reads TY_UNKNOWN for want of an element type, and has a value all the same. What it
    hoists goes to pre. 0 when rt holds no such container. */
@@ -7164,7 +7171,7 @@ static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int res_oint, 
   if (stmts_diverge(c, stmts)) { emit_stmt(c, last, b, indent); return; }
   Repr lr = repr_of(c, last);
   TyKind lt = lr.as_ty;
-  if (lt == TY_UNKNOWN && node_is_empty_container(c, last)) {
+  if (lt == TY_UNKNOWN && arm_value_is_new_container(c, last)) {
     Buf ev = {0}, epre = {0};
     if (emit_empty_arm_value(c, last, rt, &epre, &ev)) {
       buf_drain_to(&epre, b);
@@ -11032,7 +11039,7 @@ static void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int res_oi
   const int *bb = stmts >= 0 ? nt_arr(nt, stmts, "body", &n) : NULL;
   for (int k = 0; k < n - 1; k++) emit_stmt(c, bb[k], b, 0);
   TyKind lt = n > 0 ? repr_as_ty(c, bb[n - 1]) : TY_NIL;
-  if (n > 0 && lt == TY_UNKNOWN && node_is_empty_container(c, bb[n - 1])) {
+  if (n > 0 && lt == TY_UNKNOWN && arm_value_is_new_container(c, bb[n - 1])) {
     Buf ev = {0}, epre = {0};
     if (emit_empty_arm_value(c, bb[n - 1], rt, &epre, &ev)) {
       buf_drain_to(&epre, b);
