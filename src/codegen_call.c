@@ -2977,6 +2977,8 @@ int poly_cmethod_collision(Compiler *c, int id, const char *name) {
   Repr r = repr_of(c, id);
   return (!ty_is_untyped(r.as_ty)) ||
          nt_int(c->nt, id, "enum_cls_own", 0) ||   /* (the Module arm of an Enumerable name's test: no builtin's) */
+         /* (a block the builtins leave unused: the dispatch drops it from their arm, `o.first { }`) */
+         (nt_kind(c->nt, nt_ref(c->nt, id, "block")) == NK_BlockNode && builtin_read_ignores_block(name)) ||
          (argc == 0 && (is_name_reader(name) || poly_is_cls_reflect_name(name))) ||
          (!boxed_stat_name(name) &&
           bop_find(TY_IO, name, argc, nt_ref(c->nt, id, "block") >= 0));
@@ -28805,6 +28807,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     int r = nt_ref(nt, id, "receiver");
     if (on && r >= 0 && nt_ref(nt, id, "block") >= 0 && !isalpha((unsigned char)on[0]) && on[0] != '_' &&
         !sp_streq(on, "<<") && !(comp_safe_nav(c, id) && g_cg.arm.sn_skip != id) &&
+        (id == g_cg.loop.brk_skip_id || !call_breaks(c, id)) &&
         repr_of(c, r).kind == RK_BOXED && emit_poly_method_dispatch(c, id, b)) {
       nd_stamp(id, ND_SWITCH);
       return;

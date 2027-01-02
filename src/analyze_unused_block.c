@@ -60,6 +60,7 @@ typedef struct {
   int made_any;      /* one is written where the tree does not tell the class (ub_owner_name), or in Object */
   int data_define;   /* a `def Data.define` of the file's own statements, its node + 1: Data's own runs no block after it */
   int any;           /* a definition whose name or body the tree does not show */
+  int mm;            /* a method_missing uses its block, which may be that of any call */
   SpStrIntMap *new_memo;   /* ub_new_ignores' answers by class name */
 } UbProgram;
 
@@ -126,7 +127,7 @@ static void ub_define(UbProgram *u, const char *nm, int uses, int node) {
     else sp_strset_add_copy(&u->made_in, hn, 64);
   }
   sp_strset_add_copy(&u->uses, nm, 256);
-  if (sp_streq(nm, "method_missing")) u->any = 1;
+  if (sp_streq(nm, "method_missing")) u->mm = 1;
 }
 /* A constant written by any form: the last name of its path, or NULL where the tree does not spell it */
 static void ub_const_written(UbProgram *u, const char *nm) {
@@ -338,7 +339,11 @@ static UbProgram ub_kept;
 static int ub_kept_read = 0;
 
 int unused_block_name(const char *nm) {
-  return ub_kept_read && !ub_kept.any && ub_call_ignores(&ub_kept, -1, nm);
+  return ub_kept_read && !ub_kept.any && !ub_kept.mm && ub_call_ignores(&ub_kept, -1, nm);
+}
+
+int program_unreads_block(const char *nm) {
+  return ub_kept_read && !ub_kept.any && !sp_strset_has(&ub_kept.uses, nm);
 }
 
 int desugar_unused_literal_blocks(Compiler *c) {
@@ -361,7 +366,7 @@ int desugar_unused_literal_blocks(Compiler *c) {
       u.par = NULL;
       read = 1;
     }
-    if (u.any) break;
+    if (u.any || u.mm) break;
     if (!sp_streq(nm, nt_str(nt, id, "name")) && sp_strset_has(&u.defs, nt_str(nt, id, "name"))) continue;
     u.par = nt_parents_pin(nt);
     int skip = !ub_own_data_define(&u, id, nm) && !ub_call_ignores(&u, nt_ref(nt, id, "receiver"), nm);
