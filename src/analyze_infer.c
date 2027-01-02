@@ -16793,6 +16793,9 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
             (is_add_sub_mul(wn) || is_div_or_mod(wn)) &&
             !comp_number_op_reopened(c, w, comp_ntype(c, recv), wn) &&
             yield_operand_answers_differ(c, ymi, wn, comp_ntype(c, recv))) { poly = 1; break; }
+        /* An argument of a call of a Proc or a Method (`b.(yield(1))`): its parameter is typed for all of the sites */
+        if (wn && recv >= 0 && is_proc_invoke(wn) && (infer_type(c, recv) == TY_PROC || infer_type(c, recv) == TY_METHOD) &&
+            yvd_once(c, ymi, &dv)) { poly = 1; break; }
         /* A store `h[k] = yield` into a Hash likewise: the Hash took its value type from the first site's block,
            and the other site's value was stored into it (an Integer-valued one beside a String-valued one) */
         if (wn && sp_streq(wn, "[]=") && recv >= 0 && ac == 2 && ty_is_hash(infer_type(c, recv)) &&
