@@ -4117,7 +4117,8 @@ void emit_cond(Compiler *c, int id, Buf *b) {
       buf_puts(b, "(("); emit_expr_for_effect(c, r, b); buf_puts(b, "), 0)"); return;
     }
   }
-  if (t != TY_BOOL) unsupported(c, id, "condition (non-bool)");
+  /* (a documented limit has its own words: `if define_singleton_method(:m) { }`) */
+  if (t != TY_BOOL) { diagnose_unsupported_call(c, id); unsupported(c, id, "condition (non-bool)"); }
   emit_expr(c, id, b);
 }
 
