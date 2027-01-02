@@ -3855,7 +3855,10 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
   if (!c->has_arysub) return 0;
   if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) return 0;
   int ka = comp_arysub_kernel_array(c, id);
-  if (ka >= 0 && comp_ty_arysub_array(c, repr_as_ty(c, ka))) { emit_expr(c, ka, b); return 1; }
+  if (ka >= 0 && comp_ty_arysub_array(c, repr_as_ty(c, ka))) {
+    if (repr_of(c, id).kind == RK_BOXED) emit_boxed(c, ka, b); else emit_expr(c, ka, b);
+    return 1;
+  }
   int recv = nt_ref(c->nt, id, "receiver");
   TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
   if (emit_strsub_self_class(c, id, recv, rt, b)) return 1;

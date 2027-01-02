@@ -15673,6 +15673,12 @@ static void yu_collect(AnInferCaches *ic, const NodeTable *nt, int v, int w, int
   YuCollect y = { ic, nt, w, kind };
   for_each_value_position(nt, v, YU_ARMS, yu_collect_leaf, &y);
 }
+/* Is last, the end of a method, a lone yield, or an `if block_given? ... else` whose block arm ends in one? Each call
+   site types that one itself; not the yield of `yield || []`. */
+static int yu_lone_tail(Compiler *c, int last) {
+  int tl = nt_kind(c->nt, last) == NK_YieldNode ? last : block_given_tail_then_last(c, last);
+  return tl >= 0 && nt_kind(c->nt, tl) == NK_YieldNode;
+}
 /* The same for the keys and values of a Hash literal's or a call's `k: v` pairs */
 static void yu_collect_pairs(AnInferCaches *ic, const NodeTable *nt, int h, int w, int kind) {
   int en = 0; const int *ev = nt_arr(nt, h, "elements", &en);
@@ -15726,7 +15732,7 @@ static void yu_build_full(Compiler *c, AnInferCaches *ic, const NodeTable *nt) {
       int bn = 0; const int *bs = nt_arr(nt, b, "body", &bn);
       last = bn > 0 ? bs[bn - 1] : -1;
     }
-    if (last < 0 || last >= nt->count || nt_kind(nt, last) == NK_YieldNode || block_given_tail_then_last(c, last) >= 0)
+    if (last < 0 || last >= nt->count || yu_lone_tail(c, last))
       continue;
     yu_collect(ic, nt, last, w, YU_RETURN);
   }
@@ -15828,8 +15834,7 @@ static int yu_build_bottom_up(Compiler *c, AnInferCaches *ic, const NodeTable *n
             int bn = 0; const int *bs = nt_arr(nt, cur, "body", &bn);
             last = bn > 0 ? bs[bn - 1] : -1;
           }
-          if (last >= 0 && last < nt->count && nt_kind(nt, last) != NK_YieldNode &&
-              block_given_tail_then_last(c, last) < 0)
+          if (last >= 0 && last < nt->count && !yu_lone_tail(c, last))
             yu_add(ic, y, p, YU_RETURN);
         }
         break;
@@ -16670,7 +16675,7 @@ static int yield_operand_answers_differ(Compiler *c, int ymi, const char *op, Ty
 
 /* The kind of Array `Array(v)` makes of the value v of a block, of type t */
 static TyKind array_conv_kind(Compiler *c, int conv, int v, TyKind t) {
-  if (ty_is_array(t) || t == TY_POLY) return t;
+  if (ty_is_array(t) || t == TY_POLY || comp_ty_arysub_array(c, t)) return t;
   if (t == TY_INT || t == TY_RANGE) return TY_INT_ARRAY;
   if (t == TY_FLOAT) return TY_FLOAT_ARRAY;
   if (t == TY_STRING) return infer_array_new_fill(c, v);
@@ -16678,8 +16683,8 @@ static TyKind array_conv_kind(Compiler *c, int conv, int v, TyKind t) {
   return own != TY_UNKNOWN ? own : TY_POLY_ARRAY;
 }
 /* Does `Array(yield)`, the call conv in the method ymi, make Arrays of several kinds at the sites of ymi? Such a call
-   answers an Array of mixed elements. No where a site hands on an Array of one kind that something else may hold, or a
-   block this cannot read, which may: Array() answers that same Array, and a mixed one would be a copy. */
+   answers an Array of mixed elements: 1. Where a site hands on an Array of one kind that something else may hold, or a
+   block this cannot read, which may, Array() answers that same Array, and a mixed one would be a copy: 2, boxed. */
 static int yield_array_convs_differ(Compiler *c, int conv, int ymi) {
   int local[32], *tails = local, cap = (int)(sizeof local / sizeof local[0]), n, differ = 0;
   YieldAsk ask;
@@ -16690,7 +16695,7 @@ static int yield_array_convs_differ(Compiler *c, int conv, int ymi) {
     tails = sp_xrealloc(tails == local ? NULL : tails, (size_t)cap * sizeof *tails);
   }
   yield_block_tails_next = sv;
-  if (yield_block_tails_unread != unread) n = 0;
+  int held = yield_block_tails_unread != unread;
   TyKind seen = TY_UNKNOWN;
   for (int i = 0; i < n; i++) {
     TyKind t = tails[i] >= 0 ? infer_type(c, tails[i]) : TY_NIL;
@@ -16699,23 +16704,23 @@ static int yield_array_convs_differ(Compiler *c, int conv, int ymi) {
     int made = r == TY_POLY_ARRAY || t == TY_INT || t == TY_RANGE || t == TY_FLOAT || t == TY_STRING ||
                nt_kind(c->nt, nt_paren_single(c->nt, tails[i])) == NK_ArrayNode;
     /* (the runtime wraps an Enumerator whole in a program with a to_a of its own) */
-    if (!made || (t == TY_ENUMERATOR && (c->io_array_own & 8))) { differ = 0; break; }
+    if (!made || (t == TY_ENUMERATOR && (c->io_array_own & 8))) held = 1;
     if (seen != TY_UNKNOWN && r != seen) differ = 1;
     seen = r;
   }
   yield_ask_leave(&ask);
   if (tails != local) free(tails);
-  return differ;
+  return differ + (differ && held);
 }
 
-/* ...for a call conv that may be another one */
+/* Does it, and are they made mixed? For a call conv that may be another one. */
 int array_conv_sites_differ(Compiler *c, int conv) {
   const NodeTable *nt = c->nt;
   int an = 0, r = nt_ref(nt, conv, "receiver");
   const int *av = nt_kind(nt, conv) == NK_CallNode && nt_str_is(nt, conv, "name", "Array") ? nt_call_args(nt, conv, &an) : NULL;
   if (!av || an != 1 || (r >= 0 && !nt_is_const_ref_kind(nt_kind(nt, r)))) return 0;
   int y = nt_paren_single(nt, av[0]), mi = (int)(comp_scope_of(c, conv) - c->scopes);
-  return nt_kind(nt, y) == NK_YieldNode && mi >= 0 && mi < c->nscopes && yield_array_convs_differ(c, conv, mi);
+  return nt_kind(nt, y) == NK_YieldNode && mi >= 0 && mi < c->nscopes && yield_array_convs_differ(c, conv, mi) == 1;
 }
 
 /* A YieldNode: the block's value at its call sites (infer_uncached's arms, in their order) */
@@ -16825,8 +16830,10 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            from the first site's block took the other site's value converted */
         if (wn && is_inspect_print(wn) && recv < 0 && ac == 1 && value_arm_is(nt, av[0], id) && an_output_block_ok(c, w) &&
             yvd_once(c, ymi, &dv)) { poly = 1; break; }
-        /* Array(yield) is an Array of the value's own kind (infer_kernel_bare), and one of mixed elements where the
-           sites make several kinds */
+        /* Array(yield) is an Array of the value's own kind (infer_kernel_bare), and one of mixed elements or a boxed
+           one where the sites make several kinds; Hash(yield) is the Hash itself */
+        if (wn && is_hash_const_name(wn) && ac == 1 && (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv))) &&
+            nt_paren_single(nt, av[0]) == id && yvd_once(c, ymi, &dv)) { poly = 1; break; }
         if (wn && sp_streq(wn, "Array") && ac == 1 && (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv))) &&
             nt_paren_single(nt, av[0]) == id && yvd_once(c, ymi, &dv) && yield_array_convs_differ(c, w, ymi)) { poly = 1; break; }
         /* The right operand of a number's arithmetic operator, as its

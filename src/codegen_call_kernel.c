@@ -625,7 +625,7 @@ static int emit_kconv_array(Compiler *c, int id, const int *av, Repr kr, Buf *b)
 }
 
 /* Kernel#Hash(val) (#3721, #3746) */
-static int emit_kconv_hash(Compiler *c, int id, const int *av, Buf *b) {
+static int emit_kconv_hash(Compiler *c, int id, const int *av, Repr kr, Buf *b) {
   const NodeTable *nt = c->nt;
   Repr ar = repr_of(c, av[0]);
   TyKind at = ar.as_ty;
@@ -634,6 +634,11 @@ static int emit_kconv_hash(Compiler *c, int id, const int *av, Buf *b) {
   if (ak == NK_ArrayNode || (nt_type(nt, av[0]) && nt_is_hash_kind(ak))) {
     int en = 0; nt_arr(nt, av[0], "elements", &en);
     empty_arr_lit = (en == 0);
+  }
+  /* (a boxed yield, which has its type at the site where the block is spliced in) */
+  if (!ty_is_object(at) && kr.as_ty == TY_POLY) {
+    buf_puts(b, "sp_kernel_hash("); emit_boxed(c, av[0], b); buf_puts(b, ")");
+    return 1;
   }
   if (ty_is_hash(at) && emit_kconv_nil_empty(c, av[0], b)) return 1;
   if (ty_is_hash(at)) { emit_expr(c, av[0], b); return 1; }
@@ -723,7 +728,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
   case KCONV_INTEGER: return emit_kconv_integer(c, id, av, ac, kconv_noraise, kr, b);
   case KCONV_FLOAT:   return emit_kconv_float(c, id, av, ac, kconv_noraise, kr, b);
   case KCONV_ARRAY:   return emit_kconv_array(c, id, av, kr, b);
-  case KCONV_HASH:    return emit_kconv_hash(c, id, av, b);
+  case KCONV_HASH:    return emit_kconv_hash(c, id, av, kr, b);
   default: return 0;
   }
 }
