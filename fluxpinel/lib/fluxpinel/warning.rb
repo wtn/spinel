@@ -26,16 +26,15 @@ module Warning
     flag
   end
 
-  # Writes the message to $stderr. The category is checked and not used.
-  def self.warn(message, category: nil)
+  # Writes the message to $stderr, unless its category is off. An instance
+  # method, as in CRuby: `super` of a Warning.warn, a `def warn` in the module
+  # and a module that a program mixes in find it.
+  def warn(message, category: nil)
     raise TypeError, "wrong argument type #{message.class} (expected String)" unless message.is_a?(String)
-    self[category] unless category.nil?
+    return if !category.nil? && !Warning[category]
     $stderr.write(message)
     nil
   end
 
-  # Warning#warn, for a module that a program extends Warning with.
-  def warn(message, category: nil)
-    Warning.warn(message, category: category)
-  end
+  extend self
 end

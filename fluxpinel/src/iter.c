@@ -2915,16 +2915,38 @@ static sp_RbVal fx_compose(sp_RbVal r, const char *name, sp_RbVal g, int lambda)
   return fx_block_proc(&cb);
 }
 
-/* Proc#curry and curry(n): a lambda takes n only as its arity; the arity
-   of a Proc with optional arguments is its required count */
+/* The most arguments that the lambda b takes, keywords as one; -1 for no limit.
+   CRuby counts a (...) alone as one, and has no limit for one after other parameters. */
+static int fx_proc_max(const FxBlock *b) {
+  const pm_parameters_node_t *ps = NULL;
+  while (b->cfn == fx_method_value_step) {
+    const FxMethod *m = ((const FxMethodValue *)b->ctx)->m;
+    if (m && m->kind == FX_M_DEF) { ps = m->def->parameters; break; }
+    if (!m || m->kind != FX_M_PROC) return -1;
+    b = &((FxProc *)m->proc)->b;
+  }
+  if (!ps && b->node) {
+    const pm_constant_id_list_t *locals;
+    const pm_node_t *params, *body;
+    fx_block_parts(b->node, &locals, &params, &body);
+    if (params && PM_NODE_TYPE_P(params, PM_BLOCK_PARAMETERS_NODE)) ps = ((const pm_block_parameters_node_t *)params)->parameters;
+  }
+  const pm_node_t *kr = ps ? ps->keyword_rest : NULL;
+  const int n = ps ? (int)(ps->requireds.size + ps->optionals.size + ps->posts.size) : 0;
+  if (!ps || ps->rest || (n && kr && PM_NODE_TYPE_P(kr, PM_FORWARDING_PARAMETER_NODE))) return -1;
+  return n + (ps->keywords.size || (kr && !PM_NODE_TYPE_P(kr, PM_NO_KEYWORDS_PARAMETER_NODE)));
+}
+
+/* Proc#curry and curry(n): a lambda takes n only as a count of arguments
+   that it takes; the arity of a Proc with optional arguments is its
+   required count */
 static sp_RbVal fx_curry(sp_RbVal r, int argc, sp_RbVal *argv) {
   FxProc *p = (FxProc *)r.v.p;
   sp_int ar = fx_proc_arity(&p->b), req = ar < 0 ? -ar - 1 : ar, n = req;
   if (argc == 1) {
     n = sp_poly_arg_int_chk(argv[0]);
-    if (p->b.lambda && (ar >= 0 ? n != ar : n < req))
-      sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected %lld%s)", (long long)n,
-                                               (long long)req, ar >= 0 ? "" : "+"));
+    int max = ar < 0 ? fx_proc_max(&p->b) : (int)ar;
+    if (p->b.lambda && (n < req || (max >= 0 && n > max))) fx_arity_error((int)n, (int)req, max - (int)req, max < 0);
   }
   return fx_curry_proc(r, sp_PolyArray_new(), n, p->b.lambda);
 }
@@ -3595,7 +3617,12 @@ static int fx_method_value_arity(const FxMethodValue *mv) {
   case FX_M_DEF: return fx_params_arity(m->def->parameters, 1);
   case FX_M_READER: return 0;
   case FX_M_WRITER: return 1;
-  case FX_M_PROC: return fx_proc_arity(&((FxProc *)m->proc)->b);
+  case FX_M_PROC: {
+    /* the block of define_method is a lambda as a method */
+    FxBlock b = ((FxProc *)m->proc)->b;
+    b.lambda = 1;
+    return fx_proc_arity(&b);
+  }
   case FX_M_EXTM: return m->argc;
   default: return -1;
   }

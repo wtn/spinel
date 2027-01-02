@@ -86,3 +86,6 @@ unicode_normalize
 warn_raising
 warn_uplevel
 warn_uplevel_frames
+warning_warn_block
+warning_warn_instance
+warning_warn_super

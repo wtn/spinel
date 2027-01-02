@@ -2638,11 +2638,12 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
     }
     SP_GC_ROOT_RBVAL(warning);
     int n = 1;
-    /* a Warning.warn of one parameter takes no category, as in CRuby */
+    /* a Warning.warn of one parameter takes no category, and another gets one,
+       nil without category:, as in CRuby */
     sp_RbVal wsym = sp_box_sym(sp_sym_intern("warn")), wm = fx_send(warning, "method", 1, &wsym);
     SP_GC_ROOT_RBVAL(wm);
     sp_RbVal arity = fx_send(wm, "arity", 0, NULL);
-    if (cat.tag != SP_TAG_NIL && !(arity.tag == SP_TAG_INT && arity.v.i == 1)) {
+    if (!(arity.tag == SP_TAG_INT && arity.v.i == 1)) {
       sp_PolyPolyHash *kw = sp_PolyPolyHash_new();
       sp_PolyPolyHash_set(kw, sp_box_sym(sp_sym_intern("category")), cat);
       msg[1] = sp_box_obj(kw, SP_BUILTIN_POLY_POLY_HASH);
