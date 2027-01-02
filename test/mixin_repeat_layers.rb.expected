@@ -1,0 +1,21 @@
+"loud(both(one(base)))"
+"loud(both(one(base)))"
+[Loud, Both, One, Base]
+"loud(both(two(base)))"
+"three(loud(both(base)))"
+"loud(both(base))"
+"five(soft(loud(base)))"
+"five(soft(loud(base)))"
+[Five, Soft, Loud, Base]
+"loud(soft(base))"
+"loud(soft(base))"
+true
+"loud(both(base))"
+"loud(both(base))"
+"soft(loud(base))"
+"eleven(soft(loud(base)))"
+"twelve(loud(both(base)))"
+"loud(both(front(base)))"
+"loud(soft(base))"
+"loud(cond(fifteen(base)))"
+"holds(loud(pair(base)))"

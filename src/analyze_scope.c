@@ -15497,6 +15497,47 @@ static int list_has_stmt(const NodeTable *nt, int list, int stmt) {
   return 0;
 }
 
+/* May a module that class ci or one above it mixes in, however far down, mix in another where that may not run (in a branch,
+   in a block, in a method)? A repeat in ci takes the earlier route then: which of its layers are live is not told from ci's cells */
+static int mixin_cond_below(Compiler *c, int ci, char *seen) {
+  if (ci < 0 || seen[ci]) return 0;
+  seen[ci] = 1;
+  int n = 0, module = comp_class_is_module(c, &c->classes[ci]);
+  const LrMixin *m = elab_class_mixins(c, ci, &n);
+  for (int i = 0; i < n; i++)
+    if ((module && (!m[i].applied || m[i].cond || m[i].may || m[i].unplaced || m[i].body > 0)) || mixin_cond_below(c, elab_mixin_module(c, &m[i]), seen)) return 1;
+  return !module && mixin_cond_below(c, c->classes[ci].parent, seen);
+}
+static int mixin_repeat_plain(Compiler *c, int ci) {
+  char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  int plain = !mixin_cond_below(c, ci, seen);
+  free(seen);
+  return plain;
+}
+/* The cells of the guarded copies of module dm's methods that class ci's includes (its prepends, with prepend) made, one
+   per layer of them, in the order made */
+#define MIXIN_LAYERS 16
+static int mixin_layer_cells(Compiler *c, int ci, int dm, int prepend, int *cells) {
+  int n = 0;
+  for (int s = 0; s < c->nscopes && n < MIXIN_LAYERS; s++) {
+    Scope *k = &c->scopes[s];
+    if (k->class_id != ci || !k->is_include_copy || k->is_prepend_copy != prepend || !k->mixin_guarded) continue;
+    int i = 0;
+    while (i < n && cells[i] != k->mixin_guarded) i++;
+    if (i == n && mixin_def_module(c, k) == dm) cells[n++] = k->mixin_guarded;
+  }
+  return n;
+}
+/* Statement g of list `list`, which sets cell `own`, runs only where no other of the n cells is set */
+static void mixin_cell_ties(Compiler *c, int list, int g, int own, const int *cells, int n) {
+  for (int i = 0; i < n; i++) {
+    char name[32];
+    if (cells[i] == own) continue;
+    ver_prepend_cell_name(cells[i], name);
+    g = ver_cell_unless(c, list, g, name);
+  }
+}
+
 /* An include (a prepend, with prepend) of module mod into class ci,
    statement `after` of list `list`, of a module an earlier late one of the
    same kind that may not have run brought already: it adds the module to
@@ -15507,13 +15548,18 @@ static int list_has_stmt(const NodeTable *nt, int list, int stmt) {
 static void mixin_cells_set(Compiler *c, int ci, int mod, int prepend, int list, int after) {
   char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   char *set = sp_xcalloc((size_t)c->n_prepend_cells + 1, 1);
-  for (int s = 0; s < c->nscopes; s++) {
-    Scope *k = &c->scopes[s];
+  int plain = mixin_repeat_plain(c, ci);
+  for (int q = 0; q < c->nscopes; q++) {
+    Scope *k = &c->scopes[plain ? c->nscopes - 1 - q : q];
     if (k->class_id != ci || !k->is_include_copy || k->is_prepend_copy != prepend || !k->mixin_guarded || set[k->mixin_guarded]) continue;
     memset(seen, 0, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-    if (!mixin_brings(c, mod, mixin_def_module(c, k), seen) || module_prepend_cell(c, k->mixin_guarded)) continue;
-    set[k->mixin_guarded] = 1;
-    prepend_cell_set(c, list, after, k->mixin_guarded);
+    int dm = mixin_def_module(c, k), own = k->mixin_guarded, cells[MIXIN_LAYERS];
+    if (!mixin_brings(c, mod, dm, seen) || module_prepend_cell(c, own)) continue;
+    /* (of several layers of the module's copies the last goes live, where no earlier one is) */
+    int n = plain ? mixin_layer_cells(c, ci, dm, prepend, cells) : 0;
+    set[own] = 1;
+    mixin_cell_ties(c, list, prepend_cell_set_at(c, list, after, own, 1), own, cells, n);
+    for (int i = 0; i < n; i++) set[cells[i]] = 1;
   }
   free(seen); free(set);
 }
@@ -15721,6 +15767,7 @@ static int mod_def_may_not_run(Compiler *c, int mod) {
         elab_history_open(c, mod, 0, c->scopes[s].name)) return 1;
   return 0;
 }
+static int mixin_prepended(Compiler *c, int ci, int mod, int may);
 void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
   const NodeTable *nt = c->nt;
   /* (a core class's or module's reopening keeps its includes as they were:
@@ -15765,6 +15812,11 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     /* (one in the body that made the class, behind code that may ask for what it brings; a module's own copies stay
        plain, as what extends or prepends the module takes those: its ancestry alone has the cell) */
     if (jlate < 0 && !core && mx[j].kind == LR_INCLUDE && mod_id >= 0 && !comp_class_is_module(c, &c->classes[ci]) && nt_int(nt, mx[j].stmt, "mixin_asked", 0)) jlate = mixin_body_late_stmt(c, ci, body_node);
+    /* (one in the first body behind an include of the module there that may not run: guarded as that one's) */
+    int cells0[MIXIN_LAYERS], ahead = mod_id >= 0 && mixin_prepended(c, ci, mod_id, 0);
+    for (int i = 0; i < j && !ahead; i++) ahead = mx[i].kind == LR_PREPEND && !mx[i].conditional && mx[i].mod == mod_id;
+    if (jlate < 0 && !ahead && !core && !mx[j].conditional && mx[j].kind == LR_INCLUDE && mod_id >= 0 && !comp_class_is_module(c, &c->classes[ci]) &&
+        mixin_layer_cells(c, ci, mod_id, 0, cells0) && mixin_repeat_plain(c, ci)) jlate = mixin_cond_late_stmt(c, ci, body_node);
     /* (Object's include is late only where code may run ahead of it: prog_code_runs_before. Not one of a module
        with a name Object or Kernel has, or a module_function (mod_defines_object_name): a call that runs ahead of
        it still finds the module's method, a wrong answer left as it was) */
@@ -15885,7 +15937,10 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
        of them sets that one's alone */
     for (int k = 0; cells && k < c->nclasses; k++)
       if (cells[k]) {
-        prepend_cell_write_at(c, jlate, list, mx[j].stmt, cells[k], mx[j].body > 0 ? 0 : 1);
+        int rep[MIXIN_LAYERS], nrep = !mod_prepend && mixin_repeat_plain(c, ci) ? mixin_layer_cells(c, ci, k, 0, rep) : 0;
+        int g = prepend_cell_write_at(c, jlate, list, mx[j].stmt, cells[k], mx[j].body > 0 ? 0 : 1);
+        /* (in front of another module's: live where no earlier include of the module ran) */
+        mixin_cell_ties(c, list, g, cells[k], rep, nrep);
         if (mod_prepend) module_prepend_cell_note(c, cells[k]);
       }
     if (c->an_scope) {
@@ -20296,10 +20351,12 @@ static void prepend_cell_write_if(Compiler *c, int late, int list, int stmt, int
 }
 
 /* Has module mod been prepended into class ci already: ci holds a copy
-   its prepend made? */
-static int mixin_prepended(Compiler *c, int ci, int mod) {
+   its prepend made, one that surely ran (may: or that may not have, as
+   cond_prepend_cells' do)? */
+static int mixin_prepended(Compiler *c, int ci, int mod, int may) {
   for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].class_id == ci && c->scopes[s].is_prepend_copy && c->scopes[s].origin_module_ci == mod + 1)
+    if (c->scopes[s].class_id == ci && c->scopes[s].is_prepend_copy && (may || !c->scopes[s].mixin_conditional) &&
+        c->scopes[s].origin_module_ci == mod + 1)
       return 1;
   return 0;
 }
@@ -20319,17 +20376,23 @@ static int conditional_prepend_cell(Compiler *c, int ci, int mod, int placement)
 }
 
 /* The cells of the copies of module mod that prepends of class ci that may not run made, at most max in cells: the first
-   holds mod in the place a prepend of it here would put it, unless *front, where another module's copies came after */
+   holds mod in the place a prepend of it here would put it, unless *front, where another module's copies came after, one
+   mod does not prepend itself */
 static int cond_prepend_cells(Compiler *c, int ci, int mod, int *cells, int max, int *front) {
   char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
-  int n = 0;
+  int n = 0, pre[64], np = mixin_repeat_plain(c, ci) ? module_prepend_list(c, mod, pre, 64) : 0;
   *front = 0;
   for (int s = 0; s < c->nscopes; s++) {
     Scope *m = &c->scopes[s];
     if (m->class_id != ci || !m->is_prepend_copy || m->origin_module_ci <= 0) continue;
     memset(seen, 0, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
     int own = m->origin_module_ci == mod + 1;
-    if (!own && !mixin_brings(c, m->origin_module_ci - 1, mod, seen)) { *front |= n > 0; continue; }
+    if (!own && !mixin_brings(c, m->origin_module_ci - 1, mod, seen)) {
+      int q = 0;
+      while (q < np && pre[q] != m->origin_module_ci - 1) q++;
+      *front |= n > 0 && q == np;
+      continue;
+    }
     if (!m->mixin_guarded || !m->mixin_conditional || module_prepend_cell(c, m->mixin_guarded)) continue;
     int k = 0;
     while (k < n && cells[k] != m->mixin_guarded) k++;
@@ -20393,15 +20456,21 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
     int n = 0;
     /* prepend A, B has A first in the ancestor chain: install B first. */
     BodyMix *mx = body_mixins(c, ci, body, only_stmt, 1u << LR_PREPEND, &n);
+    int plain = n > 0 && mixin_repeat_plain(c, ci);
     for (int j = 0; j < n; j++) {
       int mod_id = mx[j].mod, cell = 0;
       if (mod_id < 0) continue;
+      /* (not one a method of the class's prepends with a module of its own, whose statement reads the same) */
+      int mod_prepend = !plain && mixin_is_module_prepend(c, ci, mx[j].ref, mx[j].conditional, mx[j].stmt);
       /* a reopening's prepend, also one that may not run: the cell its
          copies' guard entries read is set right after it, where it runs */
       int string_chain = core_string && string_reader_prepend(c, ci, mod_id);
       int late = string_chain ? reader_late : ordinary_late;
       if (late < 0 && mx[j].conditional && !core_string)
         late = mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body) : mixin_cond_late_stmt(c, ci, body);
+      /* (one in the first body behind a prepend of the module there that may not run: guarded as that one's) */
+      else if (late < 0 && !core_string && mixin_prepended(c, ci, mod_id, 1) && !mixin_prepended(c, ci, mod_id, 0) && plain)
+        late = mixin_cond_late_stmt(c, ci, body);
       int list = mx[j].list, at = list == body ? late : mx[j].stmt;
       int stmt_here = late >= 0 && list_has_stmt(nt, list, mx[j].stmt);
       int layered = stmt_here && !string_chain && !mx[j].conditional && mixin_layers_call_super(c, ci, mod_id, at, mx[j].stmt);
@@ -20424,9 +20493,9 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
         int nd = 0;
         int *done = sp_xmalloc(sizeof(int) * (size_t)(cls->nprepended_mods > 0 ? cls->nprepended_mods : 1));
         for (int m = 0; m < cls->nprepended_mods; m++)
-          if (mixin_prepended(c, ci, cls->prepended_mods[m])) done[nd++] = cls->prepended_mods[m];
+          if (mixin_prepended(c, ci, cls->prepended_mods[m], !here || !plain)) done[nd++] = cls->prepended_mods[m];
         int brought = 0;
-        if (mixin_is_module_prepend(c, ci, mx[j].ref, mx[j].conditional, mx[j].stmt)) {
+        if (mod_prepend) {
           AnScopeCaches *as = an_scope_caches(c);
           for (int m = 0; m < as->mod_prep.n && !brought; m += 3)
             brought = as->mod_prep.v[m] == ci && as->mod_prep.v[m + 1] == mx[j].stmt && as->mod_prep.v[m + 2] == mod_id;
@@ -20633,14 +20702,11 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
       } else if (cell) {
         /* (one in front of copies an earlier prepend of the module made goes live where no such prepend ran) */
         int g = prepend_cell_write_at(c, late, list, mx[j].stmt, cell, mx[j].body > 0 ? 0 : 1);
-        for (int k = 0; k < nrep; k++) {
-          char on[32];
-          ver_prepend_cell_name(rep[k], on);
-          ver_cell_unless(c, list, g, on);
-        }
-        if (mx[j].conditional && !mixin_is_module_prepend(c, ci, mx[j].ref, 1, mx[j].stmt)) include_cells_unless(c, ci, mod_id, cell);
+        if (plain) mixin_cell_ties(c, list, g, cell, rep, nrep);
+        else for (int k = 0; k < nrep; k++) mixin_cell_ties(c, list, g, cell, rep + k, 1);
+        if (mx[j].conditional && !mod_prepend) include_cells_unless(c, ci, mod_id, cell);
       }
-      if (cell && mixin_is_module_prepend(c, ci, mx[j].ref, mx[j].conditional, mx[j].stmt)) module_prepend_cell_note(c, cell);
+      if (cell && mod_prepend) module_prepend_cell_note(c, cell);
       if (here && mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
     }
     free(mx);
