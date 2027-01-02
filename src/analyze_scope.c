@@ -8180,13 +8180,22 @@ static int sg_holds_module(Compiler *c, int ci) {
   return 0;
 }
 
+/* Does the program call super under node: one the head of a def got from sg_guard_params does not count */
+static int sg_calls_super(const NodeTable *nt, int node) {
+  NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NONE;
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
+  if (node < 0 || (k == NK_DefNode && nt_int(nt, node, "sg_guard_super", 0))) return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch);) if (sg_calls_super(nt, ch)) return 1;
+  return 0;
+}
 /* The method `name` of class ci or of a link its singleton chain stands on: 0 for none, 1 one of the object's own or
    of a module an `extend` put there, 2 one of the object's own where `node`, which defines it again, calls super */
 static int sg_chain_defines(Compiler *c, int ci, const char *name, int node) {
   for (int top = ci; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent) {
     int mi = comp_method_in_class(c, ci, name);
     if (mi < 0) continue;
-    if (!nt_subtree_has_kind(c->nt, node, NK_SuperNode) && !nt_subtree_has_kind(c->nt, node, NK_ForwardingSuperNode)) return 1;
+    if (!sg_calls_super(c->nt, node)) return 1;
     if (!c->scopes[mi].origin_module_ci) return 2;
     /* (a module's under a link of the object's own: that link stands in front of the module already, and one more
        would leave its defs under the new one, for the super of a def written again to reach) */
