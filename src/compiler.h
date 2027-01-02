@@ -622,6 +622,7 @@ typedef struct {
      of a computed send, or a class method by a call on a receiver nothing is
      known of, which name every method it could be; see comp_scope_only_sent */
   unsigned char reach_miscalled, reach_called, reach_sent;
+  unsigned char reach_pf;   /* reached by what proc forms call alone: refused, it gets a raising stub (emit_method_unit) */
   /* a method's versions (#9898), from the load record once it is made:
      versioned, the record holds more than one version of the name (in any
      class), so call_target binds a call of it to the version it runs;

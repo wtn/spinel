@@ -50428,7 +50428,7 @@ static void name_makers_read(Compiler *c, const unsigned char *skip, int nskip, 
     m->mm |= is_method_missing_method(dn);
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
-    if (nt_int(nt, a, "node_bi", 0)) continue;
+    if (nt_int(nt, a, "node_bi", 0) || (skip && (a >= nskip || skip[a]))) continue;
     const char *v = name_maker_lit(nt, nt_ref(nt, a, "new_name"));
     if (v) name_makers_add(&m->made, v, ""); else m->any = 1;
   }
@@ -50496,6 +50496,13 @@ static int value_block_name_free(Compiler *c, const char *name, unsigned how) {
 }
 int an_name_binder_free(Compiler *c, const char *name) { return value_block_name_free(c, name, NB_MM); }
 int an_name_maker_free(Compiler *c, const char *name, unsigned how) { return value_block_name_free(c, name, how); }
+int an_name_maker_free_past(Compiler *c, const char *name, const unsigned char *skip, int nskip) {
+  NameMakers m = {0};
+  name_makers_read(c, skip, nskip, &m);
+  int none = name_makers_none(&m, name, NB_MM | NB_NO_DEFS);
+  name_makers_free(&m);
+  return none;
+}
 /* Is every method named name of the program's a top-level def, private in Object at every call? No call on another
    object than self runs one. */
 static int name_only_private_top_def(Compiler *c, const char *name) {

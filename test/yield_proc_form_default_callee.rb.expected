@@ -1,0 +1,16 @@
+[2, 4]
+6
+[2, 8]
+["qq", 6, 1.5]
+["rr", "rrrr"]
+[2, 7]
+[2, 0]
+"undefined method 'nowhere_made' for an instance of Integer"
+:nowhere_made
+nil
+1
+1
+2
+NoMethodError
+NoMethodError
+3
