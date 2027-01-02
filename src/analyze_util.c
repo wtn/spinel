@@ -4200,7 +4200,7 @@ const char *cg_recv_builtin_name(int rk) {
   return r ? r->name : NULL;
 }
 /* Does the builtin class or module BN hold a constant NM of its own (Float::DIG) that the program writes none over? */
-static int builtin_own_const(Compiler *c, const char *bn, const char *nm) {
+int builtin_own_const(Compiler *c, const char *bn, const char *nm) {
   if (!bn || !nm) return 0;
   return (is_io_class_name(bn) ? builtin_io_const_own_name(c, bn, nm) : builtin_scoped_const_type(c, -1, bn, nm) != TY_UNKNOWN) &&
          !program_writes_const_in(c, bn, nm);

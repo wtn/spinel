@@ -1462,6 +1462,7 @@ int desugar_value_const_missing(Compiler *c);
 int desugar_const_get_missing(Compiler *c);
 int fwd_body_def(const NodeTable *nt, int st);
 int builtin_has_const(Compiler *c, const char *pn, const char *nm);   /* does builtin PN have a constant NM of its own? */
+int builtin_own_const(Compiler *c, const char *bn, const char *nm);   /* ...one the program writes none over */
 int an_plain_const_name(const char *s);   /* a constant name that starts with an ASCII capital, no path */
 int desugar_reopen_implicit_self(Compiler *c);
 int desugar_handle_ivars(Compiler *c);

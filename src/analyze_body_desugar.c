@@ -836,8 +836,8 @@ static void lower_module_nesting(Compiler *c, int id) {
 /* What the program binds, for lcg_builtin_read: `in` the constants written in a class or module body or by a path,
    "Owner::N" and "N"; `names` what a write anywhere, or a header in a body, names; `mods` the constants of
    modules. `off`: a const_get of the program's own, or a call that binds or takes constants by name. `mix`: the program
-   may mix a module into Object (2), or into another builtin (1). */
-typedef struct { SpStrSet in, names, mods; int off, mix; } LcgFacts;
+   may mix a module into Object (2), or into another builtin (1). `evals`: the program may run a block with another self. */
+typedef struct { SpStrSet in, names, mods; int off, mix, evals; } LcgFacts;
 static void lcg_add_in(LcgFacts *f, const char *owner, const char *nm) {
   char q[256];
   if (owner && snprintf(q, sizeof q, "%s::%s", owner, nm) < (int)sizeof q) sp_strset_add_copy(&f->in, q, 16);
@@ -886,6 +886,13 @@ static int lcg_on_main(const NodeTable *nt, const int *par, int id) {
   }
   return 1;
 }
+/* Is nm a method that runs its block with another self? */
+static int lcg_evals(const char *nm) {
+  static const char *const evals[] = { "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval", "module_exec",
+    "define_method", "define_singleton_method", NULL };
+  for (int i = 0; evals[i]; i++) if (sp_streq(nm, evals[i])) return 1;
+  return 0;
+}
 static void lcg_facts(const NodeTable *nt, const int *par, int n0, LcgFacts *f) {
   static const char *const binds[] = { "const_set", "remove_const", "private_constant", NULL };
   for (int id = 0; id < n0; id++) {
@@ -897,6 +904,7 @@ static void lcg_facts(const NodeTable *nt, const int *par, int n0, LcgFacts *f) 
       else {
         for (int i = 0; binds[i]; i++) f->off |= sp_streq(nm, binds[i]);
         if (sp_streq(nm, "include") || sp_streq(nm, "prepend")) f->mix |= lcg_mixes(nt, par, id);
+        f->evals |= lcg_evals(nm);
         if (sp_streq(nm, "extend") && lcg_on_main(nt, par, id)) f->mix |= 2;
       }
       continue;
@@ -904,6 +912,7 @@ static void lcg_facts(const NodeTable *nt, const int *par, int n0, LcgFacts *f) 
     if (k == NK_SymbolNode || k == NK_StringNode) {
       const char *t = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
       if (sp_streq(t, "include") || sp_streq(t, "prepend")) f->mix |= 2;
+      f->evals |= lcg_evals(t);
       continue;
     }
     int header = nt_is_class_or_mod_kind(k), cp = header ? nt_ref(nt, id, "constant_path") : -1;
@@ -928,13 +937,24 @@ static void lcg_facts(const NodeTable *nt, const int *par, int n0, LcgFacts *f) 
     if (p < 0 && write) sp_strset_add_copy(&f->names, nm, 16);
   }
 }
-/* The reopened builtin whose body or class method `id` stands in directly, a class or module at the top level; *cm
-   where a method, which a subclass may run */
-static const char *lcg_self_builtin(const NodeTable *nt, const int *par, int id, int *cm) {
+/* May the block of call `id` be a class body, as Class.new's and Data.define's are? */
+static int lcg_class_body(const NodeTable *nt, int id) {
+  const char *nm = id >= 0 ? nt_str(nt, id, "name") : NULL;
+  if (!nm || (!sp_streq(nm, "new") && !sp_streq(nm, "define"))) return 0;
+  int r = nt_ref(nt, id, "receiver");
+  const char *on = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+  return !on || !(sp_streq(on, "Array") || sp_streq(on, "Hash") || sp_streq(on, "Thread") || sp_streq(on, "Enumerator"));
+}
+/* The reopened builtin whose body or class method `id` stands in, a class or module at the top level; *cm where a
+   method, which a subclass may run. A block between them keeps self, but for a class body's. */
+static const char *lcg_self_builtin(const NodeTable *nt, const int *par, const LcgFacts *f, int id, int *cm) {
   int sc = 0;
   for (int p = par[id]; p >= 0; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_BlockNode || k == NK_LambdaNode) return NULL;
+    if (k == NK_BlockNode || k == NK_LambdaNode) {
+      if (f->evals || (k == NK_BlockNode && lcg_class_body(nt, par[p]))) return NULL;
+      continue;
+    }
     if (k == NK_DefNode) {
       int r = nt_ref(nt, p, "receiver");
       if (*cm || sc || (r >= 0 && nt_kind(nt, r) != NK_SelfNode)) return NULL;
@@ -976,16 +996,22 @@ static int lcg_builtin_read(Compiler *c, const int *par, const LcgFacts *f, int 
   if (!lit || (fk != NK_TrueNode && fk != NK_FalseNode && fk != NK_NilNode)) return 0;
   NodeKind rk = nt_kind(nt, rv);
   int self = rv < 0 || rk == NK_SelfNode;
-  const char *pn = self ? lcg_self_builtin(nt, par, id, &cm) :
+  const char *pn = self ? lcg_self_builtin(nt, par, f, id, &cm) :
                    rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, rv, "parent") < 0) ? nt_str(nt, rv, "name") : NULL;
   char head[128], q[256];
   if (!pn) return 0;
-  if (sp_streq(pn, "Object") || sp_streq(pn, "Kernel")) {
-    if (self || sp_strset_has(&f->names, pn)) return 0;
-    if (lit[0] == ':' && lit[1] == ':') lit += 2;
-    const char *sep = strstr(lit, "::");
-    if (!sep || (size_t)(sep - lit) >= sizeof head || (fk != NK_TrueNode && sp_streq(pn, "Kernel"))) return 0;
+  int top = lit[0] == ':' && lit[1] == ':', obj = sp_streq(pn, "Object");
+  const char *sep = strstr(lit + (top ? 2 : 0), "::");
+  if (sep || obj || sp_streq(pn, "Kernel")) {
+    if (sp_strset_has(&f->names, pn) || (self && (obj || sp_streq(pn, "Kernel")))) return 0;
+    if (top) lit += 2;
+    if (!sep || (size_t)(sep - lit) >= sizeof head || (fk != NK_TrueNode && !obj && !top)) return 0;
     memcpy(head, lit, (size_t)(sep - lit)); head[sep - lit] = '\0';
+    /* (the path starts at a constant of the receiver's own, or at Object's past it) */
+    snprintf(q, sizeof q, "%s::%s", pn, head);
+    if (!top && !obj && (sp_streq(pn, "BasicObject") || !is_builtin_toplevel_const(pn) || builtin_has_const(c, pn, head) ||
+                         lcg_listed(q, 1) || sp_strset_has(&f->in, head))) return 0;
+    self = 0;
     pn = head;
     lit = sep + 2;
   }
@@ -997,7 +1023,7 @@ static int lcg_builtin_read(Compiler *c, const int *par, const LcgFacts *f, int 
   if ((lcg_asks_class(nt, par[id], id, q, on_object) && (on_object || !sp_strset_has(&f->names, lit))) ||
       (on_object && sp_streq(q, "Process::Status"))) return 0;
   int io = sp_streq(pn, "IO") || sp_streq(pn, "File");
-  if ((f->mix & 2 || (io && f->mix)) && !is_builtin_module_name(pn) && sp_strset_has(&f->mods, lit)) return 0;
+  if ((f->mix & 2 || (io && f->mix && !builtin_own_const(c, pn, lit))) && !is_builtin_module_name(pn) && sp_strset_has(&f->mods, lit)) return 0;
   if (sp_strset_has(&f->in, q) || (cm && sp_strset_has(&f->in, lit))) return 0;
   if (fk != NK_TrueNode && io && !is_builtin_class_name(q) && !is_builtin_module_name(q) &&
       !is_builtin_exception_name(q) && !lcg_listed(q, 1) && !builtin_io_const_own_name(c, pn, lit)) return 0;
